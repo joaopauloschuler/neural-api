@@ -100,6 +100,9 @@
   var uploadQueue = Promise.resolve();      // one upload at a time
   var replaceTarget = null;                 // {conversation, message, attachment} of "Add it again"
   var replacingAttachments = new window.WeakSet();
+  // What Regenerate or Send again replaced, by conversation id: {fromPos, messages, kind
+  // ('regenerate', 'edit'), isSwapped}. Kept out of the conversations, which are stored whole.
+  var undos = new window.Map();
 
   // ---------------------------------------------------------------- storage
 
@@ -424,6 +427,7 @@
     if (data.openId === id && !conversation) {
       data.openId = null;
     }
+    expireUndo(id, known);
     renderConversationList();
     if (data.openId === id || (known && !conversation && data.openId === null)) {
       renderHeader();
@@ -655,6 +659,7 @@
       window.localStorage.removeItem(conversationKey(conversation.id));
       setDraft(conversation.id, '');
       deleteUploadsOf(conversation.messages);
+      expireUndo(conversation.id);
       if (data.openId === conversation.id) {
         dropPendingAttachments();
         var newest = data.conversations.slice().sort(function (conversationA, conversationB) {
@@ -945,6 +950,7 @@
       button.disabled = isBusy;
     });
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
+    renderUndo();
   }
 
   function renderAll() {
@@ -1711,6 +1717,7 @@
       webui.setAlertText(byId('chat-attach-error'), '');
     }
     conversation.messages.push(message);
+    expireUndo(conversation.id);
     retitle(conversation);
     setDraft(conversation.id, '');
     showDraft();
@@ -1885,6 +1892,7 @@
       attachmentCount() >= limits.attachments_max ? tooManyText(limits.attachments_max) : null);
     webui.setDisabledReason(sendButton, ATTACHMENTS_DISABLED_KEY, attachmentsBlockReason(true));
     updateSendBlocked();
+    renderUndo();
   }
 
   // The file input takes the kinds the model reads, or one kind ("Add it again").
@@ -1977,17 +1985,24 @@
     return attachment;
   }
 
-  function isUploadInConversations(uploadId) {
-    return data.conversations.some(function (conversation) {
-      return allAttachments(conversation).some(function (attachment) {
-        return attachment.upload === uploadId;
-      });
+  // Whether a message of the holder (a conversation or an undo) names the upload.
+  function namesUpload(holder, uploadId) {
+    return allAttachments(holder).some(function (attachment) {
+      return attachment.upload === uploadId;
     });
   }
 
-  // Whether a conversation (copies share uploads) or a card still names the upload.
+  function isUploadInConversations(uploadId) {
+    return data.conversations.some(function (conversation) {
+      return namesUpload(conversation, uploadId);
+    });
+  }
+
+  // Whether a conversation (copies share uploads), an undo or a card still names the upload.
   function isUploadUsed(uploadId) {
-    return isUploadInConversations(uploadId) || pendingAttachments.some(function (item) {
+    return isUploadInConversations(uploadId) || Array.from(undos.values()).some(function (undo) {
+      return namesUpload(undo, uploadId);
+    }) || pendingAttachments.some(function (item) {
       return !item.isRemoved && item.upload === uploadId;
     });
   }
@@ -2008,12 +2023,125 @@
     });
   }
 
-  // Keeps the first keepCount messages; the uploads of the others are deleted.
-  function cutMessages(conversation, keepCount) {
-    var cut = conversation.messages.slice(keepCount);
-    conversation.messages = conversation.messages.slice(0, keepCount);
-    deleteUploadsOf(cut);
+  // ---------------------------------------------------------------- bring back what was replaced
+
+  // Whether a conversation as the browser stores it names the upload: a refused write
+  // leaves an earlier version there, which a reload shows again.
+  function isUploadStored(uploadId) {
+    return storedKeys(CONVERSATION_KEY_PREFIX).some(function (key) {
+      return namesUpload(cleanConversation(readStored(key), true), uploadId);
+    });
   }
+
+  // Deletes the uploads that only a dropped undo named.
+  function deleteUndoUploads(undo) {
+    allAttachments(undo).forEach(function (attachment) {
+      if (!isUploadStored(attachment.upload)) {
+        deleteUpload(attachment.upload);
+      }
+    });
+  }
+
+  // Keeps the first keepCount messages; undo ({fromPos, messages, kind}) takes the place of
+  // the conversation's earlier one, whose uploads go last: the new one may name them too.
+  function cutMessages(conversation, keepCount, undo) {
+    var earlierUndo = undos.get(conversation.id);
+    undo.isSwapped = false;
+    undos.set(conversation.id, undo);
+    conversation.messages = conversation.messages.slice(0, keepCount);
+    saveConversation(conversation);
+    if (earlierUndo) {
+      deleteUndoUploads(earlierUndo);
+    }
+  }
+
+  // Drops the undo of a conversation and the uploads only it named. The uploads that
+  // earlierVersion names are left to the tab that changed it: its own undo may hold them.
+  function expireUndo(id, earlierVersion) {
+    var undo = undos.get(id);
+    if (!undo) {
+      return;
+    }
+    undos.delete(id);
+    if (earlierVersion) {
+      undo.messages.forEach(function (message) {
+        message.attachments = (message.attachments || []).filter(function (attachment) {
+          return !namesUpload(earlierVersion, attachment.upload);
+        });
+      });
+    }
+    deleteUndoUploads(undo);
+    renderUndo();
+  }
+
+  // The sentence and the button label of an undo.
+  function undoTexts(conversation, undo) {
+    if (undo.isSwapped) {
+      return { text: 'The earlier version is back.', label: 'Show the newer one' };
+    }
+    if (undo.kind === 'regenerate') {
+      var isReplaced = conversation.messages.length > undo.fromPos;
+      return { text: 'The earlier answer was ' + (isReplaced ? 'replaced.' : 'removed.'), label: 'Bring it back' };
+    }
+    var laterCount = undo.messages.length - 1;
+    if (laterCount === 0) {
+      return { text: 'The earlier question was replaced.', label: 'Bring it back' };
+    }
+    if (laterCount === 1 && undo.messages[1].role === 'assistant') {
+      return { text: 'The earlier question and answer were replaced.', label: 'Bring them back' };
+    }
+    return { text: laterCount + (laterCount === 1 ? ' message was removed.' : ' messages were removed.'),
+      label: laterCount === 1 ? 'Bring it back' : 'Bring them back' };
+  }
+
+  // The line below the messages. Its button waits for a running reply and for "Add it again".
+  function renderUndo() {
+    var line = byId('chat-undo');
+    var button = byId('chat-undo-button');
+    var conversation = openConversation();
+    var undo = conversation ? undos.get(conversation.id) : null;
+    if (!undo) {
+      var hadFocus = document.activeElement === button;
+      line.hidden = true;
+      if (hadFocus) {
+        input.focus();
+      }
+      return;
+    }
+    var texts = undoTexts(conversation, undo);
+    webui.setTextIfChanged(byId('chat-undo-text'), texts.text);
+    webui.setTextIfChanged(button, texts.label);
+    button.disabled = activeRequest !== null || allAttachments(conversation).some(function (attachment) {
+      return replacingAttachments.has(attachment);
+    });
+    line.hidden = false;
+  }
+
+  // Exchanges the open conversation's messages from undo.fromPos with those of the undo.
+  function swapUndo() {
+    var conversation = openConversation();
+    var undo = conversation ? undos.get(conversation.id) : null;
+    if (!undo || activeRequest) {
+      return;
+    }
+    var shown = conversation.messages.slice(undo.fromPos);
+    conversation.messages = conversation.messages.slice(0, undo.fromPos).concat(undo.messages);
+    undo.messages = shown;
+    undo.isSwapped = !undo.isSwapped;
+    retitle(conversation);
+    touch(conversation);
+    // An error of the reply that was replaced does not stay below the earlier version.
+    settleScreenState();
+    saveConversation(conversation);
+    if (shown.length === 0) {
+      expireUndo(conversation.id);
+    }
+    isStuckToEnd = true;
+    renderAll();
+    webui.announce(undo.isSwapped ? 'The earlier version is back.' : 'The newer version is back.');
+  }
+
+  // ---------------------------------------------------------------- cards and sent files
 
   // The cards belong to the conversation they were added in: another one removes them.
   function dropPendingAttachments() {
@@ -2351,11 +2479,24 @@
     input.focus();
   }
 
-  // Cards never sent: their uploads are deleted when the page goes (best effort).
+  // The uploads of cards never sent and of undos are deleted when the page goes (best
+  // effort). No undo is left for a page the browser brings back from its cache.
   function deletePendingOnLeave() {
-    pendingAttachments.forEach(function (item) {
-      if (item.upload && !isUploadInConversations(item.upload)) {
-        window.fetch('/api/uploads/' + encodeURIComponent(item.upload), {
+    var uploadIds = new window.Set(pendingAttachments.map(function (item) {
+      return item.upload;
+    }).filter(Boolean));
+    undos.forEach(function (undo) {
+      allAttachments(undo).forEach(function (attachment) {
+        if (!isUploadStored(attachment.upload)) {
+          uploadIds.add(attachment.upload);
+        }
+      });
+    });
+    undos.clear();
+    renderUndo();
+    uploadIds.forEach(function (uploadId) {
+      if (!isUploadInConversations(uploadId)) {
+        window.fetch('/api/uploads/' + encodeURIComponent(uploadId), {
           method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
         }).catch(function () {});
       }
@@ -2545,7 +2686,9 @@
       updateMessageElement(element, message);
       element.querySelector('[data-action="edit"]').focus();
     } else if (action === 'regenerate' && !activeRequest && !refuseResend()) {
-      cutMessages(conversation, conversation.messages.indexOf(message));
+      var answerPos = conversation.messages.indexOf(message);
+      cutMessages(conversation, answerPos,
+        { fromPos: answerPos, messages: conversation.messages.slice(answerPos), kind: 'regenerate' });
       renderMessages();
       startReply(conversation);
     }
@@ -2564,10 +2707,13 @@
     if (!message || !text || activeRequest || refuseResend()) {
       return;
     }
-    message.text = text;
+    var questionPos = conversation.messages.indexOf(message);
     endEdit(message);
-    cutMessages(conversation, conversation.messages.indexOf(message) + 1);
+    var earlierQuestion = JSON.parse(JSON.stringify(message));
+    message.text = text;
     retitle(conversation);
+    cutMessages(conversation, questionPos + 1, { fromPos: questionPos,
+      messages: [earlierQuestion].concat(conversation.messages.slice(questionPos + 1)), kind: 'edit' });
     renderMessages();
     renderHeader();
     startReply(conversation);
@@ -2729,6 +2875,7 @@
       sendMessage();
     });
     byId('chat-stop').addEventListener('click', stopReply);
+    byId('chat-undo-button').addEventListener('click', swapUndo);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
     input.addEventListener('input', function () {
       saveDraft();

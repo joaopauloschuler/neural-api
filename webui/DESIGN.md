@@ -340,6 +340,7 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-empty` | Remove `hidden` when the conversation has no message |
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
 | "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Copy; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
+| `#chat-undo`, `#chat-undo-text`, `#chat-undo-button` | One line below the messages after Regenerate or Send again: "The earlier answer was replaced. **Bring it back**" ("removed" when no new answer is kept: the load failed or was stopped, or no model is chosen); for Send again "The earlier question was replaced. **Bring it back**", "The earlier question and answer were replaced. **Bring them back**" or, with more after the question, "5 messages were removed. **Bring them back**". The button puts back the old question and everything after it, then the line reads "The earlier version is back. **Show the newer one**" and the button exchanges the two again; each exchange is announced and the button keeps the focus. After "removed" there is no newer one: the line goes and the message box gets the focus. Disabled while any reply runs or "Add it again" sends a file. One step per conversation: the next Send, a new Regenerate or Send again, a change in another tab, deleting the conversation and leaving the page end it. A copy starts without the line |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
@@ -403,8 +404,9 @@ is `[]`): the Chat screen is then as above.
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Shared files.** "Continue in a new chat" keeps the same upload ids in the
   copy; the question's files that are still on the server become cards. An
-  upload is deleted only when no conversation and no card in this tab names it
-  any more; this holds for every deletion named in this section.
+  upload is deleted only when no conversation, no card and no version that
+  `#chat-undo` can bring back names it in this tab any more; this holds for
+  every deletion named in this section.
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -453,10 +455,10 @@ is `[]`): the Chat screen is then as above.
   deleted and nothing changes.
 - **Deleting** a conversation sends `DELETE /api/uploads/<id>` for each of its
   attachments (no message on failure). Edit keeps the edited message's
-  pictures and sounds (only its text changes) and deletes the uploads of the
-  messages it cuts after it; Regenerate keeps the question's. "Reset chat
-  storage" cannot read the conversations, so it deletes no uploads (a restart
-  of the program does).
+  pictures and sounds (only its text changes); the uploads of the messages it
+  cuts after it are deleted when `#chat-undo` can no longer bring them back.
+  Regenerate keeps the question's. "Reset chat storage" cannot read the
+  conversations, so it deletes no uploads (a restart of the program does).
 - **Usage line.** After a reply, the page reads the reply's job (`GET
   /api/jobs`, by `request_id`) and adds "1 picture read in 10.8 s" ("2
   sounds", "3 pictures and sounds") when `attachments_encoded` is above 0;
@@ -506,7 +508,7 @@ User message, `data-state`: `done`, `editing`.
 | `data-field="text"` | Plain text, not Markdown |
 | `data-action="copy"` | Copies the text |
 | `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload |
-| `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again (also Ctrl+Enter in the edit box) |
+| `data-action="save-edit"` | Replaces the message, removes the messages after it (`#chat-undo` brings them back), generates again (also Ctrl+Enter in the edit box) |
 | `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
 
 Assistant message, `data-state`: `streaming`, `done`, `stopped` (Stop, or a

@@ -1058,6 +1058,21 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
+.chat-undo {
+  margin: 0.75rem 0;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.chat-undo .text-button {
+  color: var(--bs-primary-text-emphasis);
+  font-weight: 600;
+}
+
+.chat-undo .text-button:disabled {
+  opacity: 0.65;
+}
+
 /* Transparent, not hidden: the buttons stay in the tab order and show on focus. */
 @media (hover: hover) {
   .chat-message:not(:nth-last-child(-n+2)):not(:hover):not(:focus-within) .chat-message-actions {
