@@ -1726,8 +1726,8 @@
     webui.renderPhaseLog(byId('chat-phase-log'), byId('chat-phase-details'), job, PLAIN_PHASES);
   }
 
-  // The loading panel of a load job, or of a reply job that loads the model
-  // again: what it waits for while queued, the phases, the time so far.
+  // The loading panel of a load job, or of a reply job that loads the model again: what it
+  // waits for while queued, the phases, the time so far. The caller shows the panel first.
   function renderLoading(job, entryName) {
     var waitLine = byId('chat-loading-wait');
     webui.setTextIfChanged(byId('chat-loading-name'), entryName);
@@ -1735,6 +1735,7 @@
     waitLine.hidden = job.state !== 'queued';
     webui.setTextIfChanged(byId('chat-loading-elapsed'), job.state === 'running' ? webui.jobElapsedText(job) : '');
     renderPhases(job);
+    scrollToEndIfStuck();
   }
 
   // Follows the load job until it ends; resolves true when the model is ready.
@@ -1792,8 +1793,8 @@
       webui.jobs.follow(reply.job.id);
       if (showInChat) {
         byId('chat-phase-log').textContent = '';
-        renderLoading(reply.job, request.entry.name);
         webui.setScreenState(screen, 'loading');
+        renderLoading(reply.job, request.entry.name);
       }
       webui.jobs.refresh().catch(function () {});
       return waitForLoad(request, reply.job.id, showInChat);
@@ -1822,15 +1823,15 @@
       renderMessageNow(request.message);
     }
     var isLoading = job.state === 'running' && job.result.stage === 'loading';
-    if (isLoading) {
-      renderLoading(job, request.entry.name);
-    }
     var wantedState = isLoading ? 'loading' : 'generating';
     if (webui.JOB_OWNED_SCREEN_STATES[screenState()] && screenState() !== wantedState) {
       if (isLoading) {
         byId('chat-phase-log').textContent = '';
       }
       webui.setScreenState(screen, wantedState);
+    }
+    if (isLoading) {
+      renderLoading(job, request.entry.name);
     }
   }
 
