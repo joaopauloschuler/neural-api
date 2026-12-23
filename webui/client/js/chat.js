@@ -1,8 +1,8 @@
 // The Chat screen: conversations kept in localStorage, the load of the chat
 // model through POST /api/chat/load, replies streamed from
 // POST /v1/chat/completions, Markdown rendering, per-message actions, the
-// pictures and sounds of a message (uploaded once, named by id) and the
-// settings panel.
+// pictures and sounds of a message (uploaded once, named by id), text files
+// put in the message box and the settings panel.
 (function () {
   'use strict';
 
@@ -46,6 +46,7 @@
   var UPLOAD_PART_TYPES = { image: 'image_upload', audio: 'audio_upload' };
   var KIND_NOUNS = { image: 'picture', audio: 'sound' };
   var WAIT_DETAILS_TEXT = 'Wait until the model\'s details have been read, then add the file again.';
+  var TEXT_FILE_MAX_BYTES = 100 * 1024;     // "100 KB" in the refusal
   var UPLOAD_ID_PATTERN = /^[0-9A-Za-z-]{1,100}$/;
   var THUMBNAIL_MAX_CHARS = 30000;
   var THUMBNAIL_URL_PATTERN = /^data:image\/(jpeg|png);base64,/;
@@ -110,6 +111,8 @@
   // upload, thumbnail, seconds, isRemoved, element}.
   var pendingAttachments = [];
   var uploadQueue = Promise.resolve();      // one upload at a time
+  var addQueue = Promise.resolve();         // chosen, dropped and pasted files, one after the other
+  var conversationSwitchCount = 0;          // tells a file read late that another conversation is open
   var replaceTarget = null;                 // {conversation, message, attachment} of "Add it again"
   var replacingAttachments = new window.WeakSet();
   // What Regenerate or Send again replaced, by conversation id: {fromPos, messages, kind
@@ -2137,10 +2140,8 @@
 
   // "pictures", "sounds", "pictures and sounds" (joinWord "and" or "or") for a list of kinds.
   function kindsNoun(kinds, joinWord) {
-    return ['image', 'audio'].filter(function (kind) {
-      return kinds.indexOf(kind) >= 0;
-    }).map(function (kind) {
-      return KIND_NOUNS[kind] + 's';
+    return kindNouns(kinds).map(function (noun) {
+      return noun + 's';
     }).join(' ' + joinWord + ' ');
   }
 
@@ -2152,12 +2153,19 @@
     return items.length === 1 ? 'the ' + KIND_NOUNS[kinds[0]] : 'the ' + kindsNoun(kinds, joinWord);
   }
 
-  function attachLabel(kinds) {
-    return 'Add a ' + ['image', 'audio'].filter(function (kind) {
+  // The nouns of the kinds a model reads, in the order the page names them.
+  function kindNouns(kinds) {
+    return ['image', 'audio'].filter(function (kind) {
       return kinds.indexOf(kind) >= 0;
     }).map(function (kind) {
       return KIND_NOUNS[kind];
-    }).join(' or ');
+    });
+  }
+
+  // "Add a text file", "Add a picture or text file", "Add a picture, sound or text file".
+  function attachLabel(kinds) {
+    var nouns = kindNouns(kinds);
+    return 'Add a ' + nouns.join(', ') + (nouns.length > 0 ? ' or ' : '') + 'text file';
   }
 
   function tooManyText(maxCount) {
@@ -2242,25 +2250,17 @@
     return Boolean(reason);
   }
 
-  // The attach button (only for a model that reads pictures or sounds), its reason, and Send's.
+  // The attach button's label, and Send's reason.
   function renderAttachControls() {
-    var kinds = modelAttachmentKinds() || [];
-    var limits = attachmentLimits();
-    var attachButton = byId('chat-attach');
-    attachButton.hidden = kinds.length === 0;
-    if (kinds.length > 0) {
-      var label = attachLabel(kinds);
-      webui.setTextIfChanged(byId('chat-attach-label'), label);
-      attachButton.title = label;
-    }
-    webui.setDisabledReason(attachButton, DISABLED_KEY, kinds.length > 0 && limits &&
-      attachmentCount() >= limits.attachments_max ? tooManyText(limits.attachments_max) : null);
+    var label = attachLabel(modelAttachmentKinds() || []);
+    webui.setTextIfChanged(byId('chat-attach-label'), label);
+    byId('chat-attach').title = label;
     webui.setDisabledReason(sendButton, ATTACHMENTS_DISABLED_KEY, attachmentsBlockReason(true));
     updateSendBlocked();
     renderUndo();
   }
 
-  // The file input takes the kinds the model reads, or one kind ("Add it again").
+  // The file input takes these kinds ("Add it again"), or any file when there are none.
   function setAcceptedKinds(kinds) {
     byId('chat-attach-file').accept = kinds.map(function (kind) {
       return kind === 'image' ? 'image/*' : 'audio/*,video/*';
@@ -2510,6 +2510,7 @@
 
   // The cards belong to the conversation they were added in: another one removes them.
   function dropPendingAttachments() {
+    conversationSwitchCount++;
     if (pendingAttachments.length === 0) {
       return;
     }
@@ -2670,7 +2671,7 @@
     return /^(audio|video)\//.test(file.type) ? 'audio' : '';
   }
 
-  // The refusal of a file before it is read; '' when it may be added.
+  // The refusal of a picture or sound before it is read; '' when it may be added.
   function addRefusal(kind, target) {
     var kinds = modelAttachmentKinds();
     if (kinds === null) {
@@ -2687,8 +2688,8 @@
         KIND_NOUNS[target.attachment.kind] + ' file.';
     }
     if (kinds.indexOf(kind) < 0) {
-      return (kind ? modelName() + ' cannot read ' + KIND_NOUNS[kind] + 's.' : 'This file is not a picture or a sound.') +
-        ' Choose ' + attachLabel(kinds).replace(/^Add /, '') + (kinds.length > 1 ? ' file.' : ' file instead.');
+      return modelName() + ' cannot read ' + KIND_NOUNS[kind] + 's. Choose a ' + kindNouns(kinds).join(' or ') +
+        (kinds.length > 1 ? ' file.' : ' file instead.');
     }
     var limits = attachmentLimits();
     if (!target && limits && attachmentCount() >= limits.attachments_max) {
@@ -2697,9 +2698,95 @@
     return '';
   }
 
-  // Reads, checks and uploads one file: a new card, or (target {conversationId, messageId,
+  // The text of a file; null when it is not UTF-8 text. A longer file is judged by its first bytes.
+  function readTextFile(file) {
+    var isTooLarge = file.size > TEXT_FILE_MAX_BYTES;
+    return (isTooLarge ? file.slice(0, TEXT_FILE_MAX_BYTES) : file).arrayBuffer().catch(function () {
+      throw new AttachRefusal('This browser could not read this file.');
+    }).then(function (bytes) {
+      var text;
+      try {
+        text = new window.TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: isTooLarge });
+      } catch (decodeError) {
+        return null;
+      }
+      if (text.indexOf('\u0000') >= 0) {
+        return null;
+      }
+      if (isTooLarge) {
+        throw new AttachRefusal('This file is larger than 100 KB, the most Chat adds to a message.' +
+          ' Copy the part you need into the message instead.');
+      }
+      if (!text) {
+        throw new AttachRefusal('This file is empty.');
+      }
+      return text;
+    });
+  }
+
+  // Puts a text file at the end of the selection: its name, then its text in a code block
+  // whose fence is longer than any run of backticks in the text.
+  function insertTextFile(name, text) {
+    var content = text.replace(/\r\n?/g, '\n');
+    var fence = '`'.repeat((content.match(/`+/g) || []).reduce(function (length, run) {
+      return Math.max(length, run.length + 1);
+    }, 3));
+    var insertPos = input.selectionEnd;
+    var isLineStart = insertPos === 0 || input.value.charAt(insertPos - 1) === '\n';
+    input.setRangeText((isLineStart ? '' : '\n') + (name || 'Text file') + ':\n' + fence + '\n' + content +
+      (/\n$/.test(content) ? '' : '\n') + fence + '\n', insertPos, insertPos, 'end');
+    onInputChange();
+    input.focus();
+    webui.announce((name || 'The text file') + ' was added to the message.');
+  }
+
+  // The alert for a file that could not be added; '' for a refusal without a sentence.
+  function fileErrorText(name, error) {
+    var isPlain = error instanceof AttachRefusal || error instanceof webui.ApiError;
+    if (!isPlain) {
+      window.console.error('Chat: the file could not be added', error);
+    }
+    var text = isPlain ? error.message : webui.api.INTERNAL_ERROR_TEXT;
+    return text && (name ? name + ': ' : '') + text;
+  }
+
+  // Adds chosen, dropped or pasted files in their order; the alert is emptied once for all of them.
+  function addFiles(files) {
+    var switchCount = conversationSwitchCount;
+    showAttachError('');
+    Array.prototype.forEach.call(files, function (file) {
+      addQueue = addQueue.then(function () {
+        return addFile(file, switchCount);
+      });
+    });
+  }
+
+  // A picture the model reads becomes a card; any other file is text when its content is,
+  // else a card or a refusal by its type.
+  function addFile(file, switchCount) {
+    var name = webui.fileChoice.displayName(file.name);
+    var kind = kindOfFile(file);
+    var kinds = modelAttachmentKinds();
+    var isPicture = kind === 'image' && (kinds === null || kinds.indexOf(kind) >= 0);
+    return (isPicture ? Promise.resolve(null) : readTextFile(file)).then(function (text) {
+      if (switchCount !== conversationSwitchCount) {
+        throw new AttachRefusal('This file was not added because another conversation was opened.');
+      }
+      if (text !== null) {
+        insertTextFile(name, text);
+      } else if (kind) {
+        addAttachment(file, null);
+      } else {
+        throw new AttachRefusal('This file is not plain text in UTF-8. Choose a text file, or save this one as UTF-8 text.');
+      }
+    }).catch(function (error) {
+      showAttachError(fileErrorText(name, error));
+    });
+  }
+
+  // Reads, checks and uploads a picture or sound: a new card, or (target {conversationId, messageId,
   // attachment}) a picture or sound of a sent message that the server no longer holds.
-  function addFile(file, target) {
+  function addAttachment(file, target) {
     var kind = kindOfFile(file);
     var refusal = addRefusal(kind, target);
     var name = webui.fileChoice.displayName(file.name);
@@ -2707,7 +2794,6 @@
       showAttachError((name ? name + ': ' : '') + refusal);
       return;
     }
-    webui.setAlertText(byId('chat-attach-error'), '');
     var item = { kind: kind, name: name, state: 'reading', upload: '', isRemoved: false, element: null };
     if (target) {
       replacingAttachments.add(target.attachment);
@@ -2744,12 +2830,9 @@
         webui.announce(attachmentName(item) + ' was added.');
       }
     }).catch(function (error) {
-      var isPlain = error instanceof AttachRefusal || error instanceof webui.ApiError;
-      if (!isPlain) {
-        window.console.error('Chat: the file could not be added', error);
-      }
-      if (!item.isRemoved && (!isPlain || error.message)) {
-        showAttachError((name ? name + ': ' : '') + (isPlain ? error.message : webui.api.INTERNAL_ERROR_TEXT));
+      var errorText = fileErrorText(name, error);
+      if (!item.isRemoved && errorText) {
+        showAttachError(errorText);
       }
       removePendingItem(item);
     }).then(function () {
@@ -2877,7 +2960,7 @@
     attachButton.addEventListener('click', function () {
       replaceTarget = null;
       fileInput.multiple = true;
-      setAcceptedKinds(modelAttachmentKinds() || []);
+      setAcceptedKinds([]);
       fileInput.click();
     });
     fileInput.addEventListener('change', function () {
@@ -2887,13 +2970,12 @@
       fileInput.value = '';
       if (target) {
         if (files[0]) {
-          addFile(files[0], target);
+          showAttachError('');
+          addAttachment(files[0], target);
         }
         return;
       }
-      files.forEach(function (file) {
-        addFile(file, null);
-      });
+      addFiles(files);
     });
     byId('chat-attachments').addEventListener('click', function (event) {
       var button = event.target.closest('[data-action="remove-attachment"]');
@@ -2922,25 +3004,18 @@
       scroller.removeAttribute('data-drop-over');
       if (isFileDrag(event)) {
         event.preventDefault();
-        Array.prototype.forEach.call(event.dataTransfer.files, function (file) {
-          addFile(file, null);
-        });
+        addFiles(event.dataTransfer.files);
       }
     });
-    // A pasted picture or sound; a paste that also carries text stays a text paste.
+    // Pasted files; a paste that also carries text stays a text paste.
     input.addEventListener('paste', function (event) {
       var clipboard = event.clipboardData;
       if (!clipboard || Array.prototype.indexOf.call(clipboard.types || [], 'text/plain') >= 0) {
         return;
       }
-      var files = Array.prototype.filter.call(clipboard.files || [], function (file) {
-        return kindOfFile(file) !== '';
-      });
-      if (files.length > 0) {
+      if (clipboard.files && clipboard.files.length > 0) {
         event.preventDefault();
-        files.forEach(function (file) {
-          addFile(file, null);
-        });
+        addFiles(clipboard.files);
       }
     });
     window.addEventListener('pagehide', deletePendingOnLeave);
@@ -3106,6 +3181,13 @@
     input.style.height = input.scrollHeight + 2 + 'px';
   }
 
+  // The message box holds other text: typed, or put there from a text file.
+  function onInputChange() {
+    saveDraft();
+    fitInput();
+    updateSendBlocked();
+  }
+
   function onConversationListClick(event) {
     var button = event.target.closest('[data-action]');
     var row = event.target.closest('[data-conversation-id]');
@@ -3243,11 +3325,7 @@
     byId('chat-undo-button').addEventListener('click', swapUndo);
     saveButton.addEventListener('click', downloadConversation);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
-    input.addEventListener('input', function () {
-      saveDraft();
-      fitInput();
-      updateSendBlocked();
-    });
+    input.addEventListener('input', onInputChange);
     input.addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();

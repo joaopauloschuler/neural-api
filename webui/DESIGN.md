@@ -111,8 +111,7 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
 `#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
-`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`,
-Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
+`#enlarge-edit-reason` and `#cutout-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
 Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
@@ -395,19 +394,40 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
 text), one each per conversation, and `webui.chat.settings.v1`).
 
-### Pictures and sounds in a message
-
-The server part is [`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message);
-the page part is in `chat.js`. Nothing of it shows while the chosen model
-reads neither pictures nor sounds (`attachments` of `GET /api/chat/defaults/<id>`
-is `[]`): the Chat screen is then as above.
+### Files in a message
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`, one file for "Add it again"; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
-| Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
+| `#chat-attach` | Icon button (paper clip) left of the message box, always shown and never disabled. Its label (`#chat-attach-label`, also its `title`) names what the chosen model reads: "Add a text file", "Add a picture or text file", "Add a sound or text file" or "Add a picture, sound or text file". Opens the hidden `#chat-attach-file` (`multiple`, any file; for "Add it again" one file, `accept` `image/*` or `audio/*,video/*`) |
+| Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A file pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
+| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied when other files are chosen, dropped or pasted and by Send of a message with cards |
+
+**Text files.** Every chat model takes them. The text goes into the message box
+at the cursor (after selected text, on a new line), as "notes.txt:" ("Text file:"
+for a name the page cannot show) and a code block. The fence is three backticks,
+or one more than the longest run in the text. The text is then part of the
+message: the user can edit it, and it stays with the unsent text. The box gets
+the focus; "notes.txt was added to the message." is announced. Several files are
+added in their order. The content decides, not the type, so an SVG picture is
+text for a model that does not read pictures. Refusals:
+
+- "This file is empty."
+- "This file is not plain text in UTF-8. Choose a text file, or save this one as
+  UTF-8 text." (a picture or sound gets the sentences of the next section)
+- "This file is larger than 100 KB, the most Chat adds to a message. Copy the
+  part you need into the message instead."
+- "This browser could not read this file." (also a dropped folder)
+- "This file was not added because another conversation was opened."
+
+### Pictures and sounds in a message
+
+The server part is [`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message);
+the page part is in `chat.js`. A model reads the kinds in `attachments` of
+`GET /api/chat/defaults/<id>`.
+
+| Element | Shows / sends |
+| --- | --- |
 | `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
-| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
 
 - **Adding.** Each file is read in the page, checked and uploaded once, when it
   is added (one upload at a time), checked against `attachment_limits` of
@@ -439,8 +459,10 @@ is `[]`): the Chat screen is then as above.
   picture has been sent." ("the sound has", "the pictures and sounds have")
   while a card or an "Add it again" is read or sent; "A picture of this
   conversation is no longer on the server. Add it again, or remove it from
-  its message."; the 10-files sentence above when the conversation and the
-  cards together would carry more than `attachments_max`; "<Model> cannot read
+  its message."; "This conversation holds 10 pictures and sounds, the most a
+  model reads at once. Start a new conversation to add more." when the
+  conversation and the cards together would carry more than `attachments_max`
+  (also the refusal of one more picture or sound); "<Model> cannot read
   pictures. Choose a model that can read them, or start a new chat." when the
   conversation or a card holds a kind the chosen model does not read. The
   message still needs text: with cards and an empty box the reason is "Type a

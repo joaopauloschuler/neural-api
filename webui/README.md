@@ -11,8 +11,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser; **Save** writes the open one to a
-  Markdown file. With Gemma 4 E2B or E4B a message can
-  carry pictures and sounds (add, drop or paste them). **Continue in a new
+  Markdown file. With any chat model you can add a text file of up to 100 KB
+  to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
+  can carry pictures and sounds (add, drop or paste them). **Continue in a new
   chat** under a message copies the conversation up to there. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.
