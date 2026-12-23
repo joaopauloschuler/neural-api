@@ -429,11 +429,14 @@
     labelRow(row, 'all');
   }
 
-  // "0.5B Downloaded · in memory now", one span per variant on the server.
+  // "0.5B Downloaded · in memory now · 949 MB", one span per variant on the server;
+  // the size on disk (kept on one line) only once every file is there and no download runs.
   function fillLocalRow(row, group) {
     var localEntries = group.entries.filter(isLocal);
     var texts = localEntries.map(function (entry) {
-      return (entry.variant ? entry.variant + ' ' : '') + store.stateText(entry);
+      var hasDiskSize = entry.disk_state === 'on_disk' && entry.state !== 'downloading' && !entry.bundled && !entry.model_folder;
+      return (entry.variant ? entry.variant + ' ' : '') + store.stateText(entry) +
+        (hasDiskSize ? ' · ' + parts.diskBytesText(entry.bytes_on_disk).replace(/ /g, '\u00a0') : '');
     });
     var statesElement = webui.field(row, 'states');
     if (statesElement.getAttribute('data-texts') !== texts.join('\n')) {
@@ -746,7 +749,8 @@
     var licenceElement = webui.field(item, 'licence');
     webui.setTextIfChanged(licenceElement, licence !== groupLicence ? licence : '');
     licenceElement.hidden = licence === groupLicence || licence === '';
-    parts.showMemoryWarning(webui.field(item, 'memory-warning'), entry);
+    parts.showWarning(webui.field(item, 'memory-warning'), store.memoryWarning(entry));
+    parts.showWarning(webui.field(item, 'disk-warning'), store.diskWarning(entry));
     if (entry.state === 'downloading') {
       parts.fillDownloadProgress(item, entry);
     }

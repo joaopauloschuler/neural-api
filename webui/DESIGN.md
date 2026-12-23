@@ -1470,7 +1470,9 @@ listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
 ("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and
 `description` (that of the recommended size, else the first). In
 `#checkpoints-local-list`: `states`, one span per size not missing ("0.5B
-Downloaded · in memory now", "1.5B Downloaded"). The button of the open pane's
+Downloaded · in memory now · 949 MB", "1.5B Downloaded · 2.9 GB"; the size on
+disk stands behind a complete model, except one that comes with the program or
+is imported from a folder). The button of the open pane's
 row has `aria-current="true"`. From 768 px a row reads as columns, below as two or three
 short lines.
 
@@ -1493,6 +1495,12 @@ badges, `#checkpoint-pane-description`, `#checkpoint-pane-meta` ("Made by Qwen
 `tpl-checkpoint-variant` per size. Opening asks `GET /api/checkpoints/<id>`
 for each size.
 
+Each size in the pane and the checkpoint panel of a task screen show
+`disk-warning` just above the buttons while the free disk space is below what
+is still to download: "This needs about 6.2 GB more disk space; the server has
+3.1 GB free. The download cannot start until there is enough room." Download
+stays enabled, and the sentence is not shown when the free space is unknown.
+
 Size item (`tpl-checkpoint-variant`), `data-state`:
 
 | State | `data-field="state-text"` | Buttons |
@@ -1510,8 +1518,9 @@ Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
 memory" for a lower bound, "Memory use not known"), `description` (only when
 it differs from the group's), `details` (from the detail reply: "12 voices",
-"Image sizes: 512 × 512, 768 × 512"), `memory-warning`, `licence` (only when it
-differs from the pane's line), `progress`, `bytes`, `eta`, `file`, `note`
+"Image sizes: 512 × 512, 768 × 512"), `memory-warning`,
+`disk-warning`, `licence` (only when it differs from the pane's line),
+`progress`, `bytes`, `eta`, `file`, `note`
 ("Waiting for Image · cat to finish before freeing memory."), `error`,
 `repo-line` with the link `repo` ("Model page: huggingface.co/<repo>",
 `target="_blank" rel="noopener noreferrer"`; only for a repository id of the

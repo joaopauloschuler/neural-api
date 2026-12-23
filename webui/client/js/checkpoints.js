@@ -705,6 +705,19 @@
       ' Choose a smaller model, or use a computer with more memory.';
   }
 
+  // "This needs about 6.2 GB more disk space ..." when the server would refuse the
+  // download: its free space is below the exact bytes still to fetch; else ''.
+  function diskWarning(entry) {
+    var freeBytes = store.reply ? store.reply.free_bytes : null;
+    if (!entry || (entry.state !== 'missing' && entry.state !== 'partial') || entry.bundled || entry.trained_by_user ||
+        entry.model_folder || typeof freeBytes !== 'number' || freeBytes >= entry.size_bytes - entry.bytes_on_disk) {
+      return '';
+    }
+    return 'This needs about ' + webui.formatBytes(entry.size_bytes - entry.bytes_on_disk) +
+      ' more disk space; the server has ' + diskBytesText(freeBytes) +
+      ' free. The download cannot start until there is enough room.';
+  }
+
   // Resolves true at once when the entry fits or the user already chose "Try
   // anyway" for it; else asks through the confirm dialog.
   function confirmMemory(entry) {
@@ -725,9 +738,9 @@
     });
   }
 
-  function showMemoryWarning(element, entry) {
+  // Shows a warning sentence in its element; '' hides it.
+  function showWarning(element, text) {
     if (element) {
-      var text = memoryWarning(entry);
       webui.setTextIfChanged(element, text);
       element.hidden = text === '';
     }
@@ -766,6 +779,7 @@
   webui.checkpoints = store;
   store.confirmMemory = confirmMemory;
   store.memoryWarning = memoryWarning;
+  store.diskWarning = diskWarning;
   store.needsMoreMemory = needsMoreMemory;
 
   // ---------------------------------------------------------------- shared rendering
@@ -976,7 +990,7 @@
     removeBlockedReason: removeBlockedReason,
     confirmRemoveAdded: confirmRemoveAdded,
     fillDownloadProgress: fillDownloadProgress,
-    showMemoryWarning: showMemoryWarning,
+    showWarning: showWarning,
     runAction: runAction,
     confirmDelete: confirmDelete,
     diskBytesText: diskBytesText,
@@ -1048,8 +1062,8 @@
         store.fetchDetails(entry.id).catch(function () {});
       }
       // Before generating: the screen's line; before downloading: the panel's.
-      showMemoryWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
-        availability.state === 'ready' ? entry : null);
+      showWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
+        availability.state === 'ready' ? memoryWarning(entry) : '');
       if (availability.state === 'ready') {
         // Without the details the screen keeps what it shows and its button waits.
         setSubmitBlocked(hasDetails ? '' : true);
@@ -1083,7 +1097,8 @@
       });
       showLicence(webui.field(panel, 'licence'), entry);
       webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
-      showMemoryWarning(webui.field(panel, 'memory-warning'), entry);
+      showWarning(webui.field(panel, 'memory-warning'), memoryWarning(entry));
+      showWarning(webui.field(panel, 'disk-warning'), diskWarning(entry));
       if (availability.state === 'downloading') {
         fillDownloadProgress(panel, entry);
         setSubmitBlocked(submit.label + ' turns on when the download finishes.');
