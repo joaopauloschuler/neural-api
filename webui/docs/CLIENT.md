@@ -303,14 +303,15 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
-| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("The server keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
+| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
-| Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component sets the Save link `#<screen>-download` for each output. |
+| Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `batchText(madeCount, wantedCount)` | Several jobs from one submit (Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; the sentence at the end. See "Several jobs from one submit" below |
+| Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
@@ -364,7 +365,7 @@ the search box during a search, else the text box). After a reload (or in anothe
 kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
 a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
-kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
+kept output is listed; `#<screen>-recent-note` holds the note made from `keptNoun` and `keptNote`.
 Delete asks through `webui.confirm`. `reuseSettings` passes the output's
 settings to `applySettings`, which writes, saves and validates the form,
 then focuses `reuseFocus()` or the first editable field.
@@ -381,6 +382,18 @@ Show more; further typing only filters, and every refresh during the search
 reads 200 too. When that request fails, the status line says how many results
 were searched until a refresh succeeds. A list without outputs empties the
 search. The search text is not stored.
+
+"Kept only" (`isKeptOnly`) hides the rows without `kept_by_user` in the same
+way and reads 200 too; `isFiltering()` is true while the words or "Kept only"
+hide rows.
+
+**Keep.** `setKept(outputId, errorLine)` posts `/api/outputs/<kind>/<id>/keep`,
+puts the item of the reply in `outputs`, renders the list and calls
+`refreshRecent`, so an older list reply still on its way cannot undo the mark.
+`keepSendingIds` ignores a second press until the answer. A failure goes to
+`errorLine`, not to `showError`, which would set the screen to `failed` during
+a job; a 404 also reads the list again. `addOutput` prefers the item already
+listed, since a job's `result.output` has no mark.
 
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates
 `currentId` and the player through `showResult`, so all result actions
@@ -418,7 +431,7 @@ var musicScreen = webui.createTaskScreen({
   screen: 'music', task: 'music', kind: 'music', endpoint: '/api/music',
   submitLabel: 'Generate', failureTitle: 'The music was not made.',
   deleteTitle: 'Delete this clip?', deleteText: function (output) { ... },
-  keptText: function (maxKept) { return 'The server keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.'; },
+  keptNoun: 'music clips',
   fileName: function (output) { return 'music-' + output.id + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
   progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },

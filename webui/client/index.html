@@ -52,6 +52,7 @@
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1.5 6 3.5 4H6l3.5-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -2868,8 +2869,17 @@
     <div class="recent-search-foot">
       <span class="recent-note" data-field="status" role="status"></span>
       <button type="button" class="text-button" data-action="clear-search" hidden>Clear search</button>
+      <button type="button" class="text-button keep-toggle" data-action="kept-only" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
     </div>
   </div>
+</template>
+
+<template id="tpl-row-keep">
+  <button type="button" class="icon-button keep-toggle" data-action="keep" aria-label="Keep" aria-pressed="false" title="Never delete this automatically"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></button>
+</template>
+
+<template id="tpl-result-keep">
+  <button type="button" class="btn btn-outline-secondary keep-toggle" aria-pressed="false" title="Never delete this automatically"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Keep</button>
 </template>
 
 <template id="tpl-clip-row">

@@ -458,8 +458,9 @@ option, and how a choice on the page and a flag combine, is in
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
   Synth Music keeps projects and takes in `synth-sessions/`. Temporary
   previews share a configurable limit of 250 MiB by default.
-  For other results in `outputs/`, the program keeps the newest 200 of each
-  kind and deletes older ones.
+  For other results in `outputs/`, the program holds up to 200 of each
+  kind and deletes the oldest. It never deletes a result marked **Keep**
+  automatically; at most 100 of each kind can be marked.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
 - **Synth templates**: read from `examples/Synth/templates` below the
   current folder, or below the program's folder or one of its parents.

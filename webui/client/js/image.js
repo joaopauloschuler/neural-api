@@ -1006,9 +1006,7 @@
     deletedAnnouncement: 'Image deleted.',
     deleteFailureTitle: 'The image was not deleted.',
     stoppingText: 'Stopping…',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' images; older ones are deleted automatically.';
-    },
+    keptNoun: 'images',
     fileName: function (output) {
       return 'image-' + output.id + '.png';
     },

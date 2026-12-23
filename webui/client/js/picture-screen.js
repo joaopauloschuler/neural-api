@@ -309,9 +309,7 @@
       },
       deletedAnnouncement: words.deletedAnnouncement,
       deleteFailureTitle: words.deleteFailureTitle || 'The image was not deleted.',
-      keptText: function (maxKept) {
-        return 'The server keeps your newest ' + maxKept + ' ' + words.keptNoun + '; older ones are deleted automatically.';
-      },
+      keptNoun: words.keptNoun,
       fileName: fileName,
       // The server words each step: "Reading the image", "Enlarging part 12 of 48", "Cutting out".
       progressText: config.progressText || webui.taskScreen.jobDetailText,

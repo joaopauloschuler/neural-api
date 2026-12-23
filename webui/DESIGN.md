@@ -84,6 +84,7 @@ The item id goes in the attribute named in the table.
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
+| `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
@@ -263,18 +264,39 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
 Enlarge and Cut Out with their Video modes, Transcribe, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
-`tpl-recent-search`. It shows when the server keeps more than 8 results, or
-while it holds text or the focus.
+`tpl-recent-search`. The box shows when the server keeps more than 8 results, or
+while it holds text or the focus; "Kept only" does not depend on that number.
 
 | Part | Shows |
 | --- | --- |
 | `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, or the seed ("Seed 123456"). Esc empties the box |
-| `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty without a search |
+| `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty while nothing hides rows |
 | `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
+| `data-action="kept-only"` | "Kept only" (`aria-pressed`): the list keeps only the results marked Keep, together with the words of the box. Shows while a result is marked Keep or the button is on |
 | `data-field="hint"` | Transcribe only: "Searches file names and the start of each text." |
 
-"Show more" is hidden during a search. The result area does not change: a
+"Show more" is hidden during a search and while "Kept only" is on. The result area does not change: a
 result that does not match still appears there.
+
+## Keep
+
+Every result panel and recent row of those screens has Keep before Delete: the
+server never deletes a result marked Keep automatically. Fixed label "Keep",
+`aria-pressed`, a pin icon that is filled while on, tooltip "Never delete this
+automatically".
+
+| Part | Shows |
+| --- | --- |
+| `#<screen>-keep` | Text button "Keep" of the result shown |
+| `data-action="keep"` | Icon button "Keep" of a row |
+| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view |
+
+Announced: "Kept.", "No longer kept." When "Kept only" hides the row just
+turned off, the focus goes to Keep of the next row, else of the previous one,
+else to "Kept only".
+
+The delete question has the buttons "Delete" and "Cancel"; for a result marked
+Keep it adds "It is marked Keep; deleting removes it anyway."
 
 ## Screen states shared by Chat, Speak, Music, Image
 
@@ -598,7 +620,7 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-save-mp3`, `#speak-mp3-reason`, `#speak-mp3-error` | "Save as MP3" (a button beside "Save"): the server makes the MP3 once and the browser saves it as `speech-<id>.mp3`. While it is made the label is "Making the MP3…" and the button is disabled. Where the program ffmpeg or its MP3 encoder is missing the button is disabled and `#speak-mp3-reason` (under the buttons) shows the server's sentence, for example "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; a failure's sentence goes to `#speak-mp3-error` (`role="alert"`) |
 | `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
-| `#speak-recent-note` | "The server keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
+| `#speak-recent-note` | "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)." (the numbers are the server's `max_kept`, `kept_by_user_total` and `kept_by_user_max`) |
 | `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
 
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
@@ -659,7 +681,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-reuse`, `#music-reuse-note` | **Use these settings** restores the original model and clip settings. If that model is unavailable, explain that only the description and seed settings changed. |
 | `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
 | `#music-save-mp3`, `#music-mp3-reason`, `#music-mp3-error` | As in Speak; the file is `music-<id>.mp3` |
-| `#music-recent-note`, `#music-recent-more` | As in Speak: "The server keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
+| `#music-recent-note`, `#music-recent-more` | As in Speak: "The server holds up to 200 music clips and deletes the oldest automatically. Music clips marked Keep stay (3 of at most 100)." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
 ## Synth Music (`#screen-synth-music`)
@@ -732,7 +754,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#synth-sound-progress-text` | "Making the sound", "Writing the WAV" |
 | `#synth-sound-result-text` | "chime · 1.2 s · +2 semitones · intensity 0.7 · seed 4" |
 | `#synth-sound-download`, `#synth-sound-save-mp3`, `#synth-sound-reuse`, `#synth-sound-delete` | Save, Save as MP3, "Use these settings" (the focus goes to `#synth-sound-select`), Delete |
-| `#synth-sound-recent` | Recent sounds lists the sound name, pitch, intensity, seed and duration. The server keeps the newest 200 sounds. |
+| `#synth-sound-recent` | Recent sounds lists the sound name, pitch, intensity, seed and duration. The note under the list is as in Speak, with "sounds". |
 
 ## Image (`#screen-image`)
 
@@ -758,7 +780,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
 | `#image-download`, `#image-actual-size`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Actual size", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
-| `#image-recent-note`, `#image-recent-more` | As in Speak: "The server keeps your newest 200 images; older ones are deleted automatically." and Show more |
+| `#image-recent-note`, `#image-recent-more` | As in Speak: "The server holds up to 200 images and deletes the oldest automatically. Images marked Keep stay (3 of at most 100)." and Show more |
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
@@ -821,7 +843,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
 | `#enlarge-download`, `#enlarge-actual-size`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Actual size", "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
-| `#enlarge-recent-note`, `#enlarge-recent-more` | "The server keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
+| `#enlarge-recent-note`, `#enlarge-recent-more` | "The server holds up to 200 enlarged images and deletes the oldest automatically. Enlarged images marked Keep stay (3 of at most 100)." and Show more |
 
 Card (`tpl-picture-card`, shared with Cut Out): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
@@ -867,7 +889,7 @@ twice as tall." The picture mode is the screen above, unchanged
 | `#enlarge-video-error` | "The video was not enlarged." and the server's sentence; "Video Enlarge cannot run." while `unusable` |
 | `#enlarge-video-result-body`, `#enlarge-video-player` | `<video controls>` of the result (poster: its first enlarged frame), the name, "512 × 288 from 256 × 144 · 0:01 · 24 frames at 24 frames a second · sound kept · took 1 min 37 s (4.1 s a frame)" |
 | `#enlarge-video-download`, `#enlarge-video-delete` | "Save video" ("clip-enlarged.mp4", else "enlarged-video-<id>.mp4"), "Delete" ("Delete this enlarged video?") |
-| `#enlarge-video-recent`, `#enlarge-video-gallery` | "Recent enlarged videos": `tpl-video-card` (poster, name, "512 × 288 · 0:01", Save, Delete); "The server keeps your newest 200 enlarged videos; older ones are deleted automatically. The videos you choose are not kept." |
+| `#enlarge-video-recent`, `#enlarge-video-gallery` | "Recent enlarged videos": `tpl-video-card` (poster, name, "512 × 288 · 0:01", Save, Delete); "The server holds up to 200 enlarged videos and deletes the oldest automatically. Enlarged videos marked Keep stay (3 of at most 100). The videos you choose are not kept." |
 
 Focus and announcements as the picture mode ("The enlarged video is ready.",
 "Video deleted."); after the result the focus goes to the player. The frame
@@ -906,7 +928,7 @@ says "Text" with a microphone icon.
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
 | `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
-| `#transcribe-recent-note`, `#transcribe-recent-more` | "The server keeps your newest 200 texts; older ones are deleted automatically. The sound files are not kept." and Show more |
+| `#transcribe-recent-note`, `#transcribe-recent-more` | "The server holds up to 200 texts and deletes the oldest automatically. Texts marked Keep stay (3 of at most 100). The sound files are not kept." and Show more |
 
 Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
 name (`data-field="name"`), the start of the text (`preview`, the server's
@@ -942,7 +964,7 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
 | `#cutout-download`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
-| `#cutout-recent-note` | "The server keeps your newest 200 cut-outs; older ones are deleted automatically." |
+| `#cutout-recent-note` | "The server holds up to 200 cut-outs and deletes the oldest automatically. Cut-outs marked Keep stay (3 of at most 100)." |
 
 Announcements: "The cut-out is ready.", "Stopped.", "Cut-out deleted.", the
 failure title and sentence. A cut-out has no "Cut out" action: the server
@@ -968,7 +990,7 @@ with the prefix `cutout-video`, except:
 | `#cutout-video-player`, `#cutout-video-transparent-note` | The MP4 plays (with its poster) in every browser. With a WebM the note says: '"Save video" (MP4) has the blue background. "Save see-through video" (WebM) has no background, for video editors and web pages; Chrome, Edge and Firefox show it see-through, Safari does not.' (Safari: from documentation, not tested.) Without one, when ffmpeg cannot make it: "No see-through video was made. " and the sentence of `ffmpeg.transparent_video_unavailable_text`. The detail: "320 × 134 · 0:01 · 24 frames at 24 frames a second · over blue · sound kept · took 13 s (0.5 s a frame)" |
 | `#cutout-video-download`, `#cutout-video-download-transparent`, `#cutout-video-delete` | "Save video" ("clip-cutout.mp4"), "Save see-through video" ("clip-cutout.webm", only with a WebM of at most 2 GB; a larger file is named in the data folder in `#cutout-video-large-note`), "Delete" ("Delete this cut-out video?") |
 | `#cutout-video-choice-size` | As Enlarge's; a video with an odd side adds "becomes 320 × 134" (its last column or row is dropped) |
-| `#cutout-video-recent` | "Recent cut-out videos" (posters: the MP4's first frame, over the colour); "The server keeps your newest 200 cut-out videos; ..." |
+| `#cutout-video-recent` | "Recent cut-out videos" (posters: the MP4's first frame, over the colour); the note as for enlarged videos |
 
 Announcements: "Cutting out the video: Frame 1 of 24." at the first frame,
 then at most once a minute; "The cut-out video is ready.". Without ffmpeg's

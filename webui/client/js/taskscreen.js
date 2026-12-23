@@ -35,6 +35,8 @@
     var searchGroup = webui.cloneTemplate('tpl-recent-search');
     var searchInput = searchGroup.querySelector('input');
     var searchedWords = [];       // the words of the search box; empty without a search
+    var keptOnlyButton = searchGroup.querySelector('[data-action="kept-only"]');
+    var isKeptOnly = false;       // the list shows only the outputs marked Keep
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
@@ -45,6 +47,8 @@
     var recentRequest = null;     // pending list request and the first row requested by Show more
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
+    var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
+    var maxKeptByUser = 0;
     var currentId = null;         // the output in the result area
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
     var pair = null;              // {A, B}: the earlier clip and the result to compare it with
@@ -54,6 +58,10 @@
     var isSending = false;        // a send() is on its way, until the server answered
     var mp3Button = config.hasMp3 ? byId(prefix + '-save-mp3') : null;
     var mp3MakingIds = {};        // outputs whose MP3 the server is making
+    var keepButton = null;        // Keep of the result panel, see wireKeep
+    var resultKeepError = keepErrorLine(prefix + '-keep-error');
+    var recentKeepError = keepErrorLine(prefix + '-recent-keep-error');
+    var keepSendingIds = {};      // outputs whose Keep request is on its way
 
     // A word of config that may depend on the job or output (Image: an edit or a new image).
     function word(name, subject) {
@@ -609,8 +617,9 @@
       })[0] || null;
     }
 
+    // The result of a job never carries the Keep mark; an item the list already has does.
     function addOutput(output) {
-      outputs = [output].concat(outputs.filter(function (other) {
+      outputs = [findOutput(output.id) || output].concat(outputs.filter(function (other) {
         return other.id !== output.id;
       }));
       outputTotal = Math.max(outputTotal, outputs.length);
@@ -628,7 +637,11 @@
         // A Save as MP3 failure belongs to the clip that was shown.
         webui.setAlertText(byId(prefix + '-mp3-error'), '');
       }
+      if ((output ? output.id : null) !== currentId) {
+        webui.setAlertText(resultKeepError, '');
+      }
       currentId = output ? output.id : null;
+      renderKeepButton(keepButton, findOutput(currentId));
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
       if (comparison) {
@@ -798,6 +811,11 @@
 
     // ------------------------------------------------------------ search in the recent list
 
+    // The search box or Kept only hides rows.
+    function isFiltering() {
+      return searchedWords.length > 0 || isKeptOnly;
+    }
+
     function hasUnlistedOutputs() {
       return outputs.length < Math.min(outputTotal, MAX_RECENT);
     }
@@ -811,7 +829,7 @@
     }
 
     function searchStatusText(shownCount) {
-      if (searchedWords.length === 0) {
+      if (!isFiltering()) {
         return '';
       }
       if (hasUnlistedOutputs()) {
@@ -826,26 +844,36 @@
       var shownCount = 0;
       outputs.forEach(function (output, listPos) {
         var row = recentList.children[listPos];
-        row.hidden = searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords);
+        row.hidden = (isKeptOnly && !output.kept_by_user) ||
+          (searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords));
         shownCount += row.hidden ? 0 : 1;
       });
-      searchGroup.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
-        !searchGroup.contains(document.activeElement);
+      searchInput.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
+        document.activeElement !== searchInput;
+      webui.field(searchGroup, 'hint').hidden = searchInput.hidden || !config.searchHint;
+      keptOnlyButton.hidden = keptByUserTotal === 0 && !isKeptOnly && document.activeElement !== keptOnlyButton;
+      keptOnlyButton.setAttribute('aria-pressed', String(isKeptOnly));
+      searchGroup.hidden = searchInput.hidden && keptOnlyButton.hidden;
       searchGroup.querySelector('[data-action="clear-search"]').hidden = !searchInput.value;
       webui.setTextIfChanged(webui.field(searchGroup, 'status'), searchStatusText(shownCount));
       if (moreButton) {
-        moreButton.hidden = searchedWords.length > 0 || outputs.length >= outputTotal;
+        moreButton.hidden = isFiltering() || outputs.length >= outputTotal;
       }
     }
 
-    // The first word loads every kept output, in place of a pending Show more.
-    function onSearchInput() {
-      var wasSearching = searchedWords.length > 0;
-      searchedWords = webui.searchWords(searchInput.value);
-      if (!wasSearching && searchedWords.length > 0 && (recentRequest || hasUnlistedOutputs())) {
+    // The first word, or Kept only, loads every output, in place of a pending Show more.
+    function setFilter(words, isOnlyKept) {
+      var wasFiltering = isFiltering();
+      searchedWords = words;
+      isKeptOnly = isOnlyKept;
+      if (!wasFiltering && isFiltering() && (recentRequest || hasUnlistedOutputs())) {
         refreshRecent();
       }
       applySearch();
+    }
+
+    function onSearchInput() {
+      setFilter(webui.searchWords(searchInput.value), isKeptOnly);
     }
 
     function clearSearch() {
@@ -869,7 +897,6 @@
       if (config.searchHint) {
         hint.id = prefix + '-recent-search-hint';
         hint.textContent = config.searchHint;
-        hint.hidden = false;
         searchInput.setAttribute('aria-describedby', hint.id);
       }
       searchInput.addEventListener('input', onSearchInput);
@@ -881,16 +908,23 @@
         }
       });
       searchGroup.querySelector('[data-action="clear-search"]').addEventListener('click', clearSearch);
+      keptOnlyButton.setAttribute('aria-controls', recentList.id);
+      keptOnlyButton.addEventListener('click', function () {
+        setFilter(searchedWords, !isKeptOnly);
+      });
     }
 
-    // A reload replaces the rows: the same button of the same row keeps the focus.
+    // A reload replaces the rows: the same button of the same row keeps the focus, or that button
+    // of a neighbour when Kept only hid the row.
     function renderRecentKeepingFocus() {
       var focused = recentList.contains(document.activeElement) ? document.activeElement : null;
       var row = focused && focused.closest('[data-output-id]');
       renderRecent();
-      var target = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId +
-        '"] [data-action="' + focused.dataset.action + '"]');
-      if (target) {
+      var newRow = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId + '"]');
+      var target = newRow && newRow.querySelector('[data-action="' + focused.dataset.action + '"]');
+      if (newRow && newRow.hidden) {
+        focusNearRow(Array.from(recentList.children).indexOf(newRow), focused.dataset.action);
+      } else if (target) {
         target.focus({ preventScroll: true });
       }
     }
@@ -900,6 +934,7 @@
       if (outputs.length === 0) {
         searchInput.value = '';
         searchedWords = [];
+        isKeptOnly = false;
       }
       recentList.textContent = '';
       outputs.forEach(function (output) {
@@ -945,6 +980,12 @@
           });
         }
         if (deleteButton) {
+          var rowKeepButton = webui.cloneTemplate('tpl-row-keep');
+          deleteButton.before(rowKeepButton);
+          renderKeepButton(rowKeepButton, output);
+          rowKeepButton.addEventListener('click', function () {
+            setKept(output.id, recentKeepError);
+          });
           deleteButton.addEventListener('click', function () {
             deleteOutput(output, deleteButton);
           });
@@ -952,16 +993,26 @@
         recentList.appendChild(item);
       });
       if (recentNote) {
-        webui.setTextIfChanged(recentNote, maxKept > 0 ? config.keptText(maxKept) : '');
+        webui.setTextIfChanged(recentNote, maxKept > 0 ? keptNoteText() : '');
       }
+      renderKeepButton(keepButton, findOutput(currentId));
       if (comparison && findOutput(currentId)) {
         renderComparison();
       }
       applySearch();
     }
 
+    function keptNoteText() {
+      var noun = config.keptNoun;
+      return 'The server holds up to ' + maxKept + ' ' + noun + ' and deletes the oldest automatically. ' +
+        noun.charAt(0).toUpperCase() + noun.slice(1) + ' marked Keep stay (' + keptByUserTotal + ' of at most ' +
+        maxKeptByUser + ').' + (config.keptNote ? ' ' + config.keptNote : '');
+    }
+
     function applyList(reply, isAppend) {
       maxKept = reply.max_kept;
+      keptByUserTotal = reply.kept_by_user_total;
+      maxKeptByUser = reply.kept_by_user_max;
       outputTotal = reply.total;
       outputs = isAppend ? outputs.concat(reply.outputs.filter(function (output) {
         return !findOutput(output.id);
@@ -970,14 +1021,13 @@
     }
 
     // When Show more overlaps a refresh, load both pages together. The old offset
-    // can point at a different clip after another tab adds or deletes one. A search reads all.
+    // can point at a different clip after another tab adds or deletes one. A search or Kept only reads all.
     function refreshRecent(showMore) {
-      var isSearching = searchedWords.length > 0;
       var isAppend = showMore && !recentRequest && !pair;
-      var firstNewPos = showMore ? outputs.length : !isSearching && recentRequest ? recentRequest.firstNewPos : null;
+      var firstNewPos = showMore ? outputs.length : !isFiltering() && recentRequest ? recentRequest.firstNewPos : null;
       var request = { firstNewPos: firstNewPos };
       recentRequest = request;
-      var limit = isSearching ? MAX_RECENT
+      var limit = isFiltering() ? MAX_RECENT
         : Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
       var query = pair ? MAX_RECENT : limit;
       if (isAppend) {
@@ -1031,24 +1081,25 @@
       }
     }
 
-    // After the row at listPos (-1: it was not listed) is gone: the next visible row, else the previous one,
-    // else the search box during a search.
-    function focusAfterDelete(listPos) {
+    // After the row at listPos (-1: it was not listed) is gone or hidden: the button action of the next
+    // visible row, else of the previous one, else Kept only or the search box when one of them hides rows.
+    function focusNearRow(listPos, action) {
       var rows = listPos >= 0 ? Array.from(recentList.children) : [];
       var isVisible = function (row) {
         return !row.hidden;
       };
       var item = rows.slice(listPos).filter(isVisible)[0] || rows.slice(0, listPos).filter(isVisible).pop();
-      var target = item && (item.querySelector('[data-action="delete"]') || item.querySelector('button, a'));
-      (target || (searchedWords.length > 0 && searchInput) || formFocusTarget() || submitButton).focus();
+      var target = item && (item.querySelector('[data-action="' + action + '"]') || item.querySelector('button, a'));
+      (target || (isKeptOnly && keptOnlyButton) || (searchedWords.length > 0 && searchInput) ||
+        formFocusTarget() || submitButton).focus();
     }
 
     function deleteOutput(output, button) {
       webui.confirm({
         title: word('deleteTitle', output),
-        text: config.deleteText(output),
+        text: config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
         acceptLabel: 'Delete',
-        cancelLabel: 'Keep'
+        cancelLabel: 'Cancel'
       }).then(function (isAccepted) {
         if (!isAccepted) {
           if (button) {
@@ -1062,12 +1113,14 @@
           }
         }).then(function () {
           recentRequest = null;
-          var listPos = outputs.indexOf(findOutput(output.id));
+          var listed = findOutput(output.id);
+          var listPos = outputs.indexOf(listed);
           outputs = outputs.filter(function (other) {
             return other.id !== output.id;
           });
           if (listPos >= 0) {
             outputTotal = Math.max(0, outputTotal - 1);
+            keptByUserTotal -= listed.kept_by_user ? 1 : 0;
           }
           if (player && player.getAttribute('src') === output.url) {
             clearPlayer();
@@ -1080,14 +1133,77 @@
             showResult(fallbackOutput(), false);
           }
           renderRecent();
-          focusAfterDelete(listPos);
-          if (searchedWords.length > 0 && hasUnlistedOutputs()) {
+          focusNearRow(listPos, 'delete');
+          if (isFiltering() && hasUnlistedOutputs()) {
             refreshRecent();
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
           showError(config.deleteFailureTitle || 'The item was not deleted.', error.message);
         });
+      });
+    }
+
+    // ------------------------------------------------------------ Keep
+
+    // One line for the reason a Keep request failed; the screen itself stays in its state.
+    function keepErrorLine(id) {
+      var line = document.createElement('div');
+      line.id = id;
+      line.className = 'form-error';
+      line.setAttribute('role', 'alert');
+      return line;
+    }
+
+    function renderKeepButton(button, output) {
+      if (button && output) {
+        button.setAttribute('aria-pressed', String(!!output.kept_by_user));
+      }
+    }
+
+    // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
+    function setKept(outputId, errorLine) {
+      var output = findOutput(outputId);
+      if (!output || keepSendingIds[outputId]) {
+        return;
+      }
+      var isKept = !output.kept_by_user;
+      keepSendingIds[outputId] = true;
+      webui.setAlertText(resultKeepError, '');
+      webui.setAlertText(recentKeepError, '');
+      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
+        { keep: isKept }).then(function (reply) {
+        var listed = findOutput(outputId);
+        if (listed) {
+          keptByUserTotal += (reply.output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
+          outputs[outputs.indexOf(listed)] = reply.output;
+          renderRecentKeepingFocus();
+        }
+        webui.announce(isKept ? 'Kept.' : 'No longer kept.');
+        // Replaces a list request sent before the change, whose answer would undo it here.
+        refreshRecent();
+      }, function (error) {
+        return Promise.resolve(error.status === 404 ? refreshRecent() : null).then(function () {
+          webui.setAlertText(errorLine, 'Keep was not changed. ' + error.message, error.code);
+          if (errorLine === recentKeepError) {
+            // The pressed row may be far below the line.
+            recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+          }
+        });
+      }).finally(function () {
+        delete keepSendingIds[outputId];
+      });
+    }
+
+    // Keep stands before Delete in the result panel, its error line under the buttons.
+    function wireKeep(removeButton) {
+      keepButton = webui.cloneTemplate('tpl-result-keep');
+      keepButton.id = prefix + '-keep';
+      removeButton.before(keepButton);
+      removeButton.closest('.result-actions').after(resultKeepError);
+      recentList.before(recentKeepError);
+      keepButton.addEventListener('click', function () {
+        setKept(currentId, resultKeepError);
       });
     }
 
@@ -1184,6 +1300,7 @@
         });
       }
       if (ids.remove) {
+        wireKeep(byId(ids.remove));
         byId(ids.remove).addEventListener('click', function (event) {
           var output = findOutput(currentId);
           if (output) {

@@ -426,10 +426,8 @@
       },
       deletedAnnouncement: 'Video deleted.',
       deleteFailureTitle: 'The video was not deleted.',
-      keptText: function (maxKept) {
-        return 'The server keeps your newest ' + maxKept + ' ' + words.nouns + '; older ones are deleted' +
-          ' automatically. The videos you choose are not kept.';
-      },
+      keptNoun: words.nouns,
+      keptNote: 'The videos you choose are not kept.',
       fileName: fileName,
       // "Reading the video", "Frame 12 of 72", "Finishing the video"; read out at the
       // first frame, then at most once a minute (the end has its own announcement).

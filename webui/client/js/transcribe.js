@@ -526,10 +526,8 @@
     },
     deletedAnnouncement: 'Text deleted.',
     deleteFailureTitle: 'The text was not deleted.',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' texts; older ones are deleted automatically.' +
-        ' The sound files are not kept.';
-    },
+    keptNoun: 'texts',
+    keptNote: 'The sound files are not kept.',
     fileName: fileName,
     // "Reading the sound", "Part 2 of 7", "Saving the text".
     progressText: webui.taskScreen.jobDetailText,

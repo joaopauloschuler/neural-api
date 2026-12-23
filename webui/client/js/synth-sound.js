@@ -365,9 +365,7 @@
     deletedAnnouncement: 'Sound deleted.',
     deleteFailureTitle: 'The sound was not deleted.',
     stoppingText: 'Stopping…',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' sounds; older ones are deleted automatically.';
-    },
+    keptNoun: 'sounds',
     fileName: function (output) {
       return 'sound-' + output.id + '.wav';
     },

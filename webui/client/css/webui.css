@@ -1693,9 +1693,22 @@ h3[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
-.clip-compare[aria-pressed="true"] {
+.clip-compare[aria-pressed="true"],
+.keep-toggle[aria-pressed="true"] {
   color: var(--bs-primary-text-emphasis);
   background: var(--bs-primary-bg-subtle);
+}
+
+.keep-toggle[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+/* A tap leaves :hover on the button: Keep just turned off must not look on. */
+@media (hover: none) {
+  .keep-toggle[aria-pressed="false"]:hover {
+    color: var(--bs-secondary-color);
+    background: none;
+  }
 }
 
 .recent-heading {
@@ -1724,13 +1737,13 @@ h3[tabindex="-1"]:focus {
 .recent-search-foot {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 0.5rem;
 }
 
 /* The empty status stays displayed, so a screen reader hears its first text. */
 .recent-search-foot .recent-note {
   display: block;
+  margin-right: auto;
 }
 
 .recent-search-foot .text-button {
