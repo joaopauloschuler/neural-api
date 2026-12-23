@@ -402,7 +402,8 @@ h3[tabindex="-1"]:focus {
   min-width: 0;
 }
 
-.app-nav a {
+.app-nav a,
+.app-nav-all {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -414,11 +415,13 @@ h3[tabindex="-1"]:focus {
   text-decoration: none;
 }
 
-.app-nav a .icon {
+.app-nav a .icon,
+.app-nav-all .icon {
   font-size: 1.25rem;
 }
 
-.app-nav a:hover {
+.app-nav a:hover,
+.app-nav-all:hover {
   color: var(--bs-emphasis-color);
 }
 
@@ -465,6 +468,69 @@ h3[tabindex="-1"]:focus {
     scroll-snap-align: start;
     white-space: nowrap;
   }
+
+  .app-nav-all {
+    position: relative;
+    flex: none;
+    min-width: 3.5rem;
+    padding: 0 0.45rem;
+    border-width: 3px 0 0;
+    background: none;
+    box-shadow: -1px 0 0 var(--bs-border-color);
+  }
+}
+
+/* A phone swipes the links or opens "All"; the arrows would take the room of a link. */
+@media (max-width: 575.98px) {
+  .app-nav-frame .icon-button {
+    display: none;
+  }
+}
+
+.offcanvas-bottom.screens-panel {
+  height: auto;
+  max-height: 85vh;
+  max-height: 85dvh;
+}
+
+.screens-panel .offcanvas-body {
+  padding-top: 0;
+}
+
+.screens-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.screens-list a {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  height: 100%;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.5rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.screens-list a .icon {
+  flex: none;
+  font-size: 1.25rem;
+}
+
+.screens-list a:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.screens-list a[aria-current="page"] {
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+  font-weight: 600;
 }
 
 .app-jobs {
@@ -713,6 +779,10 @@ h3[tabindex="-1"]:focus {
 
   .app-nav a:focus-visible {
     outline-offset: 2px;
+  }
+
+  .app-nav-all {
+    display: none;
   }
 
   .screen-narrow,

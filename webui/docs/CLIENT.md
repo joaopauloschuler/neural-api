@@ -157,8 +157,12 @@ names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
 takes the focus and the page scrolls to the top. Below 992 px the navigation
-bar scrolls sideways. `revealCurrentScreen()` fits whole links between the
-scroll buttons and brings the active screen into view. `revealTask()` keeps
+bar scrolls sideways. `revealCurrentScreen()` fits whole links into the room
+beside **All** and the scroll buttons and brings the active screen into view.
+`buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
+links and the screens without one. `closeScreensPanel()` in `webui.js` closes
+it on `webui:route`, on a click on the address already open and at 992 px,
+then focuses the shown screen's `h1`. `revealTask()` keeps
 the selected Models task or Datasets type visible on route changes, focus,
 selection and changes to the label widths.
 

@@ -78,6 +78,7 @@
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
     </nav>
     <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+    <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All</span></button>
   </div>
 
   <div class="app-jobs">
@@ -2598,6 +2599,17 @@
         <button type="button" class="btn btn-outline-secondary mt-2" id="engine-settings-reset">Use the defaults</button>
       </section>
     </form>
+  </div>
+</div>
+
+<!-- ============================== All screens (below 992 px) ============================== -->
+<div class="offcanvas offcanvas-bottom screens-panel" tabindex="-1" id="screens-panel" aria-labelledby="screens-panel-heading">
+  <div class="offcanvas-header">
+    <h2 class="offcanvas-title h5" id="screens-panel-heading">All screens</h2>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body">
+    <ul class="screens-list" id="screens-list"></ul>
   </div>
 </div>
 
