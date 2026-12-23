@@ -15,6 +15,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
+| `client/js/job-notices.js` | The switch "Notify me when a task finishes" in Activity and its notifications; see "Activity panel" |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
@@ -200,6 +201,24 @@ is visible. A job that ends while its screen shows is seen at once. Home never
 counts as a job's screen. Cancelled jobs, Studio renders, and model loads and
 “Free memory” that worked are never unseen. In a browser new to this run of the
 server, jobs that already finished are seen.
+
+**Notifications.** `#jobs-notify-switch`, "Notify me when a task finishes", is
+below the running and waiting tasks and off by default. Its hint reads "Shows a
+system notification while this page is hidden. It can come up to a minute late."
+Turning it on makes the browser ask for permission; when the user allows it, the
+notification "Notifications are on." shows once. While the page is hidden, each
+job that becomes unseen shows its title with "Finished." or "Failed. " and the
+error. A click shows the page, closes Activity and opens what the job's title in
+Activity links to. A job already seen in another tab shows none. A run of
+several pictures in Classify shows one, at its end; Stop shows none.
+`#jobs-notify-state` says why the switch is off:
+
+| Cause | Switch | Sentence |
+| --- | --- | --- |
+| The browser blocks the page | disabled | "The browser blocks notifications from this page. Allow them in the browser's site settings, then reload the page." |
+| Not HTTPS and not the computer that runs the program | disabled | "Browsers allow notifications only over HTTPS or on the computer that runs the program." |
+| The browser has no notifications for a page, or refuses to make one (Android Chrome, after it asked) | disabled | "This browser cannot show notifications from a web page." |
+| The user dismissed the browser's question | off | "The browser did not allow notifications. Turn this on to be asked again." |
 
 Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 `data-kind`: `download` `load` `generation`.

@@ -2563,6 +2563,14 @@
     <p class="empty-hint" id="jobs-active-empty" hidden>Nothing is running.</p>
     <ul class="job-list" id="jobs-active-list" aria-labelledby="jobs-active-heading">
     </ul>
+    <div class="mt-3">
+      <div class="form-check form-switch mb-1">
+        <input class="form-check-input" type="checkbox" role="switch" id="jobs-notify-switch" autocomplete="off" aria-describedby="jobs-notify-help jobs-notify-state">
+        <label class="form-check-label" for="jobs-notify-switch">Notify me when a task finishes</label>
+      </div>
+      <div class="form-text" id="jobs-notify-help">Shows a system notification while this page is hidden. It can come up to a minute late.</div>
+      <div class="form-text" id="jobs-notify-state" role="status"></div>
+    </div>
 
     <div class="jobs-recent-head">
       <h3 class="jobs-heading" id="jobs-recent-heading">Finished</h3>
@@ -3617,6 +3625,7 @@
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
+<script src="js/job-notices.js"></script>
 <script src="js/dependencies.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>

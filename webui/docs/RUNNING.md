@@ -28,7 +28,7 @@ the port, the program stops with a sentence that says so and suggests
 
 | Flag | Meaning |
 | --- | --- |
-| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Browsers on other computers allow recording on Transcribe only over HTTPS |
+| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Browsers on other computers allow recording on Transcribe and notifications only over HTTPS |
 | `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
 | `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |

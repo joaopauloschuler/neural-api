@@ -671,6 +671,10 @@
       renderState();
       webui.announce([summaryText(ownRun), agreement && agreement.replace(/\.?$/, '.'), mixUps && mixUps + '.',
         countsText()].filter(Boolean).join(' '));
+      if (!ownRun.isStopping) {
+        webui.jobNotices.notify('Classify · ' + rows.length + ' pictures',
+          [summaryText(ownRun), ownRun.endText].filter(Boolean).join(' '), webui.classifyView.hash(ownRun.modelId), '');
+      }
       if (hadFocus) {
         chooseButton.focus();
       }
@@ -776,6 +780,7 @@
     webui.askBeforeUnload(function () {
       return run !== null;
     });
+    webui.jobNotices.leaveOut(isBatchJob);
     webui.connection.subscribe(function (isLost) {
       if (isLost) {
         endRun('This page lost contact with the program, so the other pictures were not classified. If the program' +

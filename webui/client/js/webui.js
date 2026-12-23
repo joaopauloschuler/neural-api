@@ -1526,6 +1526,7 @@
   webui.watchJob = watchJob;
   webui.jobDisplayKind = jobDisplayKind;
   webui.jobScreenHash = jobScreenHash;
+  webui.jobLinkHash = jobLinkHash;
   webui.outputHash = outputHash;
   webui.outputIdOfHash = outputIdOfHash;
   webui.isActiveJob = isActiveJob;
@@ -1730,18 +1731,23 @@
     }, { once: true });
   }
 
+  // Before an address is opened from Activity or a notification.
+  function closeActivity() {
+    if (isJobsPanelOpen) {
+      keepFocusAfterHide(byId('jobs-panel'));
+      window.bootstrap.Offcanvas.getInstance(byId('jobs-panel')).hide();
+    }
+  }
+
+  webui.closeActivity = closeActivity;
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
     row.addEventListener('click', function (event) {
-      if (!event.target.closest('a')) {
-        return;
-      }
-      var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
-      if (panel) {
-        keepFocusAfterHide(byId('jobs-panel'));
-        panel.hide();
+      if (event.target.closest('a')) {
+        closeActivity();
       }
     });
     var cancelButton = row.querySelector('[data-action="cancel"]');
