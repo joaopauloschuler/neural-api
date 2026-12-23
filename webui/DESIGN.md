@@ -549,6 +549,18 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
 text), one each per conversation, and `webui.chat.settings.v1`).
 
+One browser tab at a time changes a chat's messages. While another tab answers
+the chat, Send, Regenerate, "Send again", "Continue the answer", "Bring it
+back", Delete, "Add it again" and "Remove it from the message" change nothing;
+the message box, its cards and an open edit box stay, and `#chat-error` says
+"This chat is being answered in another tab. Wait until the answer is
+finished, or press Stop in that tab." Deleting several chats skips such a chat:
+"1 chat was not deleted. It is being answered in another tab. …" Rename, Pin,
+the instructions, "Continue in a new chat" and other chats work meanwhile.
+When the other tab removed the message or added messages this tab did not show
+yet, the error is "This chat was changed in another tab. Nothing was sent or
+changed here. Look at the chat, then try again."
+
 Saved instructions, under `#chat-system-prompt`:
 
 | Element | Behaviour |
