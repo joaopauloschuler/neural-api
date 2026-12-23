@@ -1968,6 +1968,15 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Deleting a model answers 200 also when a file could not be deleted:
+      `DeleteEntryFiles` (`uwebuicheckpoints.pas`) ignores a failed
+      `DeleteFile`, so the page says "Deleted" while files remain.
+- [ ] After a restart of the server so fast that no poll fails, a followed
+      task ends with the server's 404 text instead of the sentence about the
+      restart (`watchJob`, `webui/client/js/webui.js`).
+- [ ] "Free up space…" at a disk warning also shows when the only other model
+      is downloading; the dialog then has nothing to tick (`hasModels`,
+      `webui/client/js/checkpoints-space.js`).
 - [ ] In a system contrast theme (forced colours) the slider "Compare with
       the original" (Image Enlarge, Cut Out) and the class probability bars
       of Classify are invisible; in a light contrast theme a checked radio
