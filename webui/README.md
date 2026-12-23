@@ -49,7 +49,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Speak or a new chat. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting; the result is a transparent PNG. Its
+  Robust Video Matting; the result is a transparent PNG. **Background** puts
+  a colour or a picture of yours behind it in the view and in **Save image**. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
@@ -76,7 +77,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   available actions. **Add a chat model** accepts a folder on the server,
   a folder on your computer or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
-  time left, and a button to stop it.
+  time left, and a button to stop it. **Notify me when a task finishes** shows
+  a system notification while the page is hidden.
 - **OpenAI-style chat endpoints** (`/v1/chat/completions`, `/v1/completions`,
   `/v1/models`) for other programs on this computer.
 

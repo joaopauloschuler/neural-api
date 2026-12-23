@@ -1968,6 +1968,18 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] In a system contrast theme (forced colours) the slider "Compare with
+      the original" (Image Enlarge, Cut Out) and the class probability bars
+      of Classify are invisible; in a light contrast theme a checked radio
+      button or checkbox looks like an unchecked one. Cause of the last:
+      Bootstrap draws the mark in white.
+- [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
+      "settings: a flag wins over the file at start": it expects the graphics
+      card state `off`, and such a build reports `not_built`
+      (`uwebuiselftest.pas`, `uwebuisettings.pas`).
+- [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
+      violation after the first `upscale:` checks; without the limit it
+      completes. An allocation that fails there is not reported as such.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
