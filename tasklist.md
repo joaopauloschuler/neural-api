@@ -2577,11 +2577,13 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
-      Nemotron-3.5-Lightning) store one tensor per expert
-      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
-      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
-      importer refuses as unexpected.
+- [ ] The full Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) have not been run; fit, speed and build time
+      are unmeasured. `BuildNemotronHFromSafeTensorsWithConfig` wires each
+      routed expert as its own layer chain, so every token computes all 128
+      routed experts. A sparse path needs a non-gated relu² mode in the
+      expert bank: `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
+      hard-code SwiGLU and have no int4 path.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
       `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
       `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that

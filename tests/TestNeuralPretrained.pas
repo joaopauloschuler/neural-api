@@ -925,6 +925,7 @@ type
     procedure TestNemotronHConfigRecentBlockNames;
     procedure TestNemotronHConfigAttentionHeadDim;
     procedure TestNemotronHMoELogitParity;
+    procedure TestNemotronHMoEPerExpertLogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
     procedure TestModernBertHiddenStateParity;
@@ -21931,6 +21932,29 @@ begin
   try
     AssertLogitParityWithFixture(NN,
       FixturePath('tiny_nemotronh_moe_logits.json'), 7, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The weights of tiny_nemotronh_moe in the layout of NVIDIA's published
+// 30B-A3B checkpoints: "backbone." prefix, one experts.N.up_proj.weight /
+// down_proj.weight per expert instead of the stacked slabs, and one mtp.*
+// tensor the importer must skip. Same config, same oracle logits.
+procedure TTestNeuralPretrained.TestNemotronHMoEPerExpertLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildNemotronHFromSafeTensorsEx(
+    FixturePath('tiny_nemotronh_moe_perexpert.safetensors'), Config,
+    {SeqLen=}7, {pTrainable=}false,
+    FixturePath('tiny_nemotronh_moe_config.json'));
+  try
+    AssertEquals('tensor prefix', 'backbone.', Config.Prefix);
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_moe_logits.json'), 7, Config.VocabSize);
   finally
     NN.Free;
   end;
