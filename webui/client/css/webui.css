@@ -966,6 +966,11 @@ h3[tabindex="-1"]:focus {
   border-bottom: 1px solid var(--bs-border-color);
 }
 
+.chat-header .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .chat-title {
   flex: 1;
   min-width: 0;
@@ -1422,11 +1427,12 @@ h3[tabindex="-1"]:focus {
   }
 
   .chat-checkpoint-choice {
-    flex: none;
+    flex: 0 1 auto;
   }
 
   .chat-checkpoint-choice .form-select {
     width: 13rem;
+    min-width: 0;
   }
 
   .chat-title {

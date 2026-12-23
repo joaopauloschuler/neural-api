@@ -21,6 +21,13 @@
   var COPY_SUFFIX = ' (copy)';
   var RENAME_MAX_LENGTH = 80;     // the maxlength of the rename box
   var STICK_TO_END_PX = 48;
+  var FILE_NAME_MAX_CODE_POINTS = 80;
+  var DEFAULT_FILE_NAME = 'chat';
+  // Control characters, lone surrogates, direction marks, and what Windows refuses in a file name.
+  var FILE_NAME_FORBIDDEN = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\/:*?"<>|]/gu;
+  // Windows device names, which stay reserved before an extension ("NUL.txt").
+  var RESERVED_FILE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i;
+  var SAVED_URL_LIFETIME_MS = 60000;   // the browser may read the file after the click
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
@@ -83,6 +90,7 @@
   var input = byId('chat-input');
   var FULL_PLACEHOLDER = input.placeholder;
   var sendButton = byId('chat-send');
+  var saveButton = byId('chat-save');
 
   var data = { openId: null, conversations: [] };
   var drafts = {};                  // conversation id -> unsent text of the message box
@@ -774,6 +782,83 @@
     return message.role === 'user' ? message.text : splitReasoning(message).answer;
   }
 
+  // ---------------------------------------------------------------- save as a file
+
+  // Plain text as one line of Markdown that shows the same characters.
+  function escapeMarkdown(text) {
+    return text.replace(/\s+/g, ' ').trim().replace(/[\\`*_~[\]<>#|]/g, '\\$&');
+  }
+
+  // Text plus the closing fence its last code block lacks, so what follows is not code.
+  // A block inside a list or a quote ends with it and needs none.
+  function withClosedFence(text) {
+    var lastToken = window.marked.lexer(text, { gfm: true }).pop();
+    var opening = lastToken && lastToken.type === 'code' ? /^ {0,3}(`{3,}|~{3,})/.exec(lastToken.raw) : null;
+    if (!opening) {
+      return text;
+    }
+    var fence = opening[1];
+    var lines = lastToken.raw.trimEnd().split('\n');
+    var lastLine = lines[lines.length - 1].trim();
+    var isClosed = lines.length > 1 && lastLine.length >= fence.length &&
+      lastLine === fence[0].repeat(lastLine.length);
+    return isClosed ? text : text + (text.slice(-1) === '\n' ? '' : '\n') + fence;
+  }
+
+  function attachmentLine(attachment) {
+    var noun = KIND_NOUNS[attachment.kind];
+    var name = escapeMarkdown(attachment.name);
+    return noun.charAt(0).toUpperCase() + noun.slice(1) + (name ? ': ' + name : '');
+  }
+
+  // The Markdown paragraphs of one message, its heading first.
+  function messageParagraphs(message) {
+    var paragraphs = [message.role === 'user' ? '## You' : '## Answer']
+      .concat((message.attachments || []).map(attachmentLine), withClosedFence(answerText(message)));
+    if (message.state === 'stopped') {
+      paragraphs.push('*This answer was stopped.*');
+    } else if (message.state === 'failed') {
+      paragraphs.push('*This answer failed: ' + escapeMarkdown(message.error) + '*');
+    }
+    return paragraphs;
+  }
+
+  function conversationMarkdown(conversation, savedMs) {
+    var offsetMs = new Date(savedMs).getTimezoneOffset() * 60000;
+    var localTime = new Date(savedMs - offsetMs).toISOString();
+    var paragraphs = ['# ' + escapeMarkdown(conversationTitle(conversation)),
+      'Saved on ' + localTime.slice(0, 10) + ' at ' + localTime.slice(11, 16)];
+    if (conversation.systemPrompt.trim()) {
+      paragraphs.push('## Instructions', withClosedFence(conversation.systemPrompt));
+    }
+    conversation.messages.forEach(function (message) {
+      paragraphs = paragraphs.concat(messageParagraphs(message));
+    });
+    return paragraphs.filter(Boolean).join('\n\n') + '\n';
+  }
+
+  // The title as a file name that Windows, macOS and Linux accept.
+  function conversationFileName(conversation) {
+    var name = conversationTitle(conversation).replace(FILE_NAME_FORBIDDEN, ' ').replace(/\s+/g, ' ').replace(/^[. ]+/, '');
+    name = Array.from(name).slice(0, FILE_NAME_MAX_CODE_POINTS).join('').replace(/[. ]+$/, '');
+    return (!name || RESERVED_FILE_NAME.test(name) ? DEFAULT_FILE_NAME : name) + '.md';
+  }
+
+  // The browser saves the open conversation as a Markdown file.
+  function downloadConversation() {
+    var conversation = openConversation();
+    if (!conversation || activeRequest) {
+      return;
+    }
+    var url = window.URL.createObjectURL(new window.Blob([conversationMarkdown(conversation, Date.now())],
+      { type: 'text/markdown;charset=utf-8' }));
+    webui.taskScreen.saveUrl(url, conversationFileName(conversation));
+    window.setTimeout(function () {
+      window.URL.revokeObjectURL(url);
+    }, SAVED_URL_LIFETIME_MS);
+    webui.announce('Conversation saved.');
+  }
+
   // ---------------------------------------------------------------- rendering
 
   // Classes only as far as the language of a code block needs them.
@@ -941,7 +1026,7 @@
     });
   }
 
-  // Edit, Regenerate, "Continue in a new chat" and the changes to an attachment wait
+  // Save, Edit, Regenerate, "Continue in a new chat" and the changes to an attachment wait
   // for the running reply; Stop ends it first.
   function renderBusy() {
     var isBusy = activeRequest !== null;
@@ -949,6 +1034,9 @@
         ' [data-action="branch"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
     });
+    var conversation = openConversation();
+    saveButton.hidden = !conversation || conversation.messages.length === 0;
+    saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
     renderUndo();
   }
@@ -2876,6 +2964,7 @@
     });
     byId('chat-stop').addEventListener('click', stopReply);
     byId('chat-undo-button').addEventListener('click', swapUndo);
+    saveButton.addEventListener('click', downloadConversation);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
     input.addEventListener('input', function () {
       saveDraft();
