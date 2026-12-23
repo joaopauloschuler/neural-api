@@ -46,7 +46,7 @@
     <SearchPaths>
       <IncludeFiles Value="..\neural;$(ProjOutDir)"/>
       <OtherUnitFiles Value="$(LazarusDir)\lcl\units\$(TargetCPU)-$(TargetOS);$(LazarusDir)\components\lazutils\lib\$(TargetCPU)-$(TargetOS);..\neural"/>
-      <UnitOutputDirectory Value="..\bin\$(TargetCPU)-$(TargetOS)\units"/>
+      <UnitOutputDirectory Value="..\bin\$(TargetCPU)-$(TargetOS)\units-ncshow"/>
     </SearchPaths>
     <CodeGeneration>
       <Optimizations>
