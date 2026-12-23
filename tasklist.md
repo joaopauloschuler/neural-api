@@ -2095,6 +2095,19 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
+- [ ] Synth Studio, chords: chords typed after a section rename are dropped when
+      Undo takes back that rename (`webui/client/studio/strip.js`).
+- [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
+      problem" also when only the contact with the server was lost.
+- [ ] Synth Studio, listening notes: after a lost reply, closing the editor says
+      "The new note is not saved" although the server has the note.
+- [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
+      full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
+      short as 1 ms, and text without spaces can wrap before a closing quote.
+- [ ] Transcribe, "Show times" on a phone: the player is above the text, so
+      pausing after a press on a line needs a scroll back to it.
+- [ ] Results: leaving with the browser's Back and returning with Forward keeps
+      the filters but not the last scroll position (`webui/client/js/results.js`).
 - [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
       without a `catch`: an unhandled rejection when `GET /api/system` fails
       right after the contact returns.
