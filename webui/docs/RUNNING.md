@@ -28,7 +28,7 @@ the port, the program stops with a sentence that says so and suggests
 
 | Flag | Meaning |
 | --- | --- |
-| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Browsers on other computers allow recording on Transcribe only over HTTPS |
+| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Browsers on other computers allow recording on Transcribe and notifications only over HTTPS |
 | `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
 | `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
@@ -207,7 +207,9 @@ Except for [Synth Music previews](#synth-music-storage-and-recovery),
 the server keeps up to 200 outputs per kind
 (`csWebUIMaxOutputsPerKind`). Each publish deletes the oldest outputs of
 that kind beyond 200 (file and sidecar), but never the output it publishes
-(a clock that stepped back can sort it last). The Speak screen says so under
+(a clock that stepped back can sort it last) nor one the user marked Keep
+(`"kept_by_user": true` in the sidecar). Marked outputs count towards the 200;
+at most 100 per kind can be marked. The Speak screen says so under
 its list. Deleting an output from this store bypasses the Library's Trash.
 
 **Write errors**: an `EStreamError` or `EInOutError` while the job writes its

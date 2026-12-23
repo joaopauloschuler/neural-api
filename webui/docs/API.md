@@ -817,7 +817,8 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `checkpoint`.
 
 ```json
-{"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
+{"now_ms": ..., "kind": "speech", "total": 41, "offset": 0,
+ "max_kept": 200, "kept_by_user_total": 3, "kept_by_user_max": 100,
  "outputs": [{"id": "20261213-224219-566", "kind": "speech",
    "file": "20261213-224219-566.wav", "url": "/files/speech/20261213-224219-566.wav",
    "created_ms": 1797212539566, "bytes": 27644,
@@ -830,8 +831,11 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 
 Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
 50) from position `?offset=N` (default 0); another value is 400. `total` is
-the number of outputs kept. For `synth_render`, `max_kept` is null because
-the studio limits temporary previews by bytes. Speech `info`: `truncated` (a part was cut to the
+the number of outputs stored, `max_kept` the most the server stores.
+`kept_by_user_total` counts those the user marked Keep (route below),
+`kept_by_user_max` is the most there can be. For `synth_render` these three
+are null because the studio limits temporary previews by bytes. An item marked
+Keep has `"kept_by_user": true`; other items lack the field. Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -851,6 +855,23 @@ input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
+
+### `POST /api/outputs/<kind>/<id>/keep`
+
+Body `{"keep": true}` marks the output Keep: the cap never deletes it.
+`{"keep": false}` removes the mark. The answer is `{"now_ms", "output"}` with
+the item as `GET .../<id>` gives it. Repeating the same value succeeds, also at
+the limit. `DELETE` deletes a marked output too. The `result.output` of the job
+that made the output does not follow the mark; read the item or the list.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `keep_invalid` | `keep` is missing or not a boolean |
+| 400 `not_keepable` | The kind is `synth_render` |
+| 404 (none) | Another kind |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 409 `keep_limit` | "100 results of this kind are kept already, the most there can be. Turn off Keep on one of them, then try again." |
+| 500 `keep_not_saved` | The sidecar could not be written; the old one stays |
 
 ### `POST /api/outputs/<kind>/<id>/mp3`
 
@@ -878,7 +899,7 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 | Status | `error.code` | When |
 | --- | --- | --- |
-| 404 | (none) | Another kind, or a last part other than `mp3` |
+| 404 | (none) | Another kind, or a last part other than `mp3` and `keep` |
 | 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
 | 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
 | 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
@@ -1482,7 +1503,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
-result). The newest 200 are kept.
+result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
 other model file ("<name> could not be loaded (the file holds another
@@ -1793,7 +1814,8 @@ the one used (null on an English-only model asked for no language).
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
-the text (the page says so). The newest 200 are kept. Failures (job `error`): "<model> knows only English.
+the text (the page says so). The server keeps up to 200 and deletes the oldest
+not marked Keep. Failures (job `error`): "<model> knows only English.
 Choose English or Detect, or choose another model."; "This sound file is no
 longer on the server. Choose the sound file again." (the file vanished
 before the job ran); "This sound file could not be read, so it was not
@@ -1924,7 +1946,8 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
-backbone. The newest 200 are kept. A `cutout` result is a source for Image
+backbone. The server keeps up to 200 and deletes the oldest not marked Keep.
+A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
 read; "The server ran out of memory while cutting out the image. Choose a
 smaller image."; another failure of the pass "The image could not be cut out
@@ -2763,6 +2786,33 @@ combine both query parameters.
 `network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
 record has it (absent for a model trained before the record kept it).
 
+### `GET /api/classifier-training/<model id>`
+
+What the training record of a saved classifier says, for Training details:
+`{"now_ms", "training"}`. `training` names its fields as the `result` of a
+training job:
+
+| Field | Value |
+| --- | --- |
+| `classifier` | `{id, name}` of the model |
+| `epoch_count` | The epochs behind the model, with those of a model it continued |
+| `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
+| `dataset` (optional) | `{id, name}` |
+| `best_epoch` (optional) | The epoch of the saved network |
+| `settings`, `network`, `start_from` (optional) | As in the job's result. Check the type of each setting |
+| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and, for a continued one, `start_from` |
+| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
+
+The server leaves out an optional field that the record lacks or holds with
+another type. It passes on only the epochs that rise from 1 to `epoch_count`
+and have both accuracies from 0 to 1.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `start_from_not_found` | No model has this id |
+| 400 `start_from_not_classifier` | The model is not a classifier trained here |
+| 409 `start_from_unusable` | The record or the network file is missing or damaged |
+
 ### `POST /api/classifier-training`
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
@@ -3219,8 +3269,10 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 slot like any other model ("In memory"); the next classify with it does not
 load it again, and another model's job unloads it as usual.
 
-**Prediction.** The browser sends the full-size picture within the upload
-limits. `ReadSplitImageSource` separates alpha from RGB.
+**Prediction.** The browser sends the picture at the size shown in the
+drop area. It makes a single picture above the pixel or side limit smaller only
+when the user asks; for several pictures it does not ask.
+`ReadSplitImageSource` separates alpha from RGB.
 `TWebUIImageClassifier.Classify` uses `CopyResizing` (nearest pixel)
 to fit the RGB picture to the exact model dimensions. A
 different aspect ratio stretches the picture. Only legacy models first
@@ -3257,7 +3309,8 @@ job's `result` writes both as plain decimals (`0.995921`, not
 `1E-6`). `GET /api/outputs/classify` reads the item back from its `.json`
 file and writes the same numbers in the server's usual float form
 (`9.9592100000000002E-001`): equal values, longer text. `settings.top` is the
-count asked for or the default. The newest 200 are kept. Failures (job
+count asked for or the default. The server keeps up to 200 and
+deletes the oldest not marked Keep. Failures (job
 `error`): an image that cannot be read; "<name> cannot be used: <reason>.
 Delete this classifier and train it again." when the files cannot be loaded,
 or when the network answers with a value that is not a number ("<name> cannot

@@ -207,9 +207,7 @@
     deletedAnnouncement: 'Clip deleted.',
     deleteFailureTitle: 'The clip was not deleted.',
     stoppingText: 'Stopping…',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.';
-    },
+    keptNoun: 'music clips',
     fileName: function (output) {
       return 'music-' + output.id + '.wav';
     },

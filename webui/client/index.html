@@ -45,12 +45,14 @@
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 4v15"/><path d="M6 13l6 6 6-6"/></symbol>
   <symbol id="icon-enlarge" viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10" rx="1"/><path d="M14 3h7v7"/><path d="M21 3l-8 8"/></symbol>
   <symbol id="icon-actual-size" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l1.5-1v6"/><path d="M15 10l1.5-1v6"/><path d="M12 10v.5"/><path d="M12 14v.5"/></symbol>
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1.5 6 3.5 4H6l3.5-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -261,6 +263,10 @@
           </a>
         </div>
         <p class="home-note">Each task downloads its model once.</p>
+        <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
+          <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+          <ul class="home-result-list" id="home-result-list"></ul>
+        </section>
       </div>
     </section>
 
@@ -364,7 +370,7 @@
           </button>
         </div>
 
-        <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-scroll" id="chat-scroll" tabindex="-1">
           <div class="chat-column">
 
             <div id="chat-checkpoint-panel" data-show-in="missing downloading"></div>
@@ -404,6 +410,12 @@
           </div>
         </div>
 
+        <div class="chat-jump" id="chat-jump" hidden>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-jump-button">
+            <svg class="icon" aria-hidden="true"><use href="#icon-arrow-down"/></svg> <span id="chat-jump-label">Jump to latest</span>
+          </button>
+        </div>
+
         <form class="chat-composer" id="chat-form">
           <div class="chat-column">
             <div class="alert alert-warning memory-warning" id="chat-memory-warning" hidden></div>
@@ -411,8 +423,8 @@
             <ul class="chat-attachments" id="chat-attachments" aria-label="Pictures and sounds to send" hidden></ul>
             <div class="form-error" id="chat-attach-error" role="alert"></div>
             <div class="chat-composer-row">
-              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" aria-describedby="chat-attach-reason" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a picture or sound</span>
+              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" title="Add a text file">
+                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a text file</span>
               </button>
               <input type="file" id="chat-attach-file" hidden>
               <label class="visually-hidden" for="chat-input">Message</label>
@@ -425,7 +437,6 @@
               </button>
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
-            <div class="disabled-reason" id="chat-attach-reason"></div>
           </div>
         </form>
       </div>
@@ -443,6 +454,8 @@
             <div class="mb-3">
               <label class="form-label" for="speak-text">Text to speak</label>
               <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
+              <div class="form-text" id="speak-clip-count" role="status"></div>
+              <div class="form-text" id="speak-reuse-note" hidden></div>
             </div>
             <div class="mb-3">
               <label class="form-label" for="speak-voice">Voice</label>
@@ -473,7 +486,7 @@
             <div class="disabled-reason" id="speak-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="speak-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="speak-loading-name"></span></h2>
@@ -498,15 +511,17 @@
               </div>
             </div>
 
-            <div class="result-panel" id="speak-result" data-show-in="ready failed">
-              <p class="empty-hint" id="speak-result-empty">Your clip appears here.</p>
+            <div class="result-panel" id="speak-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="speak-result-empty" data-show-in="ready failed">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
                 <p class="result-caption" id="speak-result-text"></p>
+                <p class="result-detail mb-2" id="speak-result-detail"></p>
                 <p class="result-note" id="speak-result-note" hidden>Some words could not be spoken and were skipped.</p>
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <button type="button" class="btn btn-outline-secondary" id="speak-save-mp3" aria-describedby="speak-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Use these settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason mp3-reason" id="speak-mp3-reason"></div>
@@ -1071,6 +1086,7 @@
                     <span class="result-detail" id="image-choice-size"></span>
                   </figcaption>
                   <div class="file-choice-actions">
+                    <button type="button" class="text-button" id="image-choice-shrink" aria-describedby="image-choose-reason" hidden></button>
                     <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
                     <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
                   </div>
@@ -1086,6 +1102,14 @@
             <fieldset class="mb-3" id="image-size" data-show-mode="draw" hidden>
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
+            </fieldset>
+            <fieldset class="mb-3" id="image-count" data-show-mode="draw" hidden>
+              <legend class="form-label">Number of images</legend>
+              <div>
+                <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-count" id="image-count-1" value="1" checked><label class="form-check-label" for="image-count-1">1</label></div>
+                <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-count" id="image-count-2" value="2"><label class="form-check-label" for="image-count-2">2</label></div>
+                <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-count" id="image-count-4" value="4"><label class="form-check-label" for="image-count-4">4</label></div>
+              </div>
             </fieldset>
             <div class="mb-3 highres" id="image-highres" data-show-mode="draw" hidden>
               <div class="form-check form-switch mb-1">
@@ -1155,7 +1179,7 @@
             <div class="disabled-reason" id="image-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="image-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="image-loading-name"></span></h2>
@@ -1180,8 +1204,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="image-result" data-show-in="ready failed">
-              <p class="empty-hint" id="image-result-empty">Your image appears here.</p>
+            <div class="result-panel" id="image-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="image-result-empty" data-show-in="ready failed">Your image appears here.</p>
               <figure class="image-result" id="image-result-figure" hidden>
                 <div class="compare" id="image-compare" data-compare="off">
                   <img id="image-result-image" alt="">
@@ -1238,10 +1262,10 @@
         <div class="task-layout">
           <form class="task-form" id="enlarge-form">
             <div class="file-choice-drop mb-3" id="enlarge-drop" data-state="empty">
-              <input type="file" id="enlarge-file" accept="image/*" hidden>
+              <input type="file" id="enlarge-file" accept="image/*" multiple hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                <p class="file-choice-text" id="enlarge-drop-text">Drop an image here, or paste one.</p>
+                <p class="file-choice-text" id="enlarge-drop-text">Drop an image here, or paste one. Choose up to 20 to enlarge them one after another.</p>
                 <button type="button" class="btn btn-outline-primary" id="enlarge-choose" aria-describedby="enlarge-choose-reason">Choose an image</button>
               </div>
               <figure class="image-choice-figure" data-show-when="chosen">
@@ -1254,9 +1278,17 @@
               </figure>
               <div class="disabled-reason" id="enlarge-choose-reason"></div>
             </div>
+            <p class="file-choice-status text-danger-emphasis" id="enlarge-several-refusal" role="alert"></p>
+            <div class="picture-several mb-3" id="enlarge-several" data-show-in="missing downloading ready failed unusable" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="enlarge-several-heading"></h2>
+                <button type="button" class="text-button" id="enlarge-several-clear">Clear list</button>
+              </div>
+              <ul class="picture-several-list" id="enlarge-several-list" tabindex="0" aria-labelledby="enlarge-several-heading"></ul>
+            </div>
             <p class="file-choice-status" id="enlarge-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge
+              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> <span data-field="label">Enlarge</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="enlarge-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -1264,7 +1296,7 @@
             <div class="disabled-reason" id="enlarge-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="enlarge-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="enlarge-loading-name"></span></h2>
@@ -1289,8 +1321,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="enlarge-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="enlarge-result-empty">Your enlarged image appears here.</p>
+            <div class="result-panel" id="enlarge-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="enlarge-result-empty" data-show-in="ready failed unusable">Your enlarged image appears here.</p>
               <figure class="picture-result" id="enlarge-result-figure" hidden>
                 <div class="compare" id="enlarge-compare">
                   <img id="enlarge-result-image" alt="">
@@ -1364,7 +1396,7 @@
             <div class="disabled-reason" id="enlarge-video-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="enlarge-video-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="enlarge-video-loading-name"></span></h2>
@@ -1389,8 +1421,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="enlarge-video-result-empty">Your enlarged video appears here.</p>
+            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="enlarge-video-result-empty" data-show-in="ready failed unusable">Your enlarged video appears here.</p>
               <figure class="video-result" id="enlarge-video-result-body" hidden>
                 <video id="enlarge-video-player" controls preload="metadata" playsinline aria-label="Enlarged video"></video>
                 <figcaption>
@@ -1434,10 +1466,10 @@
           <form class="task-form" id="cutout-form">
             <p class="form-text mt-0 mb-2" id="cutout-people-note">Works best on pictures of people.</p>
             <div class="file-choice-drop mb-3" id="cutout-drop" data-state="empty">
-              <input type="file" id="cutout-file" accept="image/*" hidden>
+              <input type="file" id="cutout-file" accept="image/*" multiple hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                <p class="file-choice-text" id="cutout-drop-text">Drop an image here, or paste one.</p>
+                <p class="file-choice-text" id="cutout-drop-text">Drop an image here, or paste one. Choose up to 20 to cut them out one after another.</p>
                 <button type="button" class="btn btn-outline-primary" id="cutout-choose" aria-describedby="cutout-choose-reason">Choose an image</button>
               </div>
               <figure class="image-choice-figure" data-show-when="chosen">
@@ -1446,13 +1478,24 @@
                   <span class="result-caption" id="cutout-choice-name"></span>
                   <span class="result-detail" id="cutout-choice-size"></span>
                 </figcaption>
-                <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="cutout-choice-shrink" aria-describedby="cutout-choose-reason" hidden></button>
+                  <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
+                </div>
               </figure>
               <div class="disabled-reason" id="cutout-choose-reason"></div>
             </div>
+            <p class="file-choice-status text-danger-emphasis" id="cutout-several-refusal" role="alert"></p>
+            <div class="picture-several mb-3" id="cutout-several" data-show-in="missing downloading ready failed unusable" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="cutout-several-heading"></h2>
+                <button type="button" class="text-button" id="cutout-several-clear">Clear list</button>
+              </div>
+              <ul class="picture-several-list" id="cutout-several-list" tabindex="0" aria-labelledby="cutout-several-heading"></ul>
+            </div>
             <p class="file-choice-status" id="cutout-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="cutout-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="cutout-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out
+              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> <span data-field="label">Cut out</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="cutout-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -1460,7 +1503,7 @@
             <div class="disabled-reason" id="cutout-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="cutout-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="cutout-loading-name"></span></h2>
@@ -1485,8 +1528,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="cutout-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="cutout-result-empty">Your cut-out appears here.</p>
+            <div class="result-panel" id="cutout-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="cutout-result-empty" data-show-in="ready failed unusable">Your cut-out appears here.</p>
               <figure class="picture-result" id="cutout-result-figure" hidden>
                 <div class="compare" id="cutout-compare">
                   <img id="cutout-result-image" alt="">
@@ -1498,6 +1541,15 @@
                   <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Cut out</span></div>
                   <input type="range" class="form-range" id="cutout-compare-range" min="0" max="100" step="1" value="50">
                 </div>
+                <fieldset class="background-choice mb-3" id="cutout-backgrounds" aria-describedby="cutout-background-note">
+                  <legend class="form-label">Background</legend>
+                  <div class="background-choice-list" id="cutout-background-list">
+                    <button type="button" class="text-button" id="cutout-background-choose">Picture…</button>
+                  </div>
+                  <input type="file" id="cutout-background-file" accept="image/*" hidden>
+                  <div class="form-error" id="cutout-background-error" role="alert"></div>
+                  <p class="form-text mb-0" id="cutout-background-note">Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge and Edit. A picture for the background is not sent to the server.</p>
+                </fieldset>
                 <figcaption>
                   <span class="result-caption" id="cutout-result-name"></span>
                   <span class="result-detail" id="cutout-result-detail"></span>
@@ -1509,6 +1561,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="cutout-edit" aria-describedby="cutout-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="cutout-save-error" role="alert"></div>
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
               </figure>
@@ -1565,7 +1618,7 @@
             <div class="disabled-reason" id="cutout-video-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="cutout-video-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="cutout-video-loading-name"></span></h2>
@@ -1590,8 +1643,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="cutout-video-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="cutout-video-result-empty">Your cut-out video appears here.</p>
+            <div class="result-panel" id="cutout-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="cutout-video-result-empty" data-show-in="ready failed unusable">Your cut-out video appears here.</p>
               <figure class="video-result" id="cutout-video-result-body" hidden>
                 <video id="cutout-video-player" controls preload="metadata" playsinline aria-label="Cut-out video"></video>
                 <figcaption>
@@ -1696,7 +1749,7 @@
             <div class="disabled-reason" id="transcribe-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="transcribe-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="transcribe-loading-name"></span></h2>
@@ -1721,8 +1774,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="transcribe-result" data-show-in="ready failed">
-              <p class="empty-hint" id="transcribe-result-empty">Your text appears here.</p>
+            <div class="result-panel" id="transcribe-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="transcribe-result-empty" data-show-in="ready failed">Your text appears here.</p>
               <div id="transcribe-result-body" hidden>
                 <p class="result-caption" id="transcribe-result-name"></p>
                 <div class="transcript-text" id="transcribe-result-text" tabindex="0" role="region" aria-label="Transcribed text"></div>
@@ -1730,6 +1783,8 @@
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
                   <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -2023,6 +2078,53 @@
           </div>
         </div>
 
+        <div class="classifiers-details" id="classifiers-details" data-state="loading" hidden>
+          <p class="file-choice-status" id="classifiers-details-status" role="status" data-show-when="loading"></p>
+          <div class="alert alert-danger screen-error" role="alert" data-show-when="unusable">
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classifiers-details-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div data-show-when="ready">
+            <h2 class="classifiers-found text-break" id="classifiers-details-name"></h2>
+            <p class="classifiers-found-summary text-break" id="classifiers-details-facts"></p>
+            <a class="checkpoint-choice-more" id="classifiers-details-view-model" href="#checkpoints/classify">View in Models</a>
+            <p class="recent-note mt-3" id="classifiers-details-no-epochs" hidden>This model has no record of its epochs.</p>
+            <section class="classifiers-epochs" id="classifiers-details-epoch-section" aria-labelledby="classifiers-details-epochs-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-details-epochs-heading">Accuracy per epoch</h3>
+              <ul class="training-chart-legend" aria-hidden="true">
+                <li><span class="training-chart-key" data-series="held-out"></span> Held-out pictures</li>
+                <li><span class="training-chart-key" data-series="training"></span> Training pictures</li>
+              </ul>
+              <div class="training-chart" id="classifiers-details-chart"></div>
+              <div class="table-responsive classifiers-table-box" tabindex="0" role="region" aria-labelledby="classifiers-details-epochs-heading">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-epochs-heading">
+                  <thead><tr><th scope="col">Epoch</th><th scope="col" class="text-end">Training accuracy</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col" class="text-end">Learning rate</th><th scope="col" class="text-end">Time</th></tr></thead>
+                  <tbody id="classifiers-details-epoch-list"></tbody>
+                </table>
+              </div>
+              <p class="result-note" id="classifiers-details-continued-note" hidden></p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
+            </section>
+            <section class="classifiers-details-settings" aria-labelledby="classifiers-details-settings-heading">
+              <h3 class="classifiers-block-heading" id="classifiers-details-settings-heading">Settings</h3>
+              <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-settings-heading">
+                <thead class="visually-hidden"><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead>
+                <tbody id="classifiers-details-settings"></tbody>
+              </table>
+            </section>
+            <section class="classifiers-details-stretches" id="classifiers-details-stretch-section" aria-labelledby="classifiers-details-stretches-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-details-stretches-heading">Trainings in this model</h3>
+              <div class="table-responsive classifiers-table-box" tabindex="0" role="region" aria-labelledby="classifiers-details-stretches-heading">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-stretches-heading">
+                  <thead><tr id="classifiers-details-stretch-head"><th scope="col">Epochs</th><th scope="col" class="text-end">Dataset</th></tr></thead>
+                  <tbody id="classifiers-details-stretch-list"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+
         <div class="classifiers-classify" id="screen-classify" data-screen-state="ready" hidden>
           <p class="file-choice-status" id="classify-status" role="status"></p>
           <div class="alert alert-danger screen-error" id="classify-unavailable" role="alert" hidden>
@@ -2046,13 +2148,52 @@
               <p class="result-note" id="classify-swap-note" hidden></p>
             </div>
 
-            <div class="task-layout">
+            <p class="file-choice-status text-danger-emphasis" id="classify-batch-refusal" role="alert"></p>
+
+            <section class="classify-batch" id="classify-batch" aria-labelledby="classify-batch-heading" hidden>
+              <h2 class="classifiers-block-heading" id="classify-batch-heading"></h2>
+              <p class="result-note mb-2" id="classify-batch-sample" hidden></p>
+              <p class="result-note mb-2" id="classify-batch-model" hidden></p>
+              <p class="result-note" id="classify-batch-shrink-note">Large pictures are made smaller before they are sent.</p>
+              <div id="classify-batch-progress" hidden>
+                <div class="progress-caption"><span id="classify-batch-progress-text"></span><span id="classify-batch-progress-detail"></span></div>
+                <div class="progress" role="progressbar" aria-label="Pictures classified" aria-valuemin="0" aria-valuemax="100" id="classify-batch-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+              <div class="alert alert-danger screen-error" id="classify-batch-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div id="classify-batch-error-text"></div>
+              </div>
+              <p class="classify-best" id="classify-batch-summary" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-agreement" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-mix-ups" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-counts" hidden></p>
+              <div class="classify-batch-actions">
+                <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
+                <button type="button" class="btn btn-danger" id="classify-batch-stop" hidden><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
+                <button type="button" class="btn btn-outline-secondary" id="classify-batch-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as CSV</button>
+                <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
+              </div>
+              <div class="classify-batch-actions" id="classify-batch-filter" hidden>
+                <button type="button" class="text-button keep-toggle" id="classify-batch-disagreements" aria-pressed="false" aria-controls="classify-batch-rows">Disagreements only</button>
+                <span class="result-note m-0" id="classify-batch-shown" role="status"></span>
+              </div>
+              <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">
+                <table class="table table-sm classifiers-table classifiers-list-table" aria-labelledby="classify-batch-heading">
+                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col" id="classify-batch-dataset-class" hidden>Dataset class</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th></tr></thead>
+                  <tbody id="classify-batch-rows"></tbody>
+                </table>
+              </div>
+              <p class="result-note">The model always picks one of its classes, even when none match the picture.</p>
+            </section>
+
+            <div class="task-layout" id="classify-single">
               <form class="task-form" id="classify-form">
                 <div class="file-choice-drop mb-3" id="classify-drop" data-state="empty">
-                  <input type="file" id="classify-file" accept="image/*" hidden>
+                  <input type="file" id="classify-file" accept="image/*" multiple hidden>
                   <div class="file-choice-empty" data-show-when="empty">
                     <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one.</p>
+                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one. Choose up to 50 to classify them one after another.</p>
                     <button type="button" class="btn btn-outline-primary" id="classify-choose" aria-describedby="classify-choose-reason">Choose a picture</button>
                   </div>
                   <figure class="image-choice-figure" data-show-when="chosen">
@@ -2061,11 +2202,14 @@
                       <span class="result-caption" id="classify-choice-name"></span>
                       <span class="result-detail" id="classify-choice-size"></span>
                     </figcaption>
-                    <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                    <div class="file-choice-actions">
+                      <button type="button" class="text-button" id="classify-choice-shrink" aria-describedby="classify-choose-reason" hidden></button>
+                      <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                    </div>
                   </figure>
                   <div class="disabled-reason" id="classify-choose-reason"></div>
                 </div>
-                <p class="result-note">The browser sends the picture at its original size. The server resizes it to the model’s input size for classification.</p>
+                <p class="result-note">The browser sends the picture at the size shown above. The server resizes it to the model’s input size for classification.</p>
                 <p class="file-choice-status" id="classify-send-status" role="status"></p>
                 <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
                   <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify
@@ -2257,7 +2401,7 @@
               </details>
             </div>
             <div class="checkpoints-summary">
-              <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
+              <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span> <button type="button" class="btn btn-link btn-sm checkpoints-free-space" id="checkpoints-free-space" aria-haspopup="dialog" hidden>Free up space…</button></div>
               <div class="checkpoints-folder">Folder on the server: <code id="checkpoints-folder-path"></code></div>
             </div>
           </div>
@@ -2306,6 +2450,7 @@
             <div class="checkpoint-variant-actions">
               <a class="btn btn-sm btn-primary" id="checkpoint-pane-classify" href="#classifiers/classify">Classify pictures</a>
               <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-train-more" aria-describedby="checkpoint-pane-train-more-reason">Train more</button>
+              <a class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-training-details" href="#classifiers">Training details</a>
             </div>
             <div class="disabled-reason text-start" id="checkpoint-pane-train-more-reason"></div>
             <div><a class="small" id="checkpoint-pane-transform" hidden></a></div>
@@ -2434,6 +2579,14 @@
     <p class="empty-hint" id="jobs-active-empty" hidden>Nothing is running.</p>
     <ul class="job-list" id="jobs-active-list" aria-labelledby="jobs-active-heading">
     </ul>
+    <div class="mt-3">
+      <div class="form-check form-switch mb-1">
+        <input class="form-check-input" type="checkbox" role="switch" id="jobs-notify-switch" autocomplete="off" aria-describedby="jobs-notify-help jobs-notify-state">
+        <label class="form-check-label" for="jobs-notify-switch">Notify me when a task finishes</label>
+      </div>
+      <div class="form-text" id="jobs-notify-help">Shows a system notification while this page is hidden. It can come up to a minute late.</div>
+      <div class="form-text" id="jobs-notify-state" role="status"></div>
+    </div>
 
     <div class="jobs-recent-head">
       <h3 class="jobs-heading" id="jobs-recent-heading">Finished</h3>
@@ -2529,6 +2682,33 @@
         <label class="form-label" for="picture-view-compare-range">Compare with the original</label>
         <div class="compare-ends" aria-hidden="true"><span>Original</span><span></span></div>
         <input type="range" class="form-range" id="picture-view-compare-range" min="0" max="100" step="1" value="50">
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== One of several classified pictures ============================== -->
+<div class="modal" id="classify-picture-dialog" tabindex="-1" aria-labelledby="classify-picture-title" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5 text-break" id="classify-picture-title"></h2>
+        <button type="button" class="btn-close" id="classify-picture-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="classify-picture-box" id="classify-picture-box">
+          <p class="m-0" id="classify-picture-failure" role="status" hidden>WebUI could not load this picture. It may have been deleted from the server. Its classes are still shown.</p>
+        </div>
+        <p class="text-break mb-2" id="classify-picture-dataset-class" hidden></p>
+        <ol class="classify-classes" id="classify-picture-classes" aria-label="Most likely classes"></ol>
+        <p class="result-note mb-1" id="classify-picture-class-count"></p>
+        <p class="result-note mb-0" id="classify-picture-close-call" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <span class="me-auto" id="classify-picture-position"></span>
+        <span class="visually-hidden" id="classify-picture-spoken" role="status"></span>
+        <button type="button" class="btn btn-outline-primary" id="classify-picture-previous">Previous</button>
+        <button type="button" class="btn btn-outline-primary" id="classify-picture-next">Next</button>
       </div>
     </div>
   </div>
@@ -2634,7 +2814,61 @@
   </div>
 </div>
 
+<!-- ============================== Free up space dialog ============================== -->
+<!-- #checkpoints-free-space and the disk space warnings open it (checkpoints-space.js); a full-screen view below 576 px. -->
+<div class="modal fade" id="free-space-dialog" tabindex="-1" aria-labelledby="free-space-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="free-space-title">Free up space</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ul class="free-space-list" id="free-space-list" aria-labelledby="free-space-title"></ul>
+        <p id="free-space-empty" hidden>No downloaded model is left here.</p>
+        <p class="form-text mb-0">Models that come with the program and models you added or trained are not listed.</p>
+      </div>
+      <div class="upload-question" id="free-space-question" hidden>
+        <p id="free-space-question-text" role="alert"></p>
+        <button type="button" class="btn btn-outline-secondary" id="free-space-keep">Keep</button>
+        <button type="button" class="btn btn-danger" id="free-space-confirm"></button>
+      </div>
+      <div class="modal-footer">
+        <p class="free-space-status" id="free-space-status" role="status"></p>
+        <div class="free-space-total" role="status">
+          <div id="free-space-total"></div>
+          <div id="free-space-need" hidden></div>
+        </div>
+        <button type="button" class="btn btn-outline-secondary" id="free-space-close" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-danger" id="free-space-delete" aria-describedby="free-space-total">Delete</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ============================== Templates ============================== -->
+
+<template id="tpl-free-space-row">
+  <li class="form-check free-space-row">
+    <input class="form-check-input" type="checkbox">
+    <label class="form-check-label" data-field="name"></label>
+    <div class="free-space-detail" data-field="detail"></div>
+    <div class="free-space-detail" data-field="note"></div>
+    <div class="form-error" data-field="error"></div>
+  </li>
+</template>
+
+<template id="tpl-home-result">
+  <li>
+    <a class="home-result">
+      <span class="home-result-picture"><svg class="icon" aria-hidden="true"><use/></svg><img data-field="thumbnail" alt="" loading="lazy" hidden></span>
+      <span class="home-result-text">
+        <span class="home-result-title" data-field="title"></span>
+        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="age"></span></span>
+      </span>
+    </a>
+  </li>
+</template>
 
 <template id="tpl-checkpoint-panel">
   <div class="checkpoint-panel" data-checkpoint-id="">
@@ -2644,7 +2878,7 @@
       <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
       <div class="alert alert-danger" role="alert" data-field="error"></div>
       <p class="checkpoint-licence" data-field="licence" hidden></p>
-      <div class="alert alert-warning memory-warning" data-field="disk-warning" hidden></div>
+      <div class="alert alert-warning memory-warning" data-field="disk-warning" hidden><span data-field="disk-warning-text"></span> <button type="button" class="btn btn-link btn-sm checkpoints-free-space" data-action="free-space" aria-haspopup="dialog">Free up space…</button></div>
       <div class="checkpoint-panel-actions">
         <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="download-label"></span></button>
         <a href="#checkpoints" data-field="other-checkpoints" hidden></a>
@@ -2700,7 +2934,7 @@
     </div>
     <p class="checkpoint-entry-note" data-field="note" role="status"></p>
     <div class="alert alert-danger" role="alert" data-field="error"></div>
-    <div class="alert alert-warning memory-warning" data-field="disk-warning" hidden></div>
+    <div class="alert alert-warning memory-warning" data-field="disk-warning" hidden><span data-field="disk-warning-text"></span> <button type="button" class="btn btn-link btn-sm checkpoints-free-space" data-action="free-space" aria-haspopup="dialog">Free up space…</button></div>
     <div class="checkpoint-variant-actions">
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download</button>
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="partial"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Continue download</button>
@@ -2774,10 +3008,13 @@
       <span data-field="error"></span>
     </div>
     <div class="chat-message-footer" data-show-when="done failed stopped">
+      <p class="chat-message-cut-off" data-field="cut-off" data-show-when="done" hidden></p>
       <span class="chat-message-stats" data-show-when="stopped">Stopped</span>
       <span class="chat-message-stats" data-field="stats" data-show-when="done stopped"></span>
       <span class="chat-message-actions">
         <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+        <button type="button" class="text-button" data-action="speak" data-show-when="done stopped" title="Put this answer in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
+        <button type="button" class="text-button" data-action="continue" data-show-when="done stopped" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Continue the answer</button>
         <button type="button" class="text-button" data-action="branch" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Continue in a new chat</button>
         <button type="button" class="text-button" data-action="regenerate"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> Regenerate</button>
       </span>
@@ -2810,8 +3047,17 @@
     <div class="recent-search-foot">
       <span class="recent-note" data-field="status" role="status"></span>
       <button type="button" class="text-button" data-action="clear-search" hidden>Clear search</button>
+      <button type="button" class="text-button keep-toggle" data-action="kept-only" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
     </div>
   </div>
+</template>
+
+<template id="tpl-row-keep">
+  <button type="button" class="icon-button keep-toggle" data-action="keep" aria-label="Keep" aria-pressed="false" title="Never delete this automatically"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></button>
+</template>
+
+<template id="tpl-result-keep">
+  <button type="button" class="btn btn-outline-secondary keep-toggle" aria-pressed="false" title="Never delete this automatically"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Keep</button>
 </template>
 
 <template id="tpl-clip-row">
@@ -3240,6 +3486,7 @@
           </table>
         </div>
         <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
+        <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-check" hidden>Check with held-out pictures</button>
         <section class="mt-3" id="dataset-pictures-area" aria-labelledby="dataset-pictures-class" hidden>
           <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
             <h3 class="h6 mb-0 me-auto" id="dataset-pictures-class"></h3>
@@ -3374,13 +3621,39 @@
     <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
-      <button type="button" class="text-button ms-auto" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
-      <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <a class="btn btn-sm btn-outline-secondary" data-action="training-details" data-show-when="idle" href="#classifiers">Training details<span class="visually-hidden" data-field="details-name"></span></a>
+      <span class="classifiers-resource-edit">
+        <button type="button" class="text-button" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+        <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      </span>
     </div>
     <div class="disabled-reason" data-field="train-more-reason"></div>
     <a class="small" data-field="transform" hidden></a>
     <div class="disabled-reason" data-field="delete-reason"></div>
   </li>
+</template>
+
+<template id="tpl-picture-several-row">
+  <li class="picture-several-row">
+    <span class="picture-several-name" data-field="name"></span>
+    <span class="picture-several-detail" data-field="detail"></span>
+  </li>
+</template>
+
+<template id="tpl-classify-batch-row">
+  <tr>
+    <th scope="row" class="classify-batch-name">
+      <div class="classify-batch-picture">
+        <button type="button" class="classify-thumbnail" data-action="show" aria-haspopup="dialog" hidden><img data-field="thumbnail" alt=""></button>
+        <span data-field="name"></span>
+      </div>
+    </th>
+    <td data-label="Status" data-field="status"></td>
+    <td class="classify-batch-class" data-label="Dataset class" data-field="dataset-class" hidden></td>
+    <td class="classify-batch-class" data-label="Best class" data-field="class"></td>
+    <td class="text-end" data-label="Probability" data-field="probability"></td>
+    <td data-label="Note" data-field="note"></td>
+  </tr>
 </template>
 
 <template id="tpl-classify-class">
@@ -3417,9 +3690,11 @@
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
+<script src="js/job-notices.js"></script>
 <script src="js/dependencies.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>
+<script src="js/checkpoints-space.js"></script>
 <script src="js/checkpoints-add.js"></script>
 <script src="vendor/marked-18.4.1/marked.umd.js"></script>
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>
@@ -3433,12 +3708,14 @@
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/agent.js"></script>
+<script src="js/picture-several.js"></script>
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
 <script src="js/synth-sound.js"></script>
 <script type="module" src="studio/app.js"></script>
 <script src="js/image.js"></script>
+<script src="js/background-choice.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
@@ -3447,9 +3724,12 @@
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
+<script src="js/classifiers-details.js"></script>
+<script src="js/classify-batch.js"></script>
 <script src="js/classifiers-classify.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
+<script src="js/home.js"></script>
 </body>
 </html>

@@ -19,7 +19,12 @@
   var STORAGE_PREFIX = 'webui.taskscreen.';
   // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
   var MP3_TIMEOUT_MS = 330 * 1000;
+  var LEAVING_PAGE_MS = 1000; // a page that reloads is gone after it
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
+
+  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
+  // (home.js); firstRead is a promise that ends with the first request of the list, also a failed one.
+  var resultLists = [];
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
@@ -35,14 +40,28 @@
     var searchGroup = webui.cloneTemplate('tpl-recent-search');
     var searchInput = searchGroup.querySelector('input');
     var searchedWords = [];       // the words of the search box; empty without a search
+    var keptOnlyButton = searchGroup.querySelector('[data-action="kept-only"]');
+    var isKeptOnly = false;       // the list shows only the outputs marked Keep
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
+    var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
+    // The jobs of one submit that starts several. jobs: the accepted ones in order, jobs[pos] the one shown;
+    // outputIds: of the outputs made, in order; error: the first one; sentCount: bodies accepted or refused.
+    // A named run also has names (of all entries), entryPositions (of jobs) and failures ({name, text, code}).
+    var batch = null;
+    // Several jobs of one submit give one notification; not with a player, which would start in a hidden page.
+    var hasRunNotice = Boolean(config.batchBodies) && !config.playerId;
+    var entriesByJob = {};        // job id -> the entry of a named run it was started from, until it ends
+    var runJobIds = {};           // the jobs of such runs, also ended ones: the jobs list may lag
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
+    var isListRead = false;       // the list was read, or a request of it failed; a batch ends only then
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
+    var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
+    var maxKeptByUser = 0;
     var currentId = null;         // the output in the result area
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
     var pair = null;              // {A, B}: the earlier clip and the result to compare it with
@@ -52,6 +71,13 @@
     var isSending = false;        // a send() is on its way, until the server answered
     var mp3Button = config.hasMp3 ? byId(prefix + '-save-mp3') : null;
     var mp3MakingIds = {};        // outputs whose MP3 the server is making
+    var keepButton = null;        // Keep of the result panel, see wireKeep
+    var resultKeepError = alertLine(prefix + '-keep-error');
+    var recentKeepError = alertLine(prefix + '-recent-keep-error');
+    var keepSendingIds = {};      // outputs whose Keep request is on its way
+    var linkedId = null;          // the output the page's address names on this screen, see openAddress
+    var isLinkedMissing = false;  // the server no longer has it
+    var linkNotice = alertLine(prefix + '-link-notice');
 
     // A word of config that may depend on the job or output (Image: an edit or a new image).
     function word(name, subject) {
@@ -128,9 +154,9 @@
     }
 
     // When the Stop button had focus it is hidden now: focus what replaced it.
-    // A job that ends while the user types in the search box leaves the focus there.
+    // A job that ends while the user is in the recent list or its search box leaves the focus there.
     function moveFocusAfterJob(hadFocus, target) {
-      if (hadFocus && target && document.activeElement !== searchInput) {
+      if (hadFocus && target && !recentSection.contains(document.activeElement)) {
         target.focus({ preventScroll: !isPhone() });
       }
     }
@@ -144,16 +170,20 @@
       return submitButton.disabled ? formFocusTarget() : submitButton;
     }
 
+    function focusAfterDone() {
+      return byId(config.focusAfterDoneId || prefix + '-player') || submitButton;
+    }
+
     // ------------------------------------------------------------ progress
 
     // The step text is the live region; elapsed time and ETA are not read out.
     function renderDefaultProgress(job) {
       var text = (config.progressText && config.progressText(job)) || webui.jobProgressText(job);
-      if (job.cancel_requested) {
+      if (job.cancel_requested || isBatchStopping()) {
         text = config.stoppingText || 'Stopping…';
       }
       webui.setTextIfChanged(byId(prefix + '-progress-text'),
-        text || (job.state === 'running' ? 'Starting' : ''));
+        batchPrefix() + (text || (job.state === 'running' ? 'Starting' : '')));
       var elapsed = job.state === 'running' ? webui.jobElapsedText(job) : '';
       webui.setTextIfChanged(byId(prefix + '-progress-eta'),
         [elapsed, job.cancel_requested ? '' : webui.jobEtaText(job)].filter(Boolean).join(' · '));
@@ -167,7 +197,9 @@
       if (screenState() !== stage) {
         webui.setScreenState(screen, stage);
       }
-      webui.setDisabledReason(stopButton, 'stopping', job.cancel_requested ? true : null);
+      // A job stopped from Activity leaves Stop usable for the rest of its batch.
+      var isStopping = batch ? batch.isStopping : job.cancel_requested;
+      webui.setDisabledReason(stopButton, 'stopping', isStopping ? true : null);
       webui.setTextIfChanged(byId(prefix + '-loading-name'), checkpoint.name || '');
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
         stage === 'loading' && job.state === 'running' ? webui.jobElapsedText(job) : '');
@@ -182,22 +214,30 @@
       stopTracking();
       webui.setDisabledReason(stopButton, 'stopping', null);
       webui.jobs.refresh().catch(function () {});
+      if (job.state === 'cancelled') {
+        returnEntry(job.id);
+      }
+      delete entriesByJob[job.id];
+      if (batch) {
+        finishBatchJob(job, hadFocus);
+        return;
+      }
       if (job.state === 'done') {
         var output = job.result && job.result.output;
         settleState('ready');
         if (output) {
           addOutput(output);
-          renderRecent();
+          renderRecentKeepingFocus();
           if (pair) {
             pair.B = output.id;
           }
           if (config.onDone) {
             config.onDone(job);
           }
-          showResult(output, true);
+          showOtherResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
-        moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
+        moveFocusAfterJob(hadFocus, focusAfterDone());
         refreshRecent();
       } else if (job.state === 'failed') {
         showError(word('failureTitle', job), job.error || 'It ended without a reason. Press ' +
@@ -218,6 +258,7 @@
         tracked.watcher.stop();
       }
       tracked = null;
+      renderLinkNotice();
     }
 
     // After config.isOwnJob changed its answer: a followed job it no longer accepts goes back to Activity
@@ -243,8 +284,12 @@
       var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
       tracked = jobTracked;
       webui.jobs.follow(job.id);
+      renderLinkNotice();
       byId(prefix + '-phase-log').textContent = '';
-      renderJob(job);
+      // The next job of a batch shows with its first poll: the jobs list may still have the one before it running.
+      if (!batch || !webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
+        renderJob(job);
+      }
       jobTracked.watcher = webui.watchJob(job.id, {
         onUpdate: function (polledJob) {
           jobTracked.job = polledJob;
@@ -256,11 +301,15 @@
           finishJob(polledJob);
         },
         onError: function (error) {
+          if (batch) {
+            finishJob({ id: jobTracked.id, state: 'failed', error: error.message });
+            return;
+          }
           stopTracking();
           webui.setDisabledReason(stopButton, 'stopping', null);
           showError(word('failureTitle', jobTracked.job), error.message);
         }
-      });
+      }, { isPolledWhileHidden: batch !== null && hasRunNotice });
     }
 
     // The restarted program lost its jobs: forget them; say so when one was shown.
@@ -269,7 +318,16 @@
       var wasTracked = tracked !== null;
       stopTracking();
       finishedIds = {};
+      runJobIds = {};
+      Object.keys(entriesByJob).forEach(returnEntry);
+      entriesByJob = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
+      if (batch) {
+        noteBatchError('The program was restarted, which ended this task. Press ' +
+          word('submitLabel', trackedJob) + ' again.');
+        endBatch();
+        return;
+      }
       if (wasTracked) {
         showError(word('failureTitle', trackedJob), 'The program was restarted, which ended it. Press ' +
           word('submitLabel', trackedJob) + ' again.');
@@ -282,7 +340,7 @@
     // A running job of this kind (another tab, or this page before a reload); with config.isOwnJob(job)
     // only one it accepts (Classify: a job of the view's model).
     function restoreRunningJob() {
-      if (tracked) {
+      if (tracked || batch || restoreBatch()) {
         return;
       }
       var running = webui.jobs.active().filter(function (job) {
@@ -293,11 +351,382 @@
       }
     }
 
+    // ------------------------------------------------------------ several jobs from one submit
+
+    // The batch of a submit whose first job was accepted; sessionStorage keeps it over a reload.
+    function startBatch(bodies, firstJob) {
+      batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
+        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? bodies.map(function (entry) {
+          return entry.name;
+        }) : null, entryPositions: [0], sentCount: 1, failures: [],
+        isPosting: true, isStopping: false, hasFocus: false };
+      runJobIds[firstJob.id] = true;
+    }
+
+    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped()}: bodies made at their turn.
+    function isNamedRun(bodies) {
+      return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
+    }
+
+    function noteEntryAccepted(entry, jobId) {
+      entriesByJob[jobId] = entry;
+      entry.onEnd(null);
+    }
+
+    // The job was stopped, or lost with the program: its entry can be started again.
+    function returnEntry(jobId) {
+      if (entriesByJob[jobId]) {
+        entriesByJob[jobId].onStopped();
+      }
+    }
+
+    // A batch of one job needs no record, except a named run: restoreRunningJob finds that job.
+    function saveBatch() {
+      try {
+        if (batch && (batch.names || batch.jobs.length > 1)) {
+          window.sessionStorage.setItem(batchKey, JSON.stringify(batch));
+        } else {
+          window.sessionStorage.removeItem(batchKey);
+        }
+      } catch (storageError) {
+        // Without the record, a reload follows the jobs one by one.
+      }
+    }
+
+    // A named run, whose followed job another start must not replace.
+    function isBatchRunning() {
+      return batch !== null && Boolean(batch.names);
+    }
+
+    function isBatchPosting() {
+      return isBatchRunning() && batch.isPosting;
+    }
+
+    function isBatchStopping() {
+      return batch !== null && batch.isStopping;
+    }
+
+    // "Image 2 of 4 · "; empty without a batch and while it stops. A named run counts its refused entries too.
+    function batchPrefix() {
+      if (!batch || batch.isStopping) {
+        return '';
+      }
+      var total = batch.isPosting || batch.names ? batch.wantedCount : batch.jobs.length;
+      var entryPos = !batch.names ? batch.pos
+        : batch.pos < batch.jobs.length ? batch.entryPositions[batch.pos] : batch.sentCount;
+      return total > 1 ? config.batchPartName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
+    }
+
+    function noteBatchError(text, code) {
+      batch.error = batch.error || { text: text, code: code };
+    }
+
+    function noteBatchFailure(entryPos, text, code) {
+      batch.failures.push({ name: batch.names[entryPos], text: text, code: code });
+    }
+
+    // What the error area says at the end, null without an error: what ended the run, else the first
+    // failure with its name; then the names of the other failures.
+    function batchEndError(ended) {
+      var failures = ended.failures || [];
+      var first = ended.error || failures[0];
+      if (!first) {
+        return null;
+      }
+      var others = (ended.error ? failures : failures.slice(1)).map(function (failure) {
+        return '"' + failure.name + '"';
+      });
+      return { text: (ended.error ? '' : '"' + first.name + '": ') + first.text +
+        (others.length ? ' Also not made: ' + others.join(', ') + '.' : ''), code: first.code };
+    }
+
+    // No job of the named run is left to show, and the next entry is on its way.
+    function showBatchSending() {
+      webui.setScreenState(screen, 'generating');
+      webui.setTextIfChanged(byId(prefix + '-progress-text'),
+        batchPrefix() + 'Sending the ' + config.batchPartName.toLowerCase());
+      webui.setTextIfChanged(byId(prefix + '-progress-eta'), '');
+      webui.setProgress(byId(prefix + '-progress-bar'), null);
+    }
+
+    // Makes and posts one body of ownBatch; null when the run stopped meanwhile. An upload no job took is deleted.
+    async function postEntry(ownBatch, entry, firstBody) {
+      if (!ownBatch.names) {
+        return postBody(entry);
+      }
+      var body = await entry.makeBody();
+      var isTaken = false;
+      try {
+        if (batch !== ownBatch || !ownBatch.isPosting) {
+          return null;
+        }
+        if (firstBody.model) {
+          body.model = firstBody.model;
+        }
+        var reply = await postBody(body);
+        isTaken = true;
+        return reply;
+      } finally {
+        if (!isTaken && body.upload) {
+          webui.api.del('/api/uploads/' + encodeURIComponent(body.upload)).catch(function () {});
+        }
+      }
+    }
+
+    // Sends the bodies after the first one by one. A refusal ends the sending and keeps the accepted jobs;
+    // in a named run one that concerns only its entry is noted, and the sending goes on.
+    async function postBatch(bodies, firstBody) {
+      var ownBatch = batch;
+      var isContactLost = false;
+      function isPosting() {
+        return batch === ownBatch && ownBatch.isPosting;
+      }
+      function showEnd() {
+        if (batch === ownBatch && !tracked) {
+          showNextBatchJob();
+        }
+      }
+      saveBatch();
+      try {
+        for (var bodyPos = 1; bodyPos < bodies.length && isPosting(); bodyPos += 1) {
+          var reply = null;
+          try {
+            reply = await postEntry(ownBatch, bodies[bodyPos], firstBody);
+          } catch (error) {
+            if (!isPosting() || !ownBatch.names || config.isRefusalForAll(error)) {
+              throw error;
+            }
+            noteBatchFailure(bodyPos, error.message, error.code);
+            ownBatch.sentCount += 1;
+            bodies[bodyPos].onEnd(error);
+            saveBatch();
+            if (!tracked) {
+              showNextBatchJob();
+            }
+            continue;
+          }
+          if (!reply && !isPosting()) {
+            return;
+          }
+          if (!reply || !reply.job) {
+            throw new Error('The program did not start the next one.');
+          }
+          webui.jobs.follow(reply.job.id);
+          runJobIds[reply.job.id] = true;
+          if (!isPosting()) {
+            // Accepted after Stop.
+            finishedIds[reply.job.id] = true;
+            webui.jobs.cancel(reply.job.id).catch(showStopError);
+            return;
+          }
+          ownBatch.jobs.push(reply.job);
+          ownBatch.entryPositions.push(bodyPos);
+          ownBatch.sentCount += 1;
+          if (ownBatch.names) {
+            noteEntryAccepted(bodies[bodyPos], reply.job.id);
+          }
+          saveBatch();
+          if (!tracked) {
+            showNextBatchJob();
+          }
+        }
+      } catch (error) {
+        if (isPosting()) {
+          isContactLost = error.isConnectionError;
+          noteBatchError(error.message, error.code);
+        }
+      }
+      if (isPosting()) {
+        ownBatch.isPosting = false;
+        // A reload during a POST also fails as lost contact; the reloaded page must not show that, and
+        // the end, which drops the record, waits until a page that is going away is gone.
+        if (isContactLost) {
+          window.setTimeout(showEnd, LEAVING_PAGE_MS);
+        } else {
+          saveBatch();
+          showEnd();
+        }
+      }
+    }
+
+    // When every accepted job ended while more are being sent, postBatch calls this again; when it ended
+    // before the list was read, in which endBatch looks up the outputs, noteListRead does.
+    function showNextBatchJob() {
+      var next = batch.jobs[batch.pos];
+      if (next) {
+        track(webui.jobs.find(next.id) || next, batch.hasFocus);
+      } else if (batch.isPosting && batch.names) {
+        showBatchSending();
+      } else if (!batch.isPosting && isListRead) {
+        endBatch();
+      }
+    }
+
+    function noteListRead() {
+      var wasListRead = isListRead;
+      isListRead = true;
+      if (!wasListRead && batch && !tracked) {
+        showNextBatchJob();
+      }
+    }
+
+    function finishBatchJob(job, hadFocus) {
+      var output = job.state === 'done' && job.result && job.result.output;
+      var entryPos = batch.names ? batch.entryPositions[batch.pos] : 0;
+      batch.pos += 1;
+      batch.hasFocus = hadFocus;
+      if (output) {
+        batch.outputIds.push(output.id);
+        addOutput(output);
+        renderRecentKeepingFocus();
+      } else if (job.state !== 'cancelled') {
+        var problem = job.error || 'It ended without a reason.';
+        if (batch.names) {
+          noteBatchFailure(entryPos, problem);
+        } else {
+          noteBatchError(problem);
+        }
+      }
+      saveBatch();
+      showNextBatchJob();
+    }
+
+    // "4 clips are ready.", "2 of 4 clips were made." or "None of the 4 clips was made."
+    function batchText(madeCount, wantedCount) {
+      if (madeCount === wantedCount) {
+        return madeCount + ' ' + config.keptNoun + ' are ready.';
+      }
+      return madeCount === 0 ? 'None of the ' + wantedCount + ' ' + config.keptNoun + ' was made.'
+        : madeCount + ' of ' + wantedCount + ' ' + config.keptNoun + ' ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
+    }
+
+    // The one notification of a run, unless the user pressed Stop.
+    function notifyBatchEnd(ended, text, error) {
+      if (hasRunNotice && !ended.isStopping) {
+        webui.jobNotices.notify(screen.closest('[data-screen]').getAttribute('data-screen-title') + ' · ' +
+          ended.wantedCount + ' ' + config.keptNoun, [text, error && error.text].filter(Boolean).join(' '),
+        webui.outputHash(config.kind), '');
+      }
+    }
+
+    // Shows the last output still listed (the user may delete one during the run), or the first with
+    // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen.
+    function endBatch() {
+      var ended = batch;
+      var madeCount = ended.outputIds.length;
+      var isComplete = madeCount === ended.wantedCount;
+      var error = batchEndError(ended);
+      var isStopped = ended.isStopping || (!isComplete && !error);
+      var text = batchText(madeCount, ended.wantedCount);
+      // The outputIds of an older page's record repeat the last one, see restoreBatch.
+      var listedIds = ended.outputIds.filter(function (id, idPos) {
+        return findOutput(id) && ended.outputIds.indexOf(id) === idPos;
+      });
+      var output = findOutput(listedIds[config.showsFirstOfBatch ? 0 : listedIds.length - 1]);
+      var isWaiting = !!config.onBatchEnd && listedIds.length > 1 && screen.hidden;
+      batch = null;
+      saveBatch();
+      if (error) {
+        showError(text, error.text, error.code);
+        webui.announce(text + ' ' + error.text);
+      } else {
+        settleState('ready');
+        webui.announce([isComplete ? '' : 'Stopped.', madeCount > 0 ? text : ''].filter(Boolean).join(' '));
+      }
+      notifyBatchEnd(ended, text, error);
+      if (config.onBatchEnd) {
+        config.onBatchEnd(listedIds);
+      }
+      if (output) {
+        showOtherResult(output, !isStopped && !isWaiting);
+      }
+      renderLinkNotice();
+      moveFocusAfterJob(ended.hasFocus, isComplete ? focusAfterDone() : focusAfterStop());
+      refreshRecent();
+      validate();
+      restoreRunningJob();
+    }
+
+    // Waiting jobs first, the newest first, so none starts when the running one ends.
+    async function stopBatch() {
+      var ownBatch = batch;
+      ownBatch.isStopping = true;
+      ownBatch.isPosting = false;
+      saveBatch();
+      if (!tracked) {
+        // Every accepted job has ended; only the answer of a POST was awaited.
+        endBatch();
+        return;
+      }
+      var waiting = ownBatch.jobs.slice(ownBatch.pos).reverse();
+      try {
+        for (var jobPos = 0; jobPos < waiting.length; jobPos += 1) {
+          await webui.jobs.cancel(waiting[jobPos].id);
+        }
+      } catch (error) {
+        if (batch === ownBatch) {
+          ownBatch.isStopping = false;
+          saveBatch();
+          showStopError(error);
+        }
+      }
+    }
+
+    // The files of a named run that were still to be sent are gone with the page.
+    function noteUnsentEntries(unsentCount) {
+      var noun = config.batchPartName.toLowerCase();
+      if (unsentCount > 0) {
+        noteBatchError('The page was reloaded before the other ' + (unsentCount === 1
+          ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
+      }
+    }
+
+    // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
+    function restoreBatch() {
+      var stored = null;
+      try {
+        stored = config.batchBodies ? JSON.parse(window.sessionStorage.getItem(batchKey) || 'null') : null;
+      } catch (storageError) {
+        stored = null;
+      }
+      if (!stored || !webui.system) {
+        return stored !== null;
+      }
+      if (stored.startedMs !== webui.system.started_ms) {
+        saveBatch();
+        return false;
+      }
+      batch = stored;
+      // A page of an older version stored only how many outputs were made and the last one.
+      batch.outputIds = batch.outputIds || Array(batch.madeCount).fill(batch.lastOutputId);
+      if (batch.isPosting) {
+        batch.isPosting = false;
+        if (batch.names) {
+          noteUnsentEntries(batch.wantedCount - batch.sentCount);
+        } else {
+          batch.wantedCount = batch.jobs.length;
+        }
+      }
+      batch.jobs.forEach(function (job) {
+        webui.jobs.follow(job.id);
+        runJobIds[job.id] = true;
+      });
+      showNextBatchJob();
+      if (isBatchStopping()) {
+        stopBatch();
+      }
+      return true;
+    }
+
     // ------------------------------------------------------------ submit / stop
+
+    function postBody(body) {
+      return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+    }
 
     function submit(event) {
       event.preventDefault();
-      if (submitButton.disabled || tracked || isSending) {
+      if (submitButton.disabled || tracked || batch || isSending) {
         return;
       }
       var values = config.readForm();
@@ -312,6 +741,7 @@
     function send(makeBody, hadFocus) {
       var entry = config.task ? webui.checkpoints.selected(config.task) : null;
       var sentBody = null;
+      var bodies = [];
       isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
       return (entry ? webui.checkpoints.confirmMemory(entry) : Promise.resolve(true)).then(function (isAccepted) {
@@ -323,7 +753,8 @@
             body.model = entry.id;
           }
           sentBody = body;
-          return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+          bodies = config.batchBodies ? config.batchBodies(body) : [body];
+          return postBody(isNamedRun(bodies) ? body : bodies[0]);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
         isSending = false;
@@ -335,6 +766,14 @@
           showError(word('failureTitle'), 'The program did not start it. Press ' +
             word('submitLabel') + ' again.');
           return;
+        }
+        // The user went on from the linked result.
+        leaveLink();
+        if (isNamedRun(bodies)) {
+          noteEntryAccepted(bodies[0], reply.job.id);
+        }
+        if (bodies.length > 1) {
+          startBatch(bodies, reply.job);
         }
         track(reply.job, false);
         if (config.onStarted) {
@@ -351,30 +790,44 @@
           byId(prefix + '-progress').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
         }
         webui.jobs.refresh().catch(function () {});
+        if (batch) {
+          postBatch(bodies, sentBody);
+        }
       }
 
       function onSubmitFailed(error) {
         if (config.onRefused && sentBody) {
           config.onRefused(sentBody, error);
         }
-        showError(word('failureTitle'), error.message, error.code);
+        var name = '';
+        if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
+          name = '"' + bodies[0].name + '": ';
+          bodies[0].onEnd(error);
+        }
+        showError(word('failureTitle'), name + error.message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
       }
     }
 
+    function showStopError(error) {
+      webui.setDisabledReason(stopButton, 'stopping', null);
+      showError(word('failureTitle', tracked && tracked.job), error.message);
+    }
+
     function stop() {
-      if (!tracked) {
+      if (!tracked && !batch) {
         return;
       }
-      tracked.hasFocus = tracked.hasFocus || document.activeElement === stopButton;
+      (tracked || batch).hasFocus = (tracked || batch).hasFocus || document.activeElement === stopButton;
       webui.setDisabledReason(stopButton, 'stopping', true);
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
-      webui.jobs.cancel(tracked.id).catch(function (error) {
-        webui.setDisabledReason(stopButton, 'stopping', null);
-        showError(word('failureTitle', tracked && tracked.job), error.message);
-      });
+      if (batch) {
+        stopBatch();
+      } else {
+        webui.jobs.cancel(tracked.id).catch(showStopError);
+      }
     }
 
     // ------------------------------------------------------------ outputs
@@ -385,8 +838,9 @@
       })[0] || null;
     }
 
+    // The result of a job never carries the Keep mark; an item the list already has does.
     function addOutput(output) {
-      outputs = [output].concat(outputs.filter(function (other) {
+      outputs = [findOutput(output.id) || output].concat(outputs.filter(function (other) {
         return other.id !== output.id;
       }));
       outputTotal = Math.max(outputTotal, outputs.length);
@@ -404,7 +858,11 @@
         // A Save as MP3 failure belongs to the clip that was shown.
         webui.setAlertText(byId(prefix + '-mp3-error'), '');
       }
+      if ((output ? output.id : null) !== currentId) {
+        webui.setAlertText(resultKeepError, '');
+      }
       currentId = output ? output.id : null;
+      renderKeepButton(keepButton, findOutput(currentId));
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
       if (comparison) {
@@ -429,6 +887,64 @@
           playQuietly(player);
         }
       }
+    }
+
+    // ------------------------------------------------------------ the result the address names
+
+    // #<screen>/<output id>, an Activity link. An address without an id leaves the shown result alone.
+    function openAddress() {
+      linkedId = webui.outputIdOfHash(config.kind) || null;
+      isLinkedMissing = false;
+      renderLinkNotice();
+      if (linkedId) {
+        if (findOutput(linkedId)) {
+          showLinkedResult();
+        }
+        // In place of a pending Show more, whose end would move the focus; the reply tells whether the result is still there.
+        recentRequest = null;
+        refreshRecent();
+      }
+    }
+
+    function showLinkedResult() {
+      if (linkedId !== currentId) {
+        showResult(findOutput(linkedId), false);
+      }
+      scrollToLinked();
+    }
+
+    // After webui-shell.js and the video mode have shown the screen.
+    function scrollToLinked() {
+      window.requestAnimationFrame(function () {
+        if (linkedId && !screen.hidden) {
+          (linkNotice.textContent ? linkNotice : byId(prefix + '-result'))
+            .scrollIntoView({ block: isPhone() ? 'start' : 'nearest' });
+        }
+      });
+    }
+
+    function renderLinkNotice() {
+      webui.setTextIfChanged(linkNotice, !linkedId ? ''
+        : isLinkedMissing ? 'This result is no longer on the server.'
+          : tracked || batch ? 'Wait until the running task ends, then open this result again.' : '');
+    }
+
+    // Back to the screen's own address, so that the same link opens its result again.
+    function leaveLink() {
+      if (linkedId && webui.outputIdOfHash(config.kind) === linkedId) {
+        window.history.replaceState(window.history.state, '', webui.outputHash(config.kind));
+      }
+      linkedId = null;
+      isLinkedMissing = false;
+      renderLinkNotice();
+    }
+
+    // For a result the user chose or a job made, in place of the one the address names.
+    function showOtherResult(output, isNew, seekTime) {
+      if (!output || output.id !== linkedId) {
+        leaveLink();
+      }
+      showResult(output, isNew, seekTime);
     }
 
     // Shown when the output recorded the seed it was made with.
@@ -462,7 +978,7 @@
       var shouldPlay = !player.paused || player.ended;
       var position = player.ended ? 0 : pendingTime || player.currentTime;
       player.pause();
-      showResult(output, false, position);
+      showOtherResult(output, false, position);
       if (shouldPlay) {
         playQuietly(player);
       }
@@ -574,6 +1090,11 @@
 
     // ------------------------------------------------------------ search in the recent list
 
+    // The search box or Kept only hides rows.
+    function isFiltering() {
+      return searchedWords.length > 0 || isKeptOnly;
+    }
+
     function hasUnlistedOutputs() {
       return outputs.length < Math.min(outputTotal, MAX_RECENT);
     }
@@ -587,7 +1108,7 @@
     }
 
     function searchStatusText(shownCount) {
-      if (searchedWords.length === 0) {
+      if (!isFiltering()) {
         return '';
       }
       if (hasUnlistedOutputs()) {
@@ -602,26 +1123,36 @@
       var shownCount = 0;
       outputs.forEach(function (output, listPos) {
         var row = recentList.children[listPos];
-        row.hidden = searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords);
+        row.hidden = (isKeptOnly && !output.kept_by_user) ||
+          (searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords));
         shownCount += row.hidden ? 0 : 1;
       });
-      searchGroup.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
-        !searchGroup.contains(document.activeElement);
+      searchInput.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
+        document.activeElement !== searchInput;
+      webui.field(searchGroup, 'hint').hidden = searchInput.hidden || !config.searchHint;
+      keptOnlyButton.hidden = keptByUserTotal === 0 && !isKeptOnly && document.activeElement !== keptOnlyButton;
+      keptOnlyButton.setAttribute('aria-pressed', String(isKeptOnly));
+      searchGroup.hidden = searchInput.hidden && keptOnlyButton.hidden;
       searchGroup.querySelector('[data-action="clear-search"]').hidden = !searchInput.value;
       webui.setTextIfChanged(webui.field(searchGroup, 'status'), searchStatusText(shownCount));
       if (moreButton) {
-        moreButton.hidden = searchedWords.length > 0 || outputs.length >= outputTotal;
+        moreButton.hidden = isFiltering() || outputs.length >= outputTotal;
       }
     }
 
-    // The first word loads every kept output, in place of a pending Show more.
-    function onSearchInput() {
-      var wasSearching = searchedWords.length > 0;
-      searchedWords = webui.searchWords(searchInput.value);
-      if (!wasSearching && searchedWords.length > 0 && (recentRequest || hasUnlistedOutputs())) {
+    // The first word, or Kept only, loads every output, in place of a pending Show more.
+    function setFilter(words, isOnlyKept) {
+      var wasFiltering = isFiltering();
+      searchedWords = words;
+      isKeptOnly = isOnlyKept;
+      if (!wasFiltering && isFiltering() && (recentRequest || hasUnlistedOutputs())) {
         refreshRecent();
       }
       applySearch();
+    }
+
+    function onSearchInput() {
+      setFilter(webui.searchWords(searchInput.value), isKeptOnly);
     }
 
     function clearSearch() {
@@ -645,7 +1176,6 @@
       if (config.searchHint) {
         hint.id = prefix + '-recent-search-hint';
         hint.textContent = config.searchHint;
-        hint.hidden = false;
         searchInput.setAttribute('aria-describedby', hint.id);
       }
       searchInput.addEventListener('input', onSearchInput);
@@ -657,16 +1187,24 @@
         }
       });
       searchGroup.querySelector('[data-action="clear-search"]').addEventListener('click', clearSearch);
+      keptOnlyButton.setAttribute('aria-controls', recentList.id);
+      keptOnlyButton.addEventListener('click', function () {
+        setFilter(searchedWords, !isKeptOnly);
+      });
     }
 
-    // A reload replaces the rows: the same button of the same row keeps the focus.
+    // A reload replaces the rows: the same button of the same row keeps the focus, or that button
+    // of a neighbour when Kept only hid the row or the reload no longer has it.
     function renderRecentKeepingFocus() {
       var focused = recentList.contains(document.activeElement) ? document.activeElement : null;
       var row = focused && focused.closest('[data-output-id]');
+      var listPos = Array.from(recentList.children).indexOf(row);
       renderRecent();
-      var target = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId +
-        '"] [data-action="' + focused.dataset.action + '"]');
-      if (target) {
+      var newRow = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId + '"]');
+      var target = newRow && newRow.querySelector('[data-action="' + focused.dataset.action + '"]');
+      if (row && (!newRow || newRow.hidden)) {
+        focusNearRow(newRow ? Array.from(recentList.children).indexOf(newRow) : listPos, focused.dataset.action);
+      } else if (target) {
         target.focus({ preventScroll: true });
       }
     }
@@ -676,6 +1214,7 @@
       if (outputs.length === 0) {
         searchInput.value = '';
         searchedWords = [];
+        isKeptOnly = false;
       }
       recentList.textContent = '';
       outputs.forEach(function (output) {
@@ -704,13 +1243,13 @@
         if (openButton) {
           // On a phone the result area is above the list, out of sight.
           openButton.addEventListener('click', function () {
-            showResult(output, false);
+            showOtherResult(output, false);
             byId(prefix + '-result').scrollIntoView({ block: 'nearest' });
           });
         }
         if (playButton && player) {
           playButton.addEventListener('click', function () {
-            showResult(output, false);
+            showOtherResult(output, false);
             playQuietly(player);
           });
         }
@@ -721,6 +1260,12 @@
           });
         }
         if (deleteButton) {
+          var rowKeepButton = webui.cloneTemplate('tpl-row-keep');
+          deleteButton.before(rowKeepButton);
+          renderKeepButton(rowKeepButton, output);
+          rowKeepButton.addEventListener('click', function () {
+            setKept(output.id, recentKeepError);
+          });
           deleteButton.addEventListener('click', function () {
             deleteOutput(output, deleteButton);
           });
@@ -728,16 +1273,27 @@
         recentList.appendChild(item);
       });
       if (recentNote) {
-        webui.setTextIfChanged(recentNote, maxKept > 0 ? config.keptText(maxKept) : '');
+        webui.setTextIfChanged(recentNote, maxKept > 0 ? keptNoteText() : '');
       }
+      renderKeepButton(keepButton, findOutput(currentId));
       if (comparison && findOutput(currentId)) {
         renderComparison();
       }
       applySearch();
+      document.dispatchEvent(new CustomEvent('webui:outputs', { detail: { kind: config.kind } }));
+    }
+
+    function keptNoteText() {
+      var noun = config.keptNoun;
+      return 'The server holds up to ' + maxKept + ' ' + noun + ' and deletes the oldest automatically. ' +
+        noun.charAt(0).toUpperCase() + noun.slice(1) + ' marked Keep stay (' + keptByUserTotal + ' of at most ' +
+        maxKeptByUser + ').' + (config.keptNote ? ' ' + config.keptNote : '');
     }
 
     function applyList(reply, isAppend) {
       maxKept = reply.max_kept;
+      keptByUserTotal = reply.kept_by_user_total;
+      maxKeptByUser = reply.kept_by_user_max;
       outputTotal = reply.total;
       outputs = isAppend ? outputs.concat(reply.outputs.filter(function (output) {
         return !findOutput(output.id);
@@ -746,16 +1302,16 @@
     }
 
     // When Show more overlaps a refresh, load both pages together. The old offset
-    // can point at a different clip after another tab adds or deletes one. A search reads all.
+    // can point at a different clip after another tab adds or deletes one. A search, Kept only or the result
+    // of the address reads all.
     function refreshRecent(showMore) {
-      var isSearching = searchedWords.length > 0;
-      var isAppend = showMore && !recentRequest && !pair;
-      var firstNewPos = showMore ? outputs.length : !isSearching && recentRequest ? recentRequest.firstNewPos : null;
+      var isAppend = showMore && !recentRequest && !pair && !linkedId;
+      var firstNewPos = showMore ? outputs.length : !isFiltering() && recentRequest ? recentRequest.firstNewPos : null;
       var request = { firstNewPos: firstNewPos };
       recentRequest = request;
-      var limit = isSearching ? MAX_RECENT
+      var limit = isFiltering() ? MAX_RECENT
         : Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
-      var query = pair ? MAX_RECENT : limit;
+      var query = pair || linkedId ? MAX_RECENT : limit;
       if (isAppend) {
         query = RECENT_PAGE + '&offset=' + firstNewPos;
       }
@@ -763,30 +1319,42 @@
         if (request !== recentRequest) {
           return;
         }
-        // A new clip in another tab can push a saved side past the last visible row.
+        // A new clip in another tab can push a saved side past the last visible row; a linked one may be far down.
         if (!isAppend && reply.outputs.length > limit) {
           reply.outputs.forEach(function (output, index) {
-            if (output.id === currentId || (pair && (output.id === pair.A || output.id === pair.B))) {
+            if (output.id === currentId || output.id === linkedId || (pair && (output.id === pair.A || output.id === pair.B))) {
               limit = Math.max(limit, index + 1);
             }
           });
           reply.outputs = reply.outputs.slice(0, limit);
         }
         applyList(reply, isAppend);
-        if (!findOutput(currentId)) {
+        var wasLinkedMissing = isLinkedMissing;
+        isLinkedMissing = linkedId !== null && !findOutput(linkedId);
+        renderLinkNotice();
+        if (linkedId && linkedId !== currentId && !isLinkedMissing) {
+          showLinkedResult();
+        } else if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
         }
-        if (firstNewPos !== null) {
+        if (isLinkedMissing && !wasLinkedMissing) {
+          scrollToLinked();
+        }
+        // A user who went on to a row while Show more loaded stays there.
+        if (firstNewPos !== null && !recentList.contains(document.activeElement)) {
           var firstNew = recentList.children[firstNewPos];
           var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
           (target || submitButton).focus();
         }
       }, function () {
-        // The connection banner tells the user; the list stays as it was.
+        // The connection banner tells the user; the list stays as it was. Also a request that another one
+        // replaced counts here, or a list that never answers would hold up the end of a batch.
+        noteListRead();
       }).finally(function () {
         if (request === recentRequest) {
           recentRequest = null;
           applySearch();
+          noteListRead();
         }
       });
     }
@@ -807,24 +1375,25 @@
       }
     }
 
-    // After the row at listPos (-1: it was not listed) is gone: the next visible row, else the previous one,
-    // else the search box during a search.
-    function focusAfterDelete(listPos) {
+    // After the row at listPos (-1: it was not listed) is gone or hidden: the button action of the next
+    // visible row, else of the previous one, else Kept only or the search box when one of them hides rows.
+    function focusNearRow(listPos, action) {
       var rows = listPos >= 0 ? Array.from(recentList.children) : [];
       var isVisible = function (row) {
         return !row.hidden;
       };
       var item = rows.slice(listPos).filter(isVisible)[0] || rows.slice(0, listPos).filter(isVisible).pop();
-      var target = item && (item.querySelector('[data-action="delete"]') || item.querySelector('button, a'));
-      (target || (searchedWords.length > 0 && searchInput) || formFocusTarget() || submitButton).focus();
+      var target = item && (item.querySelector('[data-action="' + action + '"]') || item.querySelector('button, a'));
+      (target || (isKeptOnly && keptOnlyButton) || (searchedWords.length > 0 && searchInput) ||
+        formFocusTarget() || submitButton).focus();
     }
 
     function deleteOutput(output, button) {
       webui.confirm({
         title: word('deleteTitle', output),
-        text: config.deleteText(output),
+        text: config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
         acceptLabel: 'Delete',
-        cancelLabel: 'Keep'
+        cancelLabel: 'Cancel'
       }).then(function (isAccepted) {
         if (!isAccepted) {
           if (button) {
@@ -838,12 +1407,14 @@
           }
         }).then(function () {
           recentRequest = null;
-          var listPos = outputs.indexOf(findOutput(output.id));
+          var listed = findOutput(output.id);
+          var listPos = outputs.indexOf(listed);
           outputs = outputs.filter(function (other) {
             return other.id !== output.id;
           });
           if (listPos >= 0) {
             outputTotal = Math.max(0, outputTotal - 1);
+            keptByUserTotal -= listed.kept_by_user ? 1 : 0;
           }
           if (player && player.getAttribute('src') === output.url) {
             clearPlayer();
@@ -853,17 +1424,82 @@
             config.onDelete(output);
           }
           if (output.id === currentId) {
-            showResult(fallbackOutput(), false);
+            showOtherResult(fallbackOutput(), false);
           }
           renderRecent();
-          focusAfterDelete(listPos);
-          if (searchedWords.length > 0 && hasUnlistedOutputs()) {
+          focusNearRow(listPos, 'delete');
+          if ((isFiltering() && hasUnlistedOutputs()) || (linkedId && !findOutput(linkedId))) {
             refreshRecent();
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
           showError(config.deleteFailureTitle || 'The item was not deleted.', error.message);
         });
+      });
+    }
+
+    // ------------------------------------------------------------ Keep
+
+    // One line for a failed Keep request or the address's result; the screen itself stays in its state.
+    function alertLine(id) {
+      var line = document.createElement('div');
+      line.id = id;
+      line.className = 'form-error';
+      line.setAttribute('role', 'alert');
+      return line;
+    }
+
+    function renderKeepButton(button, output) {
+      if (button && output) {
+        button.setAttribute('aria-pressed', String(!!output.kept_by_user));
+      }
+    }
+
+    // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
+    function setKept(outputId, errorLine) {
+      var output = findOutput(outputId);
+      if (!output || keepSendingIds[outputId]) {
+        return;
+      }
+      var isKept = !output.kept_by_user;
+      keepSendingIds[outputId] = true;
+      webui.setAlertText(resultKeepError, '');
+      webui.setAlertText(recentKeepError, '');
+      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
+        { keep: isKept }).then(function (reply) {
+        var listed = findOutput(outputId);
+        if (listed) {
+          keptByUserTotal += (reply.output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
+          outputs[outputs.indexOf(listed)] = reply.output;
+          renderRecentKeepingFocus();
+        }
+        webui.announce(isKept ? 'Kept.' : 'No longer kept.');
+        // Replaces a list request sent before the change, whose answer would undo it here.
+        refreshRecent();
+      }, function (error) {
+        var isGone = error.status === 404;
+        return Promise.resolve(isGone ? refreshRecent() : null).then(function () {
+          webui.setAlertText(errorLine, 'Keep was not changed. ' +
+            (isGone ? 'This result is no longer on the server.' : error.message), error.code);
+          if (errorLine === recentKeepError) {
+            // The pressed row may be far below the line.
+            recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+          }
+        });
+      }).finally(function () {
+        delete keepSendingIds[outputId];
+      });
+    }
+
+    // Keep stands before Delete in the result panel, its error line under the buttons.
+    function wireKeep(removeButton) {
+      keepButton = webui.cloneTemplate('tpl-result-keep');
+      keepButton.id = prefix + '-keep';
+      removeButton.before(keepButton);
+      removeButton.closest('.result-actions').after(resultKeepError);
+      recentList.before(recentKeepError);
+      keepButton.addEventListener('click', function () {
+        setKept(currentId, resultKeepError);
       });
     }
 
@@ -895,12 +1531,6 @@
 
     // POST .../mp3 (the server makes <id>.mp3 once and keeps it beside the WAV),
     // then the browser saves it as "<WAV name>.mp3".
-    // The clip's own words for a failure sentence: its text or description, cut short.
-    function clipName(output) {
-      var settings = output.settings || {};
-      return excerpt(settings.text || settings.prompt || settings.title || settings.sound || output.id, 40);
-    }
-
     function saveMp3(output, button, isRow) {
       if (mp3MakingIds[output.id]) {
         return;
@@ -912,7 +1542,7 @@
       saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
         return null;
       }, function (error) {
-        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message, error.code);
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output, 40) + '": ' + error.message, error.code);
       }).finally(function () {
         delete mp3MakingIds[output.id];
         renderMp3Buttons();
@@ -960,6 +1590,7 @@
         });
       }
       if (ids.remove) {
+        wireKeep(byId(ids.remove));
         byId(ids.remove).addEventListener('click', function (event) {
           var output = findOutput(currentId);
           if (output) {
@@ -987,6 +1618,8 @@
         refreshRecent(true);
       });
     }
+    linkNotice.classList.add('mb-3');
+    byId(prefix + '-result').before(linkNotice);
     wireResultActions();
     wireSearch();
     if (comparison) {
@@ -994,6 +1627,11 @@
     }
     screen.addEventListener('webui:checkpoint', validate);
     document.addEventListener('webui:server-restart', onServerRestart);
+    if (hasRunNotice) {
+      webui.jobNotices.leaveOut(function (jobId) {
+        return runJobIds[jobId] === true;
+      });
+    }
     webui.jobs.subscribe(function (store, changes) {
       if (!hasRestored) {
         hasRestored = true;
@@ -1015,8 +1653,32 @@
         restoreRunningJob();
       }
     });
+    if (config.batchBodies) {
+      webui.onSystem(restoreRunningJob);
+      webui.askBeforeUnload(isBatchPosting);
+    }
+    document.addEventListener('webui:route', openAddress);
+    // An Activity link to the address already open fires no hashchange.
+    byId('jobs-panel').addEventListener('click', function (event) {
+      var link = event.target.closest('a');
+      if (linkedId && link && link.hash === window.location.hash) {
+        openAddress();
+      }
+    });
+    // The first webui:route came before this script; the list's reply opens the result.
+    linkedId = webui.outputIdOfHash(config.kind) || null;
     validate();
-    refreshRecent();
+    resultLists.push({
+      kind: config.kind,
+      outputs: function () {
+        return outputs;
+      },
+      firstRead: refreshRecent(),
+      resultName: config.resultName || clipName,
+      thumbnailUrl: config.thumbnailUrl || function () {
+        return '';
+      }
+    });
 
     return {
       validate: validate,
@@ -1038,7 +1700,7 @@
       isSending: function () {
         return isSending;
       },
-      showResult: showResult,
+      showResult: showOtherResult,
       applySettings: applySettings,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,
@@ -1050,8 +1712,10 @@
         return outputs;
       },
       isBusy: function () {
-        return tracked !== null;
+        return tracked !== null || batch !== null;
       },
+      isBatchRunning: isBatchRunning,
+      isBatchPosting: isBatchPosting,
       followOwnJob: followOwnJob
     };
   }
@@ -1260,6 +1924,12 @@
       : characters.join('');
   }
 
+  // The clip's own words: its text or description, cut to maxChars characters (default 80).
+  function clipName(output, maxChars) {
+    var settings = output.settings || {};
+    return excerpt(settings.text || settings.prompt || settings.title || settings.sound || output.id, maxChars);
+  }
+
   // Browsers refuse play() without a user gesture; the controls stay usable.
   function playQuietly(player) {
     var playing = player.play();
@@ -1270,6 +1940,7 @@
 
   webui.createTaskScreen = createTaskScreen;
   webui.taskScreen = {
+    resultLists: resultLists,
     advancedSettings: advancedSettings,
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,

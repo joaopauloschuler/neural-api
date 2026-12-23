@@ -2,7 +2,7 @@
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
  * Cut Out, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
- * needed, sent with POST /api/uploads); and the before / after view of a
+ * needed, made smaller when the user asks, sent with POST /api/uploads); and the before / after view of a
  * result with its original, also at its actual size in a dialog; the picture
  * reading, checks, thumbnail and conversion are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
  */
@@ -19,6 +19,7 @@
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+  var PNG_FAILURE_TEXT = 'This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.';
 
   // ------------------------------------------------------------ words
 
@@ -43,6 +44,20 @@
         ' takes. Choose a smaller image, or make this one smaller first.';
     }
     return '';
+  }
+
+  // The largest size of the same shape within limits {side_max, pixels_max}, for an image above them.
+  function sizeWithinLimits(width, height, limits) {
+    var longSide = Math.max(width, height);
+    var shortSide = Math.min(width, height);
+    var newLong = Math.floor(Math.min(limits.side_max, Math.sqrt(limits.pixels_max * longSide / shortSide)));
+    var exactShort = shortSide * newLong / longSide;
+    var newShort = Math.round(exactShort);
+    if (newLong * newShort > limits.pixels_max) {
+      newShort = Math.floor(exactShort);
+    }
+    newShort = Math.max(1, newShort);
+    return width >= height ? { width: newLong, height: newShort } : { width: newShort, height: newLong };
   }
 
   function tooManyBytesText(bytes, limits) {
@@ -113,21 +128,66 @@
     });
   }
 
-  // A canvas with the bitmap at most sideMax pixels on its long side; background
-  // (a CSS colour) is painted first when given, for a format without transparency.
-  function scaledCanvas(bitmap, sideMax, background) {
-    var shrink = Math.min(1, sideMax / Math.max(bitmap.width, bitmap.height));
+  // Fills the canvas with the bitmap, cropped at its centre, as CSS "center / cover" does.
+  function drawCover(context, bitmap) {
+    var canvas = context.canvas;
+    var scale = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
+    var width = canvas.width / scale;
+    var height = canvas.height / scale;
+    context.drawImage(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height,
+      0, 0, canvas.width, canvas.height);
+  }
+
+  // A canvas of width × height with the whole bitmap; background (a CSS colour, or a bitmap
+  // for drawCover) is painted first when given.
+  function canvasOfSize(bitmap, width, height, background) {
     var canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * shrink));
-    canvas.height = Math.max(1, Math.round(bitmap.height * shrink));
+    canvas.width = width;
+    canvas.height = height;
     var context = canvas.getContext('2d');
     context.imageSmoothingQuality = 'high';
-    if (background) {
+    if (background && typeof background !== 'string') {
+      drawCover(context, background);
+    } else if (background) {
       context.fillStyle = background;
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return canvas;
+  }
+
+  // A promise of the picture at url, full size, as a PNG over background (an item of background-choice.js).
+  function pngOverBackground(url, background) {
+    return webui.fileChoice.fetchFile(url, '').then(function (file) {
+      return readPicture(file, false);
+    }).then(function (picture) {
+      var bitmap = picture.bitmap;
+      return (background.file ? pngOverPicture(bitmap, background.file)
+        : bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
+        bitmap.close();
+      });
+    });
+  }
+
+  // A promise of the bitmap as a PNG over the picture in file, which is read again at its full size.
+  function pngOverPicture(bitmap, file) {
+    return readPicture(file, false).then(function (picture) {
+      return bitmapToPng(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
+        picture.bitmap.close();
+      });
+    });
+  }
+
+  // The CSS background of an item of background-choice.js; '' leaves the checkerboard.
+  function backgroundCss(background) {
+    return background.previewUrl ? 'url("' + background.previewUrl + '") center / cover' : background.color || '';
+  }
+
+  // canvasOfSize with the bitmap at most sideMax pixels on its long side.
+  function scaledCanvas(bitmap, sideMax, background) {
+    var shrink = Math.min(1, sideMax / Math.max(bitmap.width, bitmap.height));
+    return canvasOfSize(bitmap, Math.max(1, Math.round(bitmap.width * shrink)),
+      Math.max(1, Math.round(bitmap.height * shrink)), background);
   }
 
   // A small copy for the preview (img-src allows data: URLs, not blob: URLs).
@@ -168,9 +228,16 @@
         if (blob) {
           resolve(blob);
         } else {
-          reject(new Error('This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.'));
+          reject(new Error(PNG_FAILURE_TEXT));
         }
       }, 'image/png');
+    });
+  }
+
+  // A promise of canvasOfSize as a PNG; a drawing error rejects instead of throwing.
+  function bitmapToPng(bitmap, width, height, background) {
+    return Promise.resolve().then(function () {
+      return canvasToPng(canvasOfSize(bitmap, width, height, background));
     });
   }
 
@@ -179,22 +246,34 @@
     if (image.isSentAsIs) {
       return Promise.resolve(image.file);
     }
-    // Drawn inside the chain, so a drawing error rejects instead of throwing.
-    return Promise.resolve().then(function () {
-      var canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      canvas.getContext('2d').drawImage(image.bitmap, 0, 0);
-      return canvasToPng(canvas);
+    return bitmapToPng(image.bitmap, image.width, image.height);
+  }
+
+  // A promise of the bytes to send for a readPicture result, a picture above the pixel limits made smaller.
+  // Rejects with the sentence when they are above the byte limit; the caller closes the bitmap.
+  function blobWithinLimits(file, picture, limits) {
+    var bitmap = picture.bitmap;
+    var isTooLarge = tooLargeText(bitmap.width, bitmap.height, limits) !== '';
+    var size = isTooLarge ? sizeWithinLimits(bitmap.width, bitmap.height, limits) : bitmap;
+    return fileToSend({ file: file, isSentAsIs: picture.isSentAsIs && !isTooLarge, bitmap: bitmap,
+      width: size.width, height: size.height }).then(function (blob) {
+      var problem = tooManyBytesText(blob.size, limits);
+      if (problem) {
+        throw new Error(problem);
+      }
+      return blob;
     });
   }
 
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
-  // and <prefix>-choice-image, the preview.
+  // and <prefix>-choice-image, the preview; with canMakeSmaller also <prefix>-choice-shrink.
   function createImageChoice(config) {
     var choiceImage = byId(config.prefix + '-choice-image');
+    var shrinkButton = config.canMakeSmaller ? byId(config.prefix + '-choice-shrink') : null;
+    // The size {width, height} of the user's own picture, by the File made smaller from it.
+    var firstSizeOfFile = new window.WeakMap();
 
     function resultSizeText(width, height) {
       var result = config.resultSize(width, height);
@@ -213,11 +292,70 @@
       }
     }
 
-    return webui.createFileChoice({
+    // The size the button offers for a chosen file above the pixel limits; null without an offer.
+    function offeredSize(item) {
+      var limits = config.limits();
+      if (!item || !item.file || item.isReading || item.problem || !tooLargeText(item.width, item.height, limits)) {
+        return null;
+      }
+      var size = sizeWithinLimits(item.width, item.height, limits);
+      return config.shapeText && config.shapeText(size.width, size.height) ? null : size;
+    }
+
+    function renderShrinkButton(item) {
+      var size = offeredSize(item);
+      shrinkButton.hidden = !size;
+      if (size) {
+        webui.setTextIfChanged(shrinkButton, 'Use it at ' + sizeText(size.width, size.height));
+      }
+    }
+
+    // Decodes the chosen file again, draws it at the offered size and chooses that PNG in its place.
+    function makeSmaller() {
+      var item = fileChoice.chosen();
+      var size = offeredSize(item);
+      if (!size) {
+        return;
+      }
+      var file = item.file;
+      var firstSize = firstSizeOfFile.get(file) || { width: item.width, height: item.height };
+      // The pressed button hides; choose() moves the focus on from here.
+      byId(config.prefix + '-choose-other').focus();
+      var serial = fileChoice.reserve(item.name);
+      if (!serial) {
+        return;
+      }
+      readPicture(file, false).then(function (picture) {
+        return bitmapToPng(picture.bitmap, size.width, size.height).finally(function () {
+          picture.bitmap.close();
+        }).then(function (blob) {
+          var smallerFile = new File([blob], file.name, { type: 'image/png' });
+          firstSizeOfFile.set(smallerFile, firstSize);
+          if (config.onMadeSmaller) {
+            config.onMadeSmaller(file, smallerFile);
+          }
+          fileChoice.choose(smallerFile, serial);
+        }).catch(function (error) {
+          window.console.error('Picture choice: the picture could not be made smaller', error);
+          fileChoice.fail(serial, PNG_FAILURE_TEXT);
+        });
+      }, function () {
+        fileChoice.fail(serial, unreadableText(item.name));
+      });
+    }
+
+    // "made smaller from 6000 × 4000" after separator; '' for a picture at its own size.
+    function madeSmallerText(item, separator) {
+      var firstSize = item.file && firstSizeOfFile.get(item.file);
+      return firstSize ? separator + 'made smaller from ' + sizeText(firstSize.width, firstSize.height) : '';
+    }
+
+    var fileChoice = webui.createFileChoice({
       prefix: config.prefix,
       screen: config.screen,
       isAccepting: config.isAccepting,
-      waitingButtons: config.waitingButtons,
+      takeFiles: config.takeFiles,
+      waitingButtons: (config.waitingButtons || []).concat(shrinkButton || []),
       onChange: config.onChange,
       focusAfterChoice: config.focusAfterChoice,
       uploadPath: '/api/uploads',
@@ -264,11 +402,12 @@
           (config.shapeText ? config.shapeText(item.width, item.height) : '');
       },
       detailText: function (item) {
-        return resultSizeText(item.width, item.height);
+        return resultSizeText(item.width, item.height) + madeSmallerText(item, ' · ');
       },
       chosenText: function (item) {
         var result = config.resultSize(item.width, item.height);
         return (item.name ? item.name + ': ' : '') + sizeText(item.width, item.height) + ' pixels' +
+          madeSmallerText(item, ', ') +
           (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
       },
       renderChosen: function (item) {
@@ -277,6 +416,9 @@
         }
         if (item) {
           choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
+        }
+        if (shrinkButton) {
+          renderShrinkButton(item);
         }
       },
       isConverted: function (item) {
@@ -287,6 +429,10 @@
         return tooManyBytesText(blob.size, config.limits());
       }
     });
+    if (shrinkButton) {
+      shrinkButton.addEventListener('click', makeSmaller);
+    }
+    return fileChoice;
   }
 
   // ------------------------------------------------------------ before / after
@@ -301,6 +447,7 @@
     var compareControl = byId(prefix + '-compare-control');
     var actualSizeButton = byId(prefix + '-actual-size');
     var shownOutput = null;
+    var shownBackground = null;
 
     function setWipe() {
       var value = Number(range.value);
@@ -326,12 +473,19 @@
       compareControl.hidden = !output.input_url;
     }
 
-    // Takes the texts and the cut of another view's comparison ({alt, resultWord, resultEnd, wipe}).
+    // An item of background-choice.js behind the result's see-through pixels; null or "See-through": the checkerboard.
+    function setBackground(background) {
+      shownBackground = background;
+      resultImage.style.background = background ? backgroundCss(background) : '';
+    }
+
+    // Takes another view's comparison ({alt, resultWord, resultEnd, wipe, background}).
     function setComparison(comparison) {
       resultWord = comparison.resultWord;
       resultImage.alt = comparison.alt;
       compareControl.querySelector('.compare-ends').lastElementChild.textContent = comparison.resultEnd;
       range.value = comparison.wipe;
+      setBackground(comparison.background);
       setWipe();
     }
 
@@ -344,23 +498,41 @@
           alt: resultImage.alt,
           resultWord: resultWord,
           resultEnd: compareControl.querySelector('.compare-ends').lastElementChild.textContent,
-          wipe: range.value
+          wipe: range.value,
+          background: shownBackground
         });
       });
     }
-    return { show: show, setComparison: setComparison };
+    return { show: show, setComparison: setComparison, setBackground: setBackground };
   }
 
   // ------------------------------------------------------------ actual size
+
+  // The Bootstrap modal of a picture dialog: it hides on another address, and the focus returns to opener().
+  function createPictureModal(element, opener) {
+    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    // A running job or another screen can have hidden the button meanwhile.
+    element.addEventListener('hidden.bs.modal', function () {
+      var button = opener();
+      var target = button.offsetParent ? button : document.querySelector('[data-screen]:not([hidden]) h1');
+      target.focus({ preventScroll: true });
+    });
+    document.addEventListener('webui:route', function () {
+      modal.hide();
+    });
+    return modal;
+  }
 
   // The dialog "Actual size", one for all screens: open(opener, output, comparison).
   function createPictureView() {
     var element = byId('picture-view-dialog');
     var scroller = byId('picture-view-scroller');
     var actualRadio = byId('picture-view-actual');
-    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
     var compareView = createCompareView('picture-view', '');
     var openerButton = null;
+    var modal = createPictureModal(element, function () {
+      return openerButton;
+    });
 
     function centre() {
       scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;
@@ -380,14 +552,6 @@
     element.addEventListener('shown.bs.modal', function () {
       applySize();
       scroller.focus();
-    });
-    // A running job or another screen can have hidden the button meanwhile.
-    element.addEventListener('hidden.bs.modal', function () {
-      var target = openerButton.offsetParent ? openerButton : document.querySelector('[data-screen]:not([hidden]) h1');
-      target.focus({ preventScroll: true });
-    });
-    document.addEventListener('webui:route', function () {
-      modal.hide();
     });
 
     return function (opener, output, comparison) {
@@ -411,8 +575,15 @@
     tooLargeText: tooLargeText,
     tooManyBytesText: tooManyBytesText,
     readPicture: readPicture,
+    sizeWithinLimits: sizeWithinLimits,
+    bitmapToPng: bitmapToPng,
+    pngOverBackground: pngOverBackground,
+    backgroundCss: backgroundCss,
+    previewUrl: previewUrl,
     thumbnailUrl: thumbnailUrl,
+    createPictureModal: createPictureModal,
     fileToSend: fileToSend,
+    blobWithinLimits: blobWithinLimits,
     unreadableText: unreadableText
   };
 })();

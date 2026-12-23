@@ -11,12 +11,16 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser; **Save** writes the open one to a
-  Markdown file. With Gemma 4 E2B or E4B a message can
-  carry pictures and sounds (add, drop or paste them). **Continue in a new
-  chat** under a message copies the conversation up to there. **Save all
+  Markdown file. With any chat model you can add a text file of up to 100 KB
+  to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
+  can carry pictures and sounds (add, drop or paste them). **Continue the
+  answer** goes on with a stopped or cut-off answer. **Continue in a new
+  chat** under a message copies the conversation up to there. **Speak**
+  under an answer puts its text in the Speak screen. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.
-- **Speak**: English text to speech with Kokoro 82M and its voices.
+- **Speak**: English text to speech with Kokoro 82M and its voices. A text of
+  more than 2,000 characters is read in several clips, up to 10 at once.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
@@ -29,21 +33,26 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - [**Ask an AI agent**](#ask-an-ai-agent) lets you copy a prompt and paste a
   reply on Synth Sound, Music and Synth Music. Both Synth screens also let
   you ask a local Chat model.
-- **Image**: a picture from a description, with Stable Diffusion 1.5 or
-  Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
-  an instruction ("Make the red ball blue"): choose, drop or paste one, or
-  press Edit on an earlier result. With Stable Diffusion the "High res fix"
-  switch makes the picture, then enlarges it 1.5 or 2 times and refines it.
+- **Image**: a picture from a description (or 2 or 4 at once), with Stable
+  Diffusion 1.5 or Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also
+  edits a picture by an instruction ("Make the red ball blue"): choose, drop or
+  paste one, or press Edit on an earlier result. With Stable Diffusion the
+  "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
+  refines it.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
-  Super Resolution. This model comes with the program. Its Video
+  Super Resolution. This model comes with the program. Up to 20 pictures
+  chosen at once are enlarged one after another. Its Video
   mode enlarges every frame of an MP4 or MOV video and keeps the sound (needs
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays, up to 10 minutes) or of a microphone recording into text with OpenAI's Whisper; the
-  language is detected or chosen, and the text can be copied or saved. A chosen
+  language is detected or chosen, and the text can be copied, saved, or put in
+  Speak or a new chat. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting; the result is a transparent PNG. Its
+  Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
+  chosen at once are cut out one after another. **Background** puts
+  a colour or a picture of yours behind it in the view and in **Save image**. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
@@ -67,10 +76,12 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Text and Chat imports under `<data>/imported-datasets/`. You can cancel
   downloads or delete saved datasets. WebUI does not train language models.
 - **Models** lists models by task. Open a model to see its details and
-  available actions. **Add a chat model** accepts a folder on the server,
+  available actions. **Free up space…** deletes the files of several
+  downloaded models at once. **Add a chat model** accepts a folder on the server,
   a folder on your computer or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
-  time left, and a button to stop it.
+  time left, and a button to stop it. **Notify me when a task finishes** shows
+  a system notification while the page is hidden.
 - **OpenAI-style chat endpoints** (`/v1/chat/completions`, `/v1/completions`,
   `/v1/models`) for other programs on this computer.
 
@@ -126,7 +137,7 @@ Ctrl+C ends it at once.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
-   task's screen.
+   task's screen. Home links to the 6 newest under **Recent results**.
 
 ## Train an image classifier
 
@@ -173,8 +184,13 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    Follow progress under **Train** → **Training runs** or in **Activity**.
    WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the
-   picture at full resolution and the server resizes it for prediction.
+   picture at full resolution and the server resizes it for prediction. You
+   can choose up to 50 pictures at once and save the answers as CSV.
+   To compare the answers with a dataset, choose **View pictures** on it, then
+   **Check with held-out pictures**. Choose the model, then **Classify**.
    **View in Models** opens the model details.
+   **Training details** beside a trained model shows its accuracy per epoch
+   and settings, also after a restart.
 7. To start another run, choose an action on the result. Both reopen the
    training form and reuse available settings on the same dataset. WebUI
    saves each new model separately and leaves the original unchanged.
@@ -454,8 +470,9 @@ option, and how a choice on the page and a flag combine, is in
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
   Synth Music keeps projects and takes in `synth-sessions/`. Temporary
   previews share a configurable limit of 250 MiB by default.
-  For other results in `outputs/`, the program keeps the newest 200 of each
-  kind and deletes older ones.
+  For other results in `outputs/`, the program holds up to 200 of each
+  kind and deletes the oldest. It never deletes a result marked **Keep**
+  automatically; at most 100 of each kind can be marked.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
 - **Synth templates**: read from `examples/Synth/templates` below the
   current folder, or below the program's folder or one of its parents.

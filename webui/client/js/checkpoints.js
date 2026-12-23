@@ -568,24 +568,33 @@
       });
     },
 
-    // Unloads the model first when it is in memory, then deletes its files.
-    remove: function (id) {
+    // Unloads the model first when it is in memory, then deletes its files; resolves the
+    // DELETE reply. It announces nothing and does not read the states again.
+    deleteFiles: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
       return this.unloadIfLoaded(id, 'Delete').then(function () {
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
         checkpointStore.applyDetails(reply.checkpoint);
-        webui.announce(reply.freed_bytes > 0
-          ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
-          : 'Deleted ' + reply.checkpoint.name + '.');
-        webui.refreshSystem().catch(function () {});
-        return checkpointStore.fetch();
+        return reply;
       }, function (error) {
         checkpointStore.notes[id] = '';
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
         throw error;
+      });
+    },
+
+    // deleteFiles, announced; then the system line and the states are read again.
+    remove: function (id) {
+      var checkpointStore = this;
+      return this.deleteFiles(id).then(function (reply) {
+        webui.announce(reply.freed_bytes > 0
+          ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
+          : 'Deleted ' + reply.checkpoint.name + '.');
+        webui.refreshSystem().catch(function () {});
+        return checkpointStore.fetch();
       });
     },
 
@@ -743,6 +752,33 @@
     if (element) {
       webui.setTextIfChanged(element, text);
       element.hidden = text === '';
+    }
+  }
+
+  // The disk space warning of a checkpoint panel or a size item (root), with "Free up space…"
+  // while another model can be deleted. A focus on that button moves on when it goes.
+  function showDiskWarning(root, entry) {
+    var text = diskWarning(entry);
+    var button = root.querySelector('[data-action="free-space"]');
+    var hadFocus = document.activeElement === button;
+    webui.setTextIfChanged(webui.field(root, 'disk-warning-text'), text);
+    webui.field(root, 'disk-warning').hidden = text === '';
+    button.hidden = text === '' || !webui.freeSpace || !webui.freeSpace.hasModels(entry.id);
+    button.setAttribute('aria-label', 'Free up space… for ' + entry.name);
+    if (hadFocus && button.hidden) {
+      focusDownload(root);
+    }
+  }
+
+  // Focuses the Download button shown in root (may be null), else the heading of the screen or the pane.
+  function focusDownload(root) {
+    var candidates = root ? Array.from(root.querySelectorAll('[data-action="download"]')) : [];
+    candidates.push(document.querySelector('[data-screen]:not([hidden]) h1'), byId('checkpoint-pane-heading'));
+    var target = candidates.filter(function (element) {
+      return element && element.offsetParent !== null;
+    })[0];
+    if (target) {
+      target.focus();
     }
   }
 
@@ -991,6 +1027,8 @@
     confirmRemoveAdded: confirmRemoveAdded,
     fillDownloadProgress: fillDownloadProgress,
     showWarning: showWarning,
+    showDiskWarning: showDiskWarning,
+    focusDownload: focusDownload,
     runAction: runAction,
     confirmDelete: confirmDelete,
     diskBytesText: diskBytesText,
@@ -1098,7 +1136,7 @@
       showLicence(webui.field(panel, 'licence'), entry);
       webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
       showWarning(webui.field(panel, 'memory-warning'), memoryWarning(entry));
-      showWarning(webui.field(panel, 'disk-warning'), diskWarning(entry));
+      showDiskWarning(panel, entry);
       if (availability.state === 'downloading') {
         fillDownloadProgress(panel, entry);
         setSubmitBlocked(submit.label + ' turns on when the download finishes.');

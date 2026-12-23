@@ -13,6 +13,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
+  var DETAILS_ROUTE = 'details';
   var MIN_CLASS_PICTURES = 2;
   // The server's categories_min, for the plan shown before GET /api/datasets has answered.
   var MIN_CLASSES = 2;
@@ -1181,6 +1182,9 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (subPath[0] === CLASSIFY_ROUTE && (!subPath[1] || routeId(subPath, CLASSIFY_ROUTE))) {
       return 'classify';
     }
+    if (routeId(subPath, DETAILS_ROUTE) && subPath.length === 2) {
+      return 'details';
+    }
     return training ? (training.mode === 'start' ? 'start' : 'train') : 'lists';
   }
 
@@ -1194,6 +1198,9 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (!byId('classifiers-network').hidden) {
       return 'network';
     }
+    if (!byId('classifiers-details').hidden) {
+      return 'details';
+    }
     if (byId('classifiers-train').hidden) {
       return 'lists';
     }
@@ -1202,7 +1209,7 @@ window.webui.createImageDatasetForm = function (dialog) {
 
   var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier',
     start: 'Choose a starting point', network: 'Train a new classifier', train: 'Train a classifier',
-    classify: 'Classify pictures' };
+    classify: 'Classify pictures', details: 'Training details' };
 
   function applyRoute(subPath, isScreenChange) {
     if (subPath[0] === NEW_ROUTE && subPath[1]) {
@@ -1239,6 +1246,12 @@ window.webui.createImageDatasetForm = function (dialog) {
       webui.classifyView.open(routeId(subPath, CLASSIFY_ROUTE));
     } else {
       webui.classifyView.close(view === 'lists');
+    }
+    byId('classifiers-details').hidden = view !== 'details';
+    if (view === 'details') {
+      webui.classifierDetails.open(routeId(subPath, DETAILS_ROUTE));
+    } else {
+      webui.classifierDetails.close();
     }
     if (view !== wasView && !isScreenChange) {
       byId('app-main').scrollTop = 0;
@@ -1388,6 +1401,7 @@ window.webui.createImageDatasetForm = function (dialog) {
         webui.classifierTraining.close();
         webui.classifierNetwork.close();
         webui.classifyView.close(false);
+        webui.classifierDetails.close();
       }
     });
     document.addEventListener('webui:server-restart', function () {

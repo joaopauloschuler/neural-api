@@ -878,10 +878,78 @@ h3[tabindex="-1"]:focus {
   text-align: center;
 }
 
+.home-results {
+  margin-top: 2rem;
+}
+
+.home-result-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-result {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem;
+  border-radius: 0.5rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.home-result:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.home-result-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  flex: none;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background-color: var(--bs-secondary-bg);
+  color: var(--bs-secondary-color);
+  font-size: 1.25rem;
+}
+
+.home-result-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.home-result-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.home-result-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-result-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
 @media (min-width: 576px) {
   .home-tiles {
     grid-template-columns: 1fr 1fr;
     gap: 1rem;
+  }
+
+  .home-result-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .home-tile {
@@ -904,6 +972,10 @@ h3[tabindex="-1"]:focus {
 
   .home-tiles {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .home-result-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   /* Icon above the text: the text gets the tile's full width, and titles line up along a row. */
@@ -1111,6 +1183,13 @@ h3[tabindex="-1"]:focus {
   align-items: center;
   gap: 0.25rem 0.75rem;
   margin-top: 0.25rem;
+}
+
+/* A line of its own above the statistics and the actions. */
+.chat-message-cut-off {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.875rem;
 }
 
 .chat-message-stats {
@@ -1340,6 +1419,12 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-secondary-color);
 }
 
+/* A row of its own: a button over the messages would cover their actions. */
+.chat-jump {
+  padding: 0.25rem 1rem;
+  text-align: center;
+}
+
 .chat-composer {
   padding: 0.75rem 1rem;
   border-top: 1px solid var(--bs-border-color);
@@ -1508,11 +1593,13 @@ h3[tabindex="-1"]:focus {
   gap: 2rem;
 }
 
-.task-form .form-label {
+.task-form .form-label,
+.picture-result legend.form-label {
   font-weight: 500;
 }
 
-.task-form legend.form-label {
+.task-form legend.form-label,
+.picture-result legend.form-label {
   float: none;
   font-size: 1rem;
 }
@@ -1680,9 +1767,22 @@ h3[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
-.clip-compare[aria-pressed="true"] {
+.clip-compare[aria-pressed="true"],
+.keep-toggle[aria-pressed="true"] {
   color: var(--bs-primary-text-emphasis);
   background: var(--bs-primary-bg-subtle);
+}
+
+.keep-toggle[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+/* A tap leaves :hover on the button: Keep just turned off must not look on. */
+@media (hover: none) {
+  .keep-toggle[aria-pressed="false"]:hover {
+    color: var(--bs-secondary-color);
+    background: none;
+  }
 }
 
 .recent-heading {
@@ -1711,13 +1811,13 @@ h3[tabindex="-1"]:focus {
 .recent-search-foot {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 0.5rem;
 }
 
 /* The empty status stays displayed, so a screen reader hears its first text. */
 .recent-search-foot .recent-note {
   display: block;
+  margin-right: auto;
 }
 
 .recent-search-foot .text-button {
@@ -1984,6 +2084,49 @@ h3[tabindex="-1"]:focus {
   margin: 0;
 }
 
+/* Several pictures (picture-several.js). */
+.picture-several-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.picture-several-heading {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.picture-several-list {
+  max-height: 16rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  list-style: none;
+}
+
+.picture-several-row {
+  display: flex;
+  flex-direction: column;
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.picture-several-row + .picture-several-row {
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.picture-several-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.picture-several-row[data-state="refused"] .picture-several-detail {
+  color: var(--bs-danger-text-emphasis);
+}
+
 .file-choice-chosen {
   display: flex;
   flex-direction: column;
@@ -2142,7 +2285,7 @@ h3[tabindex="-1"]:focus {
   flex-direction: column;
 }
 
-/* Cut Out video: the background colours as swatches with their names. */
+/* Cut Out: the backgrounds as swatches with their names. */
 .background-choice {
   border: 0;
   padding: 0;
@@ -2158,7 +2301,13 @@ h3[tabindex="-1"]:focus {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.background-choice-item > * {
+  flex: none;
 }
 
 .background-swatch {
@@ -2268,12 +2417,25 @@ h3[tabindex="-1"]:focus {
 /* Transparent pixels (a cut-out, an enlarged cut-out) show over a checkerboard of 0.5rem squares
    in the colours of the theme; an opaque picture covers it. */
 .compare,
+.background-swatch,
 .image-card-open,
+.home-result-picture img,
 .image-choice-figure img {
   background-color: var(--bs-body-bg);
   background-image: conic-gradient(var(--bs-secondary-bg) 0 25%, transparent 0 50%,
     var(--bs-secondary-bg) 0 75%, transparent 0);
   background-size: 1rem 1rem;
+}
+
+/* A contrast theme of the system (forced colours) would give every background its own colour. */
+.background-swatch,
+.compare img {
+  forced-color-adjust: none;
+}
+
+/* The white knob of a switch that is on would be lost on a light contrast theme. */
+.form-switch .form-check-input:checked {
+  forced-color-adjust: none;
 }
 
 @media (min-width: 992px) {
@@ -2449,6 +2611,17 @@ h3[tabindex="-1"]:focus {
 .checkpoints-summary code {
   color: var(--bs-body-color);
   overflow-wrap: anywhere;
+}
+
+.checkpoints-free-space {
+  padding: 0 0.25rem;
+  vertical-align: baseline;
+}
+
+.memory-warning .checkpoints-free-space {
+  --bs-btn-color: var(--bs-alert-link-color);
+  --bs-btn-hover-color: var(--bs-alert-link-color);
+  --bs-btn-active-color: var(--bs-alert-link-color);
 }
 
 .checkpoints-block {
@@ -3125,6 +3298,48 @@ h3[tabindex="-1"]:focus {
   }
 }
 
+/* ---------- Free up space (#free-space-dialog) ---------- */
+
+.free-space-list {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.free-space-list:empty {
+  display: none;
+}
+
+.free-space-row {
+  margin-bottom: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.free-space-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.free-space-status {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Empty it stays a live region, without a line of its own. */
+.free-space-status:empty {
+  height: 0;
+  margin: 0;
+}
+
+#free-space-question p {
+  flex-basis: 100%;
+}
+
+.free-space-total {
+  flex: 1 1 10rem;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Classifiers ---------- */
 
 .classifiers-head {
@@ -3193,6 +3408,13 @@ h3[tabindex="-1"]:focus {
   align-items: center;
   justify-content: flex-start;
   margin-top: 0.5rem;
+}
+
+/* Rename and Delete stay side by side when the actions need a second line. */
+.classifiers-resource-edit {
+  display: inline-flex;
+  gap: 0.5rem;
+  margin-left: auto;
 }
 
 .classifiers-resource .disabled-reason {
@@ -3897,11 +4119,111 @@ h3[tabindex="-1"]:focus {
   font-weight: 400;
 }
 
+/* Training details: the settings of a saved model and the trainings it went through. */
+.classifiers-details-settings,
+.classifiers-details-stretches {
+  margin-top: 1.25rem;
+}
+
+.classifiers-details-settings {
+  max-width: 40rem;
+}
+
+.classifiers-details-settings td {
+  overflow-wrap: anywhere;
+}
+
+.classifiers-details-stretches th,
+.classifiers-details-stretches td {
+  min-width: 6.5rem;
+}
+
 /* ---------- Classify view of the Classifiers screen ---------- */
 
 .classify-model {
   max-width: 40rem;
   margin-bottom: 1.5rem;
+}
+
+/* Several pictures (classify-batch.js). */
+.classify-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.classify-batch-counts {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.classify-batch .classifiers-table-box {
+  max-height: 60vh;
+  margin-bottom: 0.75rem;
+}
+
+.classify-batch-name,
+.classify-batch-class {
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+
+/* The first column is kept free until the thumbnail comes, so the rows do not move during a run. */
+.classify-batch-picture {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 11rem;
+  min-height: 3rem;
+}
+
+.classify-batch-picture > [data-field="name"] {
+  grid-column: 2;
+}
+
+.classify-thumbnail {
+  width: 3rem;
+  height: 3rem;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+  background: var(--bs-tertiary-bg);
+}
+
+.classify-thumbnail:hover {
+  border-color: var(--bs-primary);
+}
+
+.classify-thumbnail img,
+.classify-picture-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* One height for every picture, so Previous and Next stay in place. */
+.classify-picture-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: min(38vh, 24rem);
+  margin-bottom: 1rem;
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+  text-align: center;
+}
+
+.classify-batch .classifiers-table td {
+  padding-right: 1rem;
+}
+
+.classify-batch [data-status="failed"] > [data-field="status"] {
+  color: var(--bs-danger-text-emphasis);
 }
 
 .classify-answer {

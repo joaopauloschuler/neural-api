@@ -581,6 +581,17 @@
     });
   }
 
+  // Opens a screen and calls onShown after webui-shell.js has focused its heading, so onShown may move the focus.
+  function openScreen(screenName, onShown) {
+    var hash = '#' + screenName;
+    if (window.location.hash === hash) {
+      onShown();
+      return;
+    }
+    document.addEventListener('webui:route', onShown, { once: true });
+    window.location.hash = hash;
+  }
+
   // ---------------------------------------------------------------- phase lines
 
   // Phase lines every load job writes (uwebuijobs, uwebuioutputs, uwebuichat);
@@ -693,6 +704,7 @@
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
+  webui.openScreen = openScreen;
 
   // ---------------------------------------------------------------- connection
 
@@ -1102,6 +1114,32 @@
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
 
+  // Kinds whose screen opens one result by its address, "#image/<output id>". Not classify:
+  // #classifiers/classify/<id> names a model.
+  var RESULT_ADDRESS_KINDS = {
+    speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
+    video_upscale: true, video_cutout: true, transcript: true
+  };
+
+  // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
+  function outputHash(kind, outputId) {
+    return SCREEN_HASH_OF_KIND[kind] + (outputId ? '/' + outputId : '');
+  }
+
+  // The output id in the page's address when it opens a result of this kind, else ''.
+  function outputIdOfHash(kind) {
+    var shownHash = window.location.hash;
+    var isResultAddress = RESULT_ADDRESS_KINDS[kind] && isAtOrBelowHash(shownHash, outputHash(kind)) &&
+      !isOnScreenBelow(shownHash, outputHash(kind));
+    return isResultAddress ? shownHash.slice(outputHash(kind).length + 1) : '';
+  }
+
+  // Where a job's Activity title leads: its result once there is one, else its screen.
+  function jobLinkHash(job) {
+    var output = job.state === 'done' && job.result && job.result.output;
+    return output && RESULT_ADDRESS_KINDS[job.kind] ? outputHash(job.kind, output.id) : jobScreenHash(job);
+  }
+
   // "Stop" for generation and load, "Cancel download" for downloads.
   function jobStopLabel(job) {
     return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
@@ -1122,8 +1160,15 @@
     return hash === parentHash || hash.indexOf(parentHash + '/') === 0;
   }
 
-  // True while the open screen is the job's own. #enlarge/video is another
-  // screen than #enlarge; Home only stands in for kinds without a screen.
+  // True when shownHash is on another screen whose address lies below screenHash: #enlarge/video, below #enlarge.
+  function isOnScreenBelow(shownHash, screenHash) {
+    return Object.keys(SCREEN_HASH_OF_KIND).some(function (kind) {
+      var otherHash = SCREEN_HASH_OF_KIND[kind];
+      return otherHash.indexOf(screenHash + '/') === 0 && isAtOrBelowHash(shownHash, otherHash);
+    });
+  }
+
+  // True while the open screen is the job's own; Home only stands in for kinds without a screen.
   function isJobScreenShown(job) {
     var shownHash = window.location.hash;
     var jobHash = jobScreenHash(job);
@@ -1131,10 +1176,7 @@
     if (jobHash === '#home' || !isAtOrBelowHash(shownHash, jobHash) || (job.kind === 'download' && !isModelListRead)) {
       return false;
     }
-    return !Object.keys(SCREEN_HASH_OF_KIND).some(function (kind) {
-      var otherHash = SCREEN_HASH_OF_KIND[kind];
-      return otherHash.indexOf(jobHash + '/') === 0 && isAtOrBelowHash(shownHash, otherHash);
-    });
+    return !isOnScreenBelow(shownHash, jobHash);
   }
 
   // {started_ms, seen: [job ids], cleared: [job ids]} of one run of the server.
@@ -1397,8 +1439,9 @@
   };
 
   // Polls GET /api/jobs/<id>: handlers.onUpdate(job) while active, onFinish(job) once,
-  // onError(error) on a real failure (404); lost contact keeps polling. {stop, pollNow}.
-  function watchJob(jobId, handlers) {
+  // onError(error) on a real failure (404); lost contact keeps polling. options.isPolledWhileHidden. {stop, pollNow}.
+  function watchJob(jobId, handlers, options) {
+    var isPolledWhileHidden = Boolean(options && options.isPolledWhileHidden);
     var timer = null;
     var isStopped = false;
     var isPolling = false;
@@ -1406,7 +1449,7 @@
 
     function schedule(delayMs) {
       window.clearTimeout(timer);
-      timer = isStopped || document.hidden ? null : window.setTimeout(poll, delayMs);
+      timer = isStopped || (document.hidden && !isPolledWhileHidden) ? null : window.setTimeout(poll, delayMs);
     }
 
     // Back from lost contact: GET /api/system first, so a restarted program
@@ -1483,6 +1526,9 @@
   webui.watchJob = watchJob;
   webui.jobDisplayKind = jobDisplayKind;
   webui.jobScreenHash = jobScreenHash;
+  webui.jobLinkHash = jobLinkHash;
+  webui.outputHash = outputHash;
+  webui.outputIdOfHash = outputIdOfHash;
   webui.isActiveJob = isActiveJob;
 
   // "42%", "Step 12 of 28", the job's detail ("96 tokens"), or for a queued job what it waits for.
@@ -1685,18 +1731,23 @@
     }, { once: true });
   }
 
+  // Before an address is opened from Activity or a notification.
+  function closeActivity() {
+    if (isJobsPanelOpen) {
+      keepFocusAfterHide(byId('jobs-panel'));
+      window.bootstrap.Offcanvas.getInstance(byId('jobs-panel')).hide();
+    }
+  }
+
+  webui.closeActivity = closeActivity;
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
     row.addEventListener('click', function (event) {
-      if (!event.target.closest('a')) {
-        return;
-      }
-      var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
-      if (panel) {
-        keepFocusAfterHide(byId('jobs-panel'));
-        panel.hide();
+      if (event.target.closest('a')) {
+        closeActivity();
       }
     });
     var cancelButton = row.querySelector('[data-action="cancel"]');
@@ -1714,8 +1765,8 @@
   function updateJobRow(row, job) {
     row.setAttribute('data-state', job.state);
     var titleLink = field(row, 'title');
-    if (titleLink.getAttribute('href') !== jobScreenHash(job)) {
-      titleLink.setAttribute('href', jobScreenHash(job));
+    if (titleLink.getAttribute('href') !== jobLinkHash(job)) {
+      titleLink.setAttribute('href', jobLinkHash(job));
     }
     fillFields(row, {
       title: job.title,

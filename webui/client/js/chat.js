@@ -1,8 +1,8 @@
 // The Chat screen: conversations kept in localStorage, the load of the chat
 // model through POST /api/chat/load, replies streamed from
 // POST /v1/chat/completions, Markdown rendering, per-message actions, the
-// pictures and sounds of a message (uploaded once, named by id) and the
-// settings panel.
+// pictures and sounds of a message (uploaded once, named by id), text files
+// put in the message box and the settings panel.
 (function () {
   'use strict';
 
@@ -46,10 +46,14 @@
   var UPLOAD_PART_TYPES = { image: 'image_upload', audio: 'audio_upload' };
   var KIND_NOUNS = { image: 'picture', audio: 'sound' };
   var WAIT_DETAILS_TEXT = 'Wait until the model\'s details have been read, then add the file again.';
+  var TEXT_FILE_MAX_BYTES = 100 * 1024;     // "100 KB" in the refusal
   var UPLOAD_ID_PATTERN = /^[0-9A-Za-z-]{1,100}$/;
   var THUMBNAIL_MAX_CHARS = 30000;
   var THUMBNAIL_URL_PATTERN = /^data:image\/(jpeg|png);base64,/;
   var STORED_TEXT_MAX_CHARS = 300;
+  // Why the engine ended an answer early: the longest answer, the model's context, or not known which.
+  var CUT_OFF_REASONS = { answer: true, context: true, unknown: true };
+  var CONTINUE_TEXT = 'Continue your answer from where it stopped. Do not repeat what you already wrote.';
   var MESSAGE_STATES = { streaming: true, done: true, stopped: true, failed: true };
   var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. Start a new chat, or edit an earlier message: the messages after it are removed.';
   // Tags the rendered Markdown never needs; images would also load from other sites.
@@ -61,6 +65,8 @@
     ALLOW_DATA_ATTR: false,
     SANITIZE_NAMED_PROPS: true
   };
+  // Elements that plainAnswerText puts on lines of their own.
+  var LINE_TAGS = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|CENTER|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|SECTION|SUMMARY|TABLE|TR|UL)$/;
   var LANGUAGE_CLASS = /^language-[\w+#.-]+$/;
   // The Advanced boxes: request field, element id, whole numbers only.
   var SAMPLING_FIELDS = [
@@ -88,6 +94,7 @@
 
   var screen = byId('screen-chat');
   var scroller = byId('chat-scroll');
+  var jumpRow = byId('chat-jump');
   var messageList = byId('chat-messages');
   var conversationList = byId('chat-conversation-list');
   var search = byId('chat-search');
@@ -104,12 +111,16 @@
   var activeRequest = null;         // the reply being loaded or streamed
   var messageElements = {};         // message id -> element of the open conversation
   var isStuckToEnd = true;
+  var scrollerSize = '';            // of the scroller and the jump row together
   var renamingId = null;
   var isStorageBroken = false;
   // The cards above the message box: {kind, name, state ('reading', 'sending', 'ready'),
   // upload, thumbnail, seconds, isRemoved, element}.
   var pendingAttachments = [];
   var uploadQueue = Promise.resolve();      // one upload at a time
+  var addQueue = Promise.resolve();         // chosen, dropped and pasted files, one after the other
+  var waitingFileCount = 0;                 // files of addQueue not added or refused yet
+  var conversationSwitchCount = 0;          // tells a file read late that another conversation is open
   var replaceTarget = null;                 // {conversation, message, attachment} of "Add it again"
   var replacingAttachments = new window.WeakSet();
   // What Regenerate or Send again replaced, by conversation id: {fromPos, messages, kind
@@ -258,6 +269,15 @@
     return attachment;
   }
 
+  // Marks an answer as cut off; 'answer' needs the limit that its notice names.
+  function setCutOff(message, reason, limit) {
+    var isLimitKnown = Number.isInteger(limit) && limit > 0;
+    message.cutOff = reason === 'answer' && !isLimitKnown ? 'unknown' : reason;
+    if (message.cutOff === 'answer') {
+      message.cutOffLimit = limit;
+    }
+  }
+
   // A stored message made safe to show, or null when nothing usable is left.
   function cleanMessage(raw, isOtherTab) {
     if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string' ||
@@ -282,6 +302,9 @@
     }
     if (message.state === 'failed') {
       message.error = typeof raw.error === 'string' && raw.error ? raw.error : 'The answer was not finished. Press Regenerate to try again.';
+    }
+    if (message.state === 'done' && hasOwn(CUT_OFF_REASONS, raw.cutOff)) {
+      setCutOff(message, raw.cutOff, raw.cutOffLimit);
     }
     if (isFiniteNumber(raw.tokenCount) && raw.tokenCount >= 0) {
       message.tokenCount = raw.tokenCount;
@@ -643,6 +666,40 @@
     input.focus();
   }
 
+  // Opens a new chat with text in the message box and sends nothing; asks first when that removes unsent files.
+  function startWithText(text) {
+    if (isStorageBroken) {
+      webui.openScreen('chat', function () {});
+      return;
+    }
+    var hasUnsentFiles = pendingAttachments.length > 0 || waitingFileCount > 0;
+    (hasUnsentFiles ? webui.confirm({
+      title: 'Start a new chat?',
+      text: 'The files not yet sent in the open chat are removed.',
+      acceptLabel: 'Start new chat',
+      cancelLabel: 'Cancel'
+    }) : Promise.resolve(true)).then(function (isAccepted) {
+      if (!isAccepted) {
+        return;
+      }
+      // Always: startNewConversation keeps the files of a chat that is otherwise empty.
+      dropPendingAttachments();
+      if (!activeRequest) {
+        settleScreenState();
+      }
+      startNewConversation();
+      input.value = text + '\n\n';
+      onInputChange();
+      webui.openScreen('chat', function () {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.scrollTop = input.scrollHeight;
+      });
+    });
+  }
+
+  webui.chatScreen = { startWithText: startWithText };
+
   function startRename(row, conversation) {
     renamingId = conversation.id;
     row.setAttribute('data-state', 'renaming');
@@ -800,6 +857,28 @@
     return message.role === 'user' ? message.text : splitReasoning(message).answer;
   }
 
+  // The notice of an answer that a length limit ended, or ''.
+  function cutOffText(message) {
+    if (message.cutOff === 'answer') {
+      return 'Cut off at the longest answer (' + tokensText(message.cutOffLimit) + ').';
+    }
+    if (message.cutOff === 'context') {
+      return 'Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message.';
+    }
+    return message.cutOff === 'unknown' ? 'Cut off at a length limit.' : '';
+  }
+
+  // True for an answer the model can go on with: stopped or cut off, with answer text to send back.
+  function canContinue(message) {
+    var isUnfinished = message.state === 'stopped' ||
+      message.state === 'done' && (message.cutOff === 'answer' || message.cutOff === 'unknown');
+    if (message.role !== 'assistant' || !isUnfinished || !answerText(message).trim()) {
+      return false;
+    }
+    // Without its end mark, a Qwen text may be all reasoning, whose opening mark is in the prompt.
+    return messageMarks(message) !== THINK_MARKS || reasoningEndPos(message.text, THINK_MARKS.end) >= 0;
+  }
+
   // ---------------------------------------------------------------- save as a file
 
   // Plain text as one line of Markdown that shows the same characters.
@@ -828,6 +907,8 @@
       paragraphs.push('*This answer was stopped.*');
     } else if (message.state === 'failed') {
       paragraphs.push('*This answer failed: ' + escapeMarkdown(message.error) + '*');
+    } else if (message.cutOff) {
+      paragraphs.push('*' + cutOffText(message) + '*');
     }
     return paragraphs;
   }
@@ -1151,9 +1232,106 @@
     });
   }
 
-  function renderMarkdown(container, markdownText) {
+  // Sanitized HTML of Markdown; with hasImageText images leave their alternative text.
+  function safeHtml(markdownText, hasImageText) {
     var html = window.marked.parse(markdownText, { gfm: true, breaks: false, async: false });
-    container.innerHTML = window.DOMPurify.sanitize(html, PURIFY_OPTIONS);
+    if (hasImageText) {
+      var template = document.createElement('template');
+      template.innerHTML = html;
+      template.content.querySelectorAll('img').forEach(function (image) {
+        image.replaceWith(image.alt);
+      });
+      html = template.innerHTML;
+    }
+    return window.DOMPurify.sanitize(html, PURIFY_OPTIONS);
+  }
+
+  // The visible text of node: one line per block, "1. " before ordered items, a table row's cells joined.
+  function plainText(node) {
+    var lines = [''];
+    var itemMark = '';            // written before the next text
+
+    function endLine() {
+      if (lines[lines.length - 1].trim()) {
+        lines.push('');
+      }
+    }
+
+    function addText(text) {
+      var linePos = lines.length - 1;
+      if (/\s$/.test(lines[linePos]) || !lines[linePos]) {
+        text = text.replace(/^\s+/, '');
+      }
+      if (text) {
+        lines[linePos] += itemMark + text;
+        itemMark = '';
+      }
+    }
+
+    function addCode(text) {
+      text.replace(/\s+$/, '').split('\n').forEach(function (line) {
+        lines[lines.length - 1] = itemMark + line;
+        lines.push('');
+        itemMark = '';
+      });
+    }
+
+    function addRow(row) {
+      addText(Array.from(row.cells, function (cell) {
+        return plainText(cell).replace(/\n/g, ' ');
+      }).filter(Boolean).join(', '));
+    }
+
+    function addList(list) {
+      var number = list.start;
+      list.childNodes.forEach(function (item) {
+        if (item.nodeName === 'LI') {
+          endLine();
+          itemMark = number++ + '. ';
+        }
+        addNode(item);
+        itemMark = '';
+      });
+    }
+
+    function addNode(child) {
+      if (child.nodeType === window.Node.TEXT_NODE) {
+        addText(child.nodeValue.replace(/\s+/g, ' '));
+        return;
+      }
+      var isBlock = LINE_TAGS.test(child.tagName) || child.tagName === 'PRE' || child.tagName === 'BR';
+      if (isBlock) {
+        endLine();
+      }
+      if (child.tagName === 'PRE') {
+        addCode(child.textContent);
+      } else if (child.tagName === 'TR') {
+        addRow(child);
+      } else if (child.tagName === 'OL') {
+        addList(child);
+      } else {
+        child.childNodes.forEach(addNode);
+      }
+      if (isBlock) {
+        endLine();
+      }
+    }
+
+    node.childNodes.forEach(addNode);
+    return lines.map(function (line) {
+      return line.replace(/\s+$/, '');
+    }).join('\n').trim();
+  }
+
+  // An answer without its reasoning and without Markdown marks, for Speak.
+  function plainAnswerText(message) {
+    var template = document.createElement('template');
+    template.innerHTML = safeHtml(answerText(message), true);
+    return plainText(template.content);
+  }
+
+  function renderMarkdown(container, markdownText) {
+    container.innerHTML = safeHtml(markdownText, false);
     stripClasses(container);
     container.querySelectorAll('a[href]').forEach(function (link) {
       link.setAttribute('target', '_blank');
@@ -1174,12 +1352,16 @@
     });
   }
 
+  function tokensText(count) {
+    return count === 1 ? '1 token' : count + ' tokens';
+  }
+
   // "12 tokens · 8.3 tokens per second"; '' while nothing is known.
   function statsText(message) {
     if (!isFiniteNumber(message.tokenCount) || message.tokenCount === 0) {
       return '';
     }
-    var text = message.tokenCount === 1 ? '1 token' : message.tokenCount + ' tokens';
+    var text = tokensText(message.tokenCount);
     if (isFiniteNumber(message.tokensPerSecond)) {
       text += ' · ' + message.tokensPerSecond.toFixed(1) + ' tokens per second';
     }
@@ -1202,14 +1384,19 @@
     webui.setTextIfChanged(webui.field(element, 'reasoning'), parts.reasoning);
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
-      renderMarkdown(webui.field(element, 'text'), parts.answer);
+      var answerField = webui.field(element, 'text');
+      renderMarkdown(answerField, parts.answer);
+      element.querySelector('[data-action="speak"]').hidden = !answerField.textContent.trim();
     }
     element.setAttribute('data-state', message.state);
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
       ? activeRequest.waitText : '';
     webui.field(element, 'wait').hidden = !waitText;
+    var cutOffNotice = cutOffText(message);
+    webui.field(element, 'cut-off').hidden = !cutOffNotice;
     webui.fillFields(element, {
       error: message.state === 'failed' ? message.error || '' : '',
+      'cut-off': cutOffNotice,
       stats: statsText(message),
       wait: waitText
     });
@@ -1281,6 +1468,46 @@
     if (isStuckToEnd) {
       scroller.scrollTop = scroller.scrollHeight;
     }
+    updateJumpRow();
+  }
+
+  function isNearEnd() {
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_END_PX;
+  }
+
+  // Shows the jump button away from the end; a scroller that was at the end and changed
+  // its size stays there. A hidden screen has no size.
+  function updateJumpRow() {
+    if (!scroller.clientHeight) {
+      scrollerSize = '';
+      return;
+    }
+    // With the row's own height, so that showing the row does not count as a new size.
+    var size = scroller.offsetWidth + 'x' + (scroller.offsetHeight + jumpRow.offsetHeight);
+    if (size !== scrollerSize && isStuckToEnd && jumpRow.hidden) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+    scrollerSize = size;
+    var isFollowing = activeRequest && activeRequest.isStreaming && activeRequest.conversation.id === data.openId;
+    webui.setTextIfChanged(byId('chat-jump-label'), isFollowing ? 'Follow the answer' : 'Jump to latest');
+    var hadFocus = jumpRow.contains(document.activeElement);
+    jumpRow.hidden = isNearEnd();
+    if (jumpRow.hidden && hadFocus) {
+      focusAfterJump();
+    }
+  }
+
+  // Instant: the scroll events of a smooth scroll would end the following of a reply.
+  function jumpToEnd() {
+    isStuckToEnd = true;
+    scrollToEndIfStuck();
+    focusAfterJump();
+  }
+
+  // On a touch screen the message box would open the keyboard over the messages.
+  function focusAfterJump() {
+    var isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    (isTouch ? scroller : input).focus({ preventScroll: true });
   }
 
   function renderHeader() {
@@ -1302,19 +1529,25 @@
     });
   }
 
-  // Save, Edit, Regenerate, "Continue in a new chat" and the changes to an attachment wait
-  // for the running reply; Stop ends it first.
+  // Save, the actions that change or copy messages and "Continue the answer" wait for the
+  // running reply; only the last answer offers "Continue the answer".
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
-        ' [data-action="branch"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
+        ' [data-action="branch"], [data-action="continue"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
     });
     var conversation = openConversation();
+    var lastMessage = conversation ? conversation.messages[conversation.messages.length - 1] : null;
+    messageList.querySelectorAll('[data-action="continue"]').forEach(function (button) {
+      button.hidden = !lastMessage || button.closest('[data-message-id]') !== messageElements[lastMessage.id] ||
+        !canContinue(lastMessage);
+    });
     saveButton.hidden = !conversation || conversation.messages.length === 0;
     saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
     renderUndo();
+    updateJumpRow();
   }
 
   function renderAll() {
@@ -1628,8 +1861,8 @@
     webui.renderPhaseLog(byId('chat-phase-log'), byId('chat-phase-details'), job, PLAIN_PHASES);
   }
 
-  // The loading panel of a load job, or of a reply job that loads the model
-  // again: what it waits for while queued, the phases, the time so far.
+  // The loading panel of a load job, or of a reply job that loads the model again: what it
+  // waits for while queued, the phases, the time so far. The caller shows the panel first.
   function renderLoading(job, entryName) {
     var waitLine = byId('chat-loading-wait');
     webui.setTextIfChanged(byId('chat-loading-name'), entryName);
@@ -1637,6 +1870,7 @@
     waitLine.hidden = job.state !== 'queued';
     webui.setTextIfChanged(byId('chat-loading-elapsed'), job.state === 'running' ? webui.jobElapsedText(job) : '');
     renderPhases(job);
+    scrollToEndIfStuck();
   }
 
   // Follows the load job until it ends; resolves true when the model is ready.
@@ -1694,8 +1928,8 @@
       webui.jobs.follow(reply.job.id);
       if (showInChat) {
         byId('chat-phase-log').textContent = '';
-        renderLoading(reply.job, request.entry.name);
         webui.setScreenState(screen, 'loading');
+        renderLoading(reply.job, request.entry.name);
       }
       webui.jobs.refresh().catch(function () {});
       return waitForLoad(request, reply.job.id, showInChat);
@@ -1724,15 +1958,15 @@
       renderMessageNow(request.message);
     }
     var isLoading = job.state === 'running' && job.result.stage === 'loading';
-    if (isLoading) {
-      renderLoading(job, request.entry.name);
-    }
     var wantedState = isLoading ? 'loading' : 'generating';
     if (webui.JOB_OWNED_SCREEN_STATES[screenState()] && screenState() !== wantedState) {
       if (isLoading) {
         byId('chat-phase-log').textContent = '';
       }
       webui.setScreenState(screen, wantedState);
+    }
+    if (isLoading) {
+      renderLoading(job, request.entry.name);
     }
   }
 
@@ -1757,6 +1991,7 @@
     var firstFrameMs = 0;
     var lastFrameMs = 0;
     var usage = null;
+    var finishReason = null;
     var body = {
       model: request.entry.id,
       messages: requestMessages(request.conversation, message),
@@ -1796,6 +2031,9 @@
         usage = frame.usage;
       }
       var choice = frame.choices && frame.choices[0];
+      if (choice && choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
       if (choice && choice.delta && typeof choice.delta.content === 'string' && choice.delta.content) {
         request.waitText = '';
         frameCount++;
@@ -1820,6 +2058,16 @@
       } else {
         delete message.tokensPerSecond;
       }
+    }
+
+    // An answer that ended below its longest length filled the model's context.
+    function fillCutOff() {
+      if (finishReason !== 'length') {
+        return;
+      }
+      var tokenCount = usage ? usage.completion_tokens : null;
+      var isKnown = isFiniteNumber(tokenCount) && request.maxTokens !== null;
+      setCutOff(message, !isKnown ? 'unknown' : tokenCount < request.maxTokens ? 'context' : 'answer', request.maxTokens);
     }
 
     return window.fetch('/v1/chat/completions', {
@@ -1850,6 +2098,9 @@
     }).then(function () {
       fillStats();
       message.state = request.isStopped ? 'stopped' : 'done';
+      if (message.state === 'done') {
+        fillCutOff();
+      }
     }, function (error) {
       fillStats();
       if (request.isStopped) {
@@ -1969,16 +2220,26 @@
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
 
+  // False, with the reason shown, when no chat model is chosen.
+  function hasChatModel() {
+    if (selectedEntry()) {
+      return true;
+    }
+    showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
+    return false;
+  }
+
   // Adds an empty reply to the open conversation and fills it from the server.
   function startReply(conversation) {
-    var entry = webui.checkpoints && webui.checkpoints.selected('chat');
-    if (!entry) {
-      showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
+    if (!hasChatModel()) {
       return;
     }
+    var entry = selectedEntry();
     webui.checkpoints.noteUsed('chat', entry.id);
     var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id };
-    setReasoning(message, defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null);
+    var entryDefaults = defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null;
+    var samplingFields = samplingRequestFields();
+    setReasoning(message, entryDefaults);
     conversation.messages.push(message);
     touch(conversation);
     var request = {
@@ -1986,7 +2247,9 @@
       message: message,
       entry: entry,
       requestId: newId('r'),
-      samplingFields: samplingRequestFields(),
+      samplingFields: samplingFields,
+      // The longest answer in tokens, or null when it is not known.
+      maxTokens: samplingFields.max_tokens || (entryDefaults ? modelDefault('max_tokens') : null),
       attachmentKinds: replyAttachmentKinds(conversation),
       controller: new window.AbortController(),
       loadJobId: null,
@@ -2079,13 +2342,18 @@
       pendingAttachments = [];
       byId('chat-attachments').textContent = '';
       byId('chat-attachments').hidden = true;
-      webui.setAlertText(byId('chat-attach-error'), '');
     }
+    showAttachError('');
+    setDraft(conversation.id, '');
+    showDraft();
+    askQuestion(conversation, message);
+  }
+
+  // Adds a question to the open conversation and starts its answer; the message box stays as it is.
+  function askQuestion(conversation, message) {
     conversation.messages.push(message);
     expireUndo(conversation.id);
     retitle(conversation);
-    setDraft(conversation.id, '');
-    showDraft();
     appendMessageElement(message);
     renderHeader();
     startReply(conversation);
@@ -2137,10 +2405,8 @@
 
   // "pictures", "sounds", "pictures and sounds" (joinWord "and" or "or") for a list of kinds.
   function kindsNoun(kinds, joinWord) {
-    return ['image', 'audio'].filter(function (kind) {
-      return kinds.indexOf(kind) >= 0;
-    }).map(function (kind) {
-      return KIND_NOUNS[kind] + 's';
+    return kindNouns(kinds).map(function (noun) {
+      return noun + 's';
     }).join(' ' + joinWord + ' ');
   }
 
@@ -2152,12 +2418,19 @@
     return items.length === 1 ? 'the ' + KIND_NOUNS[kinds[0]] : 'the ' + kindsNoun(kinds, joinWord);
   }
 
-  function attachLabel(kinds) {
-    return 'Add a ' + ['image', 'audio'].filter(function (kind) {
+  // The nouns of the kinds a model reads, in the order the page names them.
+  function kindNouns(kinds) {
+    return ['image', 'audio'].filter(function (kind) {
       return kinds.indexOf(kind) >= 0;
     }).map(function (kind) {
       return KIND_NOUNS[kind];
-    }).join(' or ');
+    });
+  }
+
+  // "Add a text file", "Add a picture or text file", "Add a picture, sound or text file".
+  function attachLabel(kinds) {
+    var nouns = kindNouns(kinds);
+    return 'Add a ' + nouns.join(', ') + (nouns.length > 0 ? ' or ' : '') + 'text file';
   }
 
   function tooManyText(maxCount) {
@@ -2197,9 +2470,12 @@
     return allAttachments(openConversation()).length + pendingAttachments.length;
   }
 
-  // Why a message cannot go now; null when it can. Only Send (isSend) waits for the
-  // cards; Send, Regenerate and Send again wait for the sent messages' files.
+  // Why a message cannot go now; null when it can. Only Send (isSend) waits for the files
+  // being added and the cards; every other way to ask waits for the sent messages' files too.
   function attachmentsBlockReason(isSend) {
+    if (isSend && waitingFileCount > 0) {
+      return 'Wait until the ' + (waitingFileCount === 1 ? 'file has' : 'files have') + ' been read.';
+    }
     var sent = allAttachments(openConversation());
     var busy = sent.filter(function (attachment) {
       return replacingAttachments.has(attachment);
@@ -2233,34 +2509,25 @@
     return null;
   }
 
-  // Regenerate and Send again obey the same reasons as Send; true when one stopped them.
+  // Regenerate, Send again and "Continue the answer" obey the same reasons as Send.
+  // Shows the reason, or empties an old one; true when there is one.
   function refuseResend() {
     var reason = attachmentsBlockReason(false);
-    if (reason) {
-      showAttachError(reason);
-    }
+    showAttachError(reason);
     return Boolean(reason);
   }
 
-  // The attach button (only for a model that reads pictures or sounds), its reason, and Send's.
+  // The attach button's label, and Send's reason.
   function renderAttachControls() {
-    var kinds = modelAttachmentKinds() || [];
-    var limits = attachmentLimits();
-    var attachButton = byId('chat-attach');
-    attachButton.hidden = kinds.length === 0;
-    if (kinds.length > 0) {
-      var label = attachLabel(kinds);
-      webui.setTextIfChanged(byId('chat-attach-label'), label);
-      attachButton.title = label;
-    }
-    webui.setDisabledReason(attachButton, DISABLED_KEY, kinds.length > 0 && limits &&
-      attachmentCount() >= limits.attachments_max ? tooManyText(limits.attachments_max) : null);
+    var label = attachLabel(modelAttachmentKinds() || []);
+    webui.setTextIfChanged(byId('chat-attach-label'), label);
+    byId('chat-attach').title = label;
     webui.setDisabledReason(sendButton, ATTACHMENTS_DISABLED_KEY, attachmentsBlockReason(true));
     updateSendBlocked();
     renderUndo();
   }
 
-  // The file input takes the kinds the model reads, or one kind ("Add it again").
+  // The file input takes these kinds ("Add it again"), or any file when there are none.
   function setAcceptedKinds(kinds) {
     byId('chat-attach-file').accept = kinds.map(function (kind) {
       return kind === 'image' ? 'image/*' : 'audio/*,video/*';
@@ -2510,6 +2777,7 @@
 
   // The cards belong to the conversation they were added in: another one removes them.
   function dropPendingAttachments() {
+    conversationSwitchCount++;
     if (pendingAttachments.length === 0) {
       return;
     }
@@ -2670,7 +2938,7 @@
     return /^(audio|video)\//.test(file.type) ? 'audio' : '';
   }
 
-  // The refusal of a file before it is read; '' when it may be added.
+  // The refusal of a picture or sound before it is read; '' when it may be added.
   function addRefusal(kind, target) {
     var kinds = modelAttachmentKinds();
     if (kinds === null) {
@@ -2687,8 +2955,8 @@
         KIND_NOUNS[target.attachment.kind] + ' file.';
     }
     if (kinds.indexOf(kind) < 0) {
-      return (kind ? modelName() + ' cannot read ' + KIND_NOUNS[kind] + 's.' : 'This file is not a picture or a sound.') +
-        ' Choose ' + attachLabel(kinds).replace(/^Add /, '') + (kinds.length > 1 ? ' file.' : ' file instead.');
+      return modelName() + ' cannot read ' + KIND_NOUNS[kind] + 's. Choose a ' + kindNouns(kinds).join(' or ') +
+        (kinds.length > 1 ? ' file.' : ' file instead.');
     }
     var limits = attachmentLimits();
     if (!target && limits && attachmentCount() >= limits.attachments_max) {
@@ -2697,9 +2965,100 @@
     return '';
   }
 
-  // Reads, checks and uploads one file: a new card, or (target {conversationId, messageId,
+  // The text of a file; null when it is not UTF-8 text. A longer file is judged by its first bytes.
+  function readTextFile(file) {
+    var isTooLarge = file.size > TEXT_FILE_MAX_BYTES;
+    return (isTooLarge ? file.slice(0, TEXT_FILE_MAX_BYTES) : file).arrayBuffer().catch(function () {
+      throw new AttachRefusal('This browser could not read this file.');
+    }).then(function (bytes) {
+      var text;
+      try {
+        text = new window.TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: isTooLarge });
+      } catch (decodeError) {
+        return null;
+      }
+      if (text.indexOf('\u0000') >= 0) {
+        return null;
+      }
+      if (isTooLarge) {
+        throw new AttachRefusal('This file is larger than 100 KB, the most Chat adds to a message.' +
+          ' Copy the part you need into the message instead.');
+      }
+      if (!text) {
+        throw new AttachRefusal('This file is empty.');
+      }
+      return text;
+    });
+  }
+
+  // Puts a text file at the end of the selection: its name, then its text in a code block
+  // whose fence is longer than any run of backticks in the text.
+  function insertTextFile(name, text) {
+    var content = text.replace(/\r\n?/g, '\n');
+    var fence = '`'.repeat((content.match(/`+/g) || []).reduce(function (length, run) {
+      return Math.max(length, run.length + 1);
+    }, 3));
+    var insertPos = input.selectionEnd;
+    var isLineStart = insertPos === 0 || input.value.charAt(insertPos - 1) === '\n';
+    input.setRangeText((isLineStart ? '' : '\n') + (name || 'Text file') + ':\n' + fence + '\n' + content +
+      (/\n$/.test(content) ? '' : '\n') + fence + '\n', insertPos, insertPos, 'end');
+    onInputChange();
+    input.focus();
+    webui.announce((name || 'The text file') + ' was added to the message.');
+  }
+
+  // The alert for a file that could not be added; '' for a refusal without a sentence.
+  function fileErrorText(name, error) {
+    var isPlain = error instanceof AttachRefusal || error instanceof webui.ApiError;
+    if (!isPlain) {
+      window.console.error('Chat: the file could not be added', error);
+    }
+    var text = isPlain ? error.message : webui.api.INTERNAL_ERROR_TEXT;
+    return text && (name ? name + ': ' : '') + text;
+  }
+
+  // Adds chosen, dropped or pasted files in their order; the alert is emptied once for all of them.
+  function addFiles(files) {
+    var switchCount = conversationSwitchCount;
+    showAttachError('');
+    Array.prototype.forEach.call(files, function (file) {
+      addQueue = addQueue.then(function () {
+        return addFile(file, switchCount);
+      }).then(function () {
+        waitingFileCount--;
+        renderAttachControls();
+      });
+    });
+    waitingFileCount += files.length;
+    renderAttachControls();
+  }
+
+  // A picture the model reads becomes a card; any other file is text when its content is,
+  // else a card or a refusal by its type.
+  function addFile(file, switchCount) {
+    var name = webui.fileChoice.displayName(file.name);
+    var kind = kindOfFile(file);
+    var kinds = modelAttachmentKinds();
+    var isPicture = kind === 'image' && (kinds === null || kinds.indexOf(kind) >= 0);
+    return (isPicture ? Promise.resolve(null) : readTextFile(file)).then(function (text) {
+      if (switchCount !== conversationSwitchCount) {
+        throw new AttachRefusal('This file was not added because another conversation was opened.');
+      }
+      if (text !== null) {
+        insertTextFile(name, text);
+      } else if (kind) {
+        addAttachment(file, null);
+      } else {
+        throw new AttachRefusal('This file is not plain text in UTF-8. Choose a text file, or save this one as UTF-8 text.');
+      }
+    }).catch(function (error) {
+      showAttachError(fileErrorText(name, error));
+    });
+  }
+
+  // Reads, checks and uploads a picture or sound: a new card, or (target {conversationId, messageId,
   // attachment}) a picture or sound of a sent message that the server no longer holds.
-  function addFile(file, target) {
+  function addAttachment(file, target) {
     var kind = kindOfFile(file);
     var refusal = addRefusal(kind, target);
     var name = webui.fileChoice.displayName(file.name);
@@ -2707,7 +3066,6 @@
       showAttachError((name ? name + ': ' : '') + refusal);
       return;
     }
-    webui.setAlertText(byId('chat-attach-error'), '');
     var item = { kind: kind, name: name, state: 'reading', upload: '', isRemoved: false, element: null };
     if (target) {
       replacingAttachments.add(target.attachment);
@@ -2744,12 +3102,9 @@
         webui.announce(attachmentName(item) + ' was added.');
       }
     }).catch(function (error) {
-      var isPlain = error instanceof AttachRefusal || error instanceof webui.ApiError;
-      if (!isPlain) {
-        window.console.error('Chat: the file could not be added', error);
-      }
-      if (!item.isRemoved && (!isPlain || error.message)) {
-        showAttachError((name ? name + ': ' : '') + (isPlain ? error.message : webui.api.INTERNAL_ERROR_TEXT));
+      var errorText = fileErrorText(name, error);
+      if (!item.isRemoved && errorText) {
+        showAttachError(errorText);
       }
       removePendingItem(item);
     }).then(function () {
@@ -2877,7 +3232,7 @@
     attachButton.addEventListener('click', function () {
       replaceTarget = null;
       fileInput.multiple = true;
-      setAcceptedKinds(modelAttachmentKinds() || []);
+      setAcceptedKinds([]);
       fileInput.click();
     });
     fileInput.addEventListener('change', function () {
@@ -2887,13 +3242,12 @@
       fileInput.value = '';
       if (target) {
         if (files[0]) {
-          addFile(files[0], target);
+          showAttachError('');
+          addAttachment(files[0], target);
         }
         return;
       }
-      files.forEach(function (file) {
-        addFile(file, null);
-      });
+      addFiles(files);
     });
     byId('chat-attachments').addEventListener('click', function (event) {
       var button = event.target.closest('[data-action="remove-attachment"]');
@@ -2922,25 +3276,18 @@
       scroller.removeAttribute('data-drop-over');
       if (isFileDrag(event)) {
         event.preventDefault();
-        Array.prototype.forEach.call(event.dataTransfer.files, function (file) {
-          addFile(file, null);
-        });
+        addFiles(event.dataTransfer.files);
       }
     });
-    // A pasted picture or sound; a paste that also carries text stays a text paste.
+    // Pasted files; a paste that also carries text stays a text paste.
     input.addEventListener('paste', function (event) {
       var clipboard = event.clipboardData;
       if (!clipboard || Array.prototype.indexOf.call(clipboard.types || [], 'text/plain') >= 0) {
         return;
       }
-      var files = Array.prototype.filter.call(clipboard.files || [], function (file) {
-        return kindOfFile(file) !== '';
-      });
-      if (files.length > 0) {
+      if (clipboard.files && clipboard.files.length > 0) {
         event.preventDefault();
-        files.forEach(function (file) {
-          addFile(file, null);
-        });
+        addFiles(clipboard.files);
       }
     });
     window.addEventListener('pagehide', deletePendingOnLeave);
@@ -3037,6 +3384,8 @@
       dropFromMessage(conversation, message, attachment);
     } else if (action === 'copy') {
       webui.copyText(button, answerText(message));
+    } else if (action === 'speak') {
+      webui.speakScreen.takeText(plainAnswerText(message));
     } else if (action === 'branch' && !activeRequest) {
       branchConversation(conversation, message);
     } else if (action === 'edit' && !activeRequest) {
@@ -3050,6 +3399,8 @@
       endEdit(message);
       updateMessageElement(element, message);
       element.querySelector('[data-action="edit"]').focus();
+    } else if (action === 'continue' && !activeRequest && !refuseResend() && hasChatModel()) {
+      askQuestion(conversation, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
     } else if (action === 'regenerate' && !activeRequest && !refuseResend()) {
       var answerPos = conversation.messages.indexOf(message);
       cutMessages(conversation, answerPos,
@@ -3104,6 +3455,13 @@
   function fitInput() {
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 2 + 'px';
+  }
+
+  // The message box holds other text: typed, or put there from a text file.
+  function onInputChange() {
+    saveDraft();
+    fitInput();
+    updateSendBlocked();
   }
 
   function onConversationListClick(event) {
@@ -3243,11 +3601,7 @@
     byId('chat-undo-button').addEventListener('click', swapUndo);
     saveButton.addEventListener('click', downloadConversation);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
-    input.addEventListener('input', function () {
-      saveDraft();
-      fitInput();
-      updateSendBlocked();
-    });
+    input.addEventListener('input', onInputChange);
     input.addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -3255,8 +3609,15 @@
       }
     });
     scroller.addEventListener('scroll', function () {
-      isStuckToEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_END_PX;
+      updateJumpRow();
+      if (scroller.clientHeight) {
+        isStuckToEnd = isNearEnd();
+      }
     });
+    byId('chat-jump-button').addEventListener('click', jumpToEnd);
+    var scrollerResize = new ResizeObserver(updateJumpRow);
+    scrollerResize.observe(scroller);
+    scrollerResize.observe(scroller.querySelector('.chat-column'));
     screen.addEventListener('webui:checkpoint', function (event) {
       fetchDefaults(event.detail && event.detail.state === 'ready' ? event.detail.entry : null);
       if (isStorageBroken && screenState() !== 'failed') {
@@ -3265,7 +3626,10 @@
     });
     window.addEventListener('storage', onStorageChange);
     // A hidden box has no height to measure.
-    document.addEventListener('webui:route', fitInput);
+    document.addEventListener('webui:route', function () {
+      fitInput();
+      updateJumpRow();
+    });
     wireSettings();
     wireAttachments();
     wireBackup();

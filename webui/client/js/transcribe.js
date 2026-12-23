@@ -31,6 +31,8 @@
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
   var copyButton = byId('transcribe-copy');
+  var speakButton = byId('transcribe-speak');
+  var chatButton = byId('transcribe-chat');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
@@ -450,12 +452,19 @@
     return parts.join(' · ');
   }
 
+  // Why the shown text cannot be copied or sent to another screen; null when it can.
+  function setTextReason(reason) {
+    [copyButton, speakButton, chatButton].forEach(function (button) {
+      webui.setDisabledReason(button, 'text', reason);
+    });
+  }
+
   // text: the file's text, null while it is read, '' when nothing was heard.
   function showText(text) {
     var isEmpty = !text;
     textBox.setAttribute('data-empty', String(isEmpty));
     textBox.textContent = text === null ? 'Reading the text…' : text || 'No speech was found in this sound.';
-    webui.setDisabledReason(copyButton, 'text', text === null ? 'Wait until the text has been read.'
+    setTextReason(text === null ? 'Wait until the text has been read.'
       : isEmpty ? 'There is no text to copy.' : null);
   }
 
@@ -486,7 +495,7 @@
       if (shownText === request) {
         textBox.setAttribute('data-empty', 'true');
         textBox.textContent = 'The text could not be read. Press Save text to save the file.';
-        webui.setDisabledReason(copyButton, 'text', 'The text could not be read.');
+        setTextReason('The text could not be read.');
         shownText = null;
       }
     });
@@ -509,6 +518,12 @@
       webui.copyText(copyButton, shownText.text);
     }
   });
+  speakButton.addEventListener('click', function () {
+    webui.speakScreen.takeText(shownText.text);
+  });
+  chatButton.addEventListener('click', function () {
+    webui.chatScreen.startWithText(shownText.text);
+  });
 
   taskScreen = webui.createTaskScreen({
     screen: 'transcribe',
@@ -526,10 +541,8 @@
     },
     deletedAnnouncement: 'Text deleted.',
     deleteFailureTitle: 'The text was not deleted.',
-    keptText: function (maxKept) {
-      return 'The server keeps your newest ' + maxKept + ' texts; older ones are deleted automatically.' +
-        ' The sound files are not kept.';
-    },
+    keptNoun: 'texts',
+    keptNote: 'The sound files are not kept.',
     fileName: fileName,
     // "Reading the sound", "Part 2 of 7", "Saving the text".
     progressText: webui.taskScreen.jobDetailText,
@@ -553,7 +566,8 @@
     resultActionIds: { reuse: 'transcribe-reuse-settings', remove: 'transcribe-delete' },
     focusAfterDoneId: 'transcribe-result-text',
     renderResult: renderResult,
-    renderItem: renderItem
+    renderItem: renderItem,
+    resultName: sourceName
   });
 
   screen.addEventListener('webui:checkpoint', function (event) {

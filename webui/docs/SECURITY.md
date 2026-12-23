@@ -448,8 +448,8 @@ The routes are in [`API.md`](API.md#classifier-training).
   and prepares the RGB input at the dimensions in `training.json`.
   The loader checks both dimensions and the output count against the model
   files. `top` cannot exceed the category count (at most 1,000). The server
-  keeps the original pictures for the newest 200 results in
-  `<data>/outputs/classify/`.
+  keeps the original pictures of at most 200 results in
+  `<data>/outputs/classify/`; it deletes the oldest result not marked Keep first.
 - **Memory.** The compute lane runs one training at a time, at most 500
   epochs per run and a batch of at most 1,024. `ClassifierTrainingThreadLimit`
   budgets half of available memory, taking the smaller of `MemAvailable`

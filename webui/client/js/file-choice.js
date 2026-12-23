@@ -22,9 +22,9 @@
     return BAD_NAME_CHARS.test(name) ? '' : name;
   }
 
-  // A file of the server as a promise of a File; rejected when it cannot be had.
-  function fetchFile(url, name) {
-    return window.fetch(url).then(function (reply) {
+  // A file of the server as a promise of a File; rejected when it cannot be had or signal (optional) aborts.
+  function fetchFile(url, name, signal) {
+    return window.fetch(url, { signal: signal }).then(function (reply) {
       if (!reply.ok) {
         throw new Error('HTTP ' + reply.status);
       }
@@ -230,6 +230,13 @@
       config.onChange();
     }
 
+    // The files of one choice, drop or paste: config.takeFiles may take them all, else the first is chosen.
+    function chooseFrom(files) {
+      if (files.length && !(config.takeFiles && config.takeFiles(files))) {
+        choose(files[0]);
+      }
+    }
+
     function clear() {
       if (isUploading) {
         return;
@@ -287,12 +294,12 @@
       fileInput.click();
     });
     fileInput.addEventListener('change', function () {
-      choose(fileInput.files[0]);
+      chooseFrom(Array.from(fileInput.files));
       fileInput.value = '';
     });
     // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
     wireFileDrop(config.screen, drop, isAccepting, function (event) {
-      choose(event.dataTransfer.files[0]);
+      chooseFrom(Array.from(event.dataTransfer.files));
     }, config.onRefusedDrop);
     // A pasted file of config.pasteType while the screen shows.
     if (config.pasteType) {
@@ -306,12 +313,12 @@
         if (isTextTarget && Array.prototype.indexOf.call(event.clipboardData.types || [], 'text/plain') >= 0) {
           return;
         }
-        var file = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
+        var files = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
           return config.pasteType.test(item.type);
-        })[0];
-        if (file) {
+        });
+        if (files.length) {
           event.preventDefault();
-          choose(file);
+          chooseFrom(files);
         }
       });
     }

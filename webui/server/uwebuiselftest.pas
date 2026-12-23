@@ -1388,6 +1388,7 @@ type
     Store: TWebUIOutputStore;
     JobSystem: TWebUIJobSystem;
     Handler: TWebUIHTTPHandler;
+    OutputsFeature: TWebUIOutputsFeature;
     BaseURL, Headers: string;
     Code: integer;
     Reply: TJSONObject;       // the last Submit's answer
@@ -1429,7 +1430,8 @@ begin
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
-  Handler.AddFeature(TWebUIOutputsFeature.Create(Store));
+  OutputsFeature := TWebUIOutputsFeature.Create(Store);
+  Handler.AddFeature(OutputsFeature);
 end;
 
 destructor TGenerateTestServer.Destroy;
@@ -5598,6 +5600,146 @@ function RunWebUISelfTest(): integer;
       Result := Names.CommaText;
     finally
       Names.Free;
+    end;
+  end;
+
+  // Keep of the output store: the cap, the limit (1 of 3 here), the stored field.
+  procedure KeptOutputChecks();
+  const
+    // UTF-8 bytes: the compiler would convert a typed non-ASCII literal.
+    csAccentedText = 'Ol'#$C3#$A1', '#$E4#$B8#$96;
+  var
+    TempRoot, ImageDir, OldId, SecondId, ThirdId, NewId, SidecarName, Before,
+      ErrorCode, ErrorText: string;
+    Store, SecondStore: TWebUIOutputStore;
+    Item: TJSONObject;
+    Items: TJSONArray;
+    Total, KeptByUserTotal, Status: integer;
+    IsBlocked: boolean;
+
+    function PublishImage(): string;
+    var
+      ItemSettings, ItemInfo: TJSONObject;
+      Companions: TWebUIOutputCompanions;
+    begin
+      Sleep(3);
+      Result := Store.AllocateId('image');
+      WriteTextFile(Store.TempFileName('image', Result, 'png'), 'picture');
+      WriteTextFile(Store.TempFileName('image', Result, 'input.png'), 'input');
+      SetLength(Companions, 1);
+      Companions[0].Name := 'input';
+      Companions[0].Extension := 'input.png';
+      ItemSettings := TJSONObject.Create(['prompt',
+        csAccentedText + ' "x"' + #10 + 'end']);
+      ItemInfo := TJSONObject.Create(['seconds', 2.25, 'seed',
+        int64(1797212539566)]);
+      try
+        Store.Publish('image', Result, 'png', 'ck', 'Ck', ItemSettings,
+          ItemInfo, Companions).Free;
+      finally
+        ItemSettings.Free;
+        ItemInfo.Free;
+      end;
+    end;
+
+    // "<status> <error.code>" of SetKeptByUser ("200 " when it succeeds).
+    function Keep(const Kind, Id: string; IsKept: boolean): string;
+    begin
+      Store.SetKeptByUser(Kind, Id, IsKept, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+    end;
+
+    function IsStored(const Id: string): boolean;
+    begin
+      Result := FileExists(ImageDir + Id + '.png') and
+        FileExists(ImageDir + Id + '.input.png') and
+        FileExists(ImageDir + Id + '.json');
+    end;
+
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-keep-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 3);
+    try
+      ImageDir := Store.KindDir('image');
+      OldId := PublishImage();
+      SidecarName := ImageDir + OldId + '.json';
+      Before := FileBytes(SidecarName);
+      Check(Store.SetKeptByUser('image', OldId, true, Item, Status, ErrorCode,
+        ErrorText) and Item.Get('kept_by_user', false) and
+        (Item.Get('url', '') = '/files/image/' + OldId + '.png') and
+        (Item.Get('input_url', '') = '/files/image/' + OldId + '.input.png') and
+        (Pos(csAccentedText + ' \"x\"\nend', FileBytes(SidecarName)) > 0) and
+        (Item.Objects['info'].Get('seconds', 0.0) = 2.25) and
+        (Item.Objects['info'].Get('seed', int64(0)) = 1797212539566),
+        'keep: a sidecar without the field is marked; settings, info and' +
+        ' companions stay: ' + ErrorText);
+      FreeAndNil(Item);
+      Check((Pos('"kept_by_user" : true', FileBytes(SidecarName)) > 0) and
+        (Pos('url"', FileBytes(SidecarName)) = 0) and
+        (FilesIn(ImageDir, '.tmp') = ''),
+        'keep: the sidecar stores the field and no URL');
+      SecondId := PublishImage();
+      ThirdId := PublishImage();
+      NewId := PublishImage();
+      Items := Store.ListJSON('image', 0, 1, Total, KeptByUserTotal);
+      Check((Total = 3) and (KeptByUserTotal = 1) and (Items.Count = 1) and
+        IsStored(OldId) and not FileExists(ImageDir + SecondId + '.png') and
+        IsStored(ThirdId) and IsStored(NewId),
+        'keep: the cap deletes the oldest item not marked; the total stays 3');
+      Items.Free;
+      Check((Store.MaxKeptByUser() = 1) and
+        (Keep('image', NewId, true) = '409 keep_limit') and
+        (Keep('image', OldId, true) = '200 ') and
+        (Keep('image', NewId, false) = '200 '),
+        'keep: one more than the limit is refused; repeating a value is not');
+      Check((Keep('image', '20990101-000000-000', true) = '404 unknown_output')
+        and (Keep('image', '../image', true) = '404 unknown_output') and
+        (Keep('video', OldId, true) = '404 unknown_output') and
+        (Keep('synth_render', OldId, true) = '400 not_keepable'),
+        'keep: unknown and unsafe ids are 404, a studio preview is 400');
+      SecondId := Store.AllocateId('image');
+      WriteTextFile(Store.TempFileName('image', SecondId, 'png'), 'unfinished');
+      Check(Keep('image', SecondId, false) = '404 unknown_output',
+        'keep: an output a job still writes is 404');
+      Store.Discard('image', SecondId);
+      SecondStore := TWebUIOutputStore.Create(TempRoot + '/outputs', 3);
+      try
+        Item := SecondStore.ItemJSON('image', OldId);
+        Check((Item <> nil) and Item.Get('kept_by_user', false),
+          'keep: a new store object reads the mark');
+        FreeAndNil(Item);
+      finally
+        SecondStore.Free;
+      end;
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(SidecarName + '.tmp');
+      ErrorText := Keep('image', OldId, false);
+      RemoveDir(SidecarName + '.tmp');
+      Item := Store.ItemJSON('image', OldId);
+      Check(IsBlocked and (ErrorText = '500 keep_not_saved') and (Item <> nil)
+        and Item.Get('kept_by_user', false),
+        'keep: a failed write leaves the old sidecar');
+      FreeAndNil(Item);
+      Check((Keep('image', OldId, false) = '200 ') and
+        (FileBytes(SidecarName) = Before + LineEnding) and
+        (Keep('image', NewId, true) = '200 '),
+        'keep: turned off, the field is gone and the place is free');
+      WriteTextFile(SidecarName, StringReplace(Before, '{',
+        '{"kept_by_user": "yes",', []));
+      Item := Store.ItemJSON('image', OldId);
+      Check((Item <> nil) and (Item.Find('kept_by_user') = nil),
+        'keep: a field that is not a boolean means not marked');
+      FreeAndNil(Item);
+      Check(Store.Delete('image', NewId) and
+        not FileExists(ImageDir + NewId + '.png'),
+        'keep: Delete removes a marked item');
+    finally
+      Item.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -14422,6 +14564,128 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // GET /api/classifier-training/<id> of LateId: its record as trained, an old
+    // one, damaged epochs, and the refusals.
+    procedure TrainingDetailsChecks();
+    var
+      RecordName, SavedText, Refusals, Body: string;
+      RecordObject, Training: TJSONObject;
+      IsRight: boolean;
+
+      // The answer's "training" for ClassifierId; nil on a refusal.
+      function Details(const ClassifierId: string): TJSONObject;
+      begin
+        FreeAndNil(Reply);
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '/' +
+          ClassifierId, '');
+        Reply := ParseJSONObject(Body);
+        Result := nil;
+        if (Server.Code = 200) and (Reply <> nil) and (Reply.Find('training') is
+          TJSONObject) then Result := Reply.Objects['training'];
+      end;
+
+      function DetailsRefusal(const ClassifierId: string): string;
+      begin
+        Details(ClassifierId);
+        Result := IntToStr(Server.Code);
+        if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+          Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+      end;
+
+      function IsSameField(const FieldName: string): boolean;
+      begin
+        Result := (Training.Find(FieldName) <> nil) and (Training.Find(
+          FieldName).AsJSON = RecordObject.Find(FieldName).AsJSON);
+      end;
+
+    begin
+      RecordName := IncludeTrailingPathDelimiter(Catalogue.FindById(LateId).
+        SnapshotDir(0)) + csWebUIClassifierRecordFile;
+      RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+      try
+        SavedText := RecordObject.FormatJSON();
+        Training := Details(LateId);
+        Check((Training <> nil) and (Training.Objects['classifier'].AsJSON =
+          '{ "id" : "' + LateId + '", "name" : "Colour late stop" }') and
+          IsSameField('dataset') and IsSameField('settings') and
+          IsSameField('network') and IsSameField('stretches') and
+          IsSameField('best_epoch') and IsSameField('best_held_out_accuracy') and
+          IsSameField('trained_ms') and (Training.Get('epoch_count', 0) = 1) and
+          (Training.Arrays['epochs'].Count = 1) and
+          (Training.Arrays['epochs'].Objects[0].Find('learning_rate') <> nil) and
+          (Training.Arrays['epochs'].Objects[0].Find('seconds') <> nil) and
+          (Training.Get('held_out_counted', 0) = RecordObject.Objects[
+          'held_out_pass'].Get('pictures_counted', -1)) and
+          (Training.Get('held_out_pictures', 0) = RecordObject.Objects[
+          'held_out_pass'].Get('pictures', -1)) and
+          (Training.Get('input_width', 0) = 64) and
+          (Training.Get('input_height', 0) = 64) and
+          (Training.Find('start_from') = nil) and (Reply.Get('now_ms',
+          int64(0)) > 0) and (Pos(DataDir, Body) = 0), 'classifiers: the' +
+          ' training details give the record''s dataset, settings, network,' +
+          ' epochs, accuracy and time, and no folder: ' + Body);
+
+        RecordObject.Delete('best_epoch');
+        RecordObject.Delete('network');
+        RecordObject.Delete('stretches');
+        RecordObject.Delete('epochs');
+        WriteTextFile(RecordName, RecordObject.FormatJSON());
+        Training := Details(LateId);
+        Check((Training <> nil) and (Training.Find('best_epoch') = nil) and
+          (Training.Find('network') = nil) and (Training.Find('stretches') = nil)
+          and (Training.Find('epochs') = nil) and IsSameField('settings') and
+          (Training.Get('epoch_count', 0) = 1), 'classifiers: the training' +
+          ' details of an old record leave out what it lacks: ' + Body);
+
+        RecordObject.Integers['epochs_done'] := 5;
+        RecordObject.Strings['settings'] := 'Adam';
+        RecordObject.Add('stretches', GetJSON('[{"first_epoch": 0}]'));
+        RecordObject.Add('epochs', GetJSON('[7, null, {"epoch": 1},' +
+          ' {"epoch": 1.5, "training_accuracy": 0.5, "held_out_accuracy": 0.5},' +
+          ' {"epoch": 1, "training_accuracy": 0.5, "held_out_accuracy": 1.5},' +
+          ' {"epoch": 1, "training_accuracy": "0.5", "held_out_accuracy": 0.5},' +
+          ' {"epoch": 2, "training_accuracy": 0, "held_out_accuracy": 1,' +
+          ' "learning_rate": "x", "seconds": null},' +
+          ' {"epoch": 2, "training_accuracy": 0.5, "held_out_accuracy": 0.5},' +
+          ' {"epoch": 3, "training_accuracy": 0.5, "held_out_accuracy": 0.25,' +
+          ' "learning_rate": 0.5, "seconds": 2},' +
+          ' {"epoch": 6, "training_accuracy": 0.5, "held_out_accuracy": 0.5}]'));
+        WriteTextFile(RecordName, RecordObject.FormatJSON());
+        Training := Details(LateId);
+        IsRight := (Training <> nil) and (Training.Find('settings') = nil) and
+          (Training.Find('stretches') = nil) and (Training.Find('epochs') is
+          TJSONArray) and (Training.Arrays['epochs'].Count = 2);
+        if IsRight then
+          IsRight := (Training.Arrays['epochs'].Objects[0].Count = 3) and
+            (Training.Arrays['epochs'].Objects[0].Get('epoch', 0) = 2) and
+            (Training.Arrays['epochs'].Objects[1].Get('epoch', 0) = 3) and
+            (Training.Arrays['epochs'].Objects[1].Get('learning_rate', 0.0) = 0.5)
+            and (Training.Arrays['epochs'].Objects[1].Get('seconds', 0.0) = 2);
+        Check(IsRight, 'classifiers: the training details pass on only epochs' +
+          ' with a whole number and both accuracies, without a rate or time that' +
+          ' is no number: ' + Body);
+
+        WriteTextFile(RecordName, '{');
+        Refusals := DetailsRefusal(LateId) + ',';
+        WriteTextFile(RecordName, SavedText);
+        Refusals := Refusals + DetailsRefusal('nope') + ',' + DetailsRefusal('');
+        IsRight := Pos('it may have been deleted', Body) > 0;
+        Refusals := Refusals + ',' + DetailsRefusal('fake-c');
+        IsRight := IsRight and (Pos('has no training details', Body) > 0);
+        Server.Call('POST', csWebUIClassifierTrainingPath + '/' + LateId, '{}');
+        Refusals := Refusals + ',' + IntToStr(Server.Code);
+        Check(IsRight and (Refusals = '409 start_from_unusable,404' +
+          ' start_from_not_found,404 start_from_not_found,400' +
+          ' start_from_not_classifier,405'), 'classifiers: the training details' +
+          ' refuse a damaged record, an unknown and an empty id, a model not' +
+          ' trained here and POST: ' + Refusals);
+      finally
+        WriteTextFile(RecordName, SavedText);
+        RecordObject.Free;
+        FreeAndNil(Reply);
+      end;
+    end;
+
     // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
     // check): details, refusals, answers, the slot kept and swapped.
     procedure ClassifyChecks();
@@ -14902,6 +15166,7 @@ function RunWebUISelfTest(): integer;
       if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
         LateId := Outcome.Objects['classifier'].Get('id', '');
       if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
+      if LateId <> '' then TrainingDetailsChecks();
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
@@ -15614,9 +15879,11 @@ function RunWebUISelfTest(): integer;
       Format('webui-selftest-ffmpeg-%d', [GetProcessID()]);
     Catalogue := OutputTestCatalogue();
     Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
-    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing);
+    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing,
+      Server.OutputsFeature);
     try
-      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg));
+      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg,
+        Server.OutputsFeature));
       Server.Start('speech');
       SpeechDir := Server.Store.KindDir('speech');
       SpeechId := PublishBytes('speech', 'wav', WavWithTitle(csHostileText));
@@ -15638,6 +15905,35 @@ function RunWebUISelfTest(): integer;
         '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
         '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
         ' 404');
+      // One POST route serves "keep" and "mp3" (the MP3 checks follow).
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/keep', '{"keep": true}'));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Get('now_ms', int64(0)) > 0) and
+        Reply.Objects['output'].Get('kept_by_user', false),
+        'keep: POST .../keep answers the marked output');
+      Reply.Free;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/outputs/speech', ''));
+      Check((Reply <> nil) and (Reply.Get('kept_by_user_total', -1) = 1) and
+        (Reply.Get('kept_by_user_max', -1) = 100) and
+        (Reply.Get('max_kept', -1) = 200),
+        'keep: the list counts the marked outputs and gives the limit');
+      Reply.Free;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/outputs/synth_render', ''));
+      Check((Reply <> nil) and (Reply.Find('kept_by_user_total') is TJSONNull)
+        and (Reply.Find('kept_by_user_max') is TJSONNull) and
+        (Reply.Find('max_kept') is TJSONNull),
+        'keep: the counts of the studio previews are null');
+      Reply.Free;
+      Check((Server.Refusal('/api/outputs/speech/' + SpeechId + '/keep',
+        '{"keep": 1}') = '400 keep_invalid') and (Refusal('/api/outputs/speech/' +
+        SpeechId + '/keep') = '400 keep_invalid') and
+        (Server.Refusal('/api/outputs/synth_render/' + SpeechId + '/keep',
+        '{"keep": true}') = '400 not_keepable') and
+        (Server.Refusal('/api/outputs/speech/20990101-000000-000/keep',
+        '{"keep": true}') = '404 unknown_output') and
+        (Server.Refusal('/api/outputs/video/' + SpeechId + '/keep',
+        '{"keep": true}') = '404 '), 'keep: the refusals of the route');
       ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
       Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
         'ffmpeg: an output that is not a sound clip is 400 not_audio');
@@ -15654,7 +15950,8 @@ function RunWebUISelfTest(): integer;
         'if [ -e "$0.kill" ]; then kill -9 $$; fi' + LineEnding + 'exit 0' + LineEnding);
       fpChmod(FakeScript, &755);
       Fake := TWebUIFfmpeg.Create(FakeScript, '');
-      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake);
+      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake,
+        Server.OutputsFeature);
       try
         Check(Fake.IsAvailable() and Fake.HasMp3Encoder and
           (Fake.Version = '0.0-selftest'), 'ffmpeg: a --ffmpeg script that' +
@@ -16009,6 +16306,7 @@ begin
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
     OutputStoreChecks();
+    KeptOutputChecks();
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
