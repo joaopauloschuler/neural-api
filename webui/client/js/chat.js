@@ -28,6 +28,11 @@
   // Windows device names, which stay reserved before an extension ("NUL.txt").
   var RESERVED_FILE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i;
   var SAVED_URL_LIFETIME_MS = 60000;   // the browser may read the file after the click
+  var BACKUP_FORMAT = 'neural-api-webui-chats';
+  var BACKUP_VERSION = 1;
+  var BACKUP_NOTE = 'Pictures and sounds are not included.';
+  var BACKUP_MAX_BYTES = 50 * 1024 * 1024;
+  var CONVERSATION_ID_PATTERN = /^c[0-9a-z]{1,40}$/;
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
@@ -223,6 +228,10 @@
     }
   }
 
+  function hasOwn(object, key) {
+    return typeof key === 'string' && Object.prototype.hasOwnProperty.call(object, key);
+  }
+
   function isFiniteNumber(value) {
     return typeof value === 'number' && isFinite(value);
   }
@@ -233,7 +242,7 @@
 
   // A stored picture or sound of a message, or null when its kind or upload id is not usable.
   function cleanAttachment(raw) {
-    if (!raw || typeof raw !== 'object' || !Object.prototype.hasOwnProperty.call(KIND_NOUNS, raw.kind) ||
+    if (!raw || typeof raw !== 'object' || !hasOwn(KIND_NOUNS, raw.kind) ||
         typeof raw.upload !== 'string' || !UPLOAD_ID_PATTERN.test(raw.upload)) {
       return null;
     }
@@ -267,7 +276,7 @@
       }
       return message;
     }
-    message.state = MESSAGE_STATES[raw.state] ? raw.state : 'done';
+    message.state = hasOwn(MESSAGE_STATES, raw.state) ? raw.state : 'done';
     // A reply cut by a reload ends as stopped; another tab may still be writing it.
     if (message.state === 'streaming' && !isOtherTab) {
       message.state = 'stopped';
@@ -360,7 +369,7 @@
     storedKeys(CONVERSATION_KEY_PREFIX).forEach(function (key) {
       var conversation = cleanConversation(readStored(key), false);
       if (conversation && conversationKey(conversation.id) === key &&
-          (conversation.isTitleSet || !isEmptyConversation(conversation))) {
+          isWorthKeeping(conversation, drafts[conversation.id])) {
         data.conversations.push(conversation);
       } else {
         window.localStorage.removeItem(key);
@@ -502,7 +511,16 @@
   }
 
   function isEmptyConversation(conversation) {
-    return conversation.messages.length === 0 && !conversation.systemPrompt && !drafts[conversation.id];
+    return !hasContent(conversation, drafts[conversation.id]);
+  }
+
+  function hasContent(conversation, draft) {
+    return conversation.messages.length > 0 || Boolean(conversation.systemPrompt || draft);
+  }
+
+  // Whether a reload keeps the conversation: it has content or a title the user chose.
+  function isWorthKeeping(conversation, draft) {
+    return conversation.isTitleSet || hasContent(conversation, draft);
   }
 
   // Keeps text as the unsent text of a conversation ('' removes it). The browser may
@@ -561,6 +579,7 @@
   }
 
   function renderConversationList() {
+    renderBackupControls();
     if (renamingId !== null) {
       return;
     }
@@ -814,9 +833,13 @@
     return paragraphs;
   }
 
+  // "2026-12-23T14:05:00.000Z" for 14:05 on the user's clock.
+  function localIsoTime(timeMs) {
+    return new Date(timeMs - new Date(timeMs).getTimezoneOffset() * 60000).toISOString();
+  }
+
   function conversationMarkdown(conversation, savedMs) {
-    var offsetMs = new Date(savedMs).getTimezoneOffset() * 60000;
-    var localTime = new Date(savedMs - offsetMs).toISOString();
+    var localTime = localIsoTime(savedMs);
     var paragraphs = ['# ' + escapeMarkdown(conversationTitle(conversation)),
       'Saved on ' + localTime.slice(0, 10) + ' at ' + localTime.slice(11, 16)];
     if (conversation.systemPrompt.trim()) {
@@ -835,19 +858,268 @@
     return (!name || RESERVED_FILE_NAME.test(name) ? DEFAULT_FILE_NAME : name) + '.md';
   }
 
+  function saveTextFile(text, mimeType, fileName) {
+    var url = window.URL.createObjectURL(new window.Blob([text], { type: mimeType + ';charset=utf-8' }));
+    webui.taskScreen.saveUrl(url, fileName);
+    window.setTimeout(function () {
+      window.URL.revokeObjectURL(url);
+    }, SAVED_URL_LIFETIME_MS);
+  }
+
   // The browser saves the open conversation as a Markdown file.
   function downloadConversation() {
     var conversation = openConversation();
     if (!conversation || activeRequest) {
       return;
     }
-    var url = window.URL.createObjectURL(new window.Blob([conversationMarkdown(conversation, Date.now())],
-      { type: 'text/markdown;charset=utf-8' }));
-    webui.taskScreen.saveUrl(url, conversationFileName(conversation));
-    window.setTimeout(function () {
-      window.URL.revokeObjectURL(url);
-    }, SAVED_URL_LIFETIME_MS);
+    saveTextFile(conversationMarkdown(conversation, Date.now()), 'text/markdown', conversationFileName(conversation));
     webui.announce('Conversation saved.');
+  }
+
+  // ---------------------------------------------------------------- backup of all chats
+
+  function renderBackupControls() {
+    var reason = null;
+    if (isStorageBroken) {
+      reason = 'Reset chat storage first.';
+    } else if (activeRequest) {
+      reason = 'Wait until the answer is finished, or press Stop.';
+    }
+    webui.setDisabledReason(byId('chat-backup-save'), DISABLED_KEY, reason || data.conversations.length === 0);
+    webui.setDisabledReason(byId('chat-backup-restore'), DISABLED_KEY, reason);
+  }
+
+  function showBackupResult(statusText, errorText) {
+    webui.setAlertText(byId('chat-backup-status'), statusText);
+    webui.setAlertText(byId('chat-backup-error'), errorText);
+  }
+
+  function chatsText(count) {
+    return count + (count === 1 ? ' chat' : ' chats');
+  }
+
+  // A copy without edit state and thumbnails.
+  function backupCopy(conversation) {
+    var copy = cleanConversation(JSON.parse(JSON.stringify(conversation)), false);
+    allAttachments(copy).forEach(function (attachment) {
+      delete attachment.thumbnail;
+    });
+    return copy;
+  }
+
+  function saveAllChats() {
+    var savedMs = Date.now();
+    var backup = { format: BACKUP_FORMAT, version: BACKUP_VERSION, saved_ms: savedMs, note: BACKUP_NOTE, conversations: [], drafts: {} };
+    data.conversations.forEach(function (conversation) {
+      var draft = drafts[conversation.id];
+      if (!isWorthKeeping(conversation, draft)) {
+        return;
+      }
+      backup.conversations.push(backupCopy(conversation));
+      if (draft) {
+        backup.drafts[conversation.id] = draft;
+      }
+    });
+    if (backup.conversations.length === 0) {
+      showBackupResult('There is nothing to save yet.', '');
+      return;
+    }
+    saveTextFile(JSON.stringify(backup), 'application/json', 'chats-' + localIsoTime(savedMs).slice(0, 10) + '.json');
+    showBackupResult(chatsText(backup.conversations.length) + ' saved to a file.', '');
+  }
+
+  // The instructions and messages as text, equal for two copies of one chat.
+  function contentKey(conversation) {
+    var copy = backupCopy(conversation);
+    copy.messages.forEach(function (message) {
+      delete message.id;
+    });
+    allAttachments(copy).forEach(function (attachment) {
+      delete attachment.isGone;
+    });
+    return JSON.stringify([copy.systemPrompt, copy.messages]);
+  }
+
+  // {conversation, draft} of a backup's entry made safe to keep, or null when nothing usable is left.
+  function cleanBackupChat(raw, rawDrafts) {
+    var conversation = cleanConversation(raw, false);
+    if (!conversation) {
+      return null;
+    }
+    var draft = rawDrafts && hasOwn(rawDrafts, conversation.id) ? rawDrafts[conversation.id] : '';
+    draft = typeof draft === 'string' && draft.trim() ? draft : '';
+    conversation.title = conversation.title.slice(0, RENAME_MAX_LENGTH);
+    conversation.messages.forEach(function (message) {
+      message.id = newId('m');
+    });
+    return isWorthKeeping(conversation, draft) ? { conversation: conversation, draft: draft } : null;
+  }
+
+  // What restoring the backup adds to the chats kept now: {chats, newCount, copyCount, hereCount, unreadableCount}.
+  function planRestore(backup) {
+    var plan = { chats: [], newCount: 0, copyCount: 0, hereCount: 0, unreadableCount: 0 };
+    var usedIds = new window.Set();
+    var contents = new window.Set();    // the content of each chat, without and with its draft
+    function noteChat(conversation, draft) {
+      var content = contentKey(conversation);
+      usedIds.add(conversation.id);
+      contents.add(content).add(content + draft);
+    }
+    data.conversations.forEach(function (conversation) {
+      noteChat(conversation, drafts[conversation.id] || '');
+    });
+    backup.conversations.forEach(function (raw) {
+      var chat = cleanBackupChat(raw, backup.drafts);
+      if (!chat) {
+        plan.unreadableCount++;
+        return;
+      }
+      var conversation = chat.conversation;
+      var id = conversation.id;
+      if (CONVERSATION_ID_PATTERN.test(id) && !hasOwn(Object.prototype, id) && !usedIds.has(id) &&
+          webui.storage.get(conversationKey(id)) === null) {
+        plan.newCount++;
+      } else if (contents.has(contentKey(conversation) + chat.draft)) {
+        plan.hereCount++;
+        return;
+      } else {
+        conversation.id = newId('c');
+        conversation.title = copyTitle(conversation);
+        conversation.isTitleSet = true;
+        plan.copyCount++;
+      }
+      noteChat(conversation, chat.draft);
+      plan.chats.push(chat);
+    });
+    return plan;
+  }
+
+  // The sentences of the confirm dialog; a part that counts nothing is left out.
+  function planText(plan) {
+    function part(count, singular, plural) {
+      return count === 0 ? '' : count + (count === 1 ? singular : plural);
+    }
+    return [
+      part(plan.newCount, ' is new.', ' are new.'),
+      part(plan.copyCount, ' differs from chats kept here and is added as a copy.',
+        ' differ from chats kept here and are added as copies.'),
+      part(plan.hereCount, ' is already here and is skipped.', ' are already here and are skipped.'),
+      part(plan.unreadableCount, ' could not be read.', ' could not be read.'),
+      'Nothing kept here is changed.'
+    ].filter(Boolean).join(' ');
+  }
+
+  function showNothingToRestore(plan) {
+    if (plan.hereCount === 0) {
+      showBackupResult('', plan.unreadableCount === 0 ? 'This file has no chats.' : 'No chat in this file could be read.');
+    } else if (plan.unreadableCount > 0) {
+      showBackupResult(chatsText(plan.hereCount) + (plan.hereCount === 1 ? ' is' : ' are') + ' already here. ' +
+        plan.unreadableCount + ' could not be read.', '');
+    } else {
+      showBackupResult(plan.hereCount === 1 ? 'The chat in this file is already here.' :
+        'All ' + plan.hereCount + ' chats in this file are already here.', '');
+    }
+  }
+
+  // Keeps one chat of a backup, or nothing of it when the browser refuses the chat or its draft.
+  function storeBackupChat(chat) {
+    var id = chat.conversation.id;
+    var key = conversationKey(id);
+    if (tryStore(key, chat.conversation)) {
+      return false;
+    }
+    setDraft(id, chat.draft);
+    if (chat.draft && webui.storage.get(DRAFT_KEY_PREFIX + id) !== chat.draft) {
+      setDraft(id, '');
+      window.localStorage.removeItem(key);
+      return false;
+    }
+    data.conversations.push(chat.conversation);
+    return true;
+  }
+
+  function storeBackupChats(chats) {
+    var restoredCount = chats.filter(storeBackupChat).length;
+    search.value = '';
+    renderConversationList();
+    if (restoredCount === chats.length) {
+      showBackupResult(chatsText(restoredCount) + ' restored.', '');
+    } else {
+      showBackupResult('', 'The browser has no room left: ' + restoredCount + ' of ' + chatsText(chats.length) +
+        (restoredCount === 1 || chats.length === 1 ? ' was' : ' were') +
+        ' restored. Delete old conversations, then restore the file again.');
+    }
+  }
+
+  // False after it said why: a reply began while the file was read or the question was open.
+  function canRestoreNow() {
+    if (activeRequest) {
+      showBackupResult('', 'The chats were not restored: an answer is being written. Choose the file again when it is finished.');
+    }
+    return !activeRequest;
+  }
+
+  function restoreBackup(backup) {
+    var plan = planRestore(backup);
+    if (plan.chats.length === 0) {
+      showNothingToRestore(plan);
+      return;
+    }
+    webui.confirm({
+      title: 'Restore ' + chatsText(plan.chats.length) + '?',
+      text: planText(plan),
+      acceptLabel: 'Restore',
+      cancelLabel: 'Cancel'
+    }).then(function (isAccepted) {
+      if (!isAccepted || !canRestoreNow()) {
+        return;
+      }
+      // Another tab may have changed the chats meanwhile.
+      plan = planRestore(backup);
+      if (plan.chats.length === 0) {
+        showNothingToRestore(plan);
+      } else {
+        storeBackupChats(plan.chats);
+      }
+    });
+  }
+
+  function readBackupFile(file) {
+    showBackupResult('', '');
+    if (file.size > BACKUP_MAX_BYTES) {
+      showBackupResult('', 'This file is too large to be a chat backup.');
+      return;
+    }
+    file.text().then(function (text) {
+      var backup = parseStored(text);
+      if (!backup || backup.format !== BACKUP_FORMAT) {
+        showBackupResult('', 'This file is not a chat backup.');
+      } else if (backup.version !== BACKUP_VERSION) {
+        showBackupResult('', 'This backup was made by another version of this page and cannot be read here.');
+      } else if (!Array.isArray(backup.conversations)) {
+        showBackupResult('', 'This file is not a chat backup.');
+      } else if (canRestoreNow()) {
+        restoreBackup(backup);
+      }
+    }, function () {
+      showBackupResult('', 'The browser could not read this file. Choose it again.');
+    });
+  }
+
+  function wireBackup() {
+    var fileInput = byId('chat-backup-file');
+    byId('chat-backup-save').addEventListener('click', saveAllChats);
+    byId('chat-backup-restore').addEventListener('click', function () {
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', function () {
+      var file = fileInput.files[0];
+      // The same file can be chosen again.
+      fileInput.value = '';
+      if (file) {
+        readBackupFile(file);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- rendering
@@ -1087,6 +1359,7 @@
   function showStorageBroken() {
     isStorageBroken = true;
     webui.setDisabledReason(sendButton, STORAGE_DISABLED_KEY, 'Reset chat storage first.');
+    renderBackupControls();
     showScreenError('The saved chats could not be read.',
       'They may be damaged. Reset chat storage to start again; this deletes the conversations kept in this browser.');
   }
@@ -2982,6 +3255,7 @@
     document.addEventListener('webui:route', fitInput);
     wireSettings();
     wireAttachments();
+    wireBackup();
     updateSendBlocked();
     try {
       loadStored();

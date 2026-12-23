@@ -980,6 +980,25 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
+.chat-backup {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.chat-backup-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.chat-backup-buttons .btn {
+  flex: 1 0 auto;
+}
+
+.chat-backup .disabled-reason {
+  text-align: left;
+}
+
 .chat-main {
   display: flex;
   flex-direction: column;

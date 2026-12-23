@@ -328,6 +328,17 @@
           </div>
           <ul class="conversation-list" id="chat-conversation-list" aria-label="Conversations">
           </ul>
+          <div class="chat-backup">
+            <div class="chat-backup-buttons">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-backup-save" aria-describedby="chat-backup-reason">Save all chats</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-backup-restore" aria-describedby="chat-backup-reason">Restore chats…</button>
+              <input type="file" id="chat-backup-file" accept=".json,application/json" hidden>
+            </div>
+            <div class="disabled-reason" id="chat-backup-reason"></div>
+            <div class="form-text">Pictures and sounds are not included.</div>
+            <div class="form-text" id="chat-backup-status" role="status"></div>
+            <div class="form-error" id="chat-backup-error" role="alert"></div>
+          </div>
         </div>
       </div>
 

@@ -13,7 +13,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   conversations stay in the browser; **Save** writes the open one to a
   Markdown file. With Gemma 4 E2B or E4B a message can
   carry pictures and sounds (add, drop or paste them). **Continue in a new
-  chat** under a message copies the conversation up to there.
+  chat** under a message copies the conversation up to there. **Save all
+  chats** writes every conversation to one file, without pictures and sounds,
+  and **Restore chats…** adds them back in any browser.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
