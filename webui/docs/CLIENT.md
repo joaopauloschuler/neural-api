@@ -1219,6 +1219,15 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
 
+`<prefix>-actual-size`, where it exists, opens `#picture-view-dialog` with the
+output last given to `show`. The dialog has a compare view of its own (prefix
+`picture-view`); `setComparison({alt, resultWord, resultEnd, wipe})` gives it
+the texts and the cut of the screen's view. `data-size` (`actual` / `fit`) on
+`#picture-view-scroller` picks the CSS size. The dialog centres the picture
+when it shows, when the picture has loaded and when the size changes. It hides on
+`webui:route`; if the opening button is not visible then, the focus goes to
+the shown screen's heading.
+
 ## Sound file (`client/js/sound-file.js`)
 
 Loaded before `chat.js` and `transcribe.js`. `webui.soundFile` reads a sound

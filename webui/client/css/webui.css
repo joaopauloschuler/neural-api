@@ -2076,6 +2076,37 @@ h3[tabindex="-1"]:focus {
   font-size: 0.85rem;
 }
 
+/* The dialog "Actual size": margin auto centres a small picture and keeps every edge of a
+   large one in reach of the scrollbars. */
+.picture-view-scroller {
+  display: flex;
+  container-type: size;
+  padding: 0;
+  overflow: auto;
+}
+
+.picture-view-scroller:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: -2px;
+}
+
+.picture-view-scroller .compare {
+  flex: none;
+  max-width: none;
+  margin: auto;
+  border-radius: 0;
+}
+
+.picture-view-scroller .compare img {
+  max-width: none;
+  max-height: none;
+}
+
+.picture-view-scroller[data-size="fit"] .compare img {
+  max-width: 100cqw;
+  max-height: 100cqh;
+}
+
 .picture-card-size {
   color: var(--bs-secondary-color);
 }

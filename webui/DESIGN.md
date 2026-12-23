@@ -695,7 +695,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion; with the high res fix the final size, then the first: "768 × 768 (high res fix from 512 × 512) · …") |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
+| `#image-download`, `#image-actual-size`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Actual size", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "The server keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
@@ -758,7 +758,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
 | `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
 | `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
-| `#enlarge-download`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
+| `#enlarge-download`, `#enlarge-actual-size`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Actual size", "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "The server keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
 
@@ -874,7 +874,7 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-result-empty` | "Your cut-out appears here." |
 | `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result"); the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
 | `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
-| `#cutout-download`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
+| `#cutout-download`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
 | `#cutout-recent-note` | "The server keeps your newest 200 cut-outs; older ones are deleted automatically." |
 
@@ -933,6 +933,15 @@ and a card's button is hidden, when the result cannot go: the target's model is
 part of the program and its file is missing or damaged (Image Enlarge's
 `unusable` sentence), or the result is above the target's limits (the pixel
 sentence). Image's Edit buttons follow the same rule (see "Image edit").
+
+"Actual size", after "Save image" in the large view, opens the full-screen
+dialog `#picture-view-dialog`, titled "Image · 1280 × 960". It starts at
+"100%" (one image pixel is one CSS pixel), scrolled to the centre; "Fit"
+shrinks a larger picture to the window and never enlarges. The picture area
+scrolls with the mouse wheel, touch and the arrow keys. With `input_url` the
+slider "Compare with the original" is below it and starts at the screen's cut.
+A result that arrives meanwhile does not change the open dialog. Close and
+Escape return the focus to the button; the browser's Back closes the dialog.
 
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a

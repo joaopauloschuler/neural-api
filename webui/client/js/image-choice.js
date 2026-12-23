@@ -3,8 +3,8 @@
  * Cut Out, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, sent with POST /api/uploads); and the before / after view of a
- * result with its original; the picture reading, checks, thumbnail and conversion
- * are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
+ * result with its original, also at its actual size in a dialog; the picture
+ * reading, checks, thumbnail and conversion are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
  */
 (function () {
   'use strict';
@@ -298,6 +298,9 @@
     var range = byId(prefix + '-compare-range');
     var resultImage = byId(prefix + '-result-image');
     var inputImage = byId(prefix + '-input-image');
+    var compareControl = byId(prefix + '-compare-control');
+    var actualSizeButton = byId(prefix + '-actual-size');
+    var shownOutput = null;
 
     function setWipe() {
       var value = Number(range.value);
@@ -308,6 +311,7 @@
     // The width and height attributes keep the page still while the files load.
     function show(output) {
       var info = output.info || {};
+      shownOutput = output;
       if (resultImage.getAttribute('src') !== output.url) {
         resultImage.width = info.width || 0;
         resultImage.height = info.height || 0;
@@ -319,13 +323,86 @@
         }
       }
       compare.setAttribute('data-compare', output.input_url ? 'on' : 'off');
-      byId(prefix + '-compare-control').hidden = !output.input_url;
+      compareControl.hidden = !output.input_url;
+    }
+
+    // Takes the texts and the cut of another view's comparison ({alt, resultWord, resultEnd, wipe}).
+    function setComparison(comparison) {
+      resultWord = comparison.resultWord;
+      resultImage.alt = comparison.alt;
+      compareControl.querySelector('.compare-ends').lastElementChild.textContent = comparison.resultEnd;
+      range.value = comparison.wipe;
+      setWipe();
     }
 
     range.addEventListener('input', setWipe);
     setWipe();
-    return { show: show };
+    // The dialog's own view has no such button.
+    if (actualSizeButton) {
+      actualSizeButton.addEventListener('click', function () {
+        openPictureView(actualSizeButton, shownOutput, {
+          alt: resultImage.alt,
+          resultWord: resultWord,
+          resultEnd: compareControl.querySelector('.compare-ends').lastElementChild.textContent,
+          wipe: range.value
+        });
+      });
+    }
+    return { show: show, setComparison: setComparison };
   }
+
+  // ------------------------------------------------------------ actual size
+
+  // The dialog "Actual size", one for all screens: open(opener, output, comparison).
+  function createPictureView() {
+    var element = byId('picture-view-dialog');
+    var scroller = byId('picture-view-scroller');
+    var actualRadio = byId('picture-view-actual');
+    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    var compareView = createCompareView('picture-view', '');
+    var openerButton = null;
+
+    function centre() {
+      scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;
+      scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) / 2;
+    }
+
+    function applySize() {
+      scroller.setAttribute('data-size', actualRadio.checked ? 'actual' : 'fit');
+      centre();
+    }
+
+    [actualRadio, byId('picture-view-fit')].forEach(function (radio) {
+      radio.addEventListener('change', applySize);
+    });
+    // The picture can load before or after the dialog shows: centre at both.
+    byId('picture-view-result-image').addEventListener('load', centre);
+    element.addEventListener('shown.bs.modal', function () {
+      applySize();
+      scroller.focus();
+    });
+    // A running job or another screen can have hidden the button meanwhile.
+    element.addEventListener('hidden.bs.modal', function () {
+      var target = openerButton.offsetParent ? openerButton : document.querySelector('[data-screen]:not([hidden]) h1');
+      target.focus({ preventScroll: true });
+    });
+    document.addEventListener('webui:route', function () {
+      modal.hide();
+    });
+
+    return function (opener, output, comparison) {
+      var info = output.info || {};
+      openerButton = opener;
+      byId('picture-view-title').textContent = 'Image' +
+        (info.width && info.height ? ' · ' + sizeText(info.width, info.height) : '');
+      compareView.show(output);
+      compareView.setComparison(comparison);
+      actualRadio.checked = true;
+      modal.show();
+    };
+  }
+
+  var openPictureView = createPictureView();
 
   webui.createImageChoice = createImageChoice;
   webui.createCompareView = createCompareView;
