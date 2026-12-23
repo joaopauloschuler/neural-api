@@ -826,6 +826,7 @@ begin
   else if (Extension = '.jpg') or (Extension = '.jpeg') then Result := 'image/jpeg'
   else if Extension = '.wav' then Result := 'audio/wav'
   else if Extension = '.mp3' then Result := 'audio/mpeg'
+  else if Extension = '.mid' then Result := 'audio/midi'
   else if Extension = '.mp4' then Result := 'video/mp4'
   else if Extension = '.webm' then Result := 'video/webm'
   else if Extension = '.ico' then Result := 'image/x-icon'

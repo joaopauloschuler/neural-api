@@ -458,7 +458,8 @@ The store also keeps these project files.
   handles local Chat separately. Only **Review proposal** sends the
   pasted or local reply to `PasteReply`.
 - `POST export` writes new downloads to `exports/<name>` using
-  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+  `neural/neuralsynthexports.pas`, or `neural/neuralsynthmidi.pas` for MIDI,
+  which needs no render. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate
   scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
   The store writes `batch.json.part` and renames it to `batch.json` under

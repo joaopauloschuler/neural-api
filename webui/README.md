@@ -459,7 +459,11 @@ take's WAV directly. Restore the take to choose other formats.
 
 **Score JSON** gives the full editable score, even when Studio previews A
 or a variation. Reopen the JSON with **Open score** to start a project
-without the history or notes. **Saved WAV** retrieves the take's original
+without the history or notes. **MIDI** gives the notes, tempo and General
+MIDI instruments for one pass of the full piece, to open in another music
+program. It always uses the draft or the take's score and ignores mute, solo
+and loop. Sounds, effects, fades and a pad's sub bass are not included. More
+than 15 pitched tracks share channels. **Saved WAV** retrieves the take's original
 audio. For a new WAV (16-bit, 48 kHz) or MP3 (requires ffmpeg with an MP3
 encoder), choose the following settings.
 

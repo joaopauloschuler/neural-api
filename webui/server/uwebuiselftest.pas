@@ -1817,6 +1817,7 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.jpg') = 'image/jpeg') and
       (ContentTypeForFile('a.jpeg') = 'image/jpeg') and
       (ContentTypeForFile('a.wav') = 'audio/wav') and
+      (ContentTypeForFile('a.mid') = 'audio/midi') and
       (ContentTypeForFile('a.json') = 'application/json') and
       (ContentTypeForFile('a.map') = 'application/json') and
       (ContentTypeForFile('a.ico') = 'image/x-icon') and
@@ -1824,7 +1825,7 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.srt') = 'application/x-subrip') and
       (ContentTypeForFile('a.vtt') = 'text/vtt; charset=utf-8') and
       (ContentTypeForFile('a.bin') = 'application/octet-stream'),
-      'content types: html css js svg png jpg wav json map ico txt srt vtt, others' +
+      'content types: html css js svg png jpg wav mid json map ico txt srt vtt, others' +
       ' octet-stream');
   end;
 
@@ -6571,6 +6572,7 @@ function RunWebUISelfTest(): integer;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
     ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId, Revision: integer;
+    ExportBytes: int64;
     IsDone, IsRight: boolean;
     StudioFeature: TWebUISynthStudioFeature;
 
@@ -7059,7 +7061,7 @@ function RunWebUISelfTest(): integer;
       // b0001-b0003): the disk answer against the files, the clean-up's list and removal, path safety.
       procedure CleanupChecks;
       var
-        Dir, OutputsDir, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
+        Dir, OutputsDir, OldMidiName, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
           Outside, SharingId: string;
         Doc: TJSONObject;
         Rows: TJSONArray;
@@ -7202,6 +7204,10 @@ function RunWebUISelfTest(): integer;
         SaveTextFile(Dir + '/checks/0000000000000000beef.json', '{"format": 1}');
         SaveTextFile(Dir + '/checks/0000000000000000beef.spectrogram', StringOfChar('x', 300));
         FpSymlink(PChar(Outside), PChar(Dir + '/checks/1111111111111111beef.json'));
+        OldMidiName := '';
+        Reply := Post('export', '{"session": "' + VariId + '", "format": "mid"}');
+        if Reply <> nil then OldMidiName := Reply.Get('name', '');
+        FileSetDate(Dir + '/exports/' + OldMidiName, DateTimeToFileDate(Now - 2 / 24));
         SaveTextFile(Dir + '/exports/old-take.wav', StringOfChar('w', 1000));
         SaveTextFile(Dir + '/exports/Evil.wav', 'w');
         FileSetDate(Dir + '/exports/old-take.wav', DateTimeToFileDate(Now - 2 / 24));
@@ -7229,12 +7235,13 @@ function RunWebUISelfTest(): integer;
           Check(IsGood, 'studio: GET disk gives the bytes of the files there: the session''s renders ' +
             IntToStr(RenderBytes) + ', its folder by kind (links not counted)');
           // The list: the candidates' renders (v2's among them: an old version), v1's mix and cut (not the
-          // current one's), the stale check, the old saved file, the read inbox file.
+          // current one's), the stale check, the old saved files, the read inbox file.
           Names.Add('mix ' + FirstMix);
           Names.Add('mix ' + FirstCut);
           Names.Add('check checks/0000000000000000beef.json');
           Names.Add('check checks/0000000000000000beef.spectrogram');
           Names.Add('export exports/old-take.wav');
+          Names.Add('export exports/' + OldMidiName);
           Names.Add('inbox inbox/20261216-120000-abcdef.json.read');
           Names.Sort;
           Expected := Names.CommaText;
@@ -7254,7 +7261,7 @@ function RunWebUISelfTest(): integer;
         end;
         Check((Listed = Expected) and IsKept and (Pos('render ', Listed) > 0) and (CurrentMix <> '') and
           (FirstId <> ''), 'studio: a dry run lists the renders of old versions and old batches, the mixes' +
-          ' of a kept render but the current one''s, a check no version names, a saved file older than an hour,' +
+          ' of a kept render but the current one''s, a check no version names, saved files (WAV, MIDI) older than an hour,' +
           ' a read inbox file, and removes nothing: ' + Listed);
         Doc := Post('cleanup', '{"session": "' + VariId + '", "plan": "' + Plan + '"}');
         IsGood := (Doc <> nil) and (RowsText(Doc) = Expected) and (Doc.Get('busy', -1) = 0);
@@ -8097,6 +8104,35 @@ function RunWebUISelfTest(): integer;
         ' version''s text; export of 3 loops at the listening level is a WAV of 3 passes (header' +
         ' and length), true peak at most -1 dBTP; refused: 65 loops, yaml, MP3 without ffmpeg, no render: ' +
         ErrorCodes);
+      // MIDI of a version without a render; then the same version with a tempo out of range.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      EditId := '';
+      if Session <> nil then EditId := Session.Get('id', '');
+      ExportBytes := -1;
+      Reply := Get('storage');
+      if Reply <> nil then ExportBytes := Reply.Get('export_bytes', int64(-1));
+      Reply := Post('export', '{"session": "' + EditId + '", "format": "mid"}');
+      IsRight := (Reply <> nil) and (Reply.Get('name', '') = 'untitled-v1.mid') and
+        (Reply.Get('format', '') = 'mid') and (Reply.Get('version', 0) = 1);
+      Body := '';
+      if IsRight then Body := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := IsRight and (Server.Code = 200) and (Copy(Body, 1, 8) = 'MThd'#0#0#0#6) and
+        (Pos('content-type: audio/midi', LowerCase(Server.Headers)) > 0) and
+        (Pos('filename="untitled-v1.mid"', Server.Headers) > 0);
+      Reply := Get('storage');
+      IsRight := IsRight and (Reply <> nil) and (ExportBytes >= 0) and
+        (Reply.Get('export_bytes', int64(-1)) = ExportBytes + Length(Body));
+      ErrorCodes := Server.Refusal(csStudio + 'export', '{"session": "' + EditId +
+        '", "version": 1, "format": "mid", "mix": "listening", "mute": ["kick"]}');
+      SaveTextFile(SessionsDir + '/' + EditId + '/versions/v0001.json',
+        StringReplace(csStudioScore, '"tempo": 120', '"tempo": 9999', []));
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'export', '{"session": "' +
+        EditId + '", "format": "mid"}') + ', ' + Server.Refusal(csStudio + 'export',
+        '{"session": "' + EditId + '", "format": "json"}');
+      Check(IsRight and (ErrorCodes = '400 mix_invalid, 400 score_problems, 200'), 'studio: export' +
+        ' of a MIDI file without a render or ffmpeg (header, name, content type), counted in the storage' +
+        ' totals; refused: a listening mix, a score with problems (its JSON is still saved): ' + ErrorCodes);
       // Task S15: listening notes pinned, edited, followed across a version, deleted.
       Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
       Session := SessionOf(Reply);
