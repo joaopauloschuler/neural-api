@@ -1382,6 +1382,7 @@
       var deleted = [];
       var firstError = null;
       webui.setAlertText(webui.field(selectionBar, 'error'), '');
+      clearKeepErrors();
       for (var pos = 0; pos < selected.length; pos += 1) {
         selectionRun = { verb: 'Deleting', pos: pos + 1, total: selected.length };
         renderSelection();
@@ -1763,7 +1764,7 @@
       }
     }
 
-    // The reason of a failure goes to errorLine; the row stays.
+    // The reason of a failure goes to errorLine, or above the list once the panel shows another result; the row stays.
     function deleteOutput(output, button, errorLine) {
       webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
         if (!isAccepted) {
@@ -1786,7 +1787,9 @@
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
-          showKeepError(errorLine, (config.deleteFailureTitle || 'The item was not deleted.') + ' ' + error.message, error.code);
+          var isOtherShown = errorLine === resultKeepError && output.id !== currentId;
+          showKeepError(isOtherShown ? recentKeepError : errorLine,
+            (config.deleteFailureTitle || 'The item was not deleted.') + ' ' + error.message, error.code);
         });
       });
     }

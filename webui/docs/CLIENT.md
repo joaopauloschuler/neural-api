@@ -514,7 +514,8 @@ a time (`selectionRun`); a connection error ends the run, any other failure
 does not. `requestDeletion` (a 404 counts as deleted) and `forgetOutput` serve
 this and the single delete. Any failure other than a 404 keeps the row; the
 single delete writes `deleteFailureTitle` and the reason to the `errorLine`
-next to the pressed button, as `setKept` does. `saveSelected` presses the Save link of each ticked
+next to the pressed button, as `setKept` does, or above the list when the
+result panel shows another result by then. `saveSelected` presses the Save link of each ticked
 row, one every `SAVE_INTERVAL_MS`; `saveLinkOf` finds none in a row that offers
 no file. `selectionRun` and `isAskingToDelete` keep the two from running at
 once. The failure text stays in the bar, not in
