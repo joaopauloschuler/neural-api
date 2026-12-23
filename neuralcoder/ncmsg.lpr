@@ -31,22 +31,23 @@ Coded by Claude (AI).
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   Classes, SysUtils, StrUtils, Math, nccommand, ncfiles, ncmessages, ncmembers,
-  nctext, nctesting;
+  ncmemberstart, nctext, nctesting;
 
 const
-  csDescription = 'ncmsg: send messages to other agents and read or wait for theirs';
+  csDescription = 'ncmsg: messages between agents: send, read, wait; start and stop agents';
   csDefaultWaitSeconds = 300;
   csPollMilliseconds = 500;
   // The command runner of NeuralCoder keeps the first 10000 bytes of an output.
   csMaxPrintedBytes = 9000;
   csExitError = 1;
   csExitUsage = 2;
+  csExitSomeNotStarted = 2; // as in bpsa, which has the same two uses of 2
   csExitTimeout = 3;
   csExitInterrupted = 130;
   csCommands: array[0..7] of string = ('send', 'new', 'wait', 'reset', 'list',
     'status', 'start', 'stop');
-  csOptions: array[0..5] of string = ('--folder', '--name', '--to', '--timeout',
-    '--peek', '--all');
+  csOptions: array[0..9] of string = ('--folder', '--name', '--to', '--timeout',
+    '--peek', '--all', '--count', '--directory', '--group-folder', '--max-members');
 
 type
   // Arguments that make no command.
@@ -56,10 +57,13 @@ type
   TMessageCommand = record
     Command: string;
     HasFolder, HasName, HasTarget, HasText: boolean;
-    Folder, Name, Target, Text: string;
+    Folder, Name, Target, Text: string; // Target: also the agent of stop
     TimeoutSeconds: double;
     IsPeek: boolean;       // leaves the messages unread
     IsEveryAgent: boolean; // list and status: whoever started them
+    Count, MaxMembers: integer; // of start, as the two below
+    Directory: string;
+    GroupFolders: TStringArray;
   end;
 
 procedure PrintUsage();
@@ -73,6 +77,9 @@ begin
   WriteLn('       ncmsg reset --to AGENT            ask a listening agent to start afresh');
   WriteLn('       ncmsg list [--all]                the agents that you started');
   WriteLn('       ncmsg status [--all]              what they are doing');
+  WriteLn('       ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...');
+  WriteLn('                   [--max-members M]     start agents and wait until they listen');
+  WriteLn('       ncmsg stop AGENT|all              end agents that you started');
   WriteLn('Messages are files in a folder that the agents share.');
   WriteLn;
   WriteLn('  --folder FOLDER     the message folder (default: ', csMessageFoldersVariable, ',');
@@ -80,10 +87,22 @@ begin
   WriteLn('  --name NAME         your agent name (default: ', csAgentNameVariable, ')');
   WriteLn('  --to AGENT          an agent name, or ', csEveryAgent, ' for every agent in the folder');
   WriteLn('  --peek              does not record the messages as read');
-  WriteLn('  --all               every agent known in the folder, whoever started it');
+  WriteLn('  --all               every agent known in the folder, whoever started it; for');
+  WriteLn('                      stop the same as ', csEveryAgent);
+  WriteLn('  --count N           how many agents to start at the same time (default 1)');
+  WriteLn('  --directory DIR     where they work (default: the current directory)');
+  WriteLn('  --group-folder F    a further folder that each new agent reads, for the');
+  WriteLn('                      agents it leads itself; may be repeated');
+  WriteLn('  --max-members M     how many agents each may start itself (default 0)');
   WriteLn('  --describe          one line about this program');
   WriteLn('  --help              this text');
   WriteLn('  --selftest          checks this program in a temporary folder');
+  WriteLn;
+  WriteLn('start runs NeuralCoder ', csListenCommand, ' with the arguments in');
+  WriteLn(csMemberArgumentsVariable, ', one per line, which NeuralCoder sets for');
+  WriteLn('its commands. The agents are named NAME-1, NAME-2 and so on, up to');
+  WriteLn(csMaxGroupMembersVariable, ' (default ', csDefaultMaxGroupMembers, ') at one time. They act on');
+  WriteLn('every message without asking anybody.');
   WriteLn;
   WriteLn('A name has lowercase letters, digits and -. A text has up to ',
     csMaxMessageCharacters, ' characters');
@@ -93,7 +112,7 @@ begin
   WriteLn('reset print the name of the file they wrote.');
   WriteLn('Exit codes: 0, ', csExitError, ' for an error, ', csExitUsage,
     ' for wrong arguments, ', csExitTimeout, ' when wait printed nothing');
-  WriteLn('in its time.');
+  WriteLn('in its time, ', csExitSomeNotStarted, ' also when start started only some of the agents.');
 end;
 
 // As argparse of Python: a text with a blank and a negative number are values, but
@@ -133,14 +152,20 @@ var
     Result := Arguments[ArgPos];
   end;
 
+  function TakeNumber(): integer;
+  begin
+    if not TryStrToInt(TakeValue(['start']), Result) then
+      raise EUsageError.Create(Flag + ' needs a whole number');
+  end;
+
 begin
   Result := Default(TMessageCommand);
   Result.TimeoutSeconds := csDefaultWaitSeconds;
+  Result.Count := 1;
   if (Length(Arguments) = 0) or not AnsiMatchStr(Arguments[0], csCommands) then
     raise EUsageError.Create('the first argument is one of ' +
       string.Join(', ', csCommands));
   Result.Command := Arguments[0];
-  if AnsiMatchStr(Result.Command, ['start', 'stop']) then exit;
   OptionsEnded := false;
   ArgPos := 1;
   while ArgPos <= High(Arguments) do
@@ -148,11 +173,17 @@ begin
     Flag := Arguments[ArgPos];
     if OptionsEnded or not LooksLikeOption(Flag) then
     begin
+      Inc(ArgPos);
+      if (Result.Command = 'stop') and not Result.HasTarget then
+      begin
+        Result.Target := Flag;
+        Result.HasTarget := true;
+        continue;
+      end;
       if (Result.Command <> 'send') or Result.HasText then
         raise EUsageError.Create('unexpected argument: ' + Flag);
       Result.Text := Flag;
       Result.HasText := true;
-      Inc(ArgPos);
       continue;
     end;
     HasAttachedValue := AnsiStartsStr('--', Flag) and (Pos('=', Flag) > 0);
@@ -193,15 +224,33 @@ begin
       end;
       '--all':
       begin
-        TakeFlag(['list', 'status']);
-        Result.IsEveryAgent := true;
+        TakeFlag(['list', 'status', 'stop']);
+        if Result.Command <> 'stop' then Result.IsEveryAgent := true
+        else if Result.HasTarget then
+          raise EUsageError.Create('stop takes an agent or --all')
+        else
+        begin
+          Result.Target := csEveryAgent;
+          Result.HasTarget := true;
+        end;
       end;
+      '--count': Result.Count := TakeNumber();
+      '--max-members': Result.MaxMembers := TakeNumber();
+      '--directory':
+      begin
+        Result.Directory := TakeValue(['start']);
+        if Result.Directory = '' then Result.Directory := '.';
+      end;
+      '--group-folder':
+        Insert(TakeValue(['start']), Result.GroupFolders, Length(Result.GroupFolders));
     else raise EUsageError.Create('unknown option ' + Flag);
     end;
     Inc(ArgPos);
   end;
   if AnsiMatchStr(Result.Command, ['send', 'reset']) and not Result.HasTarget then
     raise EUsageError.Create(Result.Command + ' needs --to AGENT');
+  if (Result.Command = 'stop') and not Result.HasTarget then
+    raise EUsageError.Create('stop needs the name of an agent, or ' + csEveryAgent);
 end;
 
 // Prints the first new messages of Reader and then, unless IsPeek, records them as
@@ -242,6 +291,19 @@ begin
 end;
 {$ENDIF}
 
+procedure CatchInterrupt();
+begin
+  {$IFDEF UNIX}
+  if Pointer(ReplaceSignalHandler(SIGINT, @TakeInterrupt)) = Pointer(SIG_IGN) then
+    FpSignal(SIGINT, SignalHandler(SIG_IGN));
+  {$ENDIF}
+end;
+
+function WasInterrupted(): boolean;
+begin
+  Result := IsInterrupted;
+end;
+
 function WaitForMessages(const Options: TMessageCommand): integer;
 var
   StartTime: QWord;
@@ -250,10 +312,7 @@ var
 begin
   if IsNan(Options.TimeoutSeconds) or (Options.TimeoutSeconds < 0) then
     raise ENCMessageError.Create('--timeout must be a number of seconds, 0 or more.');
-  {$IFDEF UNIX}
-  if Pointer(ReplaceSignalHandler(SIGINT, @TakeInterrupt)) = Pointer(SIG_IGN) then
-    FpSignal(SIGINT, SignalHandler(SIG_IGN));
-  {$ENDIF}
+  CatchInterrupt();
   StartTime := GetTickCount64();
   ShownWarning := '';
   while PrintNewMessages(Options.Folder, Options.Name, Options.IsPeek,
@@ -289,6 +348,123 @@ begin
   Write(Lines);
 end;
 
+// Returns the exit code. Every problem that stops all of it says so.
+function StartAgents(const Options: TMessageCommand): integer;
+const
+  csNothingDone = ' No agent was started.';
+var
+  Start: TNCStartOptions;
+  Starts: TNCMemberStarts;
+  Started: TNCMemberStart;
+  Folder: TNCMessageFolder;
+  StartedNames, FailedNames: string;
+begin
+  if Options.Count < 1 then
+    raise ENCMessageError.Create('--count must be a whole number of at least 1.' +
+      csNothingDone);
+  if Options.MaxMembers < 0 then
+    raise ENCMessageError.Create('--max-members must be a whole number, 0 or more.' +
+      csNothingDone);
+  Start := Default(TNCStartOptions);
+  Start.ParentName := Options.Name;
+  Start.Count := Options.Count;
+  Start.MaxMembers := Options.MaxMembers;
+  Start.WorkingDirectory := ExpandFileName(IfThen(Options.Directory <> '',
+    Options.Directory, GetCurrentDir()));
+  if not DirectoryExists(Start.WorkingDirectory) then
+    raise ENCMessageError.CreateFmt('The working directory %s does not exist or is' +
+      ' not a directory.' + csNothingDone, [Start.WorkingDirectory]);
+  CatchInterrupt();
+  try
+    Start.FurtherFolders := MessageFoldersOfPaths(Concat(
+      TStringArray.Create(Options.Folder), Options.GroupFolders));
+    for Folder in Start.FurtherFolders do
+      if (Pos(#10, Folder.Path) > 0) or (Pos(#13, Folder.Path) > 0) then
+        raise ENCMessageError.CreateFmt('a folder path holds a line break, and %s' +
+          ' names one folder per line.', [csMessageFoldersVariable]);
+    Start.Folder := Start.FurtherFolders[0];
+    Delete(Start.FurtherFolders, 0, 1);
+    Starts := StartMembers(Start, @WasInterrupted);
+  except
+    on E: ENCStartInterrupted do raise;
+    on E: Exception do raise ENCMessageError.Create(E.Message + csNothingDone);
+  end;
+  StartedNames := '';
+  FailedNames := '';
+  for Started in Starts do
+    if Started.Problem = '' then
+      StartedNames := StartedNames + IfThen(StartedNames <> '', ', ') +
+        Started.Member.Name
+    else FailedNames := FailedNames + IfThen(FailedNames <> '', ', ') +
+      Started.Member.Name;
+  if Options.Count > 1 then
+    WriteLn(Format('Started %d of %d agents%s.%s', [WordCount(StartedNames, [',']),
+      Options.Count, IfThen(StartedNames <> '', ': ' + StartedNames),
+      IfThen(FailedNames <> '', ' Not started: ' + FailedNames + '.')]));
+  for Started in Starts do
+    if Started.Problem = '' then
+      WriteLn(Format('Started agent %s (process %d, log %s). It listens in folder %s' +
+        ' and knows nothing yet: send it a task with ncmsg send --to %0:s.',
+        [Started.Member.Name, Started.Member.ProcessId,
+        VisibleLine(Started.Member.LogPath), VisibleLine(Start.Folder.FolderLabel)]));
+  Flush(Output);
+  for Started in Starts do
+    if Started.Problem <> '' then
+      WriteLn(StdErr, 'Error: agent ', Started.Member.Name, ' was not started: ',
+        VisibleLine(Started.Problem));
+  if FailedNames = '' then Result := 0
+  else if StartedNames <> '' then Result := csExitSomeNotStarted
+  else Result := csExitError;
+end;
+
+procedure StopAgents(const Options: TMessageCommand);
+var
+  Folder: TNCMessageFolder;
+  Members, Live, Stopped: TNCMemberRecords;
+  Member: TNCMemberRecord;
+  Lines: string;
+
+  function WasLive(const Name: string): boolean;
+  var
+    Candidate: TNCMemberRecord;
+  begin
+    for Candidate in Live do
+      if Candidate.Name = Name then exit(true);
+    Result := false;
+  end;
+
+begin
+  Folder := MessageFoldersOfPaths([Options.Folder])[0];
+  Members := MemberRecords(Folder, Options.Name);
+  if Options.Target <> csEveryAgent then
+  begin
+    if MemberNumber(Options.Name, Options.Target) = 0 then
+      raise ENCMessageError.CreateFmt('%s is not an agent that %s started: those are' +
+        ' named %1:s-1, %1:s-2 and so on. Nothing was stopped.',
+        [QuotedAscii(Options.Target), Options.Name]);
+    Stopped := nil;
+    for Member in Members do
+      if Member.Name = Options.Target then Insert(Member, Stopped, Length(Stopped));
+    if Length(Stopped) = 0 then
+      raise ENCMessageError.CreateFmt('The folder %s holds no record of an agent %s.' +
+        ' Nothing was stopped.', [Folder.Path, Options.Target]);
+    Members := Stopped;
+    Live := LiveMembers(Members);
+  end
+  else
+  begin
+    Live := LiveMembers(Members);
+    Stopped := Live;
+  end;
+  Lines := StopMembers(Stopped);
+  if Lines = '' then
+    Lines := Format('No agent started by %s is running in folder %s; nothing was' +
+      ' stopped.'#10, [Options.Name, VisibleLine(Folder.FolderLabel)]);
+  for Member in Members do
+    Lines := Lines + StopMembersLeftBy(Member, WasLive(Member.Name));
+  Write(Lines);
+end;
+
 // Returns the exit code.
 function RunCommand(Options: TMessageCommand): integer;
 var
@@ -296,9 +472,6 @@ var
   ShownWarning: string;
 begin
   Result := 0;
-  if AnsiMatchStr(Options.Command, ['start', 'stop']) then
-    raise ENCMessageError.Create('ncmsg ' + Options.Command +
-      ' is not available yet: ncmsg cannot start or stop agents. Nothing was done.');
   if not Options.HasFolder then
   begin
     Paths := MessageFolderPaths();
@@ -330,6 +503,8 @@ begin
     'reset': WriteLn(SendReset(Options.Folder, Options.Name, Options.Target));
     'new': PrintNewMessages(Options.Folder, Options.Name, Options.IsPeek, ShownWarning);
     'wait': Result := WaitForMessages(Options);
+    'start': Result := StartAgents(Options);
+    'stop': StopAgents(Options);
   else ShowMembers(Options);
   end;
 end;
@@ -656,9 +831,14 @@ begin
     'no folder');
   CheckShell('"$M" new --name a --folder /none', 'Error: The message folder /none does' +
     ' not exist or is not a folder.'#10, csExitError, 'missing folder');
-  Check((Shell(Folder, '"$M" start').ExitCode = csExitError) and
-    (Pos('not available yet', Shell(Folder, '"$M" stop all --name a').Output) > 0),
-    'start and stop');
+  CheckShell('"$M" stop all --folder "$F" --name a', 'No agent started by a is running' +
+    ' in folder ' + ExtractFileName(ExcludeTrailingPathDelimiter(Folder)) +
+    '; nothing was stopped.'#10, 0, 'stop without an agent');
+  CheckShell('"$M" stop b-1 --folder "$F" --name a', 'Error: ''b-1'' is not an agent' +
+    ' that a started: those are named a-1, a-2 and so on. Nothing was stopped.'#10,
+    csExitError, 'stop of another agent');
+  CheckShell('"$M" start --folder "$F" --name a --count 0', 'Error: --count must be a' +
+    ' whole number of at least 1. No agent was started.'#10, csExitError, '--count 0');
   Check((Shell(Folder, '"$M" send --name a x').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new --timeout 3').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new x').ExitCode = csExitUsage) and
@@ -760,6 +940,94 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF LINUX}
+// A copy of this program beside a shell script that stands in for NeuralCoder: it
+// prints the ready line and ends on SIGTERM. The agent boss-3 fails.
+procedure TestStartAndStop(const Folder: string);
+const
+  csScript = '#!/bin/sh'#10'echo "$*"; pwd'#10 +
+    'env | grep -A1 ^NEURALCODER'#10 +
+    'case $NEURALCODER_AGENT_NAME in *-3) echo broken; exit 7;; esac'#10 +
+    'trap "exit 0" TERM'#10 +
+    'echo "Listening for messages: agent $NEURALCODER_AGENT_NAME, folders x"'#10 +
+    'while :; do sleep 0.1; done'#10;
+var
+  Outcome: TNCCommandResult;
+  Members: TNCMemberRecords;
+  Team: TNCMessageFolder;
+  Log: string;
+
+  procedure Run(const Commands: string);
+  begin
+    Outcome := Shell(Folder, 'unset ' + csMaxGroupMembersVariable + ' ' +
+      csMemberKeyVariable + ' ' + csMessagePollVariable + '; export ' +
+      csMemberArgumentsVariable + '="$(printf ''/a b\n--ctx\n9'')" ' +
+      csAgentNameVariable + '=boss ' + csMessageFoldersVariable + '="${F}t"; M="${F}bin/ncmsg"; '
+      + Commands);
+  end;
+
+  procedure CheckOutput(const Text: string; ExitCode: integer; const Name: string);
+  begin
+    Check((Pos(Text, Outcome.Output) > 0) and (Outcome.ExitCode = ExitCode), Name + ': ' +
+      Outcome.Output + ' ' + IntToStr(Outcome.ExitCode));
+  end;
+
+begin
+  WriteTextFile(Folder + 'bin/NeuralCoder', csScript, false);
+  ForceDirectories(Folder + 't');
+  ForceDirectories(Folder + 'g');
+  Team := MessageFoldersOfPaths([Folder + 't'])[0];
+  Run('chmod +x "${F}bin/NeuralCoder"; cp ''' +
+    OwnExecutable() + ''' "$M"');
+  try
+    Run(csMemberKeyVariable + '=NC_SELFTEST_KEY "$M" start');
+    CheckOutput('the new agents need the key in NC_SELFTEST_KEY', csExitError,
+      'start without the key');
+    Run(csMemberArgumentsVariable + '= "$M" start');
+    CheckOutput('MEMBER_ARGUMENTS is not set', csExitError, 'start without a model');
+    Run('"$M" start --count 2 --directory "${F}g" --group-folder "${F}g" --max-members 4');
+    CheckOutput('Started 2 of 2 agents: boss-1, boss-2.'#10'Started agent boss-1 (process ',
+      0, 'start');
+    CheckOutput(', log ' + Team.Path + '/boss-2.log). It listens in folder t and knows' +
+      ' nothing yet: send it a task with ncmsg send --to boss-2.'#10, 0, 'start');
+    Members := MemberRecords(Team, 'boss');
+    Check((Length(LiveMembers(Members)) = 2) and (Members[1].MaxMembers = 4) and
+      (string.Join('|', Members[1].FolderPaths) = Team.Path + '|' + Folder + 'g'),
+      'records of the members: ' + FileText(Folder + 't/.boss-2.agent.json'));
+    Log := FileText(Folder + 't/boss-2.log');
+    Check((Pos('listen /a b --ctx 9'#10 + Folder + 'g'#10, Log) = 1) and
+      (Pos(csAgentNameVariable + '=boss-2'#10, Log) > 0) and
+      (Pos(csMessageFoldersVariable + '=' + Team.Path + #10 + Folder + 'g'#10, Log) > 0) and
+      (Pos(csMaxGroupMembersVariable + '=4'#10, Log) > 0) and
+      (Pos(csMessagePollVariable + '=60'#10, Log) > 0) and
+      (Pos('NEURALCODER_AUTO_APPROVE=on'#10, Log) > 0), 'environment of a member: ' + Log);
+    Run(csMaxGroupMembersVariable + '=2 "$M" start');
+    CheckOutput('2 of your agents run (boss-1, boss-2) and ' + csMaxGroupMembersVariable +
+      ' is 2: you cannot start another before you stop one with ncmsg stop. No agent was' +
+      ' started.'#10, csExitError, 'member limit');
+    Run('"$M" start --count 2');
+    CheckOutput('Started 1 of 2 agents: boss-4. Not started: boss-3.', csExitSomeNotStarted,
+      'one of two fails');
+    CheckOutput('Error: agent boss-3 was not started: boss-3 ended with status 7 before it' +
+      ' listened. Its log ' + Team.Path + '/boss-3.log ends: ', csExitSomeNotStarted,
+      'reason of a failure');
+    Run('"$M" stop boss-4');
+    CheckOutput(Format('Stopped boss-4 (process %d).'#10,
+      [MemberRecords(Team, 'boss')[3].ProcessId]), 0, 'stop');
+    // A leader that is killed leaves its member to ncmsg stop.
+    Run('"$M" start --name boss-1 --folder "${F}g" && kill -9 ' +
+      IntToStr(Members[0].ProcessId) + '; sleep 0.3; "$M" stop boss-1');
+    CheckOutput('boss-1 was not running.'#10'boss-1 left 1 of the agents it started' +
+      ' running: Stopped boss-1-1 (process ', 0, 'members of a killed leader');
+  finally
+    Run('"$M" stop --all');
+  end;
+  CheckOutput(Format('Stopped boss-2 (process %d).'#10, [Members[1].ProcessId]), 0,
+    'stop of all');
+  Check(Length(LiveMembers(MemberRecords(Team, 'boss'))) = 0, 'no agent runs');
+end;
+{$ENDIF}
+
 function RunSelfTest(): boolean;
 begin
   TestNames();
@@ -777,6 +1045,7 @@ begin
   {$ENDIF}
   {$IFDEF LINUX}
   TestInTemporaryFolder(@TestMembers);
+  TestInTemporaryFolder(@TestStartAndStop);
   {$ENDIF}
   Result := ChecksPassed();
 end;
@@ -809,6 +1078,11 @@ begin
     ExitCode := RunCommand(ParseArguments(Arguments));
   except
     on E: EUsageError do Fail(E.Message + ' (see ncmsg --help)', csExitUsage);
+    on E: ENCStartInterrupted do
+    begin
+      WriteLn(StdErr, E.Message);
+      Halt(csExitInterrupted);
+    end;
     on E: Exception do Fail(E.Message, csExitError);
   end;
 end.

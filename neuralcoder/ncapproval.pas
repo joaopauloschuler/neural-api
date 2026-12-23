@@ -28,10 +28,9 @@ Coded by Claude (AI).
 interface
 
 uses
-  ncbackend;
+  ncbackend, nccommand;
 
 const
-  csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
   csNoTerminalAdvice = 'To run without asking, use --auto-approve on or set ' +
     csAutoApproveVariable + '=on.';
   csPreviewLines = 5;
@@ -118,7 +117,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, termio,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, StrUtils, neuralhftokenizer, nccommand, nctext;
+  SysUtils, StrUtils, neuralhftokenizer, nctext;
 
 const
   csHeaderStyle = '1;33';

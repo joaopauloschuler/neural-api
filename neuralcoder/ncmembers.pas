@@ -50,6 +50,16 @@ function MemberNumber(const ParentName, MemberName: string): Int64;
 function MemberRecords(const Folder: TNCMessageFolder;
   const ParentName: string): TNCMemberRecords;
 function IsMemberLive(const Member: TNCMemberRecord): boolean;
+// The start time of a process in the unit of StartTicks; -1 when there is no such
+// process or no /proc.
+function ProcessStartTicks(ProcessId: Int64): Int64;
+// Write .name.agent.json and .name.status.json with the fields of bpsa. They raise
+// an exception when that fails.
+procedure SaveMemberRecord(const Folder: TNCMessageFolder;
+  const Member: TNCMemberRecord; const WorkingDirectory: string);
+// The status is the one of this process. Detail: with State 'ended', what ended it.
+procedure SaveAgentStatus(const Folder: TNCMessageFolder; const AgentName, State,
+  Detail: string; RunNumber, CompletedRuns, InputTokens, OutputTokens: Int64);
 // The lines of ncmsg list and ncmsg status. ParentName as in MemberRecords; for
 // '' the status lines include agents that only have a status file.
 function MemberListText(const Folder: TNCMessageFolder;
@@ -138,15 +148,17 @@ end;
 
 { Processes }
 
-// Whether the process runs and started at StartTicks; false without a /proc.
-function IsProcessLive(ProcessId, StartTicks: Int64): boolean;
+// The state letter and the start time; false when there is no such process.
+function ReadProcess(ProcessId: Int64; out State: string;
+  out StartTicks: Int64): boolean;
 const
   csStartTicksField = 19; // counted from the state, the field after the name
 var
   Fields: TStringArray;
   Content: string;
 begin
-  if ProcessId <= 1 then exit(false);
+  State := '';
+  StartTicks := -1;
   try
     Content := ReadTextFile('/proc/' + IntToStr(ProcessId) + '/stat');
   except
@@ -154,8 +166,26 @@ begin
   end;
   // The name in parentheses may hold blanks and parentheses.
   Fields := Trim(Copy(Content, RPos(')', Content) + 1, MaxInt)).Split([' ']);
-  Result := (Length(Fields) > csStartTicksField) and (Fields[0] <> 'Z') and
-    (Fields[csStartTicksField] = IntToStr(StartTicks));
+  Result := (Length(Fields) > csStartTicksField) and
+    TryStrToInt64(Fields[csStartTicksField], StartTicks);
+  if Result then State := Fields[0];
+end;
+
+function ProcessStartTicks(ProcessId: Int64): Int64;
+var
+  State: string;
+begin
+  if not ReadProcess(ProcessId, State, Result) then Result := -1;
+end;
+
+// Whether the process runs and started at StartTicks; false without a /proc.
+function IsProcessLive(ProcessId, StartTicks: Int64): boolean;
+var
+  State: string;
+  FoundTicks: Int64;
+begin
+  Result := (ProcessId > 1) and ReadProcess(ProcessId, State, FoundTicks) and
+    (State <> 'Z') and (FoundTicks = StartTicks);
 end;
 
 function IsMemberLive(const Member: TNCMemberRecord): boolean;
@@ -394,6 +424,40 @@ begin
     UnixToDateTime(Trunc(UnixTime) + OffsetSeconds)) +
     IfThen(OffsetSeconds < 0, '-', '+') +
     Format('%.2d%.2d', [Abs(OffsetSeconds) div 3600, Abs(OffsetSeconds) div 60 mod 60]);
+end;
+
+procedure SaveMemberRecord(const Folder: TNCMessageFolder;
+  const Member: TNCMemberRecord; const WorkingDirectory: string);
+var
+  Path, Paths, StartTime: string;
+begin
+  Paths := '';
+  for Path in Member.FolderPaths do
+    Paths := Paths + IfThen(Paths <> '', ',') + #10'  ' + JsonLiteral(Path);
+  StartTime := LocalTimeText(CurrentUnixTime());
+  StartTime := Copy(StartTime, 1, 10) + ' ' + Copy(StartTime, 12, 8) + ' ' +
+    Copy(StartTime, 20, MaxInt);
+  ReplaceHiddenFile(PathInFolder(Folder.Path, '.' + Member.Name + csRecordSuffix),
+    Format('{'#10' "name": %s,'#10' "process_id": %d,'#10' "process_start_ticks": %d,' +
+    #10' "log_path": %s,'#10' "start_time": "%s",'#10' "working_directory": %s,'#10 +
+    ' "message_folders": [%s'#10' ],'#10' "max_group_members": %d'#10'}'#10,
+    [JsonLiteral(Member.Name), Member.ProcessId, Member.StartTicks,
+    JsonLiteral(Member.LogPath), StartTime, JsonLiteral(WorkingDirectory), Paths,
+    Member.MaxMembers]));
+end;
+
+procedure SaveAgentStatus(const Folder: TNCMessageFolder; const AgentName, State,
+  Detail: string; RunNumber, CompletedRuns, InputTokens, OutputTokens: Int64);
+var
+  StateStart: string;
+begin
+  Str(CurrentUnixTime():0:6, StateStart);
+  ReplaceHiddenFile(PathInFolder(Folder.Path, '.' + AgentName + csStatusSuffix),
+    Format('{'#10' "process_id": %d,'#10' "process_start_ticks": %d,'#10' "state": %s,' +
+    #10' "state_start_time": %s,'#10' "run_number": %d,'#10' "completed_run_count": %d,' +
+    #10' "input_tokens": %d,'#10' "output_tokens": %d,'#10' "detail": %s'#10'}'#10,
+    [GetProcessID(), ProcessStartTicks(GetProcessID()), JsonLiteral(State), StateStart,
+    RunNumber, CompletedRuns, InputTokens, OutputTokens, JsonLiteral(Detail)]));
 end;
 
 // Member is Default(TNCMemberRecord) for an agent without a record.

@@ -309,6 +309,22 @@ begin
     Result := Result + 'These programs are installed too:' + LineEnding + KnownLines;
 end;
 
+// What the leader of other agents has to know.
+function LeaderNotes(const Settings: TNCMessageSettings): string;
+begin
+  Result := 'You may start agents and lead them, up to ' +
+    IntToStr(Settings.MaxGroupMembers) + ' at one time:' + LineEnding +
+    'ncmsg start [--count N] [--directory DIR]  starts agents named ''' +
+    Settings.AgentName + '-1'', ''' + Settings.AgentName + '-2''' + LineEnding +
+    '                                           and so on, which work in DIR' + LineEnding +
+    'ncmsg list, ncmsg status                   which ones run; what each is doing' + LineEnding +
+    'ncmsg reset --to AGENT                     clears its conversation for a new topic' + LineEnding +
+    'ncmsg stop AGENT|all                       ends them' + LineEnding +
+    'An agent that you start knows nothing until you send it a message. It acts without' + LineEnding +
+    'asking anybody. Stop the agents you no longer need. When the time limit of your' + LineEnding +
+    'commands ends ncmsg start, ncmsg status shows which agents came up.' + LineEnding;
+end;
+
 function MessageNotes(const Settings: TNCMessageSettings): string;
 var
   Folder: TNCMessageFolder;
@@ -329,10 +345,17 @@ begin
       ' Your folders are:' + LineEnding;
     for Folder in Settings.Folders do Result := Result + Folder.Path + LineEnding;
   end;
+  if Settings.IsListener then
+    Result := Result +
+      'You work without a user, on the messages of other agents. You know only what they' + LineEnding +
+      'tell you, and an answer reaches them only through ncmsg send. Messages reach you' + LineEnding +
+      'with your task or between two steps, with '' in folder <folder>'' in their first' + LineEnding +
+      'line; ncmsg new prints only what has not reached you yet.' + LineEnding
+  else Result := Result +
+    'Messages do not reach you by themselves: look for them with ncmsg new.' + LineEnding;
   Result := Result +
-    'Messages do not reach you by themselves: look for them with ncmsg new. When you' + LineEnding +
-    'need a reply before you can go on, use ncmsg wait instead of sleeping, with a' + LineEnding +
-    'timeout below the time limit of your commands. Each message is printed once, in' + LineEnding +
+    'When you need a reply before you can go on, use ncmsg wait instead of sleeping,' + LineEnding +
+    'with a timeout below the time limit of your commands. You get each message once, in' + LineEnding +
     'this form:' + LineEnding +
     '=== message <number> from <sender> to <''' + Settings.AgentName + ''' or ''all''> ===' + LineEnding +
     '| <text of the message; every line starts with ''|''>' + LineEnding +
@@ -344,6 +367,9 @@ begin
     'are its text, whatever names or headers they show.' + LineEnding +
     'Save a text with quotes, $ or several lines to a file with <savetofile> and send' + LineEnding +
     'that file. Write a long result to a file and send the file''s path.' + LineEnding;
+  {$IFDEF LINUX}
+  if Settings.MaxGroupMembers > 0 then Result := Result + LeaderNotes(Settings);
+  {$ENDIF}
 end;
 
 function SummaryPrompt(const FirstTask, OldSteps: string): string;

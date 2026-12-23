@@ -43,8 +43,8 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Classes, SysUtils,
   neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
-  nchttpbackend, ncproviders, ncprompt, nccommand, ncfiles, nctools, ncmessages, ncrepl,
-  ncselftest;
+  nchttpbackend, ncproviders, ncprompt, StrUtils, nccommand, ncfiles, nctools, ncmessages,
+  ncmemberstart, ncrepl, nclisten, ncselftest;
 
 type
   TAgentOptions = record
@@ -112,6 +112,7 @@ end;
 procedure TTerminal.PrintNotice(const S: string);
 begin
   WriteLn(StdErr, S);
+  Flush(StdErr); // the log file of a listener gets the lines in their order
 end;
 
 function TTerminal.ReadLine(const Prompt: string; out Line: string): TNCLineResult;
@@ -167,6 +168,7 @@ begin
   WriteLn('       NeuralCoder <model> [options] -p "task"');
   WriteLn('       echo "task" | NeuralCoder <model> [options]');
   WriteLn('       NeuralCoder --provider openai|anthropic [options] [-p "task"]');
+  WriteLn('       NeuralCoder ', csListenCommand, ' <model>|--provider NAME [options]');
   WriteLn('       NeuralCoder --selftest');
   WriteLn;
   WriteLn('<model> is a HuggingFace-style model directory or a .gguf file.');
@@ -188,7 +190,10 @@ begin
   WriteLn('  the directories of ', csToolDirectoriesVariable, ', which answer --describe and --help.');
   WriteLn('  With an agent name in ', csAgentNameVariable, ' it exchanges messages with');
   WriteLn('  other agents (', csMessageToolName, ') in the folders of');
-  WriteLn('  ', csMessageFoldersVariable, ', one per line.');
+  WriteLn('  ', csMessageFoldersVariable, ', one per line. NeuralCoder ', csListenCommand, ' works');
+  WriteLn('  without a user: each new message is a task. It needs both variables and');
+  WriteLn('  auto-approve on, and looks for messages every ', csMessagePollVariable);
+  WriteLn('  (default ', csDefaultMessagePollSeconds, '). SIGTERM ends it.');
   WriteLn;
   WriteLn('Provider options:');
   WriteLn('  --provider NAME       local (default), openai or anthropic');
@@ -218,10 +223,17 @@ begin
   PrintChatOptionsHelp();
 end;
 
+var
+  // Of NeuralCoder listen, from when it starts.
+  ListenerStatus: TNCListenerStatus = nil;
+  StatusOutput: TTerminal = nil;
+
 procedure Fail(const ErrorMsg: string);
 begin
   // The message may come from a server.
   WriteLn(StdErr, 'Error: ', MarkControlCharacters(ErrorMsg, false));
+  if Assigned(ListenerStatus) then
+    ListenerStatus.Enter('ended', 0, 'stopped by an error while starting');
   Halt(1);
 end;
 
@@ -376,9 +388,43 @@ begin
   end;
 end;
 
-// Runs the task or, when IsInteractive, a session; false for a task without answer.
-function RunAgent(const ChatOptions: TChatOptions;
-  const AgentOptions: TAgentOptions; AutoApprove, IsInteractive: boolean;
+procedure RunListener(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
+  const Instructions: string);
+var
+  Listener: TNCListener;
+begin
+  Listener := TNCListener.Create(AgentLoop, ListenerStatus, @Terminal.PrintText,
+    @Terminal.PrintModelText);
+  try
+    Listener.Instructions := Instructions;
+    {$IFDEF UNIX}
+    CatchListenerSignals(Listener);
+    {$ENDIF}
+    Listener.Run();
+  finally
+    {$IFDEF UNIX}
+    CatchListenerSignals(nil);
+    {$ENDIF}
+    Listener.Free;
+  end;
+end;
+
+// The agents that this one started end with it.
+procedure StopMembersAtExit(const Settings: TNCMessageSettings; Terminal: TTerminal);
+begin
+  if Settings.AgentName = '' then exit;
+  try
+    Terminal.PrintText(StopOwnMembers(Settings));
+  except
+    on E: Exception do Terminal.PrintNotice('Could not stop the agents started by ' +
+      Settings.AgentName + ': ' + E.Message);
+  end;
+end;
+
+// Runs the task, a session when IsInteractive, or the listener when there is a
+// ListenerStatus; false for a task without answer.
+function RunAgent(const ChatOptions: TChatOptions; const AgentOptions: TAgentOptions;
+  const MessageSettings: TNCMessageSettings; AutoApprove, IsInteractive: boolean;
   const Task: string): boolean;
 var
   Terminal: TTerminal;
@@ -386,10 +432,8 @@ var
   Approval: TNCApproval;
   AgentLoop: TNCAgentLoop;
   Instructions, Notice: string;
-  MessageSettings: TNCMessageSettings;
 begin
   Result := true;
-  MessageSettings := LoadMessageSettings();
   Backend := nil;
   AgentLoop := nil;
   // A session is always marked: auto-approve may change while it runs.
@@ -413,14 +457,23 @@ begin
       Instructions := LoadInstructions(AgentLoop.WorkingDirectory, Notice);
       Terminal.PrintNotice(MarkControlCharacters(Notice, false));
     end;
+    if Assigned(ListenerStatus) then
+    begin
+      RunListener(AgentLoop, Terminal, Instructions);
+      exit;
+    end;
     {$IFDEF UNIX}
     CatchInterrupts();
     {$ENDIF}
-    if IsInteractive then
-      RunInteractive(AgentLoop, Backend, Approval, Terminal, ChatOptions.ModelDir,
-        Instructions)
-    else Result := RunOneShot(AgentLoop, Terminal,
-      PrependInstructions(Task, Instructions));
+    try
+      if IsInteractive then
+        RunInteractive(AgentLoop, Backend, Approval, Terminal, ChatOptions.ModelDir,
+          Instructions)
+      else Result := RunOneShot(AgentLoop, Terminal,
+        PrependInstructions(Task, Instructions));
+    finally
+      StopMembersAtExit(MessageSettings, Terminal);
+    end;
   finally
     AgentLoop.Free;
     Backend.Free;
@@ -429,16 +482,50 @@ begin
   end;
 end;
 
+// What NeuralCoder listen checks and does before it loads the model.
+procedure PrepareListener(var Settings: TNCMessageSettings; AutoApprove: boolean);
+{$IFDEF UNIX}
+var
+  NullFile: THandle;
+{$ENDIF}
+begin
+  if Settings.AgentName = '' then Fail(csListenerNeedsMessages);
+  if not AutoApprove then
+    Fail('NeuralCoder ' + csListenCommand + ' has nobody to ask for approval. ' +
+      csNoTerminalAdvice);
+  Settings.IsListener := true;
+  {$IFDEF UNIX}
+  // Neither the listener nor its commands read the input of the caller.
+  NullFile := FpOpen('/dev/null', O_RDONLY);
+  FpDup2(NullFile, StdInputHandle);
+  if NullFile > StdErrorHandle then FpClose(NullFile);
+  {$ENDIF}
+  // The terminal of RunAgent does not exist yet.
+  StatusOutput := TTerminal.Create({MarksModelText=}false);
+  ListenerStatus := TNCListenerStatus.Create(Settings, @StatusOutput.PrintText);
+  ListenerStatus.Enter('starting');
+end;
+
 var
   Args: TStringList;
+  Arguments: TStringArray;
+  MessageSettings: TNCMessageSettings;
   ChatOptions: TChatOptions;
   AgentOptions: TAgentOptions;
   Task, Warning: string;
   ArgPos: integer;
-  AutoApprove, IsInteractive, Succeeded: boolean;
+  AutoApprove, IsInteractive, IsListener, Succeeded: boolean;
 begin
   Args := TStringList.Create();
-  for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
+  Arguments := nil;
+  SetLength(Arguments, ParamCount);
+  for ArgPos := 1 to ParamCount do
+  begin
+    Args.Add(ParamStr(ArgPos));
+    Arguments[ArgPos - 1] := ParamStr(ArgPos);
+  end;
+  IsListener := ParamStr(1) = csListenCommand;
+  if IsListener then Args.Delete(0);
   ExtractAgentOptions(Args, AgentOptions);
   if not ParseArgs(Args, ChatOptions) then Fail(ChatOptions.ErrorMsg);
   Args.Free;
@@ -454,21 +541,41 @@ begin
     if ChatOptions.ShowHelp then Halt(0);
     Halt(1);
   end;
-  ResolveProvider(AgentOptions, ChatOptions);
-  Task := ChatOptions.Prompt;
-  IsInteractive := not AgentOptions.HasTask and HandleIsTerminal(StdInputHandle);
-  if (Task = '') and not HandleIsTerminal(StdInputHandle) then Task := ReadStdin();
-  if not IsInteractive and (Trim(Task) = '') then
-    Fail('no task: use -p "task" or pipe the task in');
   AutoApprove := ResolveAutoApprove(AgentOptions.AutoApprove,
     GetEnvironmentVariable(csAutoApproveVariable), Warning);
   if Warning <> '' then WriteLn(StdErr, Warning);
+  try
+    MessageSettings := LoadMessageSettings();
+  except
+    on E: ENCMessageError do Fail(E.Message);
+  end;
+  if IsListener then
+  begin
+    if AgentOptions.HasTask then
+      Fail('NeuralCoder ' + csListenCommand + ' takes no -p: its tasks are messages');
+    PrepareListener(MessageSettings, AutoApprove);
+  end;
+  ResolveProvider(AgentOptions, ChatOptions);
+  if MessageSettings.AgentName <> '' then
+    ExportMemberSettings(MemberArguments(Arguments, ChatOptions.ModelDir),
+      IfThen(AgentOptions.Provider.Key <> '',
+      csKeyVariables[AgentOptions.Provider.Provider]));
+  Task := ChatOptions.Prompt;
+  IsInteractive := not IsListener and not AgentOptions.HasTask and
+    HandleIsTerminal(StdInputHandle);
+  if not IsListener then
+  begin
+    if (Task = '') and not HandleIsTerminal(StdInputHandle) then Task := ReadStdin();
+    if not IsInteractive and (Trim(Task) = '') then
+      Fail('no task: use -p "task" or pipe the task in');
+  end;
   if not AutoApprove and (ApprovalKeySource() = nksNone) then
     Fail('cannot ask for approval: no terminal to read a key from. ' +
       csNoTerminalAdvice);
   Succeeded := false;
   try
-    Succeeded := RunAgent(ChatOptions, AgentOptions, AutoApprove, IsInteractive, Task);
+    Succeeded := RunAgent(ChatOptions, AgentOptions, MessageSettings, AutoApprove,
+      IsInteractive, Task);
   except
     on E: Exception do Fail(E.Message);
   end;

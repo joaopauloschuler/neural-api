@@ -35,7 +35,8 @@ uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
-  nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages, ncrepl;
+  nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
+  ncmemberstart, nclisten, ncrepl;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -180,6 +181,21 @@ type
     function Take(const Input: string): string;
     // The content of the message Position.
     function Content(Position: integer): string;
+  end;
+
+  // Acts as the other agents while a reply is asked for. FActions has one text
+  // per reply: actions separated by '|', each 'name' or 'name:text'.
+  // Coded by Claude (AI).
+  TNCListenerBackend = class(TNCScriptedBackend)
+  private
+    FFolder, FSeen: string;
+    FActions: TStringArray;
+    FListener: TNCListener;
+    procedure Act(const Name, Text: string);
+  public
+    function Generate(const Messages: TNCMessages;
+      const StopStrings: array of string;
+      OnText: TNCTextEvent): TNCReply; override;
   end;
 
   // Requests a stop from another thread after a short time.
@@ -2811,6 +2827,7 @@ begin
   try
     Check((Pos('ncmsg', Session.Content(0)) = 0) and
       (Pos('(not set)', Session.Take('/show-config')) > 0), 'messages are off');
+    Settings := Default(TNCMessageSettings);
     Settings.AgentName := 'leader';
     SetLength(Settings.Folders, 1);
     Settings.Folders[0].Path := '/x/team';
@@ -2818,6 +2835,17 @@ begin
     Check((Pos('You are agent ''leader''', Session.Content(0)) > 0) and
       (Pos(LineEnding + 'ncmsg new ', Session.Content(0)) > 0) and
       (Pos('--folder', Session.Content(0)) = 0), 'the prompt explains the messages');
+    Check((Pos('ncmsg start', Session.Content(0)) = 0) and
+      (Pos('do not reach you', Session.Content(0)) > 0), 'prompt without members');
+    {$IFDEF LINUX}
+    Settings.MaxGroupMembers := 3;
+    Settings.IsListener := true;
+    Session.FLoop.MessageSettings := Settings;
+    Check((Pos('up to 3 at one time', Session.Content(0)) > 0) and
+      (Pos('do not reach you', Session.Content(0)) = 0) and
+      (Pos('You work without a user', Session.Content(0)) > 0),
+      'prompt of a listener that leads');
+    {$ENDIF}
     SetLength(Settings.Folders, 2);
     Settings.Folders[1].Path := '/x/group';
     Session.FLoop.MessageSettings := Settings;
@@ -2828,6 +2856,174 @@ begin
   finally
     Session.Free;
   end;
+end;
+
+procedure TNCListenerBackend.Act(const Name, Text: string);
+const
+  csPollerMilliseconds = 100; // several checks of the poller
+var
+  ReadIds: TNCReadIds;
+  Messages, Resets: TNCAgentMessages;
+  Warning: string;
+  WaitCnt: integer;
+begin
+  case Name of
+    'send', 'other': SendMessage(FFolder, IfThen(Name = 'send', 'boss', 'other'), 'me',
+      Text);
+    'look': FSeen := FSeen + FileText(FFolder + '.me.read.json') +
+      FileText(FFolder + '.me.status.json');
+    'new': // what ncmsg new does
+    begin
+      ReadIds := LoadReadIds(FFolder, 'me', Warning);
+      ReadNewMessages(FFolder, 'me', ReadIds, Messages, Resets);
+      SaveReadIds(FFolder, 'me', ReadIds);
+    end;
+    'reset':
+    begin
+      SendReset(FFolder, 'boss', 'me');
+      for WaitCnt := 1 to 500 do
+        if not StopRequested() then Sleep(10);
+    end;
+    'end': FListener.RequestEnd('SIGTERM');
+    'fail': raise ENCBackendError.Create('no server');
+  end;
+  Sleep(csPollerMilliseconds);
+end;
+
+function TNCListenerBackend.Generate(const Messages: TNCMessages;
+  const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
+var
+  Action: string;
+  RequestPos: integer;
+begin
+  RequestPos := Length(FRequests);
+  if RequestPos <= High(FActions) then
+    for Action in FActions[RequestPos].Split(['|']) do
+      if AnsiMatchStr(Action, ['fail']) then
+      begin
+        SetLength(FRequests, RequestPos + 1);
+        FRequests[RequestPos] := Copy(Messages);
+        Act(Action, '');
+      end
+      else Act(Copy2Symb(Action, ':'), Copy(Action, Pos(':', Action) + 1, MaxInt));
+  Result := inherited Generate(Messages, StopStrings, OnText);
+end;
+
+procedure TestListener(const Folder: string);
+const
+  csTaskStart = 'You run without a user: ';
+  csResetText = 'Reset done: agent me cleared its conversation on reset 7 from boss' +
+    ' (1 unread message discarded). Its next task starts in a fresh context.';
+var
+  Backend: TNCListenerBackend;
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+  Shown: TNCTextCollector;
+  Status: TNCListenerStatus;
+  Settings: TNCMessageSettings;
+  Delivered: string;
+
+  function LastContent(RequestPos: integer): string;
+  begin
+    Result := '';
+    if RequestPos <= High(Backend.FRequests) then
+      Result := Backend.FRequests[RequestPos][High(Backend.FRequests[RequestPos])].Content;
+  end;
+
+  function Shows(const Line: string): boolean;
+  begin
+    Result := Pos(Line, Shown.Text) > 0;
+  end;
+
+begin
+  Settings := Default(TNCMessageSettings);
+  Settings.AgentName := 'me';
+  Settings.Folders := MessageFoldersOfPaths([Folder]);
+  Settings.PollSeconds := 0.02;
+  Settings.MaxGroupMembers := 2;
+  Settings.IsListener := true;
+  SendReset(Folder, 'boss', 'me');
+  SendMessage(Folder, 'boss', 'me', 'first');
+  Backend := TNCListenerBackend.Create(['<runcode>echo hi</runcode>',
+    '<final_answer>ok</final_answer>']);
+  Backend.FFolder := Folder;
+  Backend.FActions := TStringArray.Create('look|send:printed|new|send:second',
+    'send:third|fail', 'look|send:obsolete|reset|other:fourth', 'look|end');
+  Approval := TNCApproval.Create(nil, false);
+  Approval.AutoApprove := true;
+  Shown := TNCTextCollector.Create();
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  AgentLoop.MessageSettings := Settings;
+  Status := TNCListenerStatus.Create(Settings, @Shown.Add);
+  Backend.FListener := TNCListener.Create(AgentLoop, Status, @Shown.Add, @Shown.Add);
+  try
+    Backend.FListener.Instructions := 'NOTES';
+    Status.Enter('starting');
+    Check(Pos('"state": "starting"', FileText(Folder + '.me.status.json')) > 0,
+      'status while starting');
+    Backend.FListener.Run();
+    Check(Pos(Format('Listening for messages: agent me, folders %s (%s), checked every' +
+      ' 0.02 s, may start 2 agents.'#10, [Settings.Folders[0].FolderLabel,
+      Settings.Folders[0].Path]), Shown.Text) = 1, 'ready line: ' + Shown.Text);
+    Check(Length(Backend.FRequests) = 4, 'requests of the listener');
+    Delivered := LastContent(0);
+    Check((Pos('NOTES', Delivered) = 1) and (Pos(csTaskStart, Delivered) > 0) and
+      (Pos('=== message 2 from boss to me in folder ' + Settings.Folders[0].FolderLabel +
+      ' ==='#10'| first'#10, Delivered) > 0), 'messages as a task: ' + Delivered);
+    Check(Pos('{"boss": 2}'#10, Backend.FSeen) = 1, 'read ids of the task');
+    Check((Pos('"state": "busy"', Backend.FSeen) > 0) and
+      (Pos('"run_number": 1,'#10' "completed_run_count": 0', Backend.FSeen) > 0) and
+      (Pos('"run_number": 2,'#10' "completed_run_count": 1', Backend.FSeen) > 0),
+      'status of a run: ' + Backend.FSeen);
+    Delivered := LastContent(1);
+    Check((Pos('Execution logs:', Delivered) = 1) and (Pos('| second'#10, Delivered) > 0) and
+      (Pos('printed', Delivered) = 0) and (Pos(csTaskStart, Delivered) = 0),
+      'messages between two steps: ' + Delivered);
+    Check(Shows('Run 1 failed: no server; its messages are not delivered again.' +
+      ' Waiting for messages.'#10), 'failed run');
+    Check(Pos('| third'#10, LastContent(2)) > 0, 'a task after a failed run');
+    Check(Shows('Run 2 ended by a reset request; '), 'run that a reset ends');
+    Check(FileText(Folder + 'me_boss_000001.txt') = csResetText, 'answer to the reset: ' +
+      FileText(Folder + 'me_boss_000001.txt'));
+    Check(not FileExists(Folder + 'me_boss_000002.txt'), 'one answer');
+    Delivered := LastContent(3);
+    Check((Length(Backend.FRequests[High(Backend.FRequests)]) = 2) and
+      (Pos('NOTES', Delivered) = 1) and (Pos('| fourth'#10, Delivered) > 0) and
+      (Pos('obsolete', Delivered) = 0), 'new conversation after a reset: ' + Delivered);
+    Check(FileText(Folder + '.me.read.json') = '{"boss": 7, "other": 1}'#10,
+      'read ids at the end: ' + FileText(Folder + '.me.read.json'));
+    Delivered := FileText(Folder + '.me.status.json');
+    Check((Pos('"state": "ended"', Delivered) > 0) and
+      (Pos('"completed_run_count": 2', Delivered) > 0) and
+      (Pos('"detail": "stopped by SIGTERM during run 3"', Delivered) > 0),
+      'status at the end: ' + Delivered);
+    Check(Shows('Listener stopped by SIGTERM during run 3; '), 'last line');
+  finally
+    Backend.FListener.Free;
+    Status.Free;
+    AgentLoop.Free;
+    Shown.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestMemberArguments();
+begin
+  Check(MemberArguments(TStringArray.Create('listen', 'm', '-p', 'x', '--ctx', '9',
+    '--grammar', 'g', '--auto-approve', 'on', '--system', 'a'#10'b', '--gpu'), 'm') =
+    ExpandFileName('m') + #10'--ctx'#10'9'#10'--grammar'#10 + ExpandFileName('g') +
+    #10'--gpu', 'arguments of a member');
+  {$IFDEF UNIX}
+  ExportMemberSettings('--model'#10'a', 'K');
+  ExportMemberModel('b');
+  Check(RunShellCommands('printf "%s" "$' + csMemberArgumentsVariable + '|$' +
+    csMemberKeyVariable + '"', 10, 1000).Output = '--model'#10'a'#10'--model'#10'b|K',
+    'commands get the settings of the members');
+  ExportMemberSettings('', '');
+  Check(RunShellCommands('env', 10, 100000).Output.IndexOf('NEURALCODER_MEMBER') < 0,
+    'variables taken away from the commands');
+  {$ENDIF}
 end;
 
 function RunSelfTest(): boolean;
@@ -2873,6 +3069,8 @@ begin
   TestInTemporaryFolder(@TestTools);
   {$ENDIF}
   TestMessageSettings();
+  TestInTemporaryFolder(@TestListener);
+  TestMemberArguments();
   TestEventSplitter();
   TestMessageBytes();
   TestOpenAIProvider();

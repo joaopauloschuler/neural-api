@@ -90,13 +90,39 @@ name belongs to one agent per folder.
 - `ncmsg send --to AGENT|all [TEXT]`: sends a message; without `TEXT`, from stdin
 - `ncmsg new [--peek]`: prints the messages not read yet
 - `ncmsg wait [--timeout S] [--peek]`: waits for one; exit code 3 on a timeout
-- `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh
+- `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh; it
+  answers with a message that starts with `Reset done:`
+- `ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...
+  [--max-members M]` (Linux): starts agents and waits until they listen; exit
+  code 2 when only some of them do
+- `ncmsg stop AGENT|all` (Linux): ends agents that you started
 - `ncmsg list [--all]`, `ncmsg status [--all]`: the agents in the folder that an
-  agent started
+  agent started, and what they are doing
 
 `--name` and `--folder` replace the two variables; with several folders
 `--folder` is needed. `new` and `wait` print up to 9000 bytes of messages, name
 the file of a longer message instead of its text, and leave the rest unread.
+
+### Listeners
+
+`NeuralCoder listen MODEL` (or `--provider ...`) works without a user: the new
+messages are its next task, messages that arrive meanwhile reach the model
+between two steps, and nobody reads its final answers. It needs a name, a message
+folder and auto-approve on. It prints `Listening for messages: agent NAME, ...`
+once it waits; SIGTERM ends it.
+
+The agents of `ncmsg start` are such listeners, named `NAME-1`, `NAME-2` and so on
+after their leader, with their output in `NAME-1.log` in the message folder. **They
+act on every message without asking anybody**: whoever can write to the folder
+gives them tasks. They read only the message folder unless `--group-folder` adds
+one, and start no agents themselves unless `--max-members` allows it. An agent that
+ends stops the agents it started.
+
+A new agent gets the model, the provider and the engine flags of its leader through
+`NEURALCODER_MEMBER_ARGUMENTS`. Set this variable to call `ncmsg start` from your own
+shell. Each agent with a local model loads its own copy of it. The commands of
+NeuralCoder do not get API keys, so a leader whose provider needs one cannot start
+agents; start them from a shell that has the key, with `--name` of the leader.
 
 ## Environment variables
 
@@ -107,5 +133,8 @@ the file of a longer message instead of its text, and leave the rest unread.
 | `NEURALCODER_CONTEXT_LENGTH` | tokens a provider model can hold, when `--context-length` is not given |
 | `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
 | `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
+| `NEURALCODER_MESSAGE_POLL_SECONDS` | how often a listener looks for messages, default 60 |
+| `NEURALCODER_MAX_GROUP_MEMBERS` | agents that this one may have running at one time, default 9; 0 for none |
+| `NEURALCODER_MEMBER_ARGUMENTS` | arguments of NeuralCoder for the agents of `ncmsg start`, one per line; NeuralCoder sets it for its commands |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |
 | `SSL_CERT_FILE` | file of trusted certificates for https servers |

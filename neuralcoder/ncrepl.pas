@@ -139,7 +139,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
-  ncproviders, ncconversation, ncmessages;
+  ncproviders, ncconversation, ncmessages, ncmemberstart;
 
 type
   TCommandHelp = record
@@ -598,6 +598,7 @@ begin
   else if FBackend is TNCHttpBackend then
   begin
     TNCHttpBackend(FBackend).Model := Name;
+    ExportMemberModel(Name);
     PrintLine('Model switched: ' + PreviousName + ' -> ' + Name);
   end
   else PrintLine('Model unchanged: ' + PreviousName + '. A local model is chosen' +

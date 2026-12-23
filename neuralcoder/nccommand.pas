@@ -33,6 +33,7 @@ uses
 const
   // Directories with tool programs of the user, separated as in PATH.
   csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
+  csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
 
 type
   TNCCommandResult = record
@@ -78,6 +79,9 @@ function CommandSearchPath(): string;
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
   StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil): TNCCommandResult;
+// Gives the commands the variable Name with Value in the place of an inherited one;
+// '' takes it away from them.
+procedure SetCommandVariable(const Name, Value: string);
 // The absolute path of the shell. Never a bare name: TProcess would look for it
 // in the current directory first.
 function ShellExecutable(): string;
@@ -86,6 +90,9 @@ function ShellExecutable(): string;
 type
   TNCSignalHandlers = array[0..2] of SignalHandler; // SIGINT, SIGTERM, SIGHUP
 
+// For a child between fork and exec: a session of its own, SIGPIPE as usual and
+// no file of the parent above stderr. System calls only.
+procedure BecomeSessionLeader();
 // Installs Handler and returns the handler before it.
 function ReplaceSignalHandler(Signal: cint; Handler: SignalHandler): SignalHandler;
 // Moves SIGINT, SIGTERM and SIGHUP from FromHandler to ToHandler; a signal that
@@ -352,15 +359,20 @@ begin
   for FilePos := csFirstFile to LastFile do FpClose(FilePos);
 end;
 
+procedure BecomeSessionLeader();
+begin
+  FpSetsid();
+  // exec keeps an ignored signal ignored: "yes | head" would report errors.
+  FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
+  CloseInheritedFiles();
+end;
+
 procedure TNCShellProcess.PrepareChild(Sender: TObject);
 begin
   // Not TProcess.CurrentDirectory: its ChDir may allocate in the child.
   if (FStartDirectory <> '') and (FpChdir(PChar(FStartDirectory)) <> 0) then
     FpExit(csCannotRunExitCode);
-  FpSetsid();
-  // exec keeps an ignored signal ignored: "yes | head" would report errors.
-  FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
-  CloseInheritedFiles();
+  BecomeSessionLeader();
 end;
 {$ENDIF}
 
@@ -403,10 +415,39 @@ begin
   {$ENDIF}
 end;
 
+type
+  TCommandVariable = record
+    Name, Value: string;
+  end;
+
+var
+  CommandVariables: array of TCommandVariable;
+
+function CommandVariablePos(const Name: string): integer;
+begin
+  Result := High(CommandVariables);
+  while (Result >= 0) and (CommandVariables[Result].Name <> Name) do Dec(Result);
+end;
+
+procedure SetCommandVariable(const Name, Value: string);
+var
+  VariablePos: integer;
+begin
+  VariablePos := CommandVariablePos(Name);
+  if VariablePos < 0 then
+  begin
+    VariablePos := Length(CommandVariables);
+    SetLength(CommandVariables, VariablePos + 1);
+    CommandVariables[VariablePos].Name := Name;
+  end;
+  CommandVariables[VariablePos].Value := Value;
+end;
+
 procedure FillCommandEnvironment(Target: TStrings);
 var
   VariablePos: integer;
   Variable, Name: string;
+  Own: TCommandVariable;
 begin
   for VariablePos := 1 to GetEnvironmentVariableCount() do
   begin
@@ -415,8 +456,11 @@ begin
     // TProcess takes an empty string for the end of the list.
     if (Variable <> '') and not SameText(Name, csOpenAIKeyVariable) and
       not SameText(Name, csAnthropicKeyVariable) and
-      not IsSearchPathVariable(Name) then Target.Add(Variable);
+      not IsSearchPathVariable(Name) and (CommandVariablePos(Name) < 0) then
+      Target.Add(Variable);
   end;
+  for Own in CommandVariables do
+    if Own.Value <> '' then Target.Add(Own.Name + '=' + Own.Value);
   Target.Add('PATH=' + CommandSearchPath());
 end;
 

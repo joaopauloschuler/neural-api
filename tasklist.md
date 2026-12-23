@@ -5762,15 +5762,10 @@ reviewer.
       handler there.
 - [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
       browser executables), for providers and checkpoints with image input.
-- [ ] NC8b — Swarm listeners. `NeuralCoder listen` runs with no keyboard and
-      auto-approve on: each batch of new messages is its next task, messages
-      that arrive during a task are delivered between steps, a reset drops
-      the task and starts a fresh conversation. `ncmsg start` launches
-      `NeuralCoder listen` processes named `<parent>-<k>` up to a member
-      limit and `ncmsg stop` ends them; a leader that exits stops its
-      members. Settings: the poll interval and the member limit. Reference to
-      read: `bp_messages.py` and "Agent-to-Agent Messages" in `docs/CLI.md` of
-      `../bpsa`; the files are handled by `ncmessages.pas` and `ncmembers.pas`.
+- [ ] NC8c — Agents for a leader whose provider needs an API key: `ncmsg start`
+      refuses inside NeuralCoder, because the commands of the model do not get
+      the key. The leader process, which has it, could start the agents on a
+      request of `ncmsg`, so that no command sees the key.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
       reusing the neuralcoder units (no second loop):
       `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,

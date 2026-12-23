@@ -34,6 +34,10 @@ uses
 const
   csAgentNameVariable = 'NEURALCODER_AGENT_NAME'; // unset: messages are off
   csMessageFoldersVariable = 'NEURALCODER_MESSAGE_FOLDERS'; // one folder per line
+  csMessagePollVariable = 'NEURALCODER_MESSAGE_POLL_SECONDS'; // of a listener
+  csMaxGroupMembersVariable = 'NEURALCODER_MAX_GROUP_MEMBERS'; // 0: starts no agents
+  csDefaultMessagePollSeconds = 60;
+  csDefaultMaxGroupMembers = 9;
   csMessageToolName = 'ncmsg';
   csEveryAgent = 'all';
   csMaxMessageCharacters = 100000; // a longer text is not sent
@@ -70,6 +74,9 @@ type
   TNCMessageSettings = record
     AgentName: string; // '': messages are off
     Folders: TNCMessageFolders;
+    PollSeconds: double;
+    MaxGroupMembers: integer; // the agents it may have running at one time
+    IsListener: boolean;      // messages reach the model by themselves
   end;
 
   TNCFileRead = (nfrRead, nfrMissing,
@@ -97,6 +104,11 @@ function SendReset(const Folder, Sender, Target: string): string;
 // exception that it cannot be read.
 function LoadReadIds(const Folder, Reader: string; out Warning: string): TNCReadIds;
 procedure SaveReadIds(const Folder, Reader: string; const ReadIds: TNCReadIds);
+// The id of Sender, 0 when it has none.
+function ReadIdOf(const ReadIds: TNCReadIds; const Sender: string): Int64;
+procedure SetReadId(var ReadIds: TNCReadIds; const Sender: string; Id: Int64);
+// Gives each sender the higher of its two ids; no other array changes.
+procedure RaiseReadIds(var ReadIds: TNCReadIds; const Others: TNCReadIds);
 // What other senders wrote to Reader or to all above ReadIds, by sender and id.
 // Raises ReadIds to what it saw; true when that changed them.
 function ReadNewMessages(const Folder, Reader: string; var ReadIds: TNCReadIds;
@@ -120,6 +132,10 @@ function MessagesText(const Messages: TNCAgentMessages;
 function MessageFolderPaths(): TStringArray;
 // Raises ENCMessageError for a path that is no folder and for two equal labels.
 function MessageFoldersOfPaths(const Paths: array of string): TNCMessageFolders;
+// The values of csMessagePollVariable and csMaxGroupMembersVariable or their
+// defaults; they raise ENCMessageError for invalid ones.
+function MessagePollSeconds(): double;
+function MaxGroupMembers(): integer;
 // The settings of the environment; raises ENCMessageError for invalid ones.
 function LoadMessageSettings(): TNCMessageSettings;
 
@@ -141,7 +157,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  Classes, StrUtils, jsonparser, jsonscanner, ncfiles, nctext;
+  Classes, StrUtils, Math, jsonparser, jsonscanner, ncfiles, nctext;
 
 const
   csAgentNameRule = '1 to 64 characters, lowercase ASCII letters, digits or' +
@@ -845,6 +861,16 @@ begin
   else Insert(ReadId, ReadIds, IdPos);
 end;
 
+procedure RaiseReadIds(var ReadIds: TNCReadIds; const Others: TNCReadIds);
+var
+  Other: TNCReadId;
+begin
+  ReadIds := Copy(ReadIds);
+  for Other in Others do
+    if Other.Id > ReadIdOf(ReadIds, Other.Sender) then
+      SetReadId(ReadIds, Other.Sender, Other.Id);
+end;
+
 function ReadIdsPath(const Folder, Reader: string): string;
 begin
   CheckAgentName(Reader);
@@ -1073,6 +1099,36 @@ begin
   end;
 end;
 
+function MessagePollSeconds(): double;
+var
+  Setting: string;
+  ErrorPos: integer;
+begin
+  Setting := Trim(GetEnvironmentVariable(csMessagePollVariable));
+  if Setting = '' then exit(csDefaultMessagePollSeconds);
+  Val(Setting, Result, ErrorPos);
+  if (ErrorPos <> 0) or IsNan(Result) or IsInfinite(Result) or (Result <= 0) then
+    raise ENCMessageError.CreateFmt('%s is %s: use a number of seconds above 0,' +
+      ' such as 60 or 2.5.', [csMessagePollVariable, QuotedAscii(Setting)]);
+end;
+
+function MaxGroupMembers(): integer;
+var
+  Setting: string;
+  CharPos: integer;
+  IsNumber: boolean;
+begin
+  Setting := Trim(GetEnvironmentVariable(csMaxGroupMembersVariable));
+  if Setting = '' then exit(csDefaultMaxGroupMembers);
+  IsNumber := TryStrToInt(Setting, Result);
+  for CharPos := 1 to Length(Setting) do
+    if not (Setting[CharPos] in ['0'..'9']) then IsNumber := false;
+  if not IsNumber then
+    raise ENCMessageError.CreateFmt('%s is %s: use a whole number, 0 or more, such' +
+      ' as 9 (0 = this agent cannot start agents).', [csMaxGroupMembersVariable,
+      QuotedAscii(Setting)]);
+end;
+
 function LoadMessageSettings(): TNCMessageSettings;
 var
   Paths: TStringArray;
@@ -1094,6 +1150,8 @@ begin
     on E: ENCMessageError do
       raise ENCMessageError.Create(SettingName + ': ' + E.Message);
   end;
+  Result.PollSeconds := MessagePollSeconds();
+  Result.MaxGroupMembers := MaxGroupMembers();
 end;
 
 end.

@@ -92,6 +92,9 @@ type
   end;
   TNCAgentEventHandler = procedure(const Event: TNCAgentEvent) of object;
 
+  // Text for the model that arrived meanwhile, '' for none.
+  TNCArrivedTextSource = function(): string of object;
+
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
   TNCAgentLoop = class(TObject)
@@ -100,6 +103,7 @@ type
     FApproval: TNCApproval;
     FOnText: TNCTextEvent;
     FOnEvent: TNCAgentEventHandler;
+    FOnTakeArrivedText: TNCArrivedTextSource;
     FExtraInstructions, FWorkingDirectory, FProgramNotes: string;
     FTools: TNCTools;
     FMessageSettings: TNCMessageSettings;
@@ -145,6 +149,7 @@ type
     // Before a reply above the limit: shortens the old steps, then summarises them
     // when that is not enough. Else the conversation and its KV cache stay.
     procedure ReduceIfNeeded();
+    procedure AddArrivedText();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
       const WriteTarget: string = ''): boolean;
@@ -191,6 +196,10 @@ type
     // The same events as data, for a front end that does not show OnText. Called
     // in the thread of RunTurn.
     property OnEvent: TNCAgentEventHandler read FOnEvent write FOnEvent;
+    // Asked before each reply of a turn, in the thread of RunTurn. The text joins the
+    // user message at the end of the conversation: the task, or the last outcome.
+    property OnTakeArrivedText: TNCArrivedTextSource read FOnTakeArrivedText
+      write FOnTakeArrivedText;
     // Where commands run and relative file names start; the system prompt names
     // it. Default: the current directory at creation. Set it between turns.
     property WorkingDirectory: string read FWorkingDirectory
@@ -556,6 +565,15 @@ begin
     FNextReductionStep := StepCount() + csStepsBetweenReductions;
 end;
 
+procedure TNCAgentLoop.AddArrivedText();
+var
+  ArrivedText: string;
+begin
+  if not Assigned(FOnTakeArrivedText) then exit;
+  ArrivedText := FOnTakeArrivedText();
+  if ArrivedText <> '' then AddMessage(nrUser, ArrivedText);
+end;
+
 function TNCAgentLoop.Compress(): boolean;
 begin
   FTurnInputTokens := 0;
@@ -706,6 +724,7 @@ begin
   begin
     if StopRequested() then exit(StopTurn(''));
     FStep := StepCnt;
+    AddArrivedText();
     ReduceIfNeeded();
     if StopRequested() then exit(StopTurn(''));
     Reply := GenerateReply();
