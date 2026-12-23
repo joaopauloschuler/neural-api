@@ -54,6 +54,8 @@
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1.5 6 3.5 4H6l3.5-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
+  <symbol id="icon-results" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="3" y="14" width="6" height="6" rx="1"/><path d="M13 7h8"/><path d="M13 17h8"/></symbol>
+  <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </svg>
 
 <div class="app">
@@ -76,6 +78,7 @@
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
+      <a href="#results" data-screen-link="results"><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
     </nav>
     <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
     <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All</span></button>
@@ -285,9 +288,44 @@
         </div>
         <p class="home-note">Each task downloads its model once.</p>
         <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
-          <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+          <div class="recent-head">
+            <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+            <a href="#results">All results</a>
+          </div>
           <ul class="home-result-list" id="home-result-list"></ul>
         </section>
+      </div>
+    </section>
+
+    <!-- ============================== Results ============================== -->
+    <section class="screen" id="screen-results" data-screen="results" data-screen-title="All results" aria-labelledby="results-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" class="screen-heading" id="results-heading">All results</h1>
+        <div class="checkpoints-search-row" role="search">
+          <div class="checkpoints-search">
+            <label class="visually-hidden" for="results-search">Search all results</label>
+            <input type="search" class="form-control" id="results-search" placeholder="Search all results" autocomplete="off" spellcheck="false" aria-controls="results-days" aria-describedby="results-hint" aria-keyshortcuts="/">
+          </div>
+          <div class="checkpoints-sort">
+            <label for="results-tool">Tool:</label>
+            <select class="form-select" id="results-tool" aria-controls="results-days"><option value="all">All tools</option></select>
+          </div>
+          <button type="button" class="text-button keep-toggle" id="results-kept" aria-pressed="false" aria-controls="results-days"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
+        </div>
+        <p class="recent-note" id="results-hint"></p>
+        <div class="results-status-row">
+          <span id="results-status" role="status"></span>
+          <button type="button" class="text-button" id="results-clear" hidden>Clear filters</button>
+        </div>
+        <p class="recent-note" id="results-limit"></p>
+        <div class="alert alert-warning results-problem" id="results-problem" hidden>
+          <span id="results-problem-text" role="alert"></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="results-retry">Try again</button>
+        </div>
+        <p class="empty-hint" id="results-reading">Reading results…</p>
+        <p class="empty-hint" id="results-empty" hidden>No results yet. What you make with the tools is listed here.</p>
+        <div id="results-days"></div>
+        <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="results-more" hidden>Show more</button>
       </div>
     </section>
 
@@ -809,8 +847,9 @@
               <div class="chords-row">
                 <span class="label" id="chords-label">Chords</span>
                 <div class="chords" id="chords" role="button" tabindex="0" aria-describedby="chords-hint" title="Click to edit the chords (Roman numerals of the key, or chord names)"></div>
-                <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
+                <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" aria-describedby="chords-hint" hidden>
                 <span class="hint" id="chords-hint"></span>
+                <button type="button" class="btn small" id="chords-revert" title="Discard the typed chords and show the saved ones" hidden>Revert</button>
               </div>
             </div>
           </section>
@@ -1118,6 +1157,8 @@
                   </figcaption>
                   <div class="file-choice-actions">
                     <button type="button" class="text-button" id="image-choice-shrink" aria-describedby="image-choose-reason" hidden></button>
+                    <button type="button" class="text-button" id="image-choice-crop" aria-describedby="image-choose-reason" hidden>Crop</button>
+                    <button type="button" class="text-button" id="image-choice-uncrop" aria-describedby="image-choose-reason" hidden>Undo crop</button>
                     <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
                     <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
                   </div>
@@ -1305,7 +1346,11 @@
                   <span class="result-caption" id="enlarge-choice-name"></span>
                   <span class="result-detail" id="enlarge-choice-size"></span>
                 </figcaption>
-                <button type="button" class="text-button" id="enlarge-choose-other" aria-describedby="enlarge-choose-reason">Choose another image</button>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="enlarge-choice-crop" aria-describedby="enlarge-choose-reason" hidden>Crop</button>
+                  <button type="button" class="text-button" id="enlarge-choice-uncrop" aria-describedby="enlarge-choose-reason" hidden>Undo crop</button>
+                  <button type="button" class="text-button" id="enlarge-choose-other" aria-describedby="enlarge-choose-reason">Choose another image</button>
+                </div>
               </figure>
               <div class="disabled-reason" id="enlarge-choose-reason"></div>
             </div>
@@ -1520,6 +1565,8 @@
                 </figcaption>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="cutout-choice-shrink" aria-describedby="cutout-choose-reason" hidden></button>
+                  <button type="button" class="text-button" id="cutout-choice-crop" aria-describedby="cutout-choose-reason" hidden>Crop</button>
+                  <button type="button" class="text-button" id="cutout-choice-uncrop" aria-describedby="cutout-choose-reason" hidden>Undo crop</button>
                   <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
                 </div>
               </figure>
@@ -1776,7 +1823,7 @@
               <select class="form-select" id="transcribe-language" aria-describedby="transcribe-language-hint">
                 <option value="">Detect</option>
               </select>
-              <div class="form-text" id="transcribe-language-hint">Detect picks the language from the first 30 seconds.</div>
+              <div class="form-text" id="transcribe-language-hint">Detect picks the language from at most the first 30 seconds.</div>
             </div>
             <div class="mb-3 checkpoint-choice" id="transcribe-checkpoint-choice" data-state="many" hidden>
               <div class="checkpoint-choice-head">
@@ -1831,14 +1878,23 @@
                 <p class="result-detail" id="transcribe-result-detail"></p>
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
                   <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
+                  <div class="dropdown" id="transcribe-subtitles" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-subtitles" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save subtitles</button>
+                    <ul class="dropdown-menu" aria-labelledby="transcribe-save-subtitles">
+                      <li><a class="dropdown-item" id="transcribe-save-srt" href="#" download="transcript.srt">SRT (most players)</a></li>
+                      <li><a class="dropdown-item" id="transcribe-save-vtt" href="#" download="transcript.vtt">VTT (web pages)</a></li>
+                    </ul>
+                  </div>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="transcribe-copy-reason"></div>
+                <div class="form-error mp3-error" id="transcribe-times-error" role="alert"></div>
               </div>
             </div>
 
@@ -2775,6 +2831,66 @@
   </div>
 </div>
 
+<!-- ============================== Crop dialog ============================== -->
+<div class="modal" id="crop-dialog" tabindex="-1" aria-labelledby="crop-title" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-fullscreen-sm-down">
+    <form class="modal-content" id="crop-form" novalidate>
+      <div class="modal-header py-2">
+        <h2 class="modal-title h5" id="crop-title">Crop the image</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body crop-body">
+        <p class="form-text mt-0 mb-1">Drag the area, its edges or its corners, or enter it in pixels.</p>
+        <div class="crop-stage">
+          <div class="crop-frame" id="crop-frame">
+            <img id="crop-image" alt="Image to crop" draggable="false">
+            <div class="crop-shade" aria-hidden="true"><div class="crop-area-hole"></div></div>
+            <div class="crop-area" id="crop-area" aria-hidden="true">
+              <span class="crop-handle" data-crop-edges="top"></span>
+              <span class="crop-handle" data-crop-edges="right"></span>
+              <span class="crop-handle" data-crop-edges="bottom"></span>
+              <span class="crop-handle" data-crop-edges="left"></span>
+              <span class="crop-handle" data-crop-edges="top left"></span>
+              <span class="crop-handle" data-crop-edges="top right"></span>
+              <span class="crop-handle" data-crop-edges="bottom right"></span>
+              <span class="crop-handle" data-crop-edges="bottom left"></span>
+            </div>
+          </div>
+        </div>
+        <fieldset>
+          <legend class="visually-hidden">Area in pixels</legend>
+          <div class="row g-2">
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-left">Left</label>
+              <input type="number" class="form-control" id="crop-left" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-top">Top</label>
+              <input type="number" class="form-control" id="crop-top" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-width">Width</label>
+              <input type="number" class="form-control" id="crop-width" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-height">Height</label>
+              <input type="number" class="form-control" id="crop-height" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <div class="modal-footer py-2">
+        <div class="crop-state" role="status">
+          <div id="crop-result"></div>
+          <div class="disabled-reason" id="crop-reason"></div>
+        </div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="crop-submit" aria-describedby="crop-reason">Crop</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- ============================== One of several classified pictures ============================== -->
 <div class="modal" id="classify-picture-dialog" tabindex="-1" aria-labelledby="classify-picture-title" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
@@ -2952,10 +3068,17 @@
       <span class="home-result-picture"><svg class="icon" aria-hidden="true"><use/></svg><img data-field="thumbnail" alt="" loading="lazy" hidden></span>
       <span class="home-result-text">
         <span class="home-result-title" data-field="title"></span>
-        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="age"></span></span>
+        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="when"></span><span data-field="kept" hidden> <svg class="icon home-result-kept" aria-hidden="true"><use href="#icon-pin"/></svg><span class="visually-hidden">Kept</span></span></span>
       </span>
     </a>
   </li>
+</template>
+
+<template id="tpl-results-day">
+  <section class="results-day">
+    <h2 class="recent-heading" data-field="day"></h2>
+    <ul class="home-result-list"></ul>
+  </section>
 </template>
 
 <template id="tpl-checkpoint-panel">
@@ -3603,6 +3726,49 @@
         </div>
         <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
         <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-check" hidden>Check with held-out pictures</button>
+        <section class="dataset-check mt-3 py-3 border-top border-bottom" id="dataset-check" aria-labelledby="dataset-check-heading" hidden>
+          <h3 class="h6" id="dataset-check-heading">Check every held-out picture</h3>
+          <div id="dataset-check-controls">
+            <label class="form-label small mb-1" for="dataset-check-model">Classifier</label>
+            <div class="d-flex flex-wrap gap-2">
+              <select class="form-select form-select-sm dataset-check-model" id="dataset-check-model"></select>
+              <button class="btn btn-sm btn-outline-primary" type="button" id="dataset-check-start" aria-describedby="dataset-check-reason"></button>
+            </div>
+            <div class="disabled-reason text-start" id="dataset-check-reason"></div>
+          </div>
+          <div id="dataset-check-running" hidden>
+            <p class="small text-body-secondary mb-0" id="dataset-check-running-note"></p>
+            <div class="progress-caption"><span id="dataset-check-progress-text"></span><span id="dataset-check-eta"></span></div>
+            <div class="progress" role="progressbar" id="dataset-check-progress" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+            <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="dataset-check-stop">Stop</button>
+          </div>
+          <div class="alert alert-danger mt-3 mb-0" id="dataset-check-error" role="alert" hidden></div>
+          <p class="mt-3 mb-0" id="dataset-check-stopped" hidden>Check stopped. No result was kept.</p>
+          <div class="mt-3" id="dataset-check-result" hidden>
+            <h4 class="h6" id="dataset-check-result-heading" tabindex="-1">Result</h4>
+            <p class="fw-semibold mb-2" id="dataset-check-summary"></p>
+            <div class="classifiers-table-box" tabindex="0" role="region" aria-label="Accuracy per class">
+              <table class="table table-sm classifiers-table" aria-label="Accuracy per class, lowest first">
+                <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">Correct</th><th scope="col" class="text-end">Pictures</th><th scope="col" class="text-end">Accuracy</th></tr></thead>
+                <tbody id="dataset-check-classes"></tbody>
+              </table>
+            </div>
+            <div class="mt-3" id="dataset-check-confusion" hidden>
+              <p class="small mb-1" id="dataset-check-confusion-caption">Rows: dataset class. Columns: the classifier's answer. A box marks the correct answers.</p>
+              <div class="classifiers-table-box" tabindex="0" role="region" aria-labelledby="dataset-check-confusion-caption">
+                <table class="table table-sm classifiers-table dataset-check-confusion" aria-labelledby="dataset-check-confusion-caption">
+                  <thead><tr id="dataset-check-confusion-head"></tr></thead>
+                  <tbody id="dataset-check-confusion-rows"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="mt-3" id="dataset-check-mix-ups" hidden>
+              <h5 class="h6">Largest mix-ups</h5>
+              <ol class="mb-0" id="dataset-check-mix-ups-list"></ol>
+            </div>
+            <p class="small text-body-secondary mt-2 mb-0">This result stays until the program restarts or newer jobs replace it.</p>
+          </div>
+        </section>
         <section class="mt-3" id="dataset-pictures-area" aria-labelledby="dataset-pictures-class" hidden>
           <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
             <h3 class="h6 mb-0 me-auto" id="dataset-pictures-class"></h3>
@@ -3819,6 +3985,7 @@
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
 <script src="js/file-choice.js"></script>
 <script src="js/image-choice.js"></script>
+<script src="js/crop-dialog.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
 <script src="js/chat.js"></script>
@@ -3844,9 +4011,11 @@
 <script src="js/classifiers-details.js"></script>
 <script src="js/classify-batch.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-check.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
+<script src="js/results.js"></script>
 <script src="js/home.js"></script>
 <script src="js/home-file.js"></script>
 </body>

@@ -28,6 +28,7 @@ them too. The request checks every route passes are in
 - [Classifier training](#classifier-training)
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
+  - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
 - [Debug](#debug)
 
@@ -198,7 +199,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -207,7 +208,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -1791,16 +1792,22 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
 `Loaded <name>` (only when the model is not the loaded one: it stays loaded
 between requests, as Kokoro); each request adds `Reading the sound`, then
-`Saving the text`. Progress: the sound is cut into parts of 30 seconds
-(Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
+`Saving the text`, and `The subtitles could not be made` when only the
+subtitles failed. Progress: the sound is cut into parts of at most
+30 seconds (Whisper's window); `step` / `step_count` count them, `detail`
+"Part 2 of 7";
 `generating_started_ms` is reset at the first part, so the ETA counts parts
 only. Stop ends the job at the end of the part being transcribed (one part
 cannot be stopped midway).
 
 How it computes: the WAV is read (channels averaged) and resampled to
-16 kHz (`LoadWavResampledToVolume`); each part becomes an 80-bin log-mel
-spectrogram (`ComputeWhisperLogMel`, padded to 30 s) and goes through the
-encoder; with `language` absent on a multilingual model, the first part
+16 kHz (`LoadWavResampledToVolume`). While more than 30 seconds remain, the
+part ends in the middle of the quietest 0.15 seconds between its seconds 25
+and 30, when these have at most a quarter of the mean energy of those 5
+seconds; without such a pause the part is 30 seconds long
+(`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each
+part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
+to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
 picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
 uses it; the decoder then starts from `<|startoftranscript|><|lang|>
@@ -1813,18 +1820,24 @@ unfinished character at the cut is dropped, and the part is counted in
 `info.cut_part_count`. The parts' texts are joined with a space. A model
 whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
-Limits of this method: a word cut by a part boundary may be lost or doubled;
+Limits of this method: in speech without a pause between seconds 25 and 30
+of a part, a word cut by the part boundary may be lost or doubled;
 each decode step runs the whole decoder again (the library has no key-value
-cache for Whisper), so a part takes longer than its 30 seconds of speech on
+cache for Whisper), so a part takes longer than its speech lasts on
 slower computers.
 
 Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
 (`#10`, on every platform; the file is empty when nothing was heard), served
-as `text/plain; charset=utf-8`. The item:
+as `text/plain; charset=utf-8`. A transcript with text also gets two subtitle
+files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
+`<id>.vtt` (`vtt_url`, `text/vtt; charset=utf-8`). The item:
 
 ```json
 {"id": "20261214-101500-123", "kind": "transcript", "file": "20261214-101500-123.txt",
  "url": "/files/transcript/20261214-101500-123.txt",
+ "companions": {"srt": "20261214-101500-123.srt", "vtt": "20261214-101500-123.vtt"},
+ "srt_url": "/files/transcript/20261214-101500-123.srt",
+ "vtt_url": "/files/transcript/20261214-101500-123.vtt",
  "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
  "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
@@ -1832,6 +1845,35 @@ as `text/plain; charset=utf-8`. The item:
    "cut_part_count": 0, "preview": "The start of the text, on one line",
    "elapsed_seconds": 14.1}}
 ```
+
+**Subtitles.** `srt_url` and `vtt_url` are both there or both absent. They are
+absent when nothing was heard, when making the subtitles failed (the
+transcript stays) and for an item made by a version without subtitles. Both
+files are UTF-8 with LF line ends and times from the start of the sound,
+hours always written with at least two digits. The VTT is a line `WEBVTT`, an
+empty line, then per cue a times line, one or two text lines and an empty
+line; it has no cue names, settings, notes or styles, and writes `&`, `<` and
+`>` as `&amp;`, `&lt;` and `&gt;`:
+
+```
+WEBVTT
+
+00:00:11.640 --> 00:00:15.920
+He hoped there would be stew for dinner,
+turnips and carrots and bruised potatoes
+
+```
+
+The SRT numbers its cues from 1, writes `,` before the milliseconds, escapes
+nothing and replaces `-->` in the text with an arrow character. A cue has at
+most two lines of 42 characters and lasts at most 7 seconds; it also ends
+at a pause of 0.8 seconds and after a sentence. Cues are in time order, do
+not overlap and last at least a millisecond. The times are approximate: they
+come from the decoder's attention to the sound (`WhisperWordTimestamps`),
+narrowed to where the word is not quiet. Next to a pause with noise or music
+in it, a word may take up to 2 seconds of the pause. Where the
+aligned words do not give the text of a part, that part's time is shared over
+its text by character count.
 
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language).
@@ -2107,7 +2149,7 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   a dataset, the server checks the class names, split counts and a fingerprint
   of the relative paths, dimensions, file sizes and modification times.
   It uses the saved seed to split the sorted filenames in memory. Keep the
-  files unchanged, including during training and transforms.
+  files unchanged, including during training, transforms and checks.
   Use the existing `/api/datasets` routes to list and remove these entries.
   Client image uploads still use those routes.
 - Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
@@ -2229,7 +2271,7 @@ Record:
 ```
 
 `state` is `receiving` (pictures may be added), `ready` (finished; a
-training or transform job may read it) or `broken` (a finish failed after it began to move
+training, transform or check job may read it) or `broken` (a finish failed after it began to move
 files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
@@ -2299,7 +2341,7 @@ A dataset in the list:
  "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
-`in_use` is true while a training job, transform job or transform preview
+`in_use` is true while a training job, transform job, check job or transform preview
 reserves the dataset. While receiving, `finished_ms` and `split_seed` are
 `null`. The list excludes unfinished transform copies, which count toward
 `datasets_max`.
@@ -2435,7 +2477,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A transform preview or a queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
+| 409 `dataset_in_use` | A transform preview or a queued or running training, transform or check job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 ### `GET /api/datasets/<id>/pictures/<class>/<part>/<position>`
@@ -3345,6 +3387,46 @@ server ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
 
+### `POST /api/classifier-check`
+
+Classifies every held-out picture of an image dataset with a trained
+classifier and counts the answers. Both fields are required.
+
+```json
+{"model": "added.trained-20261215-141500-500", "dataset": "<dataset id>"}
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `classifier_check` titled
+"Check · <model name>". The dataset may be a registered server folder, and its
+pictures may have other dimensions than the classifier's input: the check
+prepares each picture as Classify does. Refusals (`error.code`), in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | a field other than `model` and `dataset` |
+| 400 | `model_missing`, `dataset_missing` | the field is absent, or `dataset` is not a text |
+| 400, 404, 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as Classify |
+| 404 | `dataset_not_found` | there is no such image dataset |
+| 409 | `dataset_not_ready` | the dataset is not finished |
+| 409 | `dataset_unavailable` | the server could not check the picture sizes |
+| 400 | `categories_differ` | "Class 1 of Shapes is \"red\", but class 1 of dataset Colours is \"blue\". A check needs the same classes in the same order." |
+
+The dataset stays reserved until the job ends. The job checks the dataset's
+files, loads the classifier into the slot as Classify does (each finds the
+model the other loaded) and reports "Picture 12 of 340" in `detail`, `step`
+and `step_count`. The job writes no file. Its `result`:
+
+| Field | Meaning |
+| --- | --- |
+| `dataset_id`, `dataset_name`, `checkpoint` (`{id, name}`) | From the submit on |
+| `picture_count`, `correct_count` | Held-out pictures checked, and those whose most probable class is their own. Of equal probabilities the first class counts |
+| `class_counts`, `class_correct` | The same two counts per class, in dataset order |
+| `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |
+| `confusion` | Only with 20 classes or fewer: one row per dataset class, one column per answer |
+
+The counts appear only when the job ends `done`. A stopped or failed check
+has none. An unreadable picture fails the job with a sentence naming its file.
+
 ## Synth
 
 Music from a JSON score and sound effects, with no model
@@ -4032,7 +4114,11 @@ a note at moment `seconds` of version `version` (default: the current one):
 "frac", "version", "created", "status": "open", "answers": []}` (bar and
 beat from 1; `frac` the point in the bar, 0 to 0.999; a moment past the
 last bar is the last bar's end); the answer is the state plus `"note":
-"<id>"`. `POST notes/update` changes a note's `text` and / or `status`
+"<id>"`. An optional `request_id` (1 to 64 characters) makes `POST notes` safe
+to repeat: while the note it pinned exists, the same `request_id` pins no
+second note. The same words answer the state and that note unchanged; other
+words replace its text. `notes.json` keeps the `request_id`; no answer
+carries it. `POST notes/update` changes a note's `text` and / or `status`
 (`open`, `resolved`), or deletes it with `"delete": true`; the answer is the
 state. Both bump the session's `revision`. The words: runs of white space
 become one space; 1 to 500 characters (the original's `MAX_NOTE_CHARS`).
@@ -4056,6 +4142,7 @@ tab), while adding or changing a note is refused with that 500. Limits: at most 
 (the original's `NOTE_ID`; past it 409 `notes_full`), the 1 MiB body.
 Refused: 400 `seconds_missing`, `seconds_invalid` (not a finite number),
 `note_invalid` (no words, more than 500 characters), `text_missing`,
+`request_id_invalid` (not text, empty or more than 64 characters),
 `score_problems` (the version has problems), `note_refused` (the score has
 no sections to pin a note to; not reached by a score that reads),
 `status_invalid`, `delete_invalid` (`delete` neither true, false nor null),
@@ -4066,7 +4153,7 @@ this server did not write; the sentence names it), `notes_not_saved`.
 Differences from the original: `/api/notes` is `POST notes` and
 `/api/notes/update` is `POST notes/update` with `session`; an unknown note
 is 404 (the original's 400); the original has no limit on the number of
-notes.
+notes and no `request_id`.
 
 | Status, `code` | When |
 | --- | --- |

@@ -53,7 +53,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays, up to 10 minutes) or of a microphone recording into text with OpenAI's Whisper; the
   language is detected or chosen, and the text can be copied, saved, or put in
-  Speak or a new chat. A chosen
+  Speak or a new chat. Subtitles can be saved as SRT or VTT, or shown as lines with
+  their times; pressing a line plays the sound from there. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
@@ -146,6 +147,8 @@ Ctrl+C ends it at once.
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
+   **Results** lists those of all tools by day, with a search, a tool choice
+   and **Kept only**. Synth Music has its own Library.
 
 ## Train an image classifier
 
@@ -196,6 +199,8 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    can choose up to 50 pictures at once and save the answers as CSV.
    To compare the answers with a dataset, choose **View pictures** on it, then
    **Check with held-out pictures**. Choose the model, then **Classify**.
+   **Check all … held-out pictures** in the same dialog counts the correct
+   answers per class over every held-out picture.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.
@@ -332,7 +337,9 @@ limit includes the JSON wrapper and escaping around the score text.
   **Plays** or **Rests** cell for just that section. A diamond (◆) marks
   section settings. Use **Play in** to enable a resting part. Choose
   **own chords** before editing chords for one section. Otherwise changes
-  to shared chords affect every section that uses them.
+  to shared chords affect every section that uses them. If the chords you
+  typed cannot be saved, the problem shows beside the saved ones: click the
+  chords to fix what you typed, or choose **Revert** to discard it.
 - Choose **⧉** on a track to add a copy with all its settings below the
   last track.
 - In **Steps**, choose a symbol and drag to paint, or tap individual steps

@@ -8,7 +8,7 @@ import { hasTypedSteps, initInspector, refusedStepsMessage, showInspector, tickI
 import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
 import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
-import { initStrip, showFacts, tickChords } from "./strip.js";
+import { hasTypedChords, initStrip, keptChordsMessage, showFacts, tickChords } from "./strip.js";
 import { initTimeline, refuse, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { hasTypedRowSteps, initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
@@ -180,7 +180,8 @@ async function draftVersion() {
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
   if (failures !== failedEdits && isContactLost) throw new Error("The edit was not saved: no contact with the program. Try again.");
-  if (refusedStepsMessage()) throw new Error(refusedStepsMessage());
+  const unsaved = refusedStepsMessage() || keptChordsMessage();
+  if (unsaved) throw new Error(unsaved);
   if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
@@ -787,7 +788,7 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
-  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps() || hasTypedRowSteps());
+  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps() || hasTypedRowSteps() || hasTypedChords());
 }
 
 // A Library action already returned the score. A reload or a history visit opens the

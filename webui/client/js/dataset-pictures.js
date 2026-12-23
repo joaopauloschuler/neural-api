@@ -72,6 +72,7 @@
   function clear() {
     showError('');
     clearGrid();
+    webui.datasetCheck.hide();
     deletionCheck = null;
     status.textContent = warning.textContent = body.textContent = '';
     status.hidden = warning.hidden = tableBox.hidden = retry.hidden = area.hidden = external.hidden =
@@ -281,6 +282,7 @@
     // Shown before it is filled, so a screen reader speaks the sentence.
     warning.hidden = !imbalance;
     warning.textContent = imbalance;
+    webui.datasetCheck.show(dataset);
     if (!dataset.external) {
       checkButton.hidden = false;
       Array.prototype.forEach.call(body.rows, addClassButton);

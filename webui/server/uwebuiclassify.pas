@@ -39,7 +39,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralfit,
+  Classes, SysUtils, Types, fpjson, neuralvolume, neuralnetwork, neuralfit,
   uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
   uwebuiclassifiers;
 
@@ -67,6 +67,13 @@ type
     // Picture (RGB, 0..255) to probabilities as in the held-out pass.
     // Legacy classifiers may shrink Picture in place.
     procedure Classify(Picture, Probabilities: TNNetVolume);
+    // Raises with a sentence about Entry when a probability is not a valid number.
+    procedure RequireValidNumbers(Probabilities: TNNetVolume;
+      Entry: TWebUICheckpointEntry);
+    // The category of the highest probability not yet in IsListed (nil: of all);
+    // the first of equal ones.
+    function BestCategoryPos(Probabilities: TNNetVolume;
+      const IsListed: TBooleanDynArray = nil): integer;
     property CategoryNames: SysUtils.TStringArray read FCategoryNames;
   end;
 
@@ -112,6 +119,14 @@ function ClassifierFactsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // Why the category names or training record of a trained classifier entry
 // cannot be used; '' when they can (RegisterWebUITrainedEntryProblem).
 function TrainedClassifierProblem(Entry: TWebUICheckpointEntry): string;
+// The record of a trained classifier entry; false with 409 model_not_downloaded
+// when it went bad since the model check.
+function ReadEntryClassifierFacts(Entry: TWebUICheckpointEntry;
+  out Facts: TWebUITrainedClassifierFacts; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// Reads the classifier of Local; raises EWebUIOutputError with a sentence.
+function CreateClassifierSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIImageClassifier;
 
 implementation
 
@@ -162,6 +177,33 @@ begin
   end;
 end;
 
+function ReadEntryClassifierFacts(Entry: TWebUICheckpointEntry;
+  out Facts: TWebUITrainedClassifierFacts; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := true;
+  try
+    Facts := ReadTrainedClassifierFacts(Entry.SnapshotDir(0));
+  except
+    on E: Exception do
+      Result := WebUIRefuse(409, 'model_not_downloaded', TrainedEntryProblemText(
+        Entry, E.Message), Status, ErrorCode, ErrorText);
+  end;
+end;
+
+function CreateClassifierSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIImageClassifier;
+begin
+  try
+    Result := TWebUIImageClassifier.Create(Local.SourceDirs[0], OpenCL);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do
+      raise EWebUIOutputError.Create(TrainedEntryProblemText(Local.Entry,
+        E.Message));
+  end;
+end;
+
 { TWebUIImageClassifier }
 
 constructor TWebUIImageClassifier.Create(const Folder: string;
@@ -204,6 +246,31 @@ begin
   FFit.ClassifyImage(FNN, FInput, Probabilities);
 end;
 
+procedure TWebUIImageClassifier.RequireValidNumbers(Probabilities: TNNetVolume;
+  Entry: TWebUICheckpointEntry);
+var
+  CategoryPos: integer;
+begin
+  for CategoryPos := 0 to High(FCategoryNames) do
+    if IsNan(Probabilities.FData[CategoryPos]) or
+      IsInfinite(Probabilities.FData[CategoryPos]) then
+      raise EWebUIOutputError.Create(TrainedEntryProblemText(Entry,
+        'its network answers with numbers that are not valid (its training' +
+        ' went wrong)'));
+end;
+
+function TWebUIImageClassifier.BestCategoryPos(Probabilities: TNNetVolume;
+  const IsListed: TBooleanDynArray): integer;
+var
+  CategoryPos: integer;
+begin
+  Result := -1;
+  for CategoryPos := 0 to High(FCategoryNames) do
+    if ((IsListed = nil) or not IsListed[CategoryPos]) and ((Result < 0) or
+      (Probabilities.FData[CategoryPos] > Probabilities.FData[Result])) then
+      Result := CategoryPos;
+end;
+
 { TWebUIClassifyJob }
 
 constructor TWebUIClassifyJob.CreateForSource(const ATitle: string;
@@ -221,14 +288,7 @@ end;
 function TWebUIClassifyJob.CreateSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  try
-    Result := TWebUIImageClassifier.Create(Local.SourceDirs[0], OpenCL);
-  except
-    on E: EOutOfMemory do raise;
-    on E: Exception do
-      raise EWebUIOutputError.Create(TrainedEntryProblemText(Local.Entry,
-        E.Message));
-  end;
+  Result := CreateClassifierSession(Local, OpenCL);
 end;
 
 procedure TWebUIClassifyJob.Generate(Loaded: TWebUILoadedCheckpoint;
@@ -237,9 +297,9 @@ var
   Classifier: TWebUIImageClassifier;
   Color, Alpha, Probabilities: TNNetVolume;
   Answers: TJSONArray;
-  IsListed: array of boolean;
+  IsListed: TBooleanDynArray;
   HasAlpha: boolean;
-  CategoryCount, TopCount, AnswerPos, CategoryPos, BestPos: integer;
+  CategoryCount, TopCount, AnswerPos, BestPos: integer;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
@@ -260,12 +320,7 @@ begin
     ReportStep(-1, 0, 1, 'Classifying');
     Classifier.Classify(Color, Probabilities);
     CategoryCount := Length(Classifier.CategoryNames);
-    for CategoryPos := 0 to CategoryCount - 1 do
-      if IsNan(Probabilities.FData[CategoryPos]) or
-        IsInfinite(Probabilities.FData[CategoryPos]) then
-        raise EWebUIOutputError.Create(TrainedEntryProblemText(Entry,
-          'its network answers with numbers that are not valid (its training' +
-          ' went wrong)'));
+    Classifier.RequireValidNumbers(Probabilities, Entry);
     TopCount := Min(Settings.Get('top', csWebUIClassifyDefaultTop),
       CategoryCount);
     // Highest first; equal probabilities in category order.
@@ -274,11 +329,7 @@ begin
     Info.Add('categories', Answers);
     for AnswerPos := 0 to TopCount - 1 do
     begin
-      BestPos := -1;
-      for CategoryPos := 0 to CategoryCount - 1 do
-        if not IsListed[CategoryPos] and ((BestPos < 0) or
-          (Probabilities.FData[CategoryPos] > Probabilities.FData[BestPos])) then
-          BestPos := CategoryPos;
+      BestPos := Classifier.BestCategoryPos(Probabilities, IsListed);
       IsListed[BestPos] := true;
       Answers.Add(TJSONObject.Create([
         'name', Classifier.CategoryNames[BestPos],
@@ -341,13 +392,8 @@ var
   Node: TJSONData;
   CategoryCount: integer;
 begin
-  try
-    Facts := ReadTrainedClassifierFacts(Entry.SnapshotDir(0));
-  except
-    on E: Exception do
-      Exit(WebUIRefuse(409, 'model_not_downloaded', TrainedEntryProblemText(
-        Entry, E.Message), Status, ErrorCode, ErrorText));
-  end;
+  if not ReadEntryClassifierFacts(Entry, Facts, Status, ErrorCode, ErrorText) then
+    Exit(false);
   CategoryCount := Length(Facts.CategoryNames);
   if not CheckAdvancedNumber(RequestObject, 'top', 'The number of classes to' +
     ' show', 1, CategoryCount, true, Node, Status, ErrorCode, ErrorText,

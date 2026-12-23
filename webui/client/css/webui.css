@@ -244,11 +244,12 @@ summary:focus-visible {
 
 /* A screen's h1 takes the focus on a screen change so screen readers start
    there (also the Models pane's h2 when it opens, and the add dialog's result
-   h3); it is not a control, so
-   it gets no focus ring. */
+   h3 and the dataset check's result h4); it is not a control, so it gets no
+   focus ring. */
 h1[tabindex="-1"]:focus,
 h2[tabindex="-1"]:focus,
-h3[tabindex="-1"]:focus {
+h3[tabindex="-1"]:focus,
+h4[tabindex="-1"]:focus {
   outline: none;
 }
 
@@ -766,7 +767,7 @@ h3[tabindex="-1"]:focus {
   .app-nav a {
     flex-direction: row;
     gap: 0.45rem;
-    padding: 0.4rem 0.75rem;
+    padding: 0.4rem 0.55rem;
     border: 0;
     border-radius: 0.5rem;
     font-size: 0.95rem;
@@ -794,7 +795,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* Thirteen links, the brand and Activity share one row only with tighter links below 1200 px. */
+/* Tighter links below 1200 px, so that all of them fit in two rows. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
     gap: 0.125rem;
@@ -1057,6 +1058,34 @@ h3[tabindex="-1"]:focus {
     margin: 2rem 0 2rem;
     font-size: 2rem;
   }
+}
+
+/* ---------- Results ---------- */
+
+.results-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+}
+
+.results-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.results-day {
+  margin-top: 1.25rem;
+}
+
+/* The pin of a pressed Keep button. */
+.home-result-kept {
+  color: var(--bs-primary-text-emphasis);
+  fill: currentColor;
 }
 
 /* Four columns of the tiles, in a Home-only wider container. */
@@ -2455,6 +2484,38 @@ h3[tabindex="-1"]:focus {
   font-style: italic;
 }
 
+.transcript-cue {
+  display: flex;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: inherit;
+  text-align: start;
+  white-space: normal; /* a cue's own line break is a space here */
+}
+
+button.transcript-cue:hover {
+  background: var(--bs-secondary-bg);
+}
+
+button.transcript-cue:focus-visible {
+  outline-offset: -2px;
+}
+
+.transcript-cue-time {
+  flex: none;
+  min-width: 2.5rem;
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+button.transcript-cue .transcript-cue-time {
+  color: var(--bs-link-color);
+}
+
 .transcript-text + .result-detail {
   margin-top: 0.5rem;
 }
@@ -2710,6 +2771,149 @@ h3[tabindex="-1"]:focus {
   max-height: 100cqh;
 }
 
+/* The crop dialog. --crop-ratio is the picture's width / height; the other four place the area in percent
+   of the frame. The least frame size keeps a very narrow picture usable, stretched. */
+.crop-body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Two lines high, so that the picture stays in place under the pointer when the reason goes. */
+.crop-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 3rem;
+}
+
+.crop-state .disabled-reason {
+  margin-top: 0;
+  text-align: start;
+}
+
+.crop-stage {
+  display: grid;
+  flex: 1 0 auto;
+  place-items: center;
+  height: max(12rem, 100vh - 21rem);
+  padding: 1.5rem;
+  container-type: size;
+}
+
+.crop-frame {
+  position: relative;
+  width: max(2rem, min(100cqw, 100cqh * var(--crop-ratio)));
+  height: max(2rem, min(100cqh, 100cqw / var(--crop-ratio)));
+}
+
+.crop-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.crop-shade {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.crop-area,
+.crop-area-hole {
+  position: absolute;
+  top: var(--crop-top);
+  left: var(--crop-left);
+  width: var(--crop-width);
+  height: var(--crop-height);
+}
+
+.crop-area-hole {
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6);
+}
+
+.crop-area {
+  outline: 1px solid #000;
+  box-shadow: inset 0 0 0 1px #fff;
+  cursor: move;
+  touch-action: none;
+}
+
+/* 2rem to press, mostly outside the area, so that a small area can still be moved. */
+.crop-handle {
+  position: absolute;
+  inset: 0.5rem;
+  touch-action: none;
+}
+
+/* The dot stands on the edge of the area. */
+.crop-handle::after {
+  position: absolute;
+  inset: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: auto;
+  border: 2px solid #000;
+  border-radius: 50%;
+  background: #fff;
+  content: "";
+}
+
+.crop-handle[data-crop-edges~="top"] {
+  top: -1.5rem;
+  bottom: auto;
+  height: 2rem;
+  cursor: ns-resize;
+}
+
+.crop-handle[data-crop-edges~="bottom"] {
+  top: auto;
+  bottom: -1.5rem;
+  height: 2rem;
+  cursor: ns-resize;
+}
+
+.crop-handle[data-crop-edges~="left"] {
+  right: auto;
+  left: -1.5rem;
+  width: 2rem;
+  cursor: ew-resize;
+}
+
+.crop-handle[data-crop-edges~="right"] {
+  right: -1.5rem;
+  left: auto;
+  width: 2rem;
+  cursor: ew-resize;
+}
+
+.crop-handle[data-crop-edges~="top"]::after {
+  top: 1rem;
+}
+
+.crop-handle[data-crop-edges~="bottom"]::after {
+  bottom: 1rem;
+}
+
+.crop-handle[data-crop-edges~="left"]::after {
+  left: 1rem;
+}
+
+.crop-handle[data-crop-edges~="right"]::after {
+  right: 1rem;
+}
+
+.crop-handle[data-crop-edges="top left"],
+.crop-handle[data-crop-edges="bottom right"] {
+  cursor: nwse-resize;
+}
+
+.crop-handle[data-crop-edges="top right"],
+.crop-handle[data-crop-edges="bottom left"] {
+  cursor: nesw-resize;
+}
+
 .picture-card-size {
   color: var(--bs-secondary-color);
 }
@@ -2720,6 +2924,7 @@ h3[tabindex="-1"]:focus {
 .background-swatch,
 .image-card-open,
 .home-result-picture img,
+.crop-frame img,
 .image-choice-figure img {
   background-color: var(--bs-body-bg);
   background-image: conic-gradient(var(--bs-secondary-bg) 0 25%, transparent 0 50%,
@@ -2729,7 +2934,8 @@ h3[tabindex="-1"]:focus {
 
 /* A contrast theme of the system (forced colours) would give every background its own colour. */
 .background-swatch,
-.compare img {
+.compare img,
+.crop-frame {
   forced-color-adjust: none;
 }
 
@@ -3779,6 +3985,64 @@ h3[tabindex="-1"]:focus {
 #dataset-pictures-table .table-active .text-button {
   color: inherit;
   font-weight: 600;
+}
+
+.dataset-check .classifiers-table-box {
+  max-height: min(20rem, 50vh);
+}
+
+.dataset-check .text-end {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dataset-check-model {
+  flex: 0 1 20rem;
+  width: auto;
+  min-width: 0;
+}
+
+/* The head row and the class names on the left stay in view while the counts scroll. */
+.dataset-check-confusion {
+  width: max-content;
+}
+
+.dataset-check-confusion th {
+  min-width: 3.5rem;
+  max-width: 7rem;
+  overflow-wrap: break-word;
+}
+
+.dataset-check-confusion thead th {
+  vertical-align: bottom;
+}
+
+.dataset-check-confusion thead th,
+.dataset-check-confusion tbody td {
+  text-align: center !important;
+}
+
+.dataset-check-confusion thead td,
+.dataset-check-confusion tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.dataset-check-confusion thead td {
+  top: 0;
+  z-index: 2;
+}
+
+/* A box and bold digits mark a correct answer, not only the colour. */
+.dataset-check-confusion .is-correct {
+  outline: 2px solid var(--bs-primary-text-emphasis);
+  outline-offset: -3px;
+  font-weight: 700;
+}
+
+.dataset-check-confusion .is-zero:not(.is-correct) {
+  color: var(--bs-secondary-color);
 }
 
 .dataset-pictures-grid {

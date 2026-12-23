@@ -288,8 +288,8 @@ type
     // Sets result.generating_started_ms to now: call it at the first step
     // when Generate first rebuilt networks, so the ETA counts only steps.
     procedure RestartGeneratingClock();
-    // Call in the constructor: WriteOutput also writes CompanionTempName(Extension),
-    // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
+    // WriteOutput must write CompanionTempName(Extension), published as <id>.<Extension>
+    // with "<Name>_url". Call by the end of WriteOutput, for an optional file once written.
     procedure AddCompanion(const Name, Extension: string);
     // Where WriteOutput writes the companion of Extension (a .tmp name).
     function CompanionTempName(const Extension: string): string;

@@ -366,6 +366,11 @@
   var pendingAnnouncement = '';  // sentences not yet put into #job-announcer
   var announcementTimer = null;
 
+  // A new id. crypto.randomUUID is missing on plain HTTP.
+  function newId(prefix) {
+    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
   // One sentence for screen readers through #job-announcer; sentences that come during the
   // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
@@ -702,6 +707,7 @@
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
+  webui.newId = newId;
   webui.announce = announce;
   webui.askBeforeUnload = askBeforeUnload;
   webui.guardUpload = guardUpload;
@@ -1099,7 +1105,7 @@
   };
   webui.jobDatasetId = jobDatasetId;
 
-  // Completed dataset jobs open their saved row. A transform also knows its source.
+  // Completed dataset jobs open their saved row. A transform also knows its source, a check its dataset.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -1114,6 +1120,9 @@
     }
     if (job.kind === 'dataset_transform') {
       return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));
+    }
+    if (job.kind === 'classifier_check') {
+      return datasetHash('image', job.result && job.result.dataset_id);
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
@@ -1591,6 +1600,10 @@
       return [pictures, result.checkpoint && result.checkpoint.name, result.backend].filter(Boolean).join(' · ');
     }
     if (job.state === 'running' || job.state === 'failed') {
+      // Its steps are pictures: "Picture 12 of 340".
+      if (job.kind === 'classifier_check' && job.detail) {
+        return job.detail;
+      }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
       if (job.kind === 'training' && job.step_count > 0 && job.detail) {
         return job.detail + ', batch ' + job.step + ' of ' + job.step_count;

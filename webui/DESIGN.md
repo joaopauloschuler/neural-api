@@ -20,6 +20,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-space.js` | The dialog "Free up space" (`#free-space-dialog`) |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
+| `client/js/results.js` | The Results screen, and the tools and row builder it shares with Home; see `docs/CLIENT.md` "Results" |
 | `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
@@ -29,10 +30,11 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge and Cut Out (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -153,7 +155,7 @@ program."; the details go to the browser console or the program's output.
 
 | Element | Shows / does |
 | --- | --- |
-| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last three links are Train (`#classifiers`), Models (`#checkpoints`) and Datasets (`#datasets`). |
+| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last four links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`) and Results (`#results`). |
 | `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
 | `#screens-open` | "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar below 992 px. Opens `#screens-panel` |
 | `#screens-panel` | "All screens": a panel from the bottom edge with every screen's icon and `data-screen-title` in two columns. `webui-shell.js` builds the list from `#screen-nav`, then adds the screens the bar leaves out (System Dependencies), and marks the open one with `aria-current="page"`. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window of 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to "All" |
@@ -237,7 +239,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -271,7 +273,7 @@ Tiles, in this order in the markup (so the keyboard order is the order on screen
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
-the last three navigation links. “System Dependencies” opens `#dependencies`
+the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
 from Home. Scroll the main area to reach it when the tiles exceed the screen height.
 `#home-tile-synth-music` ("Synth Music", "Compose and edit a score played by built-in instruments. No download
 needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pick one, then set its length and
@@ -320,9 +322,34 @@ link that opens the result on its screen without playing it:
 | Picture | The image, the original of an enlarged image or the poster of a video; otherwise, or when the picture cannot be read, the tool's icon |
 | `data-field="title"` | The result's text, description, sound or file name on one line, cut with "…" |
 | `data-field="tool"` | "Speak", "Enlarge · Video" |
-| `data-field="age"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
+| `data-field="when"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
 
-The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px.
+The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px. The link
+"All results" beside the heading opens Results.
+
+## Results (`#screen-results`)
+
+"All results", reached from the navigation link "Results", Home and "All
+screens": the results of the tools of `#home-results`, newest first. Each row looks
+like one on Home and opens the result on its screen. Keep, Delete and Save are
+on those screens. Synth Music (its Library) and Classify are not listed.
+
+| Part | Shows |
+| --- | --- |
+| `#results-search` | "Search all results". The list keeps the results that contain every word in their text, description, sound, file name, model or seed. "/" focuses it, Esc empties it |
+| `#results-hint` | "For Transcribe, searches file names and the start of each text."; hidden while another tool is chosen |
+| `#results-tool` | "All tools" or one tool, named as in the rows |
+| `#results-kept` | "Kept only" (`aria-pressed`) |
+| `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
+| `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
+| `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
+| `#results-problem` | "Speak and Cut Out results could not be read." with "Try again"; the rows read earlier stay |
+| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day, and the pin of Keep when the result is marked Keep |
+| `#results-more` | "Show more" adds 60 rows and focuses the first of them |
+| `#results-reading`, `#results-empty` | "Reading results…" until the first list; "No results yet. What you make with the tools is listed here." |
+
+Back returns to the same filters, rows and scroll position, with the focus on
+the row that was opened. The navigation link opens the list without filters.
 
 ## Search in the recent lists
 
@@ -334,7 +361,7 @@ while it holds text or the focus; "Kept only" does not depend on that number.
 
 | Part | Shows |
 | --- | --- |
-| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, or the seed ("Seed 123456"). Esc empties the box |
+| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, the file name, the model or the seed ("Seed 123456"). Esc empties the box |
 | `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty while nothing hides rows |
 | `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
 | `data-action="kept-only"` | "Kept only" (`aria-pressed`): the list keeps only the results marked Keep, together with the words of the box. Shows while a result is marked Keep or the button is on |
@@ -848,8 +875,9 @@ See the [workflow and shortcuts](README.md#synth-music) and
 
 | Element | Behaviour |
 | --- | --- |
-| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. Without contact, Score file shows Not saved, no contact and saves the text when contact returns. The browser asks before a reload while an edit, note words or typed steps are unsaved. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
+| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. Without contact, Score file shows Not saved, no contact and saves the text when contact returns. The browser asks before a reload while an edit, note words, typed steps or typed chords are unsaved. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
 | `.transport`, `#render-badge`, `#retry-render` | Keep playback controls visible when scrolling. Show when previous audio still plays during an update. Offer Retry on failure. A/B names the comparison score (A) or draft (B). A variation has its own indicator. |
+| `#chords`, `#chords-hint`, `#chords-revert` | The chords of the selected or playing section: its own, or the shared ones. A click opens them as text; Enter or leaving the field saves, Esc discards. Text with a problem, or not saved for lack of contact, is kept: the saved chords show again beside “Not saved: …” and **Revert**, and a click opens the typed text. Until it is fixed or reverted, Save, Download, Check and Back to Library are refused with the reason. |
 | `#arrangement`, `#section-nav` | Scroll the timeline, note lane and track cells together. Keep track controls on the left and the timeline at the top. Size columns by bar count. Show section buttons when columns overflow. These buttons only scroll. |
 | `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, move earlier, move later, add, duplicate and remove controls for the selection. |
 | `#tracks`, `#inspector-panel` | Show track meters, mute, solo, duplicate, delete, volume, pan and pattern. Duplicate adds the copy as the last row and selects it. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
@@ -1066,7 +1094,7 @@ says "Text" with a microphone icon.
 | `#transcribe-record-note` | Why there is no recording, or why it ended by itself; also announced; `hidden` again at the next Record or chosen file. "The browser allows recording only over HTTPS or at http://127.0.0.1 on the server's own computer."; "This browser cannot record sound."; "Choose a transcription model first."; "The browser did not allow the microphone. Allow it in the site settings, then try again."; "No microphone was found. Connect one, then try again."; "The microphone could not be used. Another program may be using it."; "The recording reached the longest length and was stopped." (2 seconds before `limits.seconds_max`); "The microphone stopped. The recording holds the sound up to then."; after a refused sound gave way to the unsaved recording "notes.wav: This sound file cannot be read by this browser. Choose another file. Your recording was kept." |
 | `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on the server; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
 | `#transcribe-send-status` | `role="status"`: "Preparing the sound…" while the page builds the WAV of the sound it decoded at the choice, "Sending the sound…" during `POST /api/uploads/audio`; empty otherwise |
-| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from the first 30 seconds." |
+| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from at most the first 30 seconds." |
 | `#transcribe-checkpoint-choice`, `#transcribe-checkpoint-select` | The model choice ("Model: Whisper Base" with one model on disk), "More models" to `#checkpoints/transcribe` |
 | `#transcribe-memory-warning`, `#transcribe-swap-note` | As on the other screens ("... Transcribe first replaces it with Whisper Base, ...") |
 | `#transcribe-submit`, `#transcribe-stop`, `#transcribe-submit-reason` | "Transcribe" / "Stop". Reasons: "Choose a sound file first."; "Wait until the sound has been read."; "This sound file cannot be read by this browser. Choose another file."; above 1 GB, before the file is read: "This file is larger than 1.0 GB; this program takes recordings up to 10:00. Choose a shorter recording, or save only its sound."; before any upload, over `limits.seconds_max`: "This recording is 10:01 long; this program takes at most 10:00. Choose a shorter recording, or cut this one first." (the length rounded up, so it never reads as the limit); under a tenth of a second the server's "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
@@ -1075,7 +1103,10 @@ says "Text" with a microphone icon.
 | `#transcribe-error`, `#transcribe-error-title`, `#transcribe-error-text` | "The sound was not transcribed." and the server's sentence (an upload or request refusal, a failed job, lost contact, a restarted program) |
 | `#transcribe-result-empty` | "Your text appears here." while there is no text |
 | `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0 |
-| `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
+| `#transcribe-times` | "Show times" / "Show text" (`#transcribe-times-label`): the result area holds the subtitles, one line per cue (`.transcript-cue`: "0:12" and its text; "Reading the times…" meanwhile), or the text; the choice stays for the next results. While the sound this page sent for the text is still chosen and no recording runs, each line is a button "Play from 0:12" that plays the sound from its time, also when the player was paused; Pause is in `#transcribe-player`. Otherwise, also after a reload or when the same file is chosen again, the lines are plain. `hidden` for a text without subtitles, which shows its text |
+| `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
+| `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt"). `hidden` for a text without subtitles |
+| `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
 | `#transcribe-speak`, `#transcribe-chat` | "Speak" puts the text in Speak ([Speak](#speak-screen-speak)). "Ask in Chat" opens a new chat with the text and a blank line in the message box and the cursor at the end; nothing is sent, and unsent text of the open chat stays with that chat. When the open chat has files not yet sent, a dialog asks first: "Start a new chat?" "The files not yet sent in the open chat are removed." Start new chat / Cancel. Both buttons are disabled with the reasons of "Copy text", in `#transcribe-copy-reason` |
 | `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
@@ -1194,6 +1225,17 @@ shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
 
+"Crop" under a chosen picture file on Image Enlarge, Cut Out and Image edit opens
+`#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
+the area bright and the rest dark. The user drags the area, its 4 edges or its 4
+corners with the mouse or a finger, or enters Left, Top, Width and Height in
+pixels. Below: "Result: 800 × 600", "Cancel" and "Crop". Crop waits with "Choose a
+smaller area." for the whole picture, or with the first box's problem: "Left must be
+a whole number from 0 to 3999.", "Width can be at most 3000 with this Left.". After
+Crop the size line reads "800 × 600 → 1600 × 1200 · cropped from 4000 × 3000" and
+"Undo crop" stands beside "Crop"; "Crop" then opens the uncropped picture with the last area.
+A result of an earlier job and a list of pictures have no Crop.
+
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a
 transparent picture (a cut-out, an enlarged cut-out, a cut-out chosen for an
@@ -1217,8 +1259,8 @@ only. A failed list request offers “Try again”.
 - “Delete” removes the dataset and its files from the server. “Remove from
   library” unregisters an external folder and leaves its files in place.
   Both actions ask for confirmation. WebUI disables removal while an image
-  dataset receives pictures or a queued or running training or transform
-  job uses it. The server removes unfinished image uploads
+  dataset receives pictures or a queued or running training, transform or
+  check job uses it. The server removes unfinished image uploads
   after an hour of inactivity.
 - “Add a dataset” offers “Folder on the server”, “Folder on this computer”
   and “Hugging Face”. For Hugging Face, enter the public dataset name or URL,
@@ -1233,8 +1275,8 @@ only. A failed list request offers “Try again”.
 
 **View pictures** (`#dataset-pictures`) opens from a ready image row on
 Datasets or Train. The button reads “View classes” for an external folder:
-the dialog then shows only the counts and says that the pictures stay in
-their own folder on the server. Under the dataset name, a
+the dialog then shows only the counts and “Check every held-out picture”, and
+says that the pictures stay in their own folder on the server. Under the dataset name, a
 table lists each class with its “Training” and “Held out” picture counts. When
 the largest class has at least 5 times the training pictures of the smallest,
 a sentence above the table names both and says that the classifier may
@@ -1266,6 +1308,27 @@ ones give one each. A dataset always gives the same pictures, so models can be
 compared. The button is hidden for an external folder and disabled for the same
 reason as the pictures. During a classification the dialog stays open and says
 to wait or press Stop.
+
+“Check every held-out picture” (`#dataset-check`), also for an external
+folder, has the select “Classifier” and the button “Check all 340 held-out
+pictures”. The select starts with the model of the last check, else the newest
+one trained on this dataset; a choice here leaves Classify's model alone.
+Without a classifier both are disabled: “Train a classifier first to check
+these pictures.”
+
+- **Running**: “Picture 12 of 340”, the bar and “Stop” take the place of the
+  select and the button. The check goes on when the dialog closes; opening it
+  again shows the progress or the result of the dataset's newest check.
+- **Stopped or failed**: “Check stopped. No result was kept.”, or the server's
+  sentence.
+- **Result**: “Fruit: 312 of 340 held-out pictures correct (91.7%).” and a table
+  “Class”, “Correct”, “Pictures”, “Accuracy”, lowest accuracy first. With 20
+  classes or fewer a second table counts each answer (rows: dataset class,
+  columns: answer); a box and bold digits mark the correct ones. With more
+  classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
+  note says how long the result stays.
+- **Focus**: from the start button to “Stop”; from “Stop” to the heading
+  “Result”, or back to the start button when there is no result.
 
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for

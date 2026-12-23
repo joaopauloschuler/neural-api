@@ -1970,12 +1970,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Synth Studio, chords field (`editChords`, `webui/client/studio/strip.js`):
-      leaving it with a mistake, or a save that fails after leaving it,
-      discards the typed chords.
-- [ ] Synth Studio, listening notes: `addNote` carries no request id, so
-      saving again after a reply that was lost can pin the note twice
-      (`saveEditor`, `webui/client/studio/notes.js`).
 - [ ] Image Enlarge and Cut Out: "Enlarge again", or sending a result from
       another screen, empties the list of pictures chosen but not started
       (`takeOutput`, `webui/client/js/picture-screen.js`).
@@ -2051,8 +2045,18 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       card state `off`, and such a build reports `not_built`
       (`uwebuiselftest.pas`, `uwebuisettings.pas`).
 - [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
-      violation after the first `upscale:` checks; without the limit it
-      completes. An allocation that fails there is not reported as such.
+      violation after the first `upscale:` checks: an allocation that fails
+      there is not reported as such. It completes under the limit as
+      `( ulimit -v 3145728; ulimit -s 1024; MALLOC_ARENA_MAX=1 bin/x86_64-linux/bin/WebUIServer --selftest )`.
+- [ ] Image choice: when the browser cannot write the PNG of a very large crop
+      or "Use it at…", the refusal replaces the chosen picture, which must be
+      chosen again (`replaceFile`, `webui/client/js/image-choice.js`).
+- [ ] Training or checking with a dataset in state `broken` answers "Finish
+      sending its pictures", which the user cannot do
+      (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
+- [ ] Datasets, full held-out check: a start request that times out while its
+      check is already listed shows a failure sentence during that check
+      (`webui/client/js/dataset-check.js`).
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
@@ -2091,6 +2095,19 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
+- [ ] Synth Studio, chords: chords typed after a section rename are dropped when
+      Undo takes back that rename (`webui/client/studio/strip.js`).
+- [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
+      problem" also when only the contact with the server was lost.
+- [ ] Synth Studio, listening notes: after a lost reply, closing the editor says
+      "The new note is not saved" although the server has the note.
+- [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
+      full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
+      short as 1 ms, and text without spaces can wrap before a closing quote.
+- [ ] Transcribe, "Show times" on a phone: the player is above the text, so
+      pausing after a press on a line needs a scroll back to it.
+- [ ] Results: leaving with the browser's Back and returning with Forward keeps
+      the filters but not the last scroll position (`webui/client/js/results.js`).
 - [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
       without a `catch`: an unhandled rejection when `GET /api/system` fails
       right after the contact returns.

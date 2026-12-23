@@ -757,8 +757,8 @@
   var imageJobs = '';
   webui.jobs.subscribe(function (store, changes) {
     var key = store.jobs.filter(function (job) {
-      return job.kind === 'training' || job.kind === 'dataset_transform' || (job.kind === 'dataset_download' && job.result &&
-        (job.result.source || job.result.dataset));
+      return job.kind === 'training' || job.kind === 'dataset_transform' || job.kind === 'classifier_check' ||
+        (job.kind === 'dataset_download' && job.result && (job.result.source || job.result.dataset));
     }).map(function (job) {
       return job.id + ':' + job.state + ':' + (webui.jobDatasetId(job) || '');
     }).join(',');

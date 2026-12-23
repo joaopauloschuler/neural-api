@@ -363,9 +363,9 @@ export const refuse = (message) => ({ ok: false, problems: [{ where: "", message
 // Every section rename saved from the section bar, in order, as {from, to}.
 const renames = [];
 
-// Follow the section named `name` at the click through renames saved before its edit runs. Returns a
-// reader of the current score: {data, name}, or {refused}, the answer that says why not.
-function followSection(name) {
+// Follow the section named `name` at the click through later renames, also when Undo takes one back.
+// Returns a reader of the current score: {data, name}, or {refused}, the answer that says why not.
+export function followSection(name) {
   const known = renames.length;
   return () => {
     let data;
@@ -374,10 +374,11 @@ function followSection(name) {
     } catch {
       return { refused: refuse("Fix the score text first.") };
     }
-    let current = name;
-    for (const { from, to } of renames.slice(known)) if (from === current) current = to;
-    if (Array.isArray(data.sections) && data.sections.some((section) => section.name === current)) return { data, name: current };
-    return { refused: refuse(`there is no section ${current} any more`) };
+    const names = [name];
+    for (const { from, to } of renames.slice(known)) if (from === names.at(-1)) names.push(to);
+    const current = Array.isArray(data.sections) && names.findLast((past) => data.sections.some((section) => section.name === past));
+    if (current) return { data, name: current };
+    return { refused: refuse(`there is no section ${names.at(-1)} any more`) };
   };
 }
 
