@@ -113,7 +113,8 @@ type
     ErrorMsg: string;        // set when ParseWebUIOptions returns false
   end;
 
-// True for 127.x.x.x, ::1 and localhost.
+// True for 127.x.x.x with all four numbers, and for localhost. Not for ::1, 127.1
+// or another name: fcl-net binds what is not an IPv4 address to every network.
 function IsLoopbackHost(const Host: string): boolean;
 // NEURAL_API_WEBUI_DATA > $XDG_DATA_HOME/neural-api/webui >
 // ~/.local/share/neural-api/webui (the HubGetCacheDir resolution style).
@@ -160,20 +161,15 @@ const
 implementation
 
 uses
-  neuraldecode;
+  sockets, neuraldecode;
 
 function IsLoopbackHost(const Host: string): boolean;
 var
-  LowerHost: string;
-  CharPos: integer;
+  Address: in_addr;
 begin
-  LowerHost := LowerCase(Host);
-  if (LowerHost = 'localhost') or (LowerHost = '::1') or
-    (LowerHost = '[::1]') then exit(true);
-  Result := Copy(LowerHost, 1, 4) = '127.';
-  // "127.example.org" is a name of any computer.
-  for CharPos := 1 to Length(LowerHost) do
-    if not (LowerHost[CharPos] in ['0'..'9', '.']) then exit(false);
+  // The parser of TInetServer.Bind.
+  Result := SameText(Host, 'localhost') or
+    (TryStrToHostAddr(Host, Address) and (Address.s_addr shr 24 = 127));
 end;
 
 function WebUIDefaultDataDir(): string;

@@ -4400,10 +4400,10 @@ all that are kept).
   "folder": "/home/user/project",
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
-  "approval": {"id": 3, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null},
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
-    "approval": 3, "tag": "runcode", "content": "ls -l", "write_target": null}]
+    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null}]
 }
 ```
 
@@ -4412,7 +4412,8 @@ all that are kept).
   When it differs from the last one seen, drop the events shown and ask again
   without `after`.
 - `model` and `model_name` are those of the last task, null before the first.
-- `approval` is the request that waits for an answer, or null.
+- `approval` is the request that waits for an answer, or null. Its `id` is above
+  2^31 and never used again, also not after a restart.
 - An `after` that is not a number: 400 `after_invalid`.
 
 Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
@@ -4449,7 +4450,7 @@ is the `error` of the `ended` event.
 
 ### `POST /api/coder/approval`
 
-Body `{"id": 3, "approve": true}`, with the `id` of `approval`. Replies
+Body `{"id": 1797200401003, "approve": true}`, with the `id` of `approval`. Replies
 `{"now_ms", "id", "approved"}`. An answered, stopped or unknown id: 409
 `approval_stale`; a missing field or another type: 400 `approval_invalid`. A
 rejection ends the turn with `not_approved`.

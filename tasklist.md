@@ -5766,9 +5766,6 @@ reviewer.
       refuses inside NeuralCoder, because the commands of the model do not get
       the key. The leader process, which has it, could start the agents on a
       request of `ncmsg`, so that no command sees the key.
-- [ ] NC13b — `scripts/BuildExamples.sh` needs `-Fu"$ROOT_DIR/neuralcoder"` on
-      its `fpc` line to compile `WebUIServer.lpr`. The option tables of
-      `webui/README.md` and `webui/docs/RUNNING.md` need `--coder FOLDER`.
 - [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
       `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
       working folder (read-only), New task. Transcript: the reply text, one

@@ -821,12 +821,15 @@ updated from the system's packages.
   them, and so can a command you approved. Use `--coder` only on a computer whose
   accounts and programs you trust.
 - **What is refused.** The program does not start with `--coder` and a `--host`
-  that is not a loopback address, nor with a folder that does not exist. The
+  other than `localhost` or a full `127.x.x.x`: any other name, a short form or an
+  IPv6 address would make it listen on every network. Nor does it start with a
+  folder that does not exist. The
   [request checks](#request-checks) keep other sites' pages out. No request can
   turn on auto-approve or change the folder, the time limit of commands, the step
   limit or the system prompt (400 `unknown_field`), and
   `NEURALCODER_AUTO_APPROVE` has no effect. An answer counts only for the request
-  whose id it names, once.
+  whose id it names, once; a page left open from before a restart cannot answer a
+  new request.
 - **What the page shows is written by a model.** A command or a file can hold
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page has to show the whole content as plain

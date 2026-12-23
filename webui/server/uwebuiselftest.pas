@@ -1775,6 +1775,10 @@ function RunWebUISelfTest(): integer;
       ClientDir, Opt) and (Pos('--coder cannot be used with --host 0.0.0.0',
       Opt.ErrorMsg) = 1) and not ParseArgs(['--host', '127.example.org',
       '--coder', GetTempDir(false)], ClientDir, Opt) and
+      not ParseArgs(['--host', '127.1', '--coder', GetTempDir(false)], ClientDir,
+      Opt) and not ParseArgs(['--host', '127.0.0.256', '--coder',
+      GetTempDir(false)], ClientDir, Opt) and not ParseArgs(['--host', '::1',
+      '--coder', GetTempDir(false)], ClientDir, Opt) and
       not ParseArgs(['--coder', '/nonexistent/folder'], ClientDir, Opt) and
       (Pos('--coder needs an existing folder', Opt.ErrorMsg) = 1) and
       not ParseArgs(['--coder', ''], ClientDir, Opt),
@@ -5640,8 +5644,9 @@ function RunWebUISelfTest(): integer;
     Feature: TWebUICoderFeature;
     Snapshot: TJSONObject;        // the last GET /api/coder
     FixtureDir, TempRoot, WorkFolder, OldCacheDir, Text: string;
-    FilePos, OldApprovalId: integer;
-    OldSession: Int64;
+    FilePos: integer;
+    OldSession, OldApprovalId: Int64;
+    LocalServer: TWebUIHTTPServer;
     IsSeen: boolean;
     StartTick: QWord;
 
@@ -5705,15 +5710,15 @@ function RunWebUISelfTest(): integer;
       Result := (Server.Code = 200) and WaitForCoder(State);
     end;
 
-    function PendingId(): integer;
+    function PendingId(): Int64;
     begin
       Result := -1;
       if (Snapshot <> nil) and (Snapshot.Find('approval') is TJSONObject) then
-        Result := Snapshot.Objects['approval'].Get('id', -1);
+        Result := Snapshot.Objects['approval'].Get('id', Int64(-1));
     end;
 
     // "200", or the refusal of the answer to request Id.
-    function Answer(Id: integer; const Approve: string): string;
+    function Answer(Id: Int64; const Approve: string): string;
     begin
       Result := Server.Refusal(csApprovalPath, Format('{"id": %d, "approve": %s}',
         [Id, Approve]));
@@ -5784,6 +5789,10 @@ function RunWebUISelfTest(): integer;
         (Answer(1, 'true') = '409 approval_stale'), 'coder: refused are another' +
         ' site''s page, an empty task, an unknown field or model, and an answer' +
         ' to nothing');
+      LocalServer := CreateWebUIHTTPServer(Server.Handler, 'localhost', 8090);
+      Check(LocalServer.Address = '127.0.0.1',
+        'coder: --host localhost listens on 127.0.0.1 only');
+      LocalServer.Free;
 
       {$IFDEF UNIX}
       // Approve a file and a command; the bytes \377 are not UTF-8.
@@ -5791,8 +5800,8 @@ function RunWebUISelfTest(): integer;
         '</savetofile><runcode>cat a.txt; printf "\377"; exit 3</runcode>',
         csAnswerReply], 'waiting_for_approval');
       OldApprovalId := PendingId();
-      Check(IsSeen and (OldApprovalId > 0) and (LastEvent('approval').Get(
-        'approval', -1) = OldApprovalId) and (LastEvent('approval').Get('tag', '') =
+      Check(IsSeen and (OldApprovalId > Snapshot.Get('session', Int64(0))) and (LastEvent('approval').Get(
+        'approval', Int64(-1)) = OldApprovalId) and (LastEvent('approval').Get('tag', '') =
         'savetofile') and (LastEvent('approval').Get('write_target', '') =
         ExpandFileName(WorkFolder + '/a.txt')) and
         not FileExists(WorkFolder + '/a.txt'),

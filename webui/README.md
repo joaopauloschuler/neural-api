@@ -432,6 +432,7 @@ The main command line options:
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 

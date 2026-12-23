@@ -74,8 +74,8 @@ for lpr in "${LPRS[@]}"; do
   fi
   out="$WORK_DIR/$(basename "${lpr%.lpr}")"
   log="$WORK_DIR/build.log"
-  if fpc -B -Mobjfpc -Sh -O2 -Fu"$NEURAL_DIR" "${LAZ_FLAG[@]}" \
-        -FU"$WORK_DIR/units" -o"$out" "$lpr" >"$log" 2>&1; then
+  if fpc -B -Mobjfpc -Sh -O2 -Fu"$NEURAL_DIR" -Fu"$ROOT_DIR/neuralcoder" \
+        "${LAZ_FLAG[@]}" -FU"$WORK_DIR/units" -o"$out" "$lpr" >"$log" 2>&1; then
     OK_LIST+=("$rel")
     printf 'OK         %s\n' "$rel"
   else

@@ -144,7 +144,9 @@ type
     FReplyText: string;           // of step FReplyStep, not yet an event
     FReplyStep: integer;
     FPendingApproval: TJSONObject; // nil = none
-    FLastApprovalId: integer;
+    // Starts at the clock: a page left open from an earlier run of the program
+    // cannot answer a request of this one.
+    FLastApprovalId: Int64;
     FIsApproved: boolean;         // the answer to the last approval
     FAnswered: TEvent;
     // The caller of the next five holds FLock. Fields becomes owned.
@@ -166,7 +168,7 @@ type
     // False while a turn runs.
     function StartTask(const ModelId, ModelName, Task: string): boolean;
     // False when Id is not the pending approval.
-    function AnswerApproval(Id: integer; IsApproved: boolean): boolean;
+    function AnswerApproval(Id: Int64; IsApproved: boolean): boolean;
     // False when no turn runs.
     function Stop(): boolean;
     // Forgets the conversation and its events; false while a turn runs.
@@ -426,6 +428,7 @@ begin
   FAnswered := TEvent.Create(nil, {ManualReset=}true, false, '');
   FEvents := TJSONArray.Create();
   FSessionId := WebUIUnixMs();
+  FLastApprovalId := FSessionId;
   FBackend := ABackend;
   FApproval := TWebUICoderApproval.Create(Self);
   FLoop := TNCAgentLoop.Create(FBackend, FApproval, '', nil);
@@ -542,7 +545,7 @@ end;
 procedure TWebUICoderSession.AnswerPending(IsApproved, IsStopped: boolean);
 begin
   AddEvent('decision', TJSONObject.Create(['approval',
-    FPendingApproval.Integers['id'], 'approved', IsApproved,
+    FPendingApproval.Int64s['id'], 'approved', IsApproved,
     'stopped', IsStopped]));
   FreeAndNil(FPendingApproval);
   FIsApproved := IsApproved;
@@ -646,12 +649,12 @@ begin
   end;
 end;
 
-function TWebUICoderSession.AnswerApproval(Id: integer;
+function TWebUICoderSession.AnswerApproval(Id: Int64;
   IsApproved: boolean): boolean;
 begin
   FLock.Enter;
   try
-    Result := (FPendingApproval <> nil) and (FPendingApproval.Integers['id'] = Id);
+    Result := (FPendingApproval <> nil) and (FPendingApproval.Int64s['id'] = Id);
     if Result then AnswerPending(IsApproved, {IsStopped=}false);
   finally
     FLock.Leave;
@@ -874,7 +877,7 @@ procedure TWebUICoderFeature.HandleApproval(ARequest: TFPHTTPConnectionRequest;
 var
   RequestObject: TJSONObject;
   IdNode, ApproveNode: TJSONData;
-  Id: integer;
+  Id: Int64;
   IsApproved: boolean;
 begin
   if not IsOn(AResponse) or not ReadRequest(ARequest, AResponse,
@@ -882,13 +885,14 @@ begin
   try
     IdNode := RequestObject.Find('id');
     ApproveNode := RequestObject.Find('approve');
-    if not (IdNode is TJSONIntegerNumber) or not (ApproveNode is TJSONBoolean) then
+    if not ((IdNode is TJSONIntegerNumber) or (IdNode is TJSONInt64Number)) or
+      not (ApproveNode is TJSONBoolean) then
     begin
       SendError(AResponse, 400, 'Name the request and the answer:' +
         ' {"id": 1, "approve": true}.', 'approval_invalid');
       exit;
     end;
-    Id := IdNode.AsInteger;
+    Id := IdNode.AsInt64;
     IsApproved := ApproveNode.AsBoolean;
   finally
     RequestObject.Free;

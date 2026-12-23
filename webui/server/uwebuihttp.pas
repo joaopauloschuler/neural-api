@@ -648,6 +648,8 @@ begin
   Result.Handler := Handler;
   Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
   Result.Address := Host;
+  // fcl-net does not look names up: it would listen on every network.
+  if SameText(Host, 'localhost') then Result.Address := '127.0.0.1';
   Result.Port := Port;
   Result.Threaded := true;
   Result.OnRequest := @Handler.HandleRequest;
