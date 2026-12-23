@@ -111,6 +111,9 @@ type
     procedure TestDropoutZeroIsBitIdentical;
     procedure TestDropoutOneIsMaximallySplit;
     procedure TestDropoutSeededIsDeterministicAndDiffers;
+    // BPEHeapMinSymbols 0 sends every word through the heap merge loop; its
+    // ids must equal those of the rescan loop on long equal-rank pieces.
+    procedure TestBPEHeapLoopMatchesRescanLoop;
     // GGUF embedded-tokenizer loader (LoadFromGGUF): write the unigram /
     // cl100k-BPE fixture's vocab+scores(+merges) into a temp .gguf as
     // tokenizer.ggml.* (model "t5" / "gpt2"), read it back, and assert
@@ -1841,6 +1844,100 @@ begin
     AssertEquals('seeded dropout round-trips', Text, Tok.Decode(RunA, true));
   finally
     Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestBPEHeapLoopMatchesRescanLoop;
+var
+  Tok: TNeuralHFTokenizer;
+  TempFile, Text: string;
+  SL, Texts: TStringList;
+  HeapIds, RescanIds: TNeuralIntegerArray;
+  DrawCount: integer;
+
+  function Repeated(const Part: string; Count: integer): string;
+  var
+    PartPos: integer;
+  begin
+    Result := '';
+    for PartPos := 1 to Count do Result := Result + Part;
+  end;
+
+  function Drawn(const Alphabet: array of string; Count: integer): string;
+  var
+    DrawPos: integer;
+  begin
+    Result := '';
+    for DrawPos := 1 to Count do
+      Result := Result + Alphabet[Random(Length(Alphabet))];
+  end;
+
+  procedure CompareLoops(const GroupName: string);
+  var
+    MaxTextPos, TextPos, I: integer;
+  begin
+    MaxTextPos := Texts.Count - 1;
+    for TextPos := 0 to MaxTextPos do
+    begin
+      Text := Texts[TextPos];
+      Tok.BPEHeapMinSymbols := 0;
+      HeapIds := Tok.Encode(Text);
+      Tok.BPEHeapMinSymbols := High(integer);
+      RescanIds := Tok.Encode(Text);
+      AssertEquals(GroupName + ' text ' + IntToStr(TextPos) + ' id count',
+        Length(RescanIds), Length(HeapIds));
+      for I := 0 to High(RescanIds) do
+        AssertEquals(GroupName + ' text ' + IntToStr(TextPos) + ' id[' +
+          IntToStr(I) + ']', RescanIds[I], HeapIds[I]);
+    end;
+  end;
+
+begin
+  TempFile := GetTempDir(true) + 'bpe_heap_tokenizer.json';
+  SL := TStringList.Create();
+  Texts := TStringList.Create();
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    RandSeed := 20261223;
+    // No pre_tokenizer: each text is one BPE word. The merges overlap
+    // ('a a' then 'aa a' or 'aa aa'), so ties of rank decide the result.
+    SL.Text := '{"model": {"type": "BPE", "unk_token": "<unk>", "vocab":'
+      + ' {"<unk>": 0, "a": 1, "b": 2, "c": 3, "aa": 4, "ba": 5, "ab": 6,'
+      + ' "aaa": 7, "aaaa": 8, "abab": 9, "bab": 10, "caa": 11, "baba": 12,'
+      + ' "aaaaaaaa": 13, "ababab": 14, "aba": 15, "aaab": 16},'
+      + ' "merges": ["a a", "b a", "a b", "aa a", "aa aa", "ab ab", "b ab",'
+      + ' "c aa", "ba ba", "aaaa aaaa", "abab ab", "a ba", "aaa b"]}}';
+    SL.SaveToFile(TempFile);
+    Tok.LoadFromFile(TempFile);
+    Texts.Add(Repeated('a', 5000));
+    Texts.Add(Repeated('ab', 3000));
+    Texts.Add(Repeated('ba', 1999) + 'a');
+    Texts.Add(Repeated('aab', 1500));
+    Texts.Add(Repeated('aaac', 1000));
+    for DrawCount := 1 to 4 do Texts.Add(Drawn(['a', 'b', 'c', 'aa'], 3000));
+    Texts.Add('a');
+    Texts.Add('ab');
+    CompareLoops('overlap');
+    Tok.Free;
+    Tok := TNeuralHFTokenizer.Create();
+    Tok.LoadFromFile(FixturePath('tiny_bpe_bytelevel_tokenizer.json'));
+    Texts.Clear;
+    Texts.Add(Repeated('the', 2000));
+    Texts.Add(Repeated('A', 5000));
+    Texts.Add(Drawn([#$E0#$B8#$81, #$E0#$B8#$99, #$E0#$B8#$B4, #$E0#$B9#$88,
+      #$E0#$B8#$B1, #$E0#$B8#$AA, #$E0#$B8#$A7], 3000));
+    Texts.Add(Drawn([#$E4#$B8#$AD, #$E6#$96#$87, #$E5#$AD#$97,
+      #$E4#$BA#$BA], 3000));
+    Texts.Add(Drawn(['A', 'Z', 'a', 'q', '0', '9', '+', '/', 't', 'h', 'e'],
+      8000));
+    Texts.Add(Drawn(['the ', 'cat', 'sat', ' on', 'mat', 'he', 'at', 'e'],
+      2000));
+    CompareLoops('bytelevel');
+  finally
+    Tok.Free;
+    Texts.Free;
+    SL.Free;
+    DeleteFile(TempFile);
   end;
 end;
 

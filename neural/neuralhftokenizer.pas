@@ -154,6 +154,13 @@ type
     Rank: integer;
   end;
 
+  // A candidate adjacent pair of the heap merge loop of BPEWord: Key is
+  // rank shl 32 + left symbol slot; the stamps are those of both symbols.
+  TNeuralHFPairEntry = record
+    Key: Int64;
+    StampLeft, StampRight: integer;
+  end;
+
   { TNeuralHFTokenizer }
   // Encoder/decoder for the HuggingFace tokenizer.json fast-tokenizer
   // format (byte-level BPE, metaspace/byte-fallback BPE and BERT
@@ -293,6 +300,13 @@ type
       // live at two places at once -- every encode branch below fills it,
       // BPEs it, and is done with it before the next word.
       FSymbolBuf: TStringList;
+      // Heap merge loop of BPEWordHeap: symbols in their original slots,
+      // linked by FBPEPrev/FBPENext (-1 ends); FBPEStamp changes on every
+      // change of a symbol (-1 once merged away). Reused across words.
+      FBPEHeapMinSymbols: integer;
+      FBPESym: array of string;
+      FBPEPrev, FBPENext, FBPEStamp: array of integer;
+      FBPEHeap: array of TNeuralHFPairEntry;
       // Open-addressed hash over FMerges, keyed on the SAME 'left'#1'right'
       // byte sequence the sorted-list Find() matched -- but probed straight
       // from the two symbols, so a rank lookup neither builds the temporary
@@ -311,6 +325,9 @@ type
       function VocabFind(const Token: string): integer; // id or -1
       function MergeRank(const A, B: string): integer;  // rank or MaxInt
       procedure BPEWord(const Symbols: TStringList; Ids: TIntegerList);
+      // Deterministic BPEWord merges through a min-heap of (rank, left slot):
+      // O(n log n) for n symbols; same ids as the rescan loop of BPEWord.
+      procedure BPEWordHeap(const Symbols: TStringList; Ids: TIntegerList);
       // Reconstructs FMerges from BPE-.model pieces (HF generate_merges).
       // PieceScoreV non-empty: a higher merged-piece score ranks first.
       procedure ReconstructBPEMerges(const PieceTextV: array of string;
@@ -512,6 +529,10 @@ type
       // so reseed RandSeed for reproducible segmentations. No effect on the
       // WordPiece or Unigram paths (only the BPE merge loop drops merges).
       property DropoutProb: TNeuralFloat read FDropoutProb write FDropoutProb;
+      // A word of more symbols than this takes the heap merge loop
+      // (BPEWordHeap); shorter words take the rescan loop. Same ids either way.
+      property BPEHeapMinSymbols: integer read FBPEHeapMinSymbols
+        write FBPEHeapMinSymbols;
   end;
 
 // fpjson portability helpers, exported for the other HF-JSON readers
@@ -1411,6 +1432,8 @@ begin
   FMerges.Duplicates := dupIgnore;
   FSymbolBuf := TStringList.Create();
   FDropoutProb := 0.0;
+  // Up to 4 symbols both merge loops take the same time; above, the heap is faster.
+  FBPEHeapMinSymbols := 4;
   BuildByteTable();
   ClearState();
 end;
@@ -4340,7 +4363,7 @@ procedure TNeuralHFTokenizer.BPEWord(const Symbols: TStringList;
   Ids: TIntegerList);
 var
   Cnt, BestIdx, BestRank, Rank, WholeId, SymMax, SymCntM2: integer;
-  SymCount, PairMax, TailCnt: integer;
+  SymCount, PairMax, TailCnt, WholeLen, WritePos: integer;
   Whole, Left, Right: string;
 begin
   if Symbols.Count = 0 then exit;
@@ -4348,9 +4371,17 @@ begin
   // below runs and dropout can produce an alternative segmentation.
   if FIgnoreMerges and (FDropoutProb <= 0) then
   begin
-    Whole := '';
     SymMax := Symbols.Count - 1;
-    for Cnt := 0 to SymMax do Whole := Whole + Symbols[Cnt];
+    WholeLen := 0;
+    for Cnt := 0 to SymMax do Inc(WholeLen, Length(Symbols[Cnt]));
+    SetLength(Whole, WholeLen);
+    WritePos := 1;
+    for Cnt := 0 to SymMax do
+    begin
+      Left := Symbols[Cnt];
+      if Left <> '' then Move(Left[1], Whole[WritePos], Length(Left));
+      Inc(WritePos, Length(Left));
+    end;
     WholeId := VocabFind(Whole);
     if WholeId >= 0 then
     begin
@@ -4394,6 +4425,11 @@ begin
       Symbols[BestIdx] := Symbols[BestIdx] + Symbols[BestIdx + 1];
       Symbols.Delete(BestIdx + 1);
     end;
+  end
+  else if Symbols.Count > FBPEHeapMinSymbols then
+  begin
+    BPEWordHeap(Symbols, Ids);
+    exit;
   end
   else
   begin
@@ -4445,6 +4481,121 @@ begin
   SymMax := Symbols.Count - 1;
   for Cnt := 0 to SymMax do
     EmitTokenOrFallback(Symbols[Cnt], Ids);
+end;
+
+procedure TNeuralHFTokenizer.BPEWordHeap(const Symbols: TStringList;
+  Ids: TIntegerList);
+var
+  SymCount, SymMax, HeapCount, Slot, Left, Right, After: integer;
+  Top: TNeuralHFPairEntry;
+
+  procedure SiftDown(Pos: integer);
+  var
+    Child: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    Entry := FBPEHeap[Pos];
+    while true do
+    begin
+      Child := 2 * Pos + 1;
+      if Child >= HeapCount then break;
+      if (Child + 1 < HeapCount) and
+        (FBPEHeap[Child + 1].Key < FBPEHeap[Child].Key) then Inc(Child);
+      if FBPEHeap[Child].Key >= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Child];
+      Pos := Child;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+  // Appends the pair (PairLeft, PairRight) when the merges hold it; the
+  // caller sifts it up, or heapifies after the first fill.
+  function AppendPair(PairLeft, PairRight: integer): boolean;
+  var
+    Rank: integer;
+  begin
+    Rank := MergeRank(FBPESym[PairLeft], FBPESym[PairRight]);
+    Result := Rank < High(integer);
+    if not Result then exit;
+    FBPEHeap[HeapCount].Key := (Int64(Rank) shl 32) or PairLeft;
+    FBPEHeap[HeapCount].StampLeft := FBPEStamp[PairLeft];
+    FBPEHeap[HeapCount].StampRight := FBPEStamp[PairRight];
+    Inc(HeapCount);
+  end;
+
+  procedure PushPair(PairLeft, PairRight: integer);
+  var
+    Pos, Parent: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    if not AppendPair(PairLeft, PairRight) then exit;
+    Pos := HeapCount - 1;
+    Entry := FBPEHeap[Pos];
+    while Pos > 0 do
+    begin
+      Parent := (Pos - 1) shr 1;
+      if FBPEHeap[Parent].Key <= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Parent];
+      Pos := Parent;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+begin
+  SymCount := Symbols.Count;
+  SymMax := SymCount - 1;
+  if Length(FBPESym) < SymCount then
+  begin
+    SetLength(FBPESym, SymCount);
+    SetLength(FBPEPrev, SymCount);
+    SetLength(FBPENext, SymCount);
+    SetLength(FBPEStamp, SymCount);
+  end;
+  // At most SymCount - 1 initial pairs plus two new pairs per merge.
+  if Length(FBPEHeap) < 3 * SymCount then SetLength(FBPEHeap, 3 * SymCount);
+  for Slot := 0 to SymMax do
+  begin
+    FBPESym[Slot] := Symbols[Slot];
+    FBPEPrev[Slot] := Slot - 1;
+    FBPENext[Slot] := Slot + 1;
+    FBPEStamp[Slot] := 0;
+  end;
+  FBPENext[SymMax] := -1;
+  HeapCount := 0;
+  for Slot := 0 to SymMax - 1 do AppendPair(Slot, Slot + 1);
+  for Slot := (HeapCount div 2) - 1 downto 0 do SiftDown(Slot);
+  while HeapCount > 0 do
+  begin
+    Top := FBPEHeap[0];
+    Dec(HeapCount);
+    if HeapCount > 0 then
+    begin
+      FBPEHeap[0] := FBPEHeap[HeapCount];
+      SiftDown(0);
+    end;
+    // FBPENext[Left] changes only when Left merges, which changes its
+    // stamp, so equal stamps mean the entry is still the pair at Left.
+    Left := integer(Top.Key and $FFFFFFFF);
+    if FBPEStamp[Left] <> Top.StampLeft then continue;
+    Right := FBPENext[Left];
+    if (Right < 0) or (FBPEStamp[Right] <> Top.StampRight) then continue;
+    FBPESym[Left] := FBPESym[Left] + FBPESym[Right];
+    FBPESym[Right] := '';
+    Inc(FBPEStamp[Left]);
+    FBPEStamp[Right] := -1;
+    After := FBPENext[Right];
+    FBPENext[Left] := After;
+    if After >= 0 then FBPEPrev[After] := Left;
+    if FBPEPrev[Left] >= 0 then PushPair(FBPEPrev[Left], Left);
+    if After >= 0 then PushPair(Left, After);
+  end;
+  Slot := 0;
+  while Slot >= 0 do
+  begin
+    EmitTokenOrFallback(FBPESym[Slot], Ids);
+    FBPESym[Slot] := '';
+    Slot := FBPENext[Slot];
+  end;
 end;
 
 // Unigram (SentencePiece) Viterbi segmentation of one pre-tokenized piece.
