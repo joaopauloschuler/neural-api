@@ -1,7 +1,7 @@
 # Web UI browser code
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
-the model store, the hash routes, the Models screen and its add dialog, Chat,
+the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
 Music, Synth Sound, Image Enlarge, Cut Out, Transcribe, Train and Datasets
@@ -21,6 +21,7 @@ folder.
 - [Models screen](#models-screen)
 - [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
+- [Coder](#coder)
 - [Speed and memory](#speed-and-memory)
 - [Task screens (`client/js/taskscreen.js`)](#task-screens-clientjstaskscreenjs)
 - [Agent prompts and replies](#agent-prompts-and-replies)
@@ -329,6 +330,21 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 | Search | `renderConversationList` applies `#chat-search` with `webui.searchWords` and `webui.matchesWords` to the title and the `answerText` of every message, so each change to the list filters again, and the groups stay; a rename in progress holds the list still until it ends. `foundMessage` picks the message for a row's second line, and again at the press; `fillExcerpt` writes the line from the `answerText`, Markdown marks included, as text nodes and `<mark>`. `selectConversation(id, message)` opens the chat at a message with `showFoundMessage`; on a phone that waits for `hidden.bs.offcanvas`, when Bootstrap has given the focus back to `#chat-sidebar-open`. The search text is not stored. New chat, "Continue in a new chat", restoring chats, and deleting the last conversation, empty it |
 | Several conversations | `wireSelection` puts `tpl-recent-selection` above the list. `selectedIds` holds the ticks by id, not stored; each `renderConversationList` drops those of conversations that are gone or being answered (`dropLostTicks`), while a tick redraws only the bar (`renderSelectionBar`). The bar and a row's Delete share `askToDelete(conversations)`, whose open question `isAskingToDelete` marks, and `claimAndRemove(ids)`, which leaves out the conversations another tab has. Its `removeConversations(ids)` looks the ids up again, since another tab may have replaced a conversation meanwhile, and takes all of them out of the list and the storage before it deletes uploads, which they may share. A late event of another tab's write to a conversation deleted here changes nothing, since `takeStored` reads the storage. The count's words come from `webui.taskScreen.selectionCountText` |
 | Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was. `/` focuses the conversation search while it shows; Escape there empties it, and closes the list on a phone only when the box is already empty |
+
+## Coder
+
+`client/js/coder.js` (loaded after `chat.js`, whose `webui.renderMarkdown` it
+uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
+
+| Part | Does |
+| --- | --- |
+| Polling | `GET /api/coder?after=N` every 0.5 s during a turn, else every 3 s, only while the screen and the page are shown. Events are applied in the order of their numbers, each once. Another `session` (New task, a restarted program) and the `dropped` event empty the transcript, which is then built from the events kept; a reload and a second tab build it the same way. 409 `coder_off` sets the screen state `unusable`, which shows `#coder-off` |
+| Replies | `splitReply` leaves out the tagged blocks that a card or the answer shows, compared by their content; a block that nothing showed stays in the text. A leading `<think>` section goes into the Reasoning block of Chat |
+| Cards | One `tpl-coder-card` per command block and file, `data-state` `waiting`, `running`, `done`, `failed` or `rejected`. An output of more than 8 lines shows its last 4 below "Show all N lines". Below the output, one line of text names each picture of `pictures` with its original size and the size sent; the page never loads the picture |
+| Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. A waiting card taller than the screen is scrolled to its first line |
+| Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
+| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
+| Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
 
 ## Speed and memory
 

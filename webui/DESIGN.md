@@ -23,6 +23,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/results.js` | The Results screen, and the tools and row builder it shares with Home; see `docs/CLIENT.md` "Results" |
 | `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
+| `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js`, `client/js/transcript-join.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
@@ -51,7 +52,7 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-Keep the fixed `.home-tile` elements. The Train, Models and Datasets tiles
+Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
 have no status line. The Synth Music and Synth Sound tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
@@ -62,7 +63,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -269,7 +270,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-speak`, `#home-tile-transcribe`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -280,10 +281,9 @@ needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pic
 pitch. No download needed.") are the first two tiles; their status line is always "Ready", like Speak's when its model is on disk.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px (two full rows of the first eight tiles: Synth
-Music, Synth Sound, Enlarge, Chat, then Speak, Transcribe, Music, Image; Cut
-Out, Train Image Classifiers, Models and Datasets on the third row, then
-System Dependencies on the fourth). From 1200 px the Home container
+and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
+Speak, Transcribe, Music; Image, Cut Out, Train Image Classifiers, Models;
+Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -779,6 +779,21 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 
 Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 `data-action="copy-code"`, and the `<code>` element for the code text.
+
+## Coder (`#screen-coder`)
+
+The coding agent, with the header, the message column and the composer of Chat.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#coder-folder` | "Works in &lt;folder&gt;", the whole path as its `title`; the folder is set by `--coder` |
+| `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
+| `#coder-new` | "New task": forgets the conversation; disabled during a turn |
+| `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
+| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
+| `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
+| `#coder-no-model` | Without a chat model on disk: a link to Models |
+| `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
 
 ## Speak (`#screen-speak`)
 
