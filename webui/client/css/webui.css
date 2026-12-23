@@ -2258,7 +2258,13 @@ h3[tabindex="-1"]:focus {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.background-choice-item > * {
+  flex: none;
 }
 
 .background-swatch {

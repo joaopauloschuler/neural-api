@@ -128,15 +128,27 @@
     });
   }
 
-  // A canvas of width × height with the whole bitmap; background (a CSS colour)
-  // is painted first when given, for a format without transparency.
+  // Fills the canvas with the bitmap, cropped at its centre, as CSS "center / cover" does.
+  function drawCover(context, bitmap) {
+    var canvas = context.canvas;
+    var scale = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
+    var width = canvas.width / scale;
+    var height = canvas.height / scale;
+    context.drawImage(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height,
+      0, 0, canvas.width, canvas.height);
+  }
+
+  // A canvas of width × height with the whole bitmap; background (a CSS colour, or a bitmap
+  // for drawCover) is painted first when given.
   function canvasOfSize(bitmap, width, height, background) {
     var canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     var context = canvas.getContext('2d');
     context.imageSmoothingQuality = 'high';
-    if (background) {
+    if (background && typeof background !== 'string') {
+      drawCover(context, background);
+    } else if (background) {
       context.fillStyle = background;
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
@@ -150,10 +162,25 @@
       return readPicture(file, false);
     }).then(function (picture) {
       var bitmap = picture.bitmap;
-      return bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color).finally(function () {
+      return (background.file ? pngOverPicture(bitmap, background.file)
+        : bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
         bitmap.close();
       });
     });
+  }
+
+  // A promise of the bitmap as a PNG over the picture in file, which is read again at its full size.
+  function pngOverPicture(bitmap, file) {
+    return readPicture(file, false).then(function (picture) {
+      return bitmapToPng(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
+        picture.bitmap.close();
+      });
+    });
+  }
+
+  // The CSS background of an item of background-choice.js; '' leaves the checkerboard.
+  function backgroundCss(background) {
+    return background.previewUrl ? 'url("' + background.previewUrl + '") center / cover' : background.color || '';
   }
 
   // canvasOfSize with the bitmap at most sideMax pixels on its long side.
@@ -430,10 +457,10 @@
       compareControl.hidden = !output.input_url;
     }
 
-    // An item of background-choice.js behind the result's see-through pixels; null or no color: the checkerboard.
+    // An item of background-choice.js behind the result's see-through pixels; null or "See-through": the checkerboard.
     function setBackground(background) {
       shownBackground = background;
-      resultImage.style.background = (background && background.color) || '';
+      resultImage.style.background = background ? backgroundCss(background) : '';
     }
 
     // Takes another view's comparison ({alt, resultWord, resultEnd, wipe, background}).
@@ -526,6 +553,8 @@
     sizeWithinLimits: sizeWithinLimits,
     bitmapToPng: bitmapToPng,
     pngOverBackground: pngOverBackground,
+    backgroundCss: backgroundCss,
+    previewUrl: previewUrl,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
     unreadableText: unreadableText

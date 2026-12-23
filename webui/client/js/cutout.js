@@ -2,7 +2,7 @@
  * cutout.js -- the Cut Out screen: its Picture mode on the shared picture screen
  * (picture-screen.js): POST /api/cutout removes the background of the chosen
  * picture (an RGBA PNG of its size), which the page shows and saves over a chosen
- * background (background-choice.js); the limits come from "limits" of the cutout
+ * colour or picture (background-choice.js); the limits come from "limits" of the cutout
  * model in GET /api/checkpoints/<id>. Results: GET /api/outputs/cutout. Its
  * Video mode (#cutout/video) is video-mode.js with POST /api/cutout/video: an MP4
  * over the chosen colour and, when ffmpeg can, a see-through WebM.
@@ -14,7 +14,7 @@
   var saveError = webui.byId('cutout-save-error');
   var shownOutputId = '';
 
-  // Saves output over the chosen background as "photo-cutout-white.png"; false leaves "See-through" to the link.
+  // Saves output over the chosen background as "photo-cutout-white.png" or "photo-cutout-picture.png"; false leaves "See-through" to the link.
   function saveOverBackground(output, seeThroughName) {
     var background = backgroundChoice.chosen();
     webui.setAlertText(saveError, '');

@@ -1016,7 +1016,7 @@ and gets its colours from `limits.backgrounds`. A choice calls
 `compareView.setBackground`; no request is sent and nothing is stored. With a
 background, `saveResult` makes the file with `imageChoice.pngOverBackground`
 from the output pressed and saves it with `taskScreen.saveBlob` as
-"photo-cutout-white.png"; a failure shows in `#cutout-save-error` until
+"photo-cutout-white.png", over a picture "photo-cutout-picture.png"; a failure shows in `#cutout-save-error` until
 `renderAnswer` gets another output. With
 "See-through" the link saves the server's file. The browser's own "Save link as"
 always saves the see-through file, and so does "Save image" on a card.
@@ -1059,6 +1059,15 @@ start. `renderColours(limits.backgrounds)` adds the colours once and shows
 `#<prefix>-backgrounds`; a chosen name that is not among the items becomes the
 first item. `select(name)` chooses without `onChange`, and before the colours arrive it
 keeps the name for them. `chosen()` is the chosen item.
+
+Where the page has the button `#<prefix>-background-choose` (Cut Out's Picture
+mode), with the input `#<prefix>-background-file` and the alert
+`#<prefix>-background-error`, the user's picture is one more item, always last:
+`{name: 'picture', label, file, previewUrl}`. `readPicture` opens the file and
+`previewUrl` makes the copy for the page; the item keeps the `File`, not a
+bitmap, and nothing is sent or stored. Another picture replaces the item. A
+newer file or radio drops a picture still being read. These parts are separate
+from the screen's file choice: a dropped or pasted picture goes there.
 
 ## Transcribe
 
@@ -1420,9 +1429,11 @@ the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isS
 failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
 drawn from the bitmap), `.sizeWithinLimits(width, height, limits)`,
-`.bitmapToPng(bitmap, width, height, background)` (`background`: an optional CSS colour),
-`.pngOverBackground(url, background)` (a promise of the picture at `url` in its full size over the
-`color` of a background choice's item), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+`.bitmapToPng(bitmap, width, height, background)` (`background`: an optional CSS colour, or a bitmap that fills the frame, cropped at its centre),
+`.pngOverBackground(url, background)` (a promise of the picture at `url` in its full size over a
+background choice's item: its `color`, or its `file`, read again at full size), `.backgroundCss(item)` (the
+same item as a CSS `background`), `.previewUrl(bitmap)` (a PNG `data:` URL at most 1024 px on the long side,
+because the CSP blocks `blob:` pictures), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
 `.unreadableText(name)`. The preview and the thumbnail share
 `scaledCanvas`, which limits the long side; it, the smaller picture and the PNG
@@ -1437,9 +1448,8 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
 
-`setBackground(item)` puts the `color` of a background choice's item behind the
-result's see-through pixels, as CSS on `<prefix>-result-image`; without a
-`color` the checkerboard shows.
+`setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
+result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.
 
 `<prefix>-actual-size`, where it exists, opens `#picture-view-dialog` with the
 output last given to `show`. The dialog has a compare view of its own (prefix
