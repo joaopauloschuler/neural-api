@@ -707,6 +707,8 @@
     }
     if (!returnLine.isSpoken) {
       returnLine.isSpoken = true;
+      // Only now: contact lost again in a hidden tab hides a line nobody has seen.
+      connection.isRestartUntold = false;
       announce(byId('connection-return-text').textContent);
     }
     returnLine.shownAt = Date.now();
@@ -724,7 +726,6 @@
     if (connection.isRestartUntold || connection.isReturning) {
       showReturnLine(connection.isRestartUntold);
     }
-    connection.isRestartUntold = false;
     connection.isReturning = false;
   }
 
