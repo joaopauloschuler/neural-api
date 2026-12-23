@@ -32,6 +32,8 @@
   var taskScreen = null;
   var submittedText = '';       // the text of the last request
   var shownClipText = '';       // of the clip last shown, which may be deleted since
+  var seriesIds = [];           // the clips of the last long text, played one after another; empty without a series
+  var isScreenShown = !byId('screen-speak').hidden;
 
   function codePointCount(text) {
     return Array.from(text).length;
@@ -304,13 +306,52 @@
     return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
   }
 
+  // "Clip 2 of 4 · Emma · 1.3× · Kokoro 82M"; the first part only in a series.
+  function showDetail(output) {
+    var settings = output.settings || {};
+    webui.setTextIfChanged(byId('speak-result-detail'), [
+      seriesIds.length > 0 ? 'Clip ' + (seriesIds.indexOf(output.id) + 1) + ' of ' + seriesIds.length : '',
+      voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name
+    ].filter(Boolean).join(' · '));
+  }
+
+  // The clip that plays goes on to its end; no further one starts.
+  function endSeries() {
+    var output = taskScreen.currentOutput();
+    seriesIds = [];
+    if (output) {
+      showDetail(output);
+    }
+  }
+
+  function playNextOfSeries() {
+    var shown = taskScreen.currentOutput();
+    var nextId = shown && seriesIds[seriesIds.indexOf(shown.id) + 1];
+    if (!nextId) {
+      return;
+    }
+    if (taskScreen.isBusy()) {
+      endSeries(); // a job of another tab, which the screen follows
+      return;
+    }
+    taskScreen.showResult(findClip(nextId), true);
+  }
+
+  function findClip(outputId) {
+    return taskScreen.outputs().filter(function (output) {
+      return output.id === outputId;
+    })[0];
+  }
+
   // The player itself is filled by createTaskScreen (config.playerId).
   function renderResult(output) {
     var settings = output.settings || {};
     shownClipText = settings.text || '';
     webui.setTextIfChanged(byId('speak-result-text'), shownClipText);
-    webui.setTextIfChanged(byId('speak-result-detail'),
-      [voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name].filter(Boolean).join(' · '));
+    if (seriesIds.indexOf(output.id) < 0) {
+      seriesIds = [];
+    }
+    showDetail(output);
     resultNote.hidden = !hasSkippedText(output.info);
   }
 
@@ -402,6 +443,10 @@
     batchBodies: batchBodies,
     batchPartName: 'Clip',
     showsFirstOfBatch: true,
+    onBatchEnd: function (outputIds) {
+      seriesIds = outputIds.length > 1 ? outputIds : [];
+    },
+    onStarted: endSeries,
     settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'speak-player',
@@ -413,5 +458,19 @@
   byId('screen-speak').addEventListener('webui:checkpoint', function (event) {
     fillVoices(event.detail.entry, event.detail.state === 'ready');
     taskScreen.validate();
+  });
+  byId('speak-player').addEventListener('ended', playNextOfSeries);
+  // One of the clips was deleted, here or in another tab.
+  document.addEventListener('webui:outputs', function (event) {
+    if (event.detail.kind === 'speech' && !seriesIds.every(findClip)) {
+      endSeries();
+    }
+  });
+  document.addEventListener('webui:route', function () {
+    var wasShown = isScreenShown;
+    isScreenShown = !byId('screen-speak').hidden;
+    if (wasShown && !isScreenShown) {
+      endSeries();
+    }
   });
 })();

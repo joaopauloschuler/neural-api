@@ -49,6 +49,7 @@
     var batch = null;             // the jobs of one submit that starts several, see startBatch
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
+    var isListRead = false;       // the first list request ended, also a failed one
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
     var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
@@ -451,14 +452,20 @@
         : madeCount + ' of ' + wantedCount + ' ' + config.keptNoun + ' ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
     }
 
-    // Shows the last output, or the first with config.showsFirstOfBatch.
+    // Shows the last output still listed (the user may delete one during the run), or the first with
+    // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen.
     function endBatch() {
       var ended = batch;
       var madeCount = ended.outputIds.length;
       var isComplete = madeCount === ended.wantedCount;
       var isStopped = ended.isStopping || (!isComplete && !ended.error);
       var text = batchText(madeCount, ended.wantedCount);
-      var output = findOutput(ended.outputIds[config.showsFirstOfBatch ? 0 : madeCount - 1]);
+      // The outputIds of an older page's record repeat the last one, see restoreBatch.
+      var listedIds = ended.outputIds.filter(function (id, idPos) {
+        return findOutput(id) && ended.outputIds.indexOf(id) === idPos;
+      });
+      var output = findOutput(listedIds[config.showsFirstOfBatch ? 0 : listedIds.length - 1]);
+      var isWaiting = !!config.onBatchEnd && listedIds.length > 1 && screen.hidden;
       batch = null;
       saveBatch();
       if (ended.error) {
@@ -468,8 +475,11 @@
         settleState('ready');
         webui.announce([isComplete ? '' : 'Stopped.', madeCount > 0 ? text : ''].filter(Boolean).join(' '));
       }
+      if (config.onBatchEnd) {
+        config.onBatchEnd(listedIds);
+      }
       if (output) {
-        showOtherResult(output, !isStopped);
+        showOtherResult(output, !isStopped && !isWaiting);
       }
       renderLinkNotice();
       moveFocusAfterJob(ended.hasFocus, isComplete ? focusAfterDone() : focusAfterStop());
@@ -504,6 +514,7 @@
     }
 
     // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
+    // Waits for the list, in which endBatch looks up the outputs made before the reload.
     function restoreBatch() {
       var stored = null;
       try {
@@ -511,7 +522,7 @@
       } catch (storageError) {
         stored = null;
       }
-      if (!stored || !webui.system) {
+      if (!stored || !webui.system || !isListRead) {
         return stored !== null;
       }
       if (stored.startedMs !== webui.system.started_ms) {
@@ -1161,6 +1172,10 @@
         if (request === recentRequest) {
           recentRequest = null;
           applySearch();
+          if (!isListRead) {
+            isListRead = true;
+            restoreRunningJob();
+          }
         }
       });
     }

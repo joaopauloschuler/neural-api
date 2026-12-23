@@ -334,6 +334,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak and Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below |
+| Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
@@ -357,12 +358,14 @@ An output goes to the recent list at once; the result area, the announcement
 and the focus wait for the last job. A refusal after the first job ends the
 sending and keeps the accepted jobs. The sentence at the end is made from
 `keptNoun` ("4 clips are ready.", "2 of 4 clips were made.", "None of the 4
-clips was made."); the first error shows under it. After Stop the output shows
-without playing. Stop ends the sending, cancels the waiting jobs, the newest
+clips was made."); the first error shows under it. An output deleted during the
+run counts as made, and the first or last one still listed shows. After Stop the
+output shows without playing. Stop ends the sending, cancels the waiting jobs, the newest
 first, then the running one, and cancels a job the server accepts after Stop.
 Stopping one job from Activity ends only that job. `sessionStorage`
 (`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
-`started_ms`, so a reload goes on with it; another run of the server drops it.
+`started_ms`, so a reload goes on with it once the recent list is read; another
+run of the server drops it.
 A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 A result named by the address (`#image/<id>`): the component reads the address
@@ -573,6 +576,13 @@ at least half full. Only white space at a cut and around the text is left out.
 `batchBodies` sends one body per piece, at most 10 (`MAX_CLIPS`), and
 `#speak-clip-count` shows the number. Until the limits arrive the text counts
 as one clip.
+
+`onBatchEnd` puts the clips of such a text in `seriesIds`, in memory only. The
+player's `ended` event shows and plays the next one (`playNextOfSeries`), and
+`showDetail` starts the detail line with "Clip 2 of 4". Showing another clip of
+the series goes on from there. The series ends (`endSeries`) when any other clip
+shows, a new job starts, one of its clips is no longer listed, or the user
+leaves Speak; the clip that plays then goes on to its end.
 
 ## Image
 
