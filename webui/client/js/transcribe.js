@@ -44,6 +44,7 @@
   var shownRecorderState = 'idle';
 
   var STOP_FIRST_TEXT = 'Stop the recording first.';
+  var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
 
   function isRecorderBusy() {
     return recorder !== null && recorder.state() !== 'idle';
@@ -190,7 +191,7 @@
     words: {
       waitRead: 'Wait until the sound has been read.',
       reading: 'Reading the sound…',
-      waitSent: 'Wait until the sound has been sent.',
+      waitSent: WAIT_SENT_TEXT,
       preparing: 'Preparing the sound…',
       sending: 'Sending the sound…'
     },
@@ -256,6 +257,13 @@
       return byId('transcribe-submit').disabled ? chooseOtherButton : byId('transcribe-submit');
     }
   });
+
+  webui.fileTargets.transcribe = {
+    busyText: function () {
+      return isRecorderBusy() ? STOP_FIRST_TEXT : choice.isUploading() ? WAIT_SENT_TEXT : '';
+    },
+    choose: choice.takeShown
+  };
 
   // ------------------------------------------------------------ the recording
 

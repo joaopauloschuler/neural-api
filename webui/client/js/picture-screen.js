@@ -124,6 +124,12 @@
         upload_bytes_max: limits.upload_bytes_max, taker: words.taker } : null;
     }
 
+    // Why no picture can be taken now, or ''.
+    function busyText() {
+      return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
+        : taskScreen.isSending() || choice.isUploading() ? 'Wait until the image has been sent.' : '';
+    }
+
     // Several pictures at once, only on a screen that makes a picture.
     var several = ownPictureAction ? webui.createPictureSeveral({
       prefix: prefix,
@@ -133,10 +139,7 @@
       resultSize: function (width, height) {
         return config.resultSize ? config.resultSize(width, height, limits) : null;
       },
-      busyText: function () {
-        return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
-          : taskScreen.isSending() || choice.isUploading() ? 'Wait until the image has been sent.' : '';
-      },
+      busyText: busyText,
       onOpen: function () {
         choice.clear();
       },
@@ -443,6 +446,7 @@
     // Only a screen that makes a picture takes results of the other screens.
     if (ownPictureAction) {
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
+      webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
     }
     return { choice: choice, taskScreen: taskScreen, compareView: compareView };
   }

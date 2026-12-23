@@ -16,6 +16,7 @@
 
   var VIDEO_ROUTE = 'video';
   var UPLOAD_PATH = '/api/uploads/video';
+  var WAIT_SENT_TEXT = 'Wait until the video has been sent.';
   // A replaced video's request may still hold the server's one video slot for a moment.
   var BUSY_RETRIES = 5;
   var BUSY_RETRY_MS = 1000;
@@ -151,9 +152,9 @@
       screen: screen,
       uploadPath: UPLOAD_PATH,
       words: {
-        waitRead: 'Wait until the video has been sent.',
+        waitRead: WAIT_SENT_TEXT,
         reading: 'Sending the video…',
-        waitSent: 'Wait until the video has been sent.',
+        waitSent: WAIT_SENT_TEXT,
         preparing: 'Sending the video…',
         sending: 'Sending the video…'
       },
@@ -485,6 +486,15 @@
         webui.setDisabledReason(button, 'ffmpeg', unavailableText || null);
       });
     });
+
+    webui.fileTargets[config.screenName + '/' + VIDEO_ROUTE] = {
+      // A new choice would end the sending of the video before it.
+      busyText: function () {
+        var item = choice.chosen();
+        return unavailableText || ((item && item.isReading) || choice.isUploading() ? WAIT_SENT_TEXT : '');
+      },
+      choose: choice.takeShown
+    };
 
     byId(prefix + '-cancel-send').addEventListener('click', function () {
       if (sending) {

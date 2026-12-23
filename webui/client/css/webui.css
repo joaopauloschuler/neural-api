@@ -860,6 +860,28 @@ h3[tabindex="-1"]:focus {
   font-size: 0.9rem;
 }
 
+.home-file {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+}
+
+.home-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 1rem;
+}
+
+.home-file .result-caption {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.home-file-status {
+  margin: 0.5rem 0 0;
+}
+
 .home-tiles {
   display: grid;
   grid-template-columns: 1fr;

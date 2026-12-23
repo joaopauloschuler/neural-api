@@ -20,6 +20,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-space.js` | The dialog "Free up space" (`#free-space-dialog`) |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
+| `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
@@ -247,6 +248,22 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 | `data-action="cancel"` | “Cancel download” for model and dataset downloads, “Stop” for other tasks, while `queued` or `running` |
 
 ## Home (`#screen-home`)
+
+`#home-file`, above the tiles, takes one file by `#home-file-choose` "Choose a
+file", a drop anywhere on Home or a paste. `data-state="chosen"` shows the file
+name, the tools that take it and `#home-file-cancel` "Cancel":
+
+| File | Tools |
+| --- | --- |
+| Image | "Enlarge", "Cut Out" and, while a model on the server edits images, "Edit in Image" |
+| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
+| Sound or WebM | "Transcribe" |
+
+A tool whose model is missing adds "· Needs a download". The first tool takes
+the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
+screen with the file; no job starts. `#home-file-status` (`role="status"`) says
+why a file is refused, or why a tool's screen is busy; then Home stays open and
+the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-speak`, `#home-tile-transcribe`,
