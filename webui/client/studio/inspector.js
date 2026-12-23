@@ -363,8 +363,15 @@ const stepsKey = (t, section = ui.scope) => `${ctx.state.session.id}:${t.name}:$
 const isTyped = (t) => ui.steps?.key === stepsKey(t) && ui.steps.version === ctx.state.score.version;
 
 function currentSteps(t) {
-  if (isTyped(t)) return ui.steps.text;
-  return workingSteps.get(stepsKey(t))?.text ?? stepsText(value(t, "steps"));
+  return isTyped(t) ? ui.steps.text : committedSteps(t);
+}
+
+const committedSteps = (t) => workingSteps.get(stepsKey(t))?.text ?? stepsText(value(t, "steps"));
+
+// Whether the steps field holds typed steps that have not been committed.
+export function hasTypedSteps() {
+  const t = current();
+  return Boolean(t && isTyped(t) && ui.steps.text !== (committedSteps(t) ?? "").trim());
 }
 
 // Without a save under way or a paint in progress, the server's score wins.

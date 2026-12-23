@@ -844,7 +844,7 @@ See the [workflow and shortcuts](README.md#synth-music) and
 
 | Element | Behaviour |
 | --- | --- |
-| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
+| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. Without contact, Score file shows Not saved, no contact and saves the text when contact returns. The browser asks before a reload while an edit, note words or typed steps are unsaved. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
 | `.transport`, `#render-badge`, `#retry-render` | Keep playback controls visible when scrolling. Show when previous audio still plays during an update. Offer Retry on failure. A/B names the comparison score (A) or draft (B). A variation has its own indicator. |
 | `#arrangement`, `#section-nav` | Scroll the timeline, note lane and track cells together. Keep track controls on the left and the timeline at the top. Size columns by bar count. Show section buttons when columns overflow. These buttons only scroll. |
 | `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, move earlier, move later, add, duplicate and remove controls for the selection. |

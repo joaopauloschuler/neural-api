@@ -4,9 +4,9 @@
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { initLibrary } from "./library.js";
-import { initInspector, showInspector, tickInspector } from "./inspector.js";
-import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
-import { finishNote, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
+import { hasTypedSteps, initInspector, showInspector, tickInspector } from "./inspector.js";
+import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
+import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
 import { initStrip, showFacts, tickChords } from "./strip.js";
 import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
@@ -133,6 +133,7 @@ let busyCount = 0;
 let editsPending = 0;
 const delayedEdits = new Map();
 let failedEdits = 0;
+let isContactLost = false; // the last failed edit got no answer
 const hasPendingEdits = () => Boolean(state.typing || editsPending || delayedEdits.size);
 
 function showDraftState() {
@@ -178,6 +179,7 @@ async function draftVersion() {
   await editChain;
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
+  if (failures !== failedEdits && isContactLost) throw new Error("The edit was not saved: no contact with the program. Try again.");
   if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
@@ -195,8 +197,24 @@ function commit(ops, label, beforeShow) {
 }
 
 // Typed score text (the score file) as the next version, as an edit.
-function commitText(text) {
-  return commitWith((version) => api.text(version, text));
+// `unanswered`: the texts sent whose reply has not arrived. The server may have saved one of them.
+function commitText(text, unanswered) {
+  return commitWith(async (version) => {
+    if (unanswered.size) {
+      const doc = await api.openSession(state.session.id);
+      if (doc.score?.text === text && doc.score.version !== version) return { ...doc, ok: true };
+      if (unanswered.has(doc.score?.text)) version = doc.score.version;
+    }
+    unanswered.add(text);
+    try {
+      const r = await api.text(version, text);
+      unanswered.clear();
+      return r;
+    } catch (err) {
+      if (err.status !== 0) unanswered.delete(text);
+      throw err;
+    }
+  });
 }
 
 function commitWith(send, beforeShow) {
@@ -229,7 +247,7 @@ function commitWith(send, beforeShow) {
     } catch (err) {
       status(err.message, "error");
       problem(err.message);
-      return { ok: false, problems: [{ where: "", message: err.message }] };
+      return { ok: false, status: err.status, problems: [{ where: "", message: err.message }] };
     }
   };
   busy(1);
@@ -237,7 +255,10 @@ function commitWith(send, beforeShow) {
   showDraftState();
   return serial(async () => {
     const result = await run();
-    if (!result.ok) failedEdits++;
+    if (!result.ok) {
+      failedEdits++;
+      isContactLost = result.status === 0;
+    }
     return result;
   }).finally(() => {
     busy(-1);
@@ -698,7 +719,10 @@ function wireConnection() {
   onConnection((up) => {
     if (up) delete document.body.dataset.offline;
     else document.body.dataset.offline = "1";
-    if (up) reconnect();
+    if (up) {
+      retryScoreText();
+      reconnect();
+    }
   });
 }
 
@@ -738,6 +762,7 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
+  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps());
 }
 
 // A Library action already returned the score. A reload or a history visit opens the

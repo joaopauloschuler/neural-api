@@ -133,7 +133,7 @@ export function tickNotes(seconds) {
 // ----- the note editor ---------------------------------------------------------------------------
 
 // Whether the open editor holds words that differ from its note's (a new note: any words).
-function hasUnsavedWords() {
+export function hasUnsavedWords() {
   if (!editor) return false;
   const saved = editor.id ? notes().find((n) => n.id === editor.id)?.text || "" : "";
   return $("note-text").value.trim() !== saved;

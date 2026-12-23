@@ -1969,12 +1969,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the browser cannot read is refused and the recording is gone too. Keeping
       it until the file is read needs a change in
       `webui/client/js/file-choice.js`.
-- [ ] Synth Studio, Score file: when the server is unreachable for one check of
-      typed text (`check`, `keep` in `webui/client/studio/json_edit.js`), the
-      page reports the connection error as a problem in the text and never
-      checks or saves it again until the user types. A reload then loses typed
-      text, pending edits and an unsaved listening note without a browser
-      question: Studio never calls `webui.askBeforeUnload`.
 - [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
       cancel the load (`ensureLoaded` reads `request.signal`, which
       `startReply` never sets). Read in the code.
