@@ -4,6 +4,7 @@
 
   var webui = window.webui;
   var classifiers = webui.classifiers;
+  var store = webui.checkpoints;
   var byId = webui.byId;
   var element = byId('dataset-pictures');
   var status = byId('dataset-pictures-status');
@@ -13,6 +14,7 @@
   var retry = byId('dataset-pictures-retry');
   var area = byId('dataset-pictures-area');
   var grid = byId('dataset-pictures-grid');
+  var classifyReason = byId('dataset-pictures-classify-reason');
   var countLine = byId('dataset-pictures-count');
   var more = byId('dataset-pictures-more');
   var external = byId('dataset-pictures-external');
@@ -106,6 +108,10 @@
       if (isDeleted) {
         showDeleted();
       } else {
+        if (tile.contains(document.activeElement)) {
+          // The focused button goes, so the dialog keeps the focus.
+          element.focus();
+        }
         tile.textContent = 'This picture could not be read.';
       }
     });
@@ -115,20 +121,49 @@
     return classes[classIndex][part === 'training' ? 'training' : 'held_out'];
   }
 
+  // The picture buttons wait for a usable classifier; one line says why, or what a press does.
+  function renderClassifyReason() {
+    var reason = !store.reply ? 'Reading the list of models…'
+      : store.onDisk('classify').length ? '' : 'Train a classifier first to classify these pictures.';
+    grid.querySelectorAll('button').forEach(function (button) {
+      webui.setDisabledReason(button, 'model', reason);
+    });
+    webui.setTextIfChanged(classifyReason, reason || 'Press a picture to classify it.');
+  }
+
+  function classifyPicture(url, position) {
+    var className = classes[classIndex].name;
+    webui.classifyView.takePicture({
+      url: url,
+      name: className + ', ' + (part === 'training' ? 'training' : 'held-out') + ' picture ' + (position + 1) + '.png',
+      className: className,
+      part: part
+    });
+  }
+
   function showMore() {
     var serial = gridSerial;
     var total = partCount();
     var shownCount = Math.min(grid.children.length + PICTURES_PER_STEP, total);
     for (var position = grid.children.length; position < shownCount; position++) {
       var tile = document.createElement('li');
+      var button = document.createElement('button');
       var picture = document.createElement('img');
+      var url = classifiers.datasetPath(datasetId) + '/pictures/' + classIndex + '/' + part + '/' + position;
       picture.loading = 'lazy';
       picture.alt = 'Picture ' + (position + 1).toLocaleString('en-US');
       picture.onerror = onPictureError.bind(null, tile, serial);
-      tile.appendChild(picture);
+      button.type = 'button';
+      button.title = 'Classify this picture';
+      button.setAttribute('aria-label', button.title + ': ' + picture.alt);
+      button.setAttribute('aria-describedby', classifyReason.id);
+      button.onclick = classifyPicture.bind(null, url, position);
+      button.appendChild(picture);
+      tile.appendChild(button);
       grid.appendChild(tile);
-      picture.src = classifiers.datasetPath(datasetId) + '/pictures/' + classIndex + '/' + part + '/' + position;
+      picture.src = url;
     }
+    renderClassifyReason();
     countLine.textContent = shownCount.toLocaleString('en-US') + ' of ' + classifiers.count(total, 'picture');
     more.hidden = shownCount === total;
   }
@@ -217,6 +252,8 @@
       countLine.focus();
     }
   };
+
+  store.subscribe(renderClassifyReason);
 
   retry.onclick = function () {
     // The button hides while the request runs, so the dialog keeps the focus.

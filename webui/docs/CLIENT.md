@@ -993,6 +993,9 @@ address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
 index and the counts in that reply. When pictures fail to load, one
 `GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
 picture. Errors of a class or part shown earlier are dropped.
+A press on a picture calls `webui.classifyView.takePicture`.
+`renderClassifyReason` runs at each `webui.checkpoints` change and disables
+the picture buttons while `onDisk('classify')` is empty.
 
 **Transform.** `webui.datasetTransformHash(id, width, height)` opens
 `#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
@@ -1121,7 +1124,10 @@ It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
 the Classify view and the Trained models list; `classifiers.js` calls
 `webui.classifyView.open(modelId)` / `.close(isLists)` and the end of a
-training links with `.hash(modelId)`.
+training links with `.hash(modelId)`. `.takePicture({url, name, className,
+part})` reserves the picture choice, opens `#classifiers/classify` and fetches
+the picture. A file the user chooses before the fetch ends wins. While an
+upload runs it announces that and changes nothing.
 
 | Part | Does |
 | --- | --- |

@@ -3196,6 +3196,23 @@ h3[tabindex="-1"]:focus {
   text-align: center;
 }
 
+/* The tile cuts what lies outside it, so the focus ring is drawn inside. */
+.dataset-pictures-grid button {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.dataset-pictures-grid button:focus-visible {
+  outline-offset: -2px;
+}
+
+.dataset-pictures-grid button:hover:enabled {
+  background: var(--bs-secondary-bg);
+}
+
 .dataset-pictures-grid img {
   width: 100%;
   height: 100%;

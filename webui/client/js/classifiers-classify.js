@@ -318,6 +318,27 @@
     }
   }
 
+  // Opens the view with a stored picture {url, name, className, part} as its choice; the user presses Classify.
+  function takePicture(picture) {
+    var choice = pictureScreen.choice;
+    var serial = choice.reserve(picture.name);
+    if (!serial) {
+      webui.announce('Wait until the image has been sent.');
+      return;
+    }
+    window.location.hash = classifyHash('');
+    window.fetch(picture.url).then(function (reply) {
+      if (!reply.ok) {
+        throw new Error('HTTP ' + reply.status);
+      }
+      return reply.blob();
+    }).then(function (blob) {
+      choice.choose(new File([blob], picture.name, { type: blob.type }), serial);
+    }).catch(function () {
+      choice.fail(serial, 'This picture could not be read. Choose another picture.');
+    });
+  }
+
   // ---------------------------------------------------------------- Trained models list
 
   function showModelsError(text) {
@@ -592,5 +613,11 @@
     }
   });
 
-  webui.classifyView = { open: open, close: close, hash: classifyHash, showModelActions: showModelActions };
+  webui.classifyView = {
+    open: open,
+    close: close,
+    hash: classifyHash,
+    takePicture: takePicture,
+    showModelActions: showModelActions
+  };
 })();

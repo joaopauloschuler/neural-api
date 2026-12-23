@@ -1027,6 +1027,15 @@ first class. Choosing a class name in the table changes the class, and
 shown, such as “12 of 90 pictures”. A picture that fails to load reads “This
 picture could not be read.”
 
+Each picture is a button, “Classify this picture”. A press opens the
+[Classify view](#classifiers-screen-classifiers) with the picture chosen,
+named like “circle, held-out picture 12.png”. The user then presses
+“Classify”. The line above the pictures (`#dataset-pictures-classify-reason`)
+reads “Press a picture to classify it.” The buttons are disabled while it reads
+“Reading the list of models…” or “Train a classifier first to classify these
+pictures.” While Classify still sends an image, the dialog stays open and the
+page announces “Wait until the image has been sent.”
+
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for
 the copy. It explains that the copy keeps the classes and split. “Unknown”
@@ -1465,7 +1474,7 @@ screens’ `data-screen-state`.
 | `#classify-view-model` | “View in Models” opens the selected classifier’s pane. |
 | `#classify-checkpoint-choice` | "Model: <name>" with one trained model, a select "Model" with several (a choice changes the address); "All trained models" links to `#classifiers` |
 | `#classify-model-facts` | 'Trained on "Shapes" · input 64 × 48 px · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · 8 epochs · your own network of 3 layers · continued from "Shapes" after its epoch 6 · trained today' (at most 8 class names, then "and 3 more"; the network and the start only when the server gives them) |
-| `#classify-drop` | Drop, paste or choose a picture. The browser sends the original size within the upload limits. The server resizes it to the model’s input for classification. |
+| `#classify-drop` | Drop, paste or choose a picture, or press one in View pictures. If that one cannot be fetched: “This picture could not be read. Choose another picture.” The browser sends the original size within the upload limits. The server resizes it to the model’s input for classification. |
 | `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
 | `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |
 | `#classify-result` | The picture, its original size and elapsed time. `#classify-result-model` names the answering model and its input dimensions, including when another model is selected. `#classify-best` and `#classify-classes` show the best answer and ranked probabilities. `#classify-class-count` gives the total. `#classify-weak-note` flags a lead below 15 percentage points. The note explains that the model always picks one of its classes. “Classify another picture” clears the picture and keeps the model. |
