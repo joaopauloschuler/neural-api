@@ -204,6 +204,9 @@ type
     procedure TestPlainTextContentUnigram;
     procedure TestPlainTextContentMergedControlPiece;
     procedure TestPlainTextContentAllFormats;
+    // Every mark of every format is an added token and stands at both ends of
+    // the contents: a span one byte too long would unmatch the markup.
+    procedure TestPlainTextContentEveryMark;
     procedure TestLoadChatTemplateFromTokenizerConfig;
     procedure TestUnknownFormatRaises;
     // mini-Jinja interpreter (chat templates v2)
@@ -3456,6 +3459,88 @@ begin
     end;
   finally
     Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentEveryMark;
+var
+  Tok, NoTokens: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat;
+  Marks: TStringArray;
+  Mark, Name: string;
+  MarkIds, Expected: TNeuralIntegerArray;
+  ContinueFinal: boolean;
+
+  // System (where the format has one), user and, unless ContinueFinal,
+  // assistant message, with Text at both ends of the contents.
+  function Encoded(const Text: string; Plain: boolean): TNeuralIntegerArray;
+  var
+    Messages: TChatMessages;
+  begin
+    Messages := nil;
+    if not (ChatFormat in [cfGemma, cfMistral]) then
+      Messages := [ChatMessage('system', StringOfChar(' ', 20) + Text +
+        'the' + Text)];
+    Messages := Concat(Messages, [ChatMessage('user', Text + 'cat' + Text)]);
+    if not ContinueFinal then
+      Messages := Concat(Messages, [ChatMessage('assistant', Text + 'the' +
+        Text + '</think>' + Text + 'dog' + Text)]);
+    Result := EncodeChat(Tok, ChatFormat, Messages, ChatTemplateOptions(true,
+      ContinueFinal, reDefault, Plain));
+  end;
+
+  function OnlyMarks(const Ids: TNeuralIntegerArray): string;
+  var
+    Id, MarkId: integer;
+  begin
+    Result := '';
+    for Id in Ids do
+      for MarkId in MarkIds do
+        if Id = MarkId then Result := Result + ' ' + IntToStr(Id);
+  end;
+
+  function AllIds(const Ids: TNeuralIntegerArray): string;
+  var
+    Id: integer;
+  begin
+    Result := '';
+    for Id in Ids do Result := Result + ' ' + IntToStr(Id);
+  end;
+
+begin
+  NoTokens := TNeuralHFTokenizer.Create();
+  try
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Marks := OrdinaryTextMarkup(NoTokens, ChatFormat).Split([' ']);
+      Tok := TNeuralHFTokenizer.Create();
+      try
+        Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+        MarkIds := nil;
+        for Mark in Marks do
+        begin
+          if not Tok.HasAddedToken(Mark) then Tok.AddToken(Mark);
+          MarkIds := Concat(MarkIds, [Tok.Encode(Mark)[0]]);
+        end;
+        for ContinueFinal := false to true do
+        begin
+          Name := ChatFormatName(ChatFormat) + ' continue ' +
+            BoolToStr(ContinueFinal, true) + ' ';
+          Expected := Encoded('', {Plain=}true);
+          AssertTrue(Name + 'has marks', OnlyMarks(Expected) <> '');
+          if ChatFormat <> cfQwen3_8 then // </think> is a mark in the content
+            AssertEquals(Name + 'harmless contents keep their ids',
+              AllIds(Encoded('', {Plain=}false)), AllIds(Expected));
+          for Mark in Marks do
+            AssertEquals(Name + Mark, OnlyMarks(Expected),
+              OnlyMarks(Encoded(Mark, {Plain=}true)));
+        end;
+      finally
+        Tok.Free;
+      end;
+    end;
+  finally
+    NoTokens.Free;
   end;
 end;
 

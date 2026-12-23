@@ -2458,7 +2458,7 @@ function RenderContinueFinal(ChatFormat: TNeuralChatFormat;
 var
   Sentinel, Rendered: string;
   Tagged: TChatMessages;
-  Cnt, TagLoc, MessagesHi: integer;
+  Cnt, TagLoc, MessagesHi, LeadLen: integer;
 begin
   if Length(Messages) = 0 then
     raise ENeuralChatError.Create(
@@ -2477,7 +2477,14 @@ begin
     raise ENeuralChatError.Create(
       'continue_final_message: the final message did not appear in the ' +
       'rendered chat');
-  Result := PyStrip(Copy(Rendered, 1, TagLoc - 1));
+  Rendered := Copy(Rendered, 1, TagLoc - 1);
+  Result := PyStrip(Rendered);
+  // A template that opens with content (LLaVA) can lose leading blanks here:
+  // move the spans with the text.
+  LeadLen := Pos(Result, Rendered) - 1;
+  if LeadLen > 0 then
+    for Cnt := 0 to High(ContentSpans) do
+      Dec(ContentSpans[Cnt].Start, LeadLen);
 end;
 
 function RenderWithOptions(ChatFormat: TNeuralChatFormat;

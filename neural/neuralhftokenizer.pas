@@ -343,6 +343,10 @@ type
         APieceCount: integer; const PieceScoreV: array of double);
       procedure UnigramWord(const PieceText: string; Ids: TIntegerList);
       procedure EmitTokenOrFallback(const Symbol: string; Ids: TIntegerList);
+      // For a control token that merges spelled out of plain text: emits its
+      // codepoints one by one. False for a single codepoint. Apart from
+      // EmitTokenOrFallback, whose hot path then has no managed temporary.
+      function EmitCodePoints(const Symbol: string; Ids: TIntegerList): boolean;
       function BertNormalize(const Segment: string): string;
       procedure BertPieces(const Segment: string; Pieces: TStringList);
       procedure WordPieceWord(const WordText: string; Ids: TIntegerList);
@@ -4344,27 +4348,12 @@ end;
 procedure TNeuralHFTokenizer.EmitTokenOrFallback(const Symbol: string;
   Ids: TIntegerList);
 var
-  TokenId, Cnt, SymbolLen, StartCount, CPStart: integer;
+  TokenId, Cnt, SymbolLen, StartCount: integer;
 begin
   TokenId := VocabFind(Symbol);
   if (TokenId >= 0) and IsBlockedControlId(TokenId) then
   begin
-    // Merges spelled a control token (SentencePiece vocabularies hold their
-    // control pieces): emit its codepoints one by one instead.
-    SymbolLen := Length(Symbol);
-    Cnt := 1;
-    NextCodePoint(Symbol, Cnt);
-    if Cnt <= SymbolLen then
-    begin
-      Cnt := 1;
-      while Cnt <= SymbolLen do
-      begin
-        CPStart := Cnt;
-        NextCodePoint(Symbol, Cnt);
-        EmitTokenOrFallback(Copy(Symbol, CPStart, Cnt - CPStart), Ids);
-      end;
-      Exit;
-    end;
+    if EmitCodePoints(Symbol, Ids) then Exit;
     TokenId := -1;
   end;
   if TokenId >= 0 then
@@ -4401,6 +4390,25 @@ begin
   else if (FUnkId >= 0) and ((not FFuseUnk) or (Ids.Count = 0) or
     (Ids[Ids.Count - 1] <> FUnkId)) then
     Ids.Add(FUnkId);
+end;
+
+function TNeuralHFTokenizer.EmitCodePoints(const Symbol: string;
+  Ids: TIntegerList): boolean;
+var
+  Position, CPStart, SymbolLen: integer;
+begin
+  SymbolLen := Length(Symbol);
+  Position := 1;
+  NextCodePoint(Symbol, Position);
+  Result := Position <= SymbolLen;
+  if not Result then exit;
+  Position := 1;
+  while Position <= SymbolLen do
+  begin
+    CPStart := Position;
+    NextCodePoint(Symbol, Position);
+    EmitTokenOrFallback(Copy(Symbol, CPStart, Position - CPStart), Ids);
+  end;
 end;
 
 function TNeuralHFTokenizer.IsBlockedControlId(Id: integer): boolean;
