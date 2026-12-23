@@ -5765,3 +5765,14 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
+- [ ] NC18 — Memory of the vision tower: Qwen3.5-4B on a GPU peaked at
+      24.5 GB of host memory with one 800x500 picture, against 7.7 GB without.
+      Find where the memory goes and reduce it.
+- [ ] NC19 — Six OpenCL failures of `TTestNeuralNumerical` on an NVIDIA L4:
+      `TestBicubicUpsampleBackwardOpenCLParity`,
+      `FusedSDPANonCausalOpenCLParity`, `FusedSDPAFlashCausalOpenCLParity`,
+      `TestActivationOpenCLExtremeInputs`, `TestRoPEOpenCLExtremeInputs`
+      (results slightly over their limits) and `TestConvRowBiasOpenCLParity`
+      (expected 36284, was 108860).
+- [ ] NC20 — Web UI Chat offers no pictures for Qwen3.5 checkpoints: its file
+      test (`ChatAttachmentKindsOnDisk`) knows only the Gemma 4 family.
