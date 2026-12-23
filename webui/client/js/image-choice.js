@@ -492,14 +492,31 @@
 
   // ------------------------------------------------------------ actual size
 
+  // The Bootstrap modal of a picture dialog: it hides on another address, and the focus returns to opener().
+  function createPictureModal(element, opener) {
+    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    // A running job or another screen can have hidden the button meanwhile.
+    element.addEventListener('hidden.bs.modal', function () {
+      var button = opener();
+      var target = button.offsetParent ? button : document.querySelector('[data-screen]:not([hidden]) h1');
+      target.focus({ preventScroll: true });
+    });
+    document.addEventListener('webui:route', function () {
+      modal.hide();
+    });
+    return modal;
+  }
+
   // The dialog "Actual size", one for all screens: open(opener, output, comparison).
   function createPictureView() {
     var element = byId('picture-view-dialog');
     var scroller = byId('picture-view-scroller');
     var actualRadio = byId('picture-view-actual');
-    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
     var compareView = createCompareView('picture-view', '');
     var openerButton = null;
+    var modal = createPictureModal(element, function () {
+      return openerButton;
+    });
 
     function centre() {
       scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;
@@ -519,14 +536,6 @@
     element.addEventListener('shown.bs.modal', function () {
       applySize();
       scroller.focus();
-    });
-    // A running job or another screen can have hidden the button meanwhile.
-    element.addEventListener('hidden.bs.modal', function () {
-      var target = openerButton.offsetParent ? openerButton : document.querySelector('[data-screen]:not([hidden]) h1');
-      target.focus({ preventScroll: true });
-    });
-    document.addEventListener('webui:route', function () {
-      modal.hide();
     });
 
     return function (opener, output, comparison) {
@@ -556,6 +565,7 @@
     backgroundCss: backgroundCss,
     previewUrl: previewUrl,
     thumbnailUrl: thumbnailUrl,
+    createPictureModal: createPictureModal,
     fileToSend: fileToSend,
     unreadableText: unreadableText
   };

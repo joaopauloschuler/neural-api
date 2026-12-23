@@ -1623,6 +1623,16 @@ missing or does not load ends the run with one sentence, and the pictures left
 read Stopped. The browser asks before the page closes during a run; a reload
 ends it.
 
+A Done row, also during the run, has a thumbnail, the button “Show <name> and
+its classes”. It opens the dialog `#classify-picture-dialog`, titled with the
+file name: the larger picture, the ranked classes with bars and their count as
+for one picture, and the close-call sentence. “3 of 29 classified pictures” is
+beside “Previous” and “Next”, which follow the visible Done rows in table order
+and stop at the ends. A picture that does not load reads “WebUI could not load
+this picture. It may have been deleted from the server. Its classes are still
+shown.” Close and Escape put the focus on the thumbnail of the picture shown
+last. Another address, or another choice of pictures, closes the dialog.
+
 At the end, also after Stop, the panel shows and announces “Classified 29 of 30
 pictures.” and the best classes, largest first (“dog: 17 · cat: 12 · 1 not
 classified”); the focus goes from Stop to “Choose other pictures”. “Save as CSV”
@@ -1651,6 +1661,10 @@ for dog (2)” (`#classify-batch-mix-ups`). “Disagreements only”
 other row, also the failed, stopped and uncomparable ones, and says “7 of 50
 pictures shown”. The CSV file still holds every picture. A new table starts with
 the button off.
+
+The dialog of a thumbnail adds “Dataset class: cat”, with “Disagrees” or “The
+model does not have this class” after it. With “Disagreements only” on, it
+counts “3 of 7 disagreements” and visits only those.
 
 The end of a single classification is announced once: "Most likely: cat, 87%.",
 then the comparison with the dataset class if there is one; the focus goes to

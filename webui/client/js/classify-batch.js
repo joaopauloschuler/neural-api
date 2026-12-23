@@ -2,7 +2,8 @@
  * classify-batch.js -- 2 to 50 pictures in the Classify view (classifiers-classify.js): the table that
  * takes the place of the single picture's layout, and the run that reads, uploads and classifies the
  * pictures one after another with POST /api/classify. A sample of a dataset's held-out pictures (View
- * pictures) is compared with the dataset's classes. See docs/CLIENT.md "Classifiers".
+ * pictures) is compared with the dataset's classes. A thumbnail in a Done row opens a dialog with the
+ * larger picture and its classes. See docs/CLIENT.md "Classifiers".
  */
 (function () {
   'use strict';
@@ -35,6 +36,7 @@
 
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
   // onOpen() (it gives way), probabilityText(probability), closeText(categories),
+  // renderClasses(list, output) and classCountText(output) (a result's classes, as the single layout shows them),
   // classNamesOf(modelId) (every class of the model, null before its details are here).
   function createClassifyBatch(config) {
     var panel = byId('classify-batch');
@@ -45,10 +47,10 @@
     var closeButton = byId('classify-batch-close');
     var saveButton = byId('classify-batch-save');
     var disagreementsButton = byId('classify-batch-disagreements');
-    // {file, name, status, className, probability, isClose, error, element} per picture, in the order chosen;
-    // className and probability are set when status is 'done', error when it is 'failed'. A picture of a
-    // sample also has url (fetched as file at its turn), datasetClass and, when 'done', agreement: 'Yes', 'No'
-    // or '' when the model does not have datasetClass.
+    // {file, name, thumbnailUrl, status, className, probability, isClose, output, error, element} per picture, in
+    // the order chosen; className, probability and output are set when status is 'done', error when it is
+    // 'failed'. A picture of a sample also has url (fetched as file at its turn), datasetClass and, when 'done',
+    // agreement: 'Yes', 'No' or '' when the model does not have datasetClass.
     var rows = [];
     var isSample = false;
     // {modelId, modelName, classNames, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
@@ -103,6 +105,15 @@
         probability: row.status === 'done' ? config.probabilityText(row.probability) : '',
         note: row.error || [comparisonNote(row), row.isClose ? 'Close call' : ''].filter(Boolean).join(' · ')
       });
+      var isDone = row.status === 'done';
+      thumbnailButton(row).hidden = !isDone;
+      if (isDone) {
+        webui.field(row.element, 'thumbnail').src = row.thumbnailUrl;
+      }
+    }
+
+    function thumbnailButton(row) {
+      return row.element.querySelector('[data-action="show"]');
     }
 
     function comparisonNote(row) {
@@ -118,6 +129,7 @@
       if (isEnded(row)) {
         row.file = null;
         renderProgress('');
+        detail.refresh();
       }
     }
 
@@ -186,6 +198,7 @@
 
     // sampleText: the line above the table of a sample, '' for the user's own pictures.
     function open(pictureItems, sampleText) {
+      detail.close();
       var hadFocus = hasFocusIn(singleLayout) || hasFocusIn(panel);
       config.onOpen();
       var list = byId('classify-batch-rows');
@@ -193,10 +206,14 @@
       isSample = sampleText !== '';
       byId('classify-batch-dataset-class').hidden = !isSample;
       rows = pictureItems.map(function (item) {
-        var row = Object.assign({ file: null, url: '', datasetClass: '', status: 'waiting', className: '',
-          probability: null, isClose: false, agreement: '', error: '',
+        var row = Object.assign({ file: null, url: '', datasetClass: '', thumbnailUrl: '', status: 'waiting',
+          className: '', probability: null, isClose: false, output: null, agreement: '', error: '',
           element: webui.cloneTemplate('tpl-classify-batch-row') }, item);
         webui.field(row.element, 'dataset-class').hidden = !isSample;
+        thumbnailButton(row).setAttribute('aria-label', 'Show ' + row.name + ' and its classes');
+        thumbnailButton(row).addEventListener('click', function () {
+          detail.open(row);
+        });
         renderRow(row);
         list.appendChild(row.element);
         return row;
@@ -222,6 +239,7 @@
 
     // The single picture's layout comes back; the focus is the caller's.
     function close() {
+      detail.close();
       showRefusal('');
       showDisagreementsOnly(false);
       rows = [];
@@ -237,6 +255,7 @@
         return true;
       }
       if (files.length === 1) {
+        detail.close();
         var hadFocus = panel.contains(document.activeElement);
         close();
         if (hadFocus) {
@@ -279,6 +298,124 @@
       return run ? 'Wait until the ' + rows.length + ' pictures are classified, or press Stop in Classify.' : '';
     }
 
+    // ---------------------------------------------------------------- one picture
+
+    // The dialog with the larger picture and the classes of a Done row; Previous and Next follow the visible ones.
+    function createDetail() {
+      var element = byId('classify-picture-dialog');
+      var pictureBox = byId('classify-picture-box');
+      var previousButton = byId('classify-picture-previous');
+      var nextButton = byId('classify-picture-next');
+      var shownRow = null;   // the row shown; null while the dialog is closed
+      var closedRow = null;  // the row shown last, whose thumbnail gets the focus
+      var modal = pictures.createPictureModal(element, function () {
+        return thumbnailButton(closedRow);
+      });
+
+      function visibleDoneRows() {
+        return rows.filter(function (row) {
+          return row.status === 'done' && !row.element.hidden;
+        });
+      }
+
+      // "3 of 29 classified pictures", or "3 of 7 disagreements" with the filter on.
+      function positionText() {
+        var doneRows = visibleDoneRows();
+        var isFiltered = disagreementsButton.getAttribute('aria-pressed') === 'true';
+        return doneRows.indexOf(shownRow) + 1 + ' of ' + (isFiltered
+          ? webui.classifiers.count(doneRows.length, 'disagreement')
+          : webui.classifiers.count(doneRows.length, 'classified picture'));
+      }
+
+      // A disabled button loses the focus: it goes to the other button, else to Close.
+      function refresh() {
+        if (!shownRow) {
+          return;
+        }
+        var doneRows = visibleDoneRows();
+        var rowPos = doneRows.indexOf(shownRow);
+        var focused = document.activeElement;
+        webui.setTextIfChanged(byId('classify-picture-position'), positionText());
+        previousButton.disabled = rowPos === 0;
+        nextButton.disabled = rowPos === doneRows.length - 1;
+        if ((focused === previousButton || focused === nextButton) && focused.disabled) {
+          var other = focused === nextButton ? previousButton : nextButton;
+          (other.disabled ? byId('classify-picture-close') : other).focus();
+        }
+      }
+
+      // A new <img> for each picture, so a late error of the one before changes nothing.
+      function renderPicture(row) {
+        var image = document.createElement('img');
+        var failure = byId('classify-picture-failure');
+        image.alt = 'Classified picture: ' + row.name;
+        image.addEventListener('error', function () {
+          if (image.parentNode) {
+            image.remove();
+            failure.hidden = false;
+          }
+        });
+        removePicture();
+        pictureBox.insertBefore(image, failure);
+        image.src = row.output.url;
+      }
+
+      function removePicture() {
+        byId('classify-picture-failure').hidden = true;
+        pictureBox.querySelectorAll('img').forEach(function (image) {
+          image.remove();
+        });
+      }
+
+      // The table behind the dialog follows, so the thumbnail that gets the focus is in view.
+      function show(row) {
+        shownRow = row;
+        closedRow = row;
+        byId('classify-picture-title').textContent = row.name;
+        renderPicture(row);
+        showLine('classify-picture-dataset-class', isSample
+          ? ['Dataset class: ' + row.datasetClass, comparisonNote(row)].filter(Boolean).join(' · ') : '');
+        config.renderClasses(byId('classify-picture-classes'), row.output);
+        byId('classify-picture-class-count').textContent = config.classCountText(row.output);
+        showLine('classify-picture-close-call', config.closeText(row.output.info.categories));
+        refresh();
+        row.element.scrollIntoView({ block: 'nearest' });
+      }
+
+      // step -1 or 1: the visible Done row before or after the one shown.
+      function move(step) {
+        var doneRows = visibleDoneRows();
+        show(doneRows[doneRows.indexOf(shownRow) + step]);
+        byId('classify-picture-spoken').textContent = shownRow.name + '. Most likely: ' + shownRow.className + ', ' +
+          config.probabilityText(shownRow.probability) + '. ' + positionText() + '.';
+      }
+
+      previousButton.addEventListener('click', function () {
+        move(-1);
+      });
+      nextButton.addEventListener('click', function () {
+        move(1);
+      });
+      element.addEventListener('hidden.bs.modal', function () {
+        shownRow = null;
+        removePicture();
+      });
+
+      return {
+        open: function (row) {
+          byId('classify-picture-spoken').textContent = '';
+          show(row);
+          modal.show();
+        },
+        close: function () {
+          modal.hide();
+        },
+        refresh: refresh
+      };
+    }
+
+    var detail = createDetail();
+
     // ---------------------------------------------------------------- the run
 
     function isEnding(ownRun) {
@@ -309,7 +446,8 @@
       }
     }
 
-    // The bytes to send: as the single screen sends them, a picture above the pixel limits made smaller.
+    // The bytes to send, as the single screen sends them, a picture above the pixel limits made smaller;
+    // the row gets its thumbnail.
     async function preparePicture(row, limits) {
       var picture = null;
       try {
@@ -319,6 +457,7 @@
       }
       var bitmap = picture.bitmap;
       try {
+        row.thumbnailUrl = pictures.thumbnailUrl(bitmap);
         var blob = null;
         if (pictures.tooLargeText(bitmap.width, bitmap.height, limits)) {
           var size = pictures.sizeWithinLimits(bitmap.width, bitmap.height, limits);
@@ -366,6 +505,7 @@
       } else if (job.state === 'done' && categories.length) {
         row.className = categories[0].name;
         row.probability = categories[0].probability;
+        row.output = output;
         row.isClose = config.closeText(categories) !== '';
         if (isSample && ownRun.classNames.indexOf(row.datasetClass) >= 0) {
           row.agreement = row.className === row.datasetClass ? 'Yes' : 'No';

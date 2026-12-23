@@ -4069,6 +4069,54 @@ h3[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* The first column is kept free until the thumbnail comes, so the rows do not move during a run. */
+.classify-batch-picture {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 11rem;
+  min-height: 3rem;
+}
+
+.classify-batch-picture > [data-field="name"] {
+  grid-column: 2;
+}
+
+.classify-thumbnail {
+  width: 3rem;
+  height: 3rem;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+  background: var(--bs-tertiary-bg);
+}
+
+.classify-thumbnail:hover {
+  border-color: var(--bs-primary);
+}
+
+.classify-thumbnail img,
+.classify-picture-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* One height for every picture, so Previous and Next stay in place. */
+.classify-picture-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: min(38vh, 24rem);
+  margin-bottom: 1rem;
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+  text-align: center;
+}
+
 .classify-batch .classifiers-table td {
   padding-right: 1rem;
 }

@@ -167,11 +167,9 @@
 
   // ---------------------------------------------------------------- the result
 
-  // The classes as a list with a bar each (the first emphasised), the count and the unsure sentence.
-  function renderAnswer(output) {
-    var info = output.info || {};
+  // Fills list with the classes of a result, a bar each (the first emphasised).
+  function renderClasses(list, output) {
     var categories = categoriesOf(output);
-    var list = byId('classify-classes');
     list.textContent = '';
     categories.forEach(function (category) {
       var item = webui.cloneTemplate('tpl-classify-class');
@@ -179,12 +177,23 @@
       webui.setProgress(item.querySelector('.classify-class-bar'), category.probability);
       list.appendChild(item);
     });
+  }
+
+  // "4 classes in all.", or "12 classes in all; the list shows the 5 most likely."
+  function classCountText(output) {
+    var shownCount = categoriesOf(output).length;
+    var classCount = (output.info && output.info.category_count) || shownCount;
+    return parts().count(classCount, 'class', 'classes') + ' in all' +
+      (shownCount < classCount ? '; the list shows the ' + shownCount + ' most likely.' : '.');
+  }
+
+  // The classes, the best one, the count and the unsure sentence.
+  function renderAnswer(output) {
+    renderClasses(byId('classify-classes'), output);
     var best = bestClassText(output);
     webui.setTextIfChanged(byId('classify-best'), best ? 'Most likely: ' + best : '');
-    var classCount = info.category_count || categories.length;
-    webui.setTextIfChanged(byId('classify-class-count'), parts().count(classCount, 'class', 'classes') + ' in all' +
-      (categories.length < classCount ? '; the list shows the ' + categories.length + ' most likely.' : '.'));
-    var close = closeText(categories);
+    webui.setTextIfChanged(byId('classify-class-count'), classCountText(output));
+    var close = closeText(categoriesOf(output));
     webui.setTextIfChanged(byId('classify-weak-note'), close);
     byId('classify-weak-note').hidden = !close;
     renderAnswerModel(output);
@@ -217,6 +226,8 @@
     },
     probabilityText: probabilityText,
     closeText: closeText,
+    renderClasses: renderClasses,
+    classCountText: classCountText,
     classNamesOf: classNamesOf
   });
 

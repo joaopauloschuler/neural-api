@@ -2663,6 +2663,33 @@
   </div>
 </div>
 
+<!-- ============================== One of several classified pictures ============================== -->
+<div class="modal" id="classify-picture-dialog" tabindex="-1" aria-labelledby="classify-picture-title" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5 text-break" id="classify-picture-title"></h2>
+        <button type="button" class="btn-close" id="classify-picture-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="classify-picture-box" id="classify-picture-box">
+          <p class="m-0" id="classify-picture-failure" role="status" hidden>WebUI could not load this picture. It may have been deleted from the server. Its classes are still shown.</p>
+        </div>
+        <p class="text-break mb-2" id="classify-picture-dataset-class" hidden></p>
+        <ol class="classify-classes" id="classify-picture-classes" aria-label="Most likely classes"></ol>
+        <p class="result-note mb-1" id="classify-picture-class-count"></p>
+        <p class="result-note mb-0" id="classify-picture-close-call" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <span class="me-auto" id="classify-picture-position"></span>
+        <span class="visually-hidden" id="classify-picture-spoken" role="status"></span>
+        <button type="button" class="btn btn-outline-primary" id="classify-picture-previous">Previous</button>
+        <button type="button" class="btn btn-outline-primary" id="classify-picture-next">Next</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ============================== Confirm dialog ============================== -->
 <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
@@ -3542,7 +3569,12 @@
 
 <template id="tpl-classify-batch-row">
   <tr>
-    <th scope="row" class="classify-batch-name" data-field="name"></th>
+    <th scope="row" class="classify-batch-name">
+      <div class="classify-batch-picture">
+        <button type="button" class="classify-thumbnail" data-action="show" aria-haspopup="dialog" hidden><img data-field="thumbnail" alt=""></button>
+        <span data-field="name"></span>
+      </div>
+    </th>
     <td data-label="Status" data-field="status"></td>
     <td class="classify-batch-class" data-label="Dataset class" data-field="dataset-class" hidden></td>
     <td class="classify-batch-class" data-label="Best class" data-field="class"></td>
