@@ -56,7 +56,8 @@ type
 // S cut by TNCOutputCut.
 function CutHeadAndTail(const S: string; MaxChars: integer): string;
 // Runs Commands through the shell of the platform in the current directory,
-// with empty stdin. A run past the time limit is killed with its children.
+// with empty stdin and without the API keys in the environment. A run past the
+// time limit is killed with its children.
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
 
@@ -71,7 +72,7 @@ procedure EndBySignal(Signal: cint);
 implementation
 
 uses
-  Classes, SysUtils, process;
+  Classes, SysUtils, process, ncbackend;
 
 const
   {$IFDEF UNIX}
@@ -238,6 +239,20 @@ begin
   Result := ExitCode;
 end;
 
+procedure CopyEnvironmentWithoutKeys(Target: TStrings);
+var
+  VariablePos: integer;
+  Variable, Name: string;
+begin
+  for VariablePos := 1 to GetEnvironmentVariableCount() do
+  begin
+    Variable := GetEnvironmentString(VariablePos);
+    Name := Copy(Variable, 1, Pos('=', Variable) - 1);
+    if not SameText(Name, csOpenAIKeyVariable) and
+      not SameText(Name, csAnthropicKeyVariable) then Target.Add(Variable);
+  end;
+end;
+
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
 var
@@ -272,6 +287,7 @@ begin
     for ParameterPos := 0 to High(csShellParameters) do
       Shell.Parameters.Add(csShellParameters[ParameterPos]);
     Shell.Parameters.Add(Commands);
+    CopyEnvironmentWithoutKeys(Shell.Environment);
     Shell.Options := [poUsePipes, poStderrToOutPut];
     {$IFDEF UNIX}
     SetSignalHandlers(SignalHandler(SIG_DFL), @KillCommandsAndExit);

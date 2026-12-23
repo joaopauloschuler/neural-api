@@ -129,13 +129,19 @@ begin
   WriteLn('                        ', csAnthropicEndpoint, ')');
   WriteLn('  --effort LEVEL        low|medium|high|xhigh|max (anthropic: default ',
     csAnthropicEffort, ';');
-  WriteLn('                        openai: sent only when given)');
+  WriteLn('                        openai: sent only when given), or ', csOmittedEffort,
+    ' to send none,');
+  WriteLn('                        for a model that does not take an effort');
   WriteLn('  The key comes from ', csKeyVariables[npOpenAI], ' or ',
     csKeyVariables[npAnthropic], '; openai with');
-  WriteLn('  --endpoint works without one. Of the options below, the providers use');
+  WriteLn('  --endpoint works without one. The commands of the model run without these');
+  WriteLn('  two variables. The certificate of an https server has to be one OpenSSL');
+  WriteLn('  trusts; SSL_CERT_FILE names another file of trusted certificates.');
+  WriteLn('  Of the options below, the providers use');
   WriteLn('  --max-new-tokens (openai: no limit is sent unless given; anthropic:');
   WriteLn('  default ', csAnthropicMaxTokens,
-    ') and, openai only, --temperature (sent only when given).');
+    '; a model with a lower maximum needs a lower number)');
+  WriteLn('  and, openai only, --temperature (sent only when given).');
   WriteLn;
   PrintChatOptionsHelp();
 end;

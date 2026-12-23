@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, ncbackend;
+  Classes, SysUtils, fpjson, ssockets, ncbackend;
 
 const
   csConnectTimeoutMs = 15000;
@@ -41,7 +41,8 @@ const
   csMaxRetryAfterSeconds = 120;
 
 type
-  // The connection failed, or ended before the end of the reply.
+  // The connection failed or ended before the end of the reply, or the server was
+  // overloaded during it: worth a retry while no text was shown.
   ENCConnectionError = class(ENCBackendError);
 
   TNCHttpAnswer = record
@@ -74,6 +75,9 @@ type
 
   // Coded by Claude (AI).
   TNCHttpTransport = class(TObject)
+  private
+    procedure ProvideSocketHandler(Sender: TObject; const UseSSL: boolean;
+      out Handler: TSocketHandler);
   public
     // Raises ENCConnectionError when the server gives no whole answer.
     function Post(const URL: string; Headers: TStrings; const Body: string;
@@ -153,7 +157,8 @@ function JSONCount(Data: TJSONData; const Path: string;
 implementation
 
 uses
-  StrUtils, fphttpclient, ssockets, opensslsockets, openssl, jsonparser;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  StrUtils, ctypes, dynlibs, fphttpclient, opensslsockets, openssl, jsonparser;
 
 const
   csMaskedKey = '[key]';
@@ -172,6 +177,21 @@ type
   public
     constructor Create(Client: TFPHTTPClient; OnBody: TNCBodyEvent);
     function Write(const Buffer; Count: Longint): Longint; override;
+  end;
+
+  // A TLS connection only to a server with a certificate that OpenSSL trusts and
+  // that names the host (by default TOpenSSLSocketHandler checks neither).
+  // Coded by Claude (AI).
+  TNCVerifiedSocketHandler = class(TOpenSSLSocketHandler)
+  private
+    function HostName(): string;
+    // Trusts the default certificates of OpenSSL and sets the host to check.
+    function RequireTrustedHost(): boolean;
+  protected
+    function InitContext(NeedCertificate: boolean): boolean; override;
+  public
+    constructor Create(); override;
+    function Connect(): boolean; override;
   end;
 
 // Bytes of the UTF-8 character at Position, 0 when there is no valid one (the
@@ -348,7 +368,70 @@ begin
   Result := Count;
 end;
 
+{ TNCVerifiedSocketHandler }
+
+constructor TNCVerifiedSocketHandler.Create();
+begin
+  inherited Create();
+  VerifyPeerCert := true;
+end;
+
+function TNCVerifiedSocketHandler.HostName(): string;
+begin
+  Result := (Socket as TInetSocket).Host;
+end;
+
+function TNCVerifiedSocketHandler.RequireTrustedHost(): boolean;
+var
+  // Functions of OpenSSL 1.1.0 and later that the openssl unit does not declare.
+  GetContext: function(Connection: PSSL): PSSL_CTX; cdecl;
+  TrustDefaultPaths: function(Context: PSSL_CTX): cint; cdecl;
+  SetExpectedHost: function(Connection: PSSL; Name: PChar): cint; cdecl;
+begin
+  Pointer(GetContext) := GetProcedureAddress(SSLLibHandle, 'SSL_get_SSL_CTX');
+  Pointer(TrustDefaultPaths) := GetProcedureAddress(SSLLibHandle,
+    'SSL_CTX_set_default_verify_paths');
+  Pointer(SetExpectedHost) := GetProcedureAddress(SSLLibHandle, 'SSL_set1_host');
+  Result := Assigned(GetContext) and Assigned(TrustDefaultPaths) and
+    Assigned(SetExpectedHost) and (HostName() <> '') and
+    (TrustDefaultPaths(GetContext(SSL.SSL)) = 1) and
+    (SetExpectedHost(SSL.SSL, PChar(HostName())) = 1);
+end;
+
+function TNCVerifiedSocketHandler.InitContext(NeedCertificate: boolean): boolean;
+begin
+  Result := inherited InitContext(NeedCertificate);
+  if Result and not RequireTrustedHost() then
+    raise ENCBackendError.Create('this OpenSSL library cannot check the' +
+      ' certificate of the server (1.1.0 or later is needed)');
+end;
+
+function TNCVerifiedSocketHandler.Connect(): boolean;
+var
+  ErrorText: function(Code: clong): PChar; cdecl;
+  VerifyCode: integer;
+  Reason: string;
+begin
+  Result := inherited Connect();
+  if Result or not Assigned(SSL) then exit;
+  VerifyCode := SSL.VerifyResult();
+  if VerifyCode = X509_V_OK then exit; // the handshake failed for another reason
+  Pointer(ErrorText) := GetProcedureAddress(SSLUtilHandle,
+    'X509_verify_cert_error_string');
+  if Assigned(ErrorText) then Reason := ErrorText(VerifyCode)
+  else Reason := 'code ' + IntToStr(VerifyCode);
+  raise ENCBackendError.Create('the certificate of ' + HostName() +
+    ' is not accepted: ' + Reason);
+end;
+
 { TNCHttpTransport }
+
+procedure TNCHttpTransport.ProvideSocketHandler(Sender: TObject;
+  const UseSSL: boolean; out Handler: TSocketHandler);
+begin
+  if UseSSL then Handler := TNCVerifiedSocketHandler.Create()
+  else Handler := nil; // the ordinary one
+end;
 
 function TNCHttpTransport.Post(const URL: string; Headers: TStrings;
   const Body: string; OnBody: TNCBodyEvent): TNCHttpAnswer;
@@ -356,9 +439,16 @@ var
   Client: TFPHTTPClient;
   RequestStream: TStringStream;
   ResponseStream: TNCResponseStream;
+  {$IFDEF UNIX}
+  PreviousPipeHandler: SignalHandler;
+  {$ENDIF}
 begin
   RequestStream := nil;
   ResponseStream := nil;
+  {$IFDEF UNIX}
+  // A server that closes while the request is sent must not end this program.
+  PreviousPipeHandler := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+  {$ENDIF}
   Client := TFPHTTPClient.Create(nil);
   try
     RequestStream := TStringStream.Create(Body);
@@ -367,6 +457,7 @@ begin
     Client.IOTimeout := csIdleTimeoutMs;
     Client.RequestHeaders.AddStrings(Headers);
     Client.RequestBody := RequestStream;
+    Client.OnGetSocketHandler := @ProvideSocketHandler;
     try
       Client.HTTPMethod('POST', URL, ResponseStream, []);
     except
@@ -384,6 +475,9 @@ begin
     Client.Free;
     ResponseStream.Free;
     RequestStream.Free;
+    {$IFDEF UNIX}
+    FpSignal(SIGPIPE, PreviousPipeHandler);
+    {$ENDIF}
   end;
 end;
 
@@ -402,7 +496,7 @@ end;
 function IsRetryStatus(StatusCode: integer): boolean;
 begin
   case StatusCode of
-    429, 500, 502, 503, 529: Result := true;
+    408, 409, 429, 500..599: Result := true;
     else Result := false;
   end;
 end;
@@ -463,7 +557,13 @@ begin
     if not (Event is TJSONObject) then exit;
     ErrorMessage := JSONErrorMessage(Event);
     if (ErrorMessage <> '') or (JSONText(Event, 'type') = 'error') then
-      raise ENCBackendError.Create('error during the reply: ' + ErrorMessage);
+    begin
+      ErrorMessage := 'error during the reply: ' + ErrorMessage;
+      // What status 529 says when it comes before the reply.
+      if JSONText(Event, 'error.type') = 'overloaded_error' then
+        raise ENCConnectionError.Create(ErrorMessage);
+      raise ENCBackendError.Create(ErrorMessage);
+    end;
     DecodeEvent(TJSONObject(Event));
   finally
     Event.Free;

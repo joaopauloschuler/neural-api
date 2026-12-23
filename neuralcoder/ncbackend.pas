@@ -91,6 +91,9 @@ type
 
 const
   csRoleNames: array[TNCRole] of string = ('system', 'user', 'assistant');
+  // Environment variables of the API keys; the commands of the model do not get them.
+  csOpenAIKeyVariable = 'OPENAI_API_KEY';
+  csAnthropicKeyVariable = 'ANTHROPIC_API_KEY';
 
 function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 

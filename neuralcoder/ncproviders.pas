@@ -36,11 +36,13 @@ const
   csAnthropicVersion = '2026-10-21';
   csAnthropicModel = 'claude-opus-5-6';
   csAnthropicEffort = 'medium';
-  // The API requires a limit; it also covers the reasoning of the model.
-  csAnthropicMaxTokens = 8192;
+  // The API requires a limit, which also covers the reasoning of the model. This
+  // is the maximum of the default model, as its documentation advises for coding.
+  csAnthropicMaxTokens = 128000;
   csEffortNames: array[0..4] of string = ('low', 'medium', 'high', 'xhigh', 'max');
-  csKeyVariables: array[TNCProvider] of string = ('', 'OPENAI_API_KEY',
-    'ANTHROPIC_API_KEY');
+  csOmittedEffort = 'omit'; // sends no effort: some models refuse the field
+  csKeyVariables: array[TNCProvider] of string = ('', csOpenAIKeyVariable,
+    csAnthropicKeyVariable);
 
 type
   // POST {endpoint}/chat/completions, also served by ChatServer.
@@ -98,8 +100,9 @@ begin
       exit('--model and --endpoint need --provider openai or anthropic');
     exit('');
   end;
-  if (Options.Effort <> '') and not AnsiMatchStr(Options.Effort, csEffortNames) then
-    exit('--effort takes low, medium, high, xhigh or max');
+  if (Options.Effort <> '') and (Options.Effort <> csOmittedEffort) and
+    not AnsiMatchStr(Options.Effort, csEffortNames) then
+    exit('--effort takes low, medium, high, xhigh, max or ' + csOmittedEffort);
   HasOwnEndpoint := Options.Endpoint <> '';
   if Options.Provider = npOpenAI then
   begin
@@ -114,6 +117,7 @@ begin
     if Options.HasTemperature then
       exit('the Anthropic API has no temperature: --temperature cannot be used');
   end;
+  if Options.Effort = csOmittedEffort then Options.Effort := '';
   if not AnsiStartsText('http://', Options.Endpoint) and
     not AnsiStartsText('https://', Options.Endpoint) then
     exit('--endpoint has to start with http:// or https://');
@@ -157,7 +161,13 @@ begin
   Result.Add('stream', true);
   // Servers behind --endpoint may refuse fields they do not know.
   if FOptions.HasTemperature then Result.Add('temperature', FOptions.Temperature);
-  if FOptions.MaxTokens > 0 then Result.Add('max_tokens', FOptions.MaxTokens);
+  if FOptions.MaxTokens > 0 then
+  begin
+    // Newer OpenAI models refuse max_tokens; other servers may know only that.
+    if FOptions.Endpoint = csOpenAIEndpoint then
+      Result.Add('max_completion_tokens', FOptions.MaxTokens)
+    else Result.Add('max_tokens', FOptions.MaxTokens);
+  end;
   if FOptions.Effort <> '' then Result.Add('reasoning_effort', FOptions.Effort);
   MessageArray := TJSONArray.Create();
   Result.Add('messages', MessageArray);
@@ -219,7 +229,8 @@ begin
   Result.Add('stream', true);
   if FOptions.MaxTokens > 0 then Result.Add('max_tokens', FOptions.MaxTokens)
   else Result.Add('max_tokens', csAnthropicMaxTokens);
-  Result.Add('output_config', TJSONObject.Create(['effort', FOptions.Effort]));
+  if FOptions.Effort <> '' then
+    Result.Add('output_config', TJSONObject.Create(['effort', FOptions.Effort]));
   MessageArray := TJSONArray.Create();
   Result.Add('messages', MessageArray);
   SystemText := '';

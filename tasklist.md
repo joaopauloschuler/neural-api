@@ -5751,9 +5751,10 @@ command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
 README. Tasks are done in this order, each by one coding agent and then one
 reviewer.
 
-- [ ] NC3 — Check the TLS certificate and the host name of an https provider:
-      FPC's `opensslsockets` accepts any certificate by default, and the
-      connection carries the API key and the commands the agent runs.
+- [ ] NC3 — https providers on Windows: OpenSSL does not read the certificate
+      store of Windows, so every server is refused unless `SSL_CERT_FILE` names
+      a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
+      root certificates of that store (`crypt32`) to the OpenSSL context.
 - [ ] NC12 — Seams in `neuralcoder/` for a second front end (the web UI,
       NC13). `TNCLocalBackend`: a constructor that borrows a loaded
       `TChatEngine` (does not free it, restores `OnToken`).

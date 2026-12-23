@@ -32,7 +32,7 @@ function RunSelfTest(): boolean;
 implementation
 
 uses
-  Classes, SysUtils, StrUtils, sockets, ssockets, fpjson, neuralchat, nctags,
+  Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   nchttpbackend, ncproviders;
 
@@ -351,6 +351,31 @@ begin
   end;
 end;
 
+{$IFDEF UNIX}
+procedure TestCommandsGetNoKeys();
+var
+  Path, Output: string;
+  Variables: array[0..4] of PChar;
+  SavedEnvironment: PPChar;
+begin
+  Path := 'PATH=' + GetEnvironmentVariable('PATH');
+  Variables[0] := csOpenAIKeyVariable + '=secret1';
+  Variables[1] := PChar(Path);
+  Variables[2] := csAnthropicKeyVariable + '=secret2';
+  Variables[3] := 'NC_SELFTEST=a=b';
+  Variables[4] := nil;
+  SavedEnvironment := envp;
+  envp := @Variables[0];
+  try
+    Output := RunShellCommands('env', 10, 10000).Output;
+  finally
+    envp := SavedEnvironment;
+  end;
+  Check((Pos('NC_SELFTEST=a=b'#10, Output) > 0) and (Pos('API_KEY', Output) = 0) and
+    (Pos('secret', Output) = 0), 'commands do not get the API keys');
+end;
+{$ENDIF}
+
 procedure TestCommandRunner();
 var
   CommandResult: TNCCommandResult;
@@ -385,6 +410,7 @@ begin
   CommandResult := RunShellCommands('yes & echo c', 10, 1000);
   Check(not CommandResult.TimedOut and (GetTickCount64() - StartTime < 5000),
     'background process that never stops writing');
+  TestCommandsGetNoKeys();
   {$ENDIF}
 end;
 
@@ -845,7 +871,10 @@ begin
   {$ENDIF}
 end;
 
-procedure TestFileTagsInTemporaryFolder();
+type
+  TNCFolderTest = procedure(const Folder: string);
+
+procedure TestInTemporaryFolder(FolderTest: TNCFolderTest);
 var
   Folder: string;
 begin
@@ -854,7 +883,7 @@ begin
   Folder := ResolveWriteTarget(Folder) + PathDelim;
   Check(ForceDirectories(Folder), 'temporary folder');
   try
-    TestFileTags(Folder);
+    FolderTest(Folder);
   finally
     DeleteFolder(Folder);
   end;
@@ -1066,12 +1095,15 @@ begin
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('cut') +
     OpenAIEnd('length')]);
   Request := GetJSON(ProviderRun.Body);
-  Check((JSONCount(Request, 'max_tokens', 0) = 50) and
+  Check((JSONCount(Request, 'max_completion_tokens', 0) = 50) and
     (Request.FindPath('temperature').AsFloat = 0.5) and
     (JSONText(Request, 'reasoning_effort') = 'high'), 'openai: optional fields');
   Request.Free;
   Check((ProviderRun.Reply.Text = 'cut') and
     (ProviderRun.Reply.StopReason = nsrTokenLimit), 'openai: token limit');
+  Options.Endpoint := 'http://127.0.0.1:8080/v1';
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIEnd('stop')]);
+  Check(Pos('"max_tokens"', ProviderRun.Body) > 0, 'other server: token limit field');
 
   ProviderRun := RunProvider(Options, Messages, [csStart +
     OpenAIText('<runcode>ls</run') + OpenAIText('code> more') +
@@ -1148,7 +1180,7 @@ begin
   Request := GetJSON(ProviderRun.Body);
   Check((JSONText(Request, 'model') = 'claude-opus-5-6') and
     (JSONText(Request, 'output_config.effort') = 'medium') and
-    (JSONCount(Request, 'max_tokens', 0) = 8192) and (Request.Count = 6),
+    (JSONCount(Request, 'max_tokens', 0) = 128000) and (Request.Count = 6),
     'anthropic: default model, effort and token limit');
   Check((JSONText(Request, 'system') = 'sys') and
     (Request.FindPath('messages').Count = 3) and
@@ -1169,6 +1201,11 @@ begin
     (ProviderRun.Reply.StopReason = nsrTokenLimit),
     'anthropic: given effort and token limit');
   Request.Free;
+  Options.Effort := csOmittedEffort;
+  Check(CompleteProviderOptions(Options) = '', '--effort omit');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + StreamEnd('end_turn')]);
+  Check((ProviderRun.Error = '') and (Pos('output_config', ProviderRun.Body) = 0) and
+    (Pos('effort', ProviderRun.Body) = 0), 'anthropic: no effort field');
   ProviderRun := RunProvider(Options, Messages, [StreamStart +
     StreamEnd('model_context_window_exceeded')]);
   Check(ProviderRun.Reply.StopReason = nsrContextFull, 'anthropic: context full');
@@ -1179,6 +1216,11 @@ begin
     'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}')]);
   Check((ProviderRun.Error = 'anthropic: error during the reply: Overloaded') and
     (ProviderRun.PostCount = 1), 'anthropic: error during the reply');
+  ProviderRun := RunProvider(Options, Messages, ['200||' + AnthropicEvent(
+    'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}'),
+    StreamStart + StreamEnd('end_turn')]);
+  Check((ProviderRun.Reply.Text = 'Hello é') and (ProviderRun.PostCount = 2),
+    'anthropic: overload before any text is retried');
   ProviderRun := RunProvider(Options, Messages, [StreamStart +
     AnthropicDelta('"type": "text_delta", "text": "<runcode>ls</runcode>x"') +
     StreamEnd('end_turn')]);
@@ -1207,7 +1249,7 @@ begin
   Check((ProviderRun.Error = 'openai: status 429: slow down') and
     (ProviderRun.PostCount = 4) and (ProviderRun.Waits = '1000 2000 4000 '),
     'status 429: retries with a growing wait');
-  ProviderRun := RunProvider(Options, nil, ['429|7' + csBusy, '529|' + csBusy, '0||',
+  ProviderRun := RunProvider(Options, nil, ['429|7' + csBusy, '504|' + csBusy, '0||',
     GoodAnswer]);
   Check((ProviderRun.Reply.Text = 'ok') and (ProviderRun.Waits = '7000 2000 4000 '),
     'Retry-After, then a reply');
@@ -1372,6 +1414,76 @@ begin
   end;
 end;
 
+{$IFDEF UNIX}
+// The real transport against an https server with a certificate of its own.
+procedure TestUntrustedCertificate(const Folder: string);
+const
+  csServerCommands = 'openssl req -x509 -newkey ec -pkeyopt' +
+    ' ec_paramgen_curve:prime256v1 -nodes -keyout key -out cert -days 2 -subj' +
+    ' /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 2>/dev/null &&' +
+    ' exec openssl s_server -accept 127.0.0.1:0 -key key -cert cert';
+  csReady = 'ACCEPT 127.0.0.1:';
+var
+  Server: TProcess;
+  Buffer: array[0..1023] of char;
+  Output, Piece, Failure: string;
+  ByteCount, PortPos: integer;
+  Deadline: QWord;
+  Options: TNCProviderOptions;
+  Backend: TNCHttpBackend;
+  Notices: TNCTextCollector;
+begin
+  Backend := nil;
+  Notices := TNCTextCollector.Create();
+  Server := TProcess.Create(nil);
+  try
+    Server.Executable := 'bash';
+    Server.Parameters.Add('-c');
+    Server.Parameters.Add(csServerCommands);
+    Server.CurrentDirectory := Folder;
+    Server.Options := [poUsePipes, poStderrToOutPut];
+    Server.Execute();
+    Output := '';
+    Deadline := GetTickCount64() + 10000;
+    repeat
+      ByteCount := Server.Output.NumBytesAvailable;
+      if ByteCount > SizeOf(Buffer) then ByteCount := SizeOf(Buffer);
+      if ByteCount > 0 then ByteCount := Server.Output.Read(Buffer, ByteCount)
+      else Sleep(5);
+      SetString(Piece, PChar(@Buffer), ByteCount);
+      Output := Output + Piece;
+      PortPos := Pos(csReady, Output);
+    until ((PortPos > 0) and (PosEx(#10, Output, PortPos) > 0)) or
+      not Server.Running or (GetTickCount64() > Deadline);
+    if PortPos = 0 then
+    begin
+      WriteLn('Selftest: no https check, openssl s_server did not start');
+      exit;
+    end;
+    Delete(Output, 1, PortPos + Length(csReady) - 1);
+    Options := TestOptions(npOpenAI);
+    Options.Endpoint := 'https://127.0.0.1:' + Copy(Output, 1, Pos(#10, Output) - 1);
+    Failure := '';
+    try
+      Backend := CreateProviderBackend(Options);
+      Backend.OnNotice := @Notices.Add;
+      Backend.Generate(nil, [csRunCodeClose], nil);
+    except
+      on E: ENCBackendError do Failure := E.Message;
+    end;
+    // "self-signed" or "self signed", as the version of OpenSSL has it.
+    Check((Pos('the certificate of 127.0.0.1 is not accepted: self', Failure) > 0) and
+      (Notices.Text = ''), 'https: a self-signed certificate is refused at once: ' +
+      Failure);
+  finally
+    Backend.Free;
+    if Server.Running then Server.Terminate(1);
+    Server.Free;
+    Notices.Free;
+  end;
+end;
+{$ENDIF}
+
 function RunSelfTest(): boolean;
 begin
   PassedCount := 0;
@@ -1389,7 +1501,7 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
-  TestFileTagsInTemporaryFolder();
+  TestInTemporaryFolder(@TestFileTags);
   TestEventSplitter();
   TestMessageBytes();
   TestOpenAIProvider();
@@ -1397,6 +1509,9 @@ begin
   TestProviderErrors();
   TestProviderOptions();
   TestLoopbackTransfer();
+  {$IFDEF UNIX}
+  TestInTemporaryFolder(@TestUntrustedCertificate);
+  {$ENDIF}
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
   Result := FailedCount = 0;
 end;
