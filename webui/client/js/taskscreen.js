@@ -20,6 +20,7 @@
   // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
   var MP3_TIMEOUT_MS = 330 * 1000;
   var LEAVING_PAGE_MS = 1000; // a page that reloads is gone after it
+  var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
   // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
@@ -45,10 +46,12 @@
     var selectButton = searchGroup.querySelector('[data-action="start-selection"]');
     var selectionBar = webui.cloneTemplate('tpl-recent-selection');
     var selectAllButton = selectionBar.querySelector('[data-action="select-all"]');
+    var saveSelectedButton = selectionBar.querySelector('[data-action="save-selected"]');
     var deleteSelectedButton = selectionBar.querySelector('[data-action="delete-selected"]');
     var isSelecting = false;      // the rows have checkboxes, see wireSelection
     var selectedIds = {};         // the ticked outputs, also those a search hides
-    var selectionRun = null;      // {pos, total} while the ticked outputs are being deleted
+    var selectionRun = null;      // {verb, pos, total} while the ticked outputs are being saved or deleted
+    var isAskingToDelete = false; // the question of deleteSelected is open
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
@@ -1216,10 +1219,15 @@
       }).length;
     }
 
+    // The Save link of the output's row; null when the row offers none or is gone.
+    function saveLinkOf(output) {
+      return recentList.querySelector('[data-output-id="' + output.id + '"] [data-action="download"]:not([hidden])');
+    }
+
     // "Deleting 2 of 3…", "Nothing selected" or "3 selected, 1 not shown".
     function selectionText() {
       if (selectionRun) {
-        return 'Deleting ' + selectionRun.pos + ' of ' + selectionRun.total + '…';
+        return selectionRun.verb + ' ' + selectionRun.pos + ' of ' + selectionRun.total + '…';
       }
       var selected = selectedOutputs();
       var hiddenCount = hiddenCountOf(selected);
@@ -1235,6 +1243,8 @@
         button.disabled = selectionRun !== null;
       });
       deleteSelectedButton.disabled = selectionRun !== null || selectedOutputs().length === 0;
+      saveSelectedButton.disabled = selectionRun !== null || !selectedOutputs().some(saveLinkOf);
+      saveSelectedButton.hidden = !outputs.some(saveLinkOf);
       outputs.forEach(function (output, listPos) {
         var row = recentList.children[listPos];
         var label = row.querySelector('.row-select');
@@ -1294,22 +1304,62 @@
       };
     }
 
-    // One request at a time; a lost connection ends the run. The list changes once, at the end.
-    async function deleteSelected() {
-      var selected = selectedOutputs();
-      if (!await webui.confirm(selectionQuestion(selected))) {
-        deleteSelectedButton.focus();
+    // A user who went on to a row, the search box or another screen during a run stays there.
+    function isFocusFree() {
+      var focused = document.activeElement;
+      return !focused || focused === document.body || selectionBar.contains(focused);
+    }
+
+    // Presses the Save link of each ticked row. The page cannot know whether the browser took a file.
+    async function saveSelected() {
+      if (selectionRun || isAskingToDelete) {
         return;
       }
-      // Enter pressed twice on Delete asks twice, and one answer of the shared dialog serves both.
-      if (selectionRun) {
+      var selected = selectedOutputs();
+      var savable = selected.filter(saveLinkOf);
+      var unsavableCount = selected.length - savable.length;
+      webui.announce((savable.length === 1 ? 'Saving 1 file.'
+        : 'Saving ' + savable.length + ' files. The browser may ask to allow several downloads.') +
+        (unsavableCount > 0 ? ' ' + unsavableCount + ' of the selected results cannot be saved.' : ''));
+      for (var pos = 0; pos < savable.length; pos += 1) {
+        var link = saveLinkOf(savable[pos]);
+        // A row deleted meanwhile has no file.
+        if (link) {
+          selectionRun = { verb: 'Saving', pos: pos + 1, total: savable.length };
+          renderSelection();
+          link.click();
+          await new Promise(function (resolve) {
+            window.setTimeout(resolve, SAVE_INTERVAL_MS);
+          });
+        }
+      }
+      selectionRun = null;
+      var hasFreeFocus = isFocusFree();
+      renderSelection();
+      if (hasFreeFocus) {
+        (saveSelectedButton.disabled ? selectAllButton : saveSelectedButton).focus({ preventScroll: true });
+      }
+    }
+
+    // One request at a time; a lost connection ends the run. The list changes once, at the end.
+    async function deleteSelected() {
+      // Enter pressed twice on Delete reaches this again before the dialog has the focus.
+      if (selectionRun || isAskingToDelete) {
+        return;
+      }
+      var selected = selectedOutputs();
+      isAskingToDelete = true;
+      var isAccepted = await webui.confirm(selectionQuestion(selected));
+      isAskingToDelete = false;
+      if (!isAccepted) {
+        deleteSelectedButton.focus();
         return;
       }
       var deleted = [];
       var firstError = null;
       webui.setAlertText(webui.field(selectionBar, 'error'), '');
       for (var pos = 0; pos < selected.length; pos += 1) {
-        selectionRun = { pos: pos + 1, total: selected.length };
+        selectionRun = { verb: 'Deleting', pos: pos + 1, total: selected.length };
         renderSelection();
         try {
           await requestDeletion(selected[pos]);
@@ -1326,9 +1376,7 @@
     }
 
     function finishSelectionRun(total, deleted, firstError) {
-      // A user who went on to a row, the search box or another screen meanwhile stays there.
-      var focused = document.activeElement;
-      var isFocusFree = !focused || focused === document.body || selectionBar.contains(focused);
+      var hasFreeFocus = isFocusFree();
       var listPos = deleted.length > 0 ? outputs.indexOf(findOutput(deleted[0].id)) : -1;
       var isShownDeleted = deleted.some(function (output) {
         return output.id === currentId;
@@ -1346,9 +1394,9 @@
         setSelecting(false);
         webui.announce(total + ' deleted.');
       }
-      if (isFocusFree && firstError) {
+      if (hasFreeFocus && firstError) {
         (deleteSelectedButton.disabled ? selectAllButton : deleteSelectedButton).focus();
-      } else if (isFocusFree) {
+      } else if (hasFreeFocus) {
         focusAfterSelection(listPos);
       }
       refreshRecent();
@@ -1369,6 +1417,7 @@
         });
         onSelectionChange();
       });
+      saveSelectedButton.addEventListener('click', saveSelected);
       deleteSelectedButton.addEventListener('click', deleteSelected);
       selectionBar.querySelector('[data-action="end-selection"]').addEventListener('click', function () {
         setSelecting(false);

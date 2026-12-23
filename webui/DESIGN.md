@@ -351,8 +351,9 @@ list scrolls.
 
 | Part | Shows |
 | --- | --- |
-| `data-field="status"` | "Nothing selected", "3 selected", "3 selected, 1 not shown" (a search or "Kept only" hides a ticked row, which stays ticked), "Deleting 2 of 3…" |
+| `data-field="status"` | "Nothing selected", "3 selected", "3 selected, 1 not shown" (a search or "Kept only" hides a ticked row, which stays ticked), "Saving 2 of 3…", "Deleting 2 of 3…" |
 | `data-action="select-all"` | "Select all shown" |
+| `data-action="save-selected"` | "Save": the file of each ticked row's own Save link, in list order, also of rows not shown; the ticks stay. Announces "Saving 3 files. The browser may ask to allow several downloads." Disabled without a tick; hidden when the rows have no Save link (Classify pictures) |
 | `data-action="delete-selected"` | "Delete", disabled without a tick |
 | `data-action="end-selection"` | "Done": the checkboxes and ticks go |
 | `data-field="error"` | `role="alert"`: "2 of 3 deleted. 1 was not deleted:" and the server's sentence, until the ticks change |
@@ -360,13 +361,15 @@ list scrolls.
 For one ticked result the question is that of its own Delete. For several:
 "Delete 3 images?", "The files are deleted from the server.", then where they
 apply "1 is not shown now." and "1 is marked Keep; deleting removes it
-anyway." During the deletion the bar and the checkboxes are disabled; the rows
-go together at its end. Success announces "3 deleted." and ends the selection;
-after a failure the results that were not deleted stay ticked.
+anyway." During the saving or the deletion the bar and the checkboxes are
+disabled. Deleted rows go together at the end. Success announces "3 deleted."
+and ends the selection; after a failure the results that were not deleted stay
+ticked.
 
 Focus: Select → "Select all shown"; Done and success → "Select", or the
-nearest row when it is hidden; Cancel and a failure → "Delete". After a
-deletion the focus moves only when the user has not gone on to something else.
+nearest row when it is hidden; Cancel and a failure → "Delete"; the end of
+Save → "Save". After a saving or a deletion the focus moves only when the user
+has not gone on to something else.
 
 ## Screen states shared by Chat, Speak, Music, Image
 

@@ -484,7 +484,10 @@ and `refreshRecent` keeps ticked rows listed as it does for `pair`.
 `deleteSelected` takes the ticked results at the press and sends one DELETE at
 a time (`selectionRun`); a connection error ends the run, any other failure
 does not. `requestDeletion` (a 404 counts as deleted) and `forgetOutput` serve
-this and the single delete. The failure text stays in the bar, not in
+this and the single delete. `saveSelected` presses the Save link of each ticked
+row, one every `SAVE_INTERVAL_MS`; `saveLinkOf` finds none in a row that offers
+no file. `selectionRun` and `isAskingToDelete` keep the two from running at
+once. The failure text stays in the bar, not in
 `showError`, for the same reason as Keep.
 
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates

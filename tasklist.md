@@ -1997,6 +1997,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `--host` value.
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
+- [ ] The card of a video above 2 GB in "Recent" still offers "Save video"
+      (`renderItem` in `webui/client/js/video-mode.js`), which the server refuses;
+      the large view hides its button. "Save" for several results follows the card.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
 - [ ] Chat: if another browser tab deletes the conversation this tab is
