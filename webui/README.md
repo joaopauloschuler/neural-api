@@ -11,7 +11,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser. With Gemma 4 E2B or E4B a message can
-  carry pictures and sounds (add, drop or paste them).
+  carry pictures and sounds (add, drop or paste them). **Continue in a new
+  chat** under a message copies the conversation up to there.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
@@ -474,8 +475,8 @@ another address on a network you do not trust. The details are in
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
 - Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
-  of at most 30 seconds, at most 10 in a conversation. The program keeps a
-  conversation's files until the conversation is deleted, the program stops,
+  of at most 30 seconds, at most 10 in a conversation. The program keeps
+  the files until no conversation uses them, the program stops,
   or the limit of kept files pushes out the least recently used; then the
   page asks to add them again. Other chat models are text only.
 - An image sent to Image Enlarge or to be edited may have at most 4,096

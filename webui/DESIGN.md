@@ -339,6 +339,7 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
 | `#chat-empty` | Remove `hidden` when the conversation has no message |
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
+| "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Copy; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
@@ -400,6 +401,10 @@ is `[]`): the Chat screen is then as above.
   about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
   when no such model is on the server). Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
+- **Shared files.** "Continue in a new chat" keeps the same upload ids in the
+  copy; the question's files that are still on the server become cards. An
+  upload is deleted only when no conversation and no card in this tab names it
+  any more; this holds for every deletion named in this section.
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -426,8 +431,8 @@ is `[]`): the Chat screen is then as above.
   the thumbnails of that conversation, then of the others, and saves again; a
   card without a thumbnail shows the picture icon. The ids are never dropped;
   only when that is not enough does "This conversation was not saved." show.
-- **Lost files.** The server holds a conversation's files until it is deleted,
-  a restart, or the held cap (40 files or 512 MB in all chats, least recently
+- **Lost files.** The server holds a file until no conversation uses it, a
+  restart, or the held cap (40 files or 512 MB in all chats, least recently
   used first). On 404 `upload_unknown` the reply fails with the server's
   sentence, and exactly the attachments its `uploads` names show the
   sentence of their kind on their card ("This picture is no longer on the

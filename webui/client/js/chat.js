@@ -18,6 +18,8 @@
   var RENDER_INTERVAL_MS = 80;
   var PARTIAL_SAVE_MS = 3000;
   var TITLE_MAX_LENGTH = 60;
+  var COPY_SUFFIX = ' (copy)';
+  var RENAME_MAX_LENGTH = 80;     // the maxlength of the rename box
   var STICK_TO_END_PX = 48;
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
@@ -135,7 +137,7 @@
   function showStoreError(storageError) {
     if (isQuotaError(storageError)) {
       showScreenError('This conversation was not saved.',
-        'The browser has no room left for this page. Delete old conversations, then send again.');
+        'The browser has no room left for this page. Delete old conversations, then try again.');
     } else {
       showScreenError('This conversation was not saved.',
         'The browser does not let this page store data. Allow site data for this address, then reload the page.');
@@ -652,7 +654,7 @@
       conversation.isDeleted = true;
       window.localStorage.removeItem(conversationKey(conversation.id));
       setDraft(conversation.id, '');
-      deleteUploadsOf(conversation.messages, []);
+      deleteUploadsOf(conversation.messages);
       if (data.openId === conversation.id) {
         dropPendingAttachments();
         var newest = data.conversations.slice().sort(function (conversationA, conversationB) {
@@ -931,11 +933,12 @@
     });
   }
 
-  // Edit, Regenerate and the changes to an attachment wait for the running reply; Stop ends it first.
+  // Edit, Regenerate, "Continue in a new chat" and the changes to an attachment wait
+  // for the running reply; Stop ends it first.
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
-        ' [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
+        ' [data-action="branch"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
     });
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
@@ -1971,28 +1974,42 @@
     return attachment;
   }
 
-  // Best effort: the server may have lost it already, and nothing is shown either way.
+  function isUploadInConversations(uploadId) {
+    return data.conversations.some(function (conversation) {
+      return allAttachments(conversation).some(function (attachment) {
+        return attachment.upload === uploadId;
+      });
+    });
+  }
+
+  // Whether a conversation (copies share uploads) or a card still names the upload.
+  function isUploadUsed(uploadId) {
+    return isUploadInConversations(uploadId) || pendingAttachments.some(function (item) {
+      return !item.isRemoved && item.upload === uploadId;
+    });
+  }
+
+  // Deletes an upload nothing names any more (the caller drops its own reference first).
+  // Best effort: nothing is shown when the server has lost it already.
   function deleteUpload(uploadId) {
+    if (isUploadUsed(uploadId)) {
+      return;
+    }
     webui.api.del('/api/uploads/' + encodeURIComponent(uploadId)).catch(function () {});
   }
 
-  // Deletes the uploads of messages that keptMessages do not name too.
-  function deleteUploadsOf(messages, keptMessages) {
-    var keptIds = allAttachments({ messages: keptMessages }).map(function (attachment) {
-      return attachment.upload;
-    });
+  // Deletes the uploads of messages already taken out of their conversation.
+  function deleteUploadsOf(messages) {
     allAttachments({ messages: messages }).forEach(function (attachment) {
-      if (keptIds.indexOf(attachment.upload) < 0) {
-        deleteUpload(attachment.upload);
-      }
+      deleteUpload(attachment.upload);
     });
   }
 
   // Keeps the first keepCount messages; the uploads of the others are deleted.
   function cutMessages(conversation, keepCount) {
-    var kept = conversation.messages.slice(0, keepCount);
-    deleteUploadsOf(conversation.messages.slice(keepCount), kept);
-    conversation.messages = kept;
+    var cut = conversation.messages.slice(keepCount);
+    conversation.messages = conversation.messages.slice(0, keepCount);
+    deleteUploadsOf(cut);
   }
 
   // The cards belong to the conversation they were added in: another one removes them.
@@ -2294,11 +2311,12 @@
       deleteUpload(item.upload);
       return;
     }
-    deleteUpload(attachment.upload);
+    var lostUploadId = attachment.upload;
     Object.keys(attachment).forEach(function (key) {
       delete attachment[key];
     });
     Object.assign(attachment, storedAttachment(item));
+    deleteUpload(lostUploadId);
     noteChangedAttachments(current.conversation, current.message,
       attachmentName(item) + ' was added again; the answer below was written before.');
     saveConversation(current.conversation);
@@ -2333,7 +2351,7 @@
   // Cards never sent: their uploads are deleted when the page goes (best effort).
   function deletePendingOnLeave() {
     pendingAttachments.forEach(function (item) {
-      if (item.upload) {
+      if (item.upload && !isUploadInConversations(item.upload)) {
         window.fetch('/api/uploads/' + encodeURIComponent(item.upload), {
           method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
         }).catch(function () {});
@@ -2432,6 +2450,46 @@
     delete message.editText;
   }
 
+  function copyTitle(conversation) {
+    var title = conversationTitle(conversation);
+    if (title.slice(-COPY_SUFFIX.length) === COPY_SUFFIX) {
+      title = title.slice(0, -COPY_SUFFIX.length);
+    }
+    return title.slice(0, RENAME_MAX_LENGTH - COPY_SUFFIX.length).trim() + COPY_SUFFIX;
+  }
+
+  // Opens a copy of the conversation up to an answer, or up to before a question whose
+  // text and files then wait in the message box. A copy that cannot be saved is not opened.
+  function branchConversation(conversation, message) {
+    var isQuestion = message.role === 'user';
+    var copy = cleanConversation(JSON.parse(JSON.stringify(conversation)), false);
+    copy.id = newId('c');
+    copy.title = copyTitle(conversation);
+    copy.isTitleSet = true;
+    copy.createdMs = copy.updatedMs = Date.now();
+    copy.messages = copy.messages.slice(0, conversation.messages.indexOf(message) + (isQuestion ? 0 : 1));
+    if (!saveConversation(copy)) {
+      return;
+    }
+    // An error of an earlier try does not stay above the copy.
+    settleScreenState();
+    data.conversations.push(copy);
+    search.value = '';
+    setDraft(copy.id, isQuestion ? message.text : '');
+    selectConversation(copy.id);
+    (isQuestion && message.attachments || []).forEach(function (attachment) {
+      if (!attachment.isGone) {
+        var item = Object.assign({ state: 'ready', isRemoved: false, element: null }, attachment);
+        pendingAttachments.push(item);
+        renderPendingItem(item);
+      }
+    });
+    renderAttachControls();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.focus();
+    webui.announce('Copied to a new chat.');
+  }
+
   // The message keeps the text of its edit box, for when its element is built again.
   function onEditInput(event) {
     var conversation = openConversation();
@@ -2470,6 +2528,8 @@
       dropFromMessage(conversation, message, attachment);
     } else if (action === 'copy') {
       webui.copyText(button, answerText(message));
+    } else if (action === 'branch' && !activeRequest) {
+      branchConversation(conversation, message);
     } else if (action === 'edit' && !activeRequest) {
       message.isEditing = true;
       message.editText = message.text;
