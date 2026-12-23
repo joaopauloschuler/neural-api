@@ -1139,8 +1139,10 @@ recent list, newest first: the rows a search or Kept only leaves visible, and
 the result shown large. The size, the cut and Cut Out's background stay; the
 first and the last picture disable their button; with one picture the three are
 hidden. A result deleted meanwhile is skipped and not counted; one that arrives
-meanwhile does not change the open dialog. The result shown large stays the one
-the dialog was opened from. Close and Escape return the focus to the button; the browser's Back closes the dialog.
+meanwhile does not change the open dialog. Until a picture has loaded, its place
+shows no other picture. The result shown large stays the one the dialog was
+opened from. Close and Escape return the focus to the button; the browser's Back
+closes the dialog.
 
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a

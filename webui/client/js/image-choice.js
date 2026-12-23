@@ -437,9 +437,8 @@
 
   // ------------------------------------------------------------ before / after
 
-  // The result <prefix>-result-image with its original <prefix>-input-image over it, cut
-  // at --compare-wipe by <prefix>-compare-range; resultWord names the result's end.
-  // pictures, with an #<prefix>-actual-size: the results its dialog steps through, {ids(), find(id), alt(output)}.
+  // A result with its original over it, cut by <prefix>-compare-range; resultWord names the result's end.
+  // pictures, for #<prefix>-actual-size: the results its dialog steps through, {ids(), find(id), alt(output)}.
   function createCompareView(prefix, resultWord, pictures) {
     var compare = byId(prefix + '-compare');
     var range = byId(prefix + '-compare-range');
@@ -528,6 +527,7 @@
     var scroller = byId('picture-view-scroller');
     var actualRadio = byId('picture-view-actual');
     var resultImage = byId('picture-view-result-image');
+    var inputImage = byId('picture-view-input-image');
     var steps = byId('picture-view-steps');
     var previousButton = byId('picture-view-previous');
     var nextButton = byId('picture-view-next');
@@ -552,6 +552,11 @@
 
     function showPicture(output) {
       var info = output.info || {};
+      // The browser would show the previous picture, stretched, until the new one has loaded.
+      if (output.id !== shownId) {
+        resultImage.removeAttribute('src');
+        inputImage.removeAttribute('src');
+      }
       shownId = output.id;
       byId('picture-view-title').textContent = 'Image' +
         (info.width && info.height ? ' · ' + sizeText(info.width, info.height) : '');
