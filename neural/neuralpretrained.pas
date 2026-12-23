@@ -4060,6 +4060,8 @@ function WhisperDTW(Score: TNNetVolume;
 //   MedianKernel - per-row median-filter width over the audio-frame axis,
 //                  passed through to WhisperCollectCrossAttention (0/1 =
 //                  disabled, the v1 behavior; 7 = openai-whisper default).
+//   SplitOnCharacters - for languages written without spaces: a word also
+//                  ends at each token that completes its UTF-8 characters.
 // DecoderNet must have just been Computed on the full Tokens prefix. Returns
 // (word, start_s, end_s, confidence) tuples; Confidence is the mean path
 // attention over each word's DTW frame segment. Scope: single window, greedy
@@ -4068,7 +4070,8 @@ function WhisperWordTimestamps(DecoderNet: TNNet;
   const Config: TWhisperConfig; Tokenizer: TNeuralHFTokenizer;
   const Tokens: array of integer; TextStart: integer;
   const AlignmentHeads: TWhisperAlignmentHeads;
-  MedianKernel: integer = 0): TWhisperWordTimestamps;
+  MedianKernel: integer = 0;
+  SplitOnCharacters: boolean = false): TWhisperWordTimestamps;
 
 // ============================ WAV2VEC2 / HUBERT CTC IMPORT =================
 // Wav2Vec2 / HuBERT (model_type "wav2vec2" / "hubert", architectures
@@ -47458,7 +47461,8 @@ function WhisperWordTimestamps(DecoderNet: TNNet;
   const Config: TWhisperConfig; Tokenizer: TNeuralHFTokenizer;
   const Tokens: array of integer; TextStart: integer;
   const AlignmentHeads: TWhisperAlignmentHeads;
-  MedianKernel: integer = 0): TWhisperWordTimestamps;
+  MedianKernel: integer = 0;
+  SplitOnCharacters: boolean = false): TWhisperWordTimestamps;
 var
   Heads: TWhisperAlignmentHeads;
   Score: TNNetVolume;
@@ -47568,7 +47572,8 @@ begin
       break;  // EOS or a timestamp/special token ends the text
     Surface := Tokenizer.DecodeToken(Tokens[TextStart + t]);
     if (TokStartFrame[t] < 0) then continue;
-    if HaveWord and (Length(Surface) > 0) and (Surface[1] = ' ') then
+    if HaveWord and (Length(Surface) > 0) and ((Surface[1] = ' ') or
+      (SplitOnCharacters and (Utf8IncompleteTailLen(CurWord) = 0))) then
     begin
       FlushWord;  // emit the accumulated word, then open a new one
       CurWord := Surface;

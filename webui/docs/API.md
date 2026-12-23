@@ -1792,7 +1792,8 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
 `Loaded <name>` (only when the model is not the loaded one: it stays loaded
 between requests, as Kokoro); each request adds `Reading the sound`, then
-`Saving the text`. Progress: the sound is cut into parts of at most
+`Saving the text`, and `The subtitles could not be made` when only the
+subtitles failed. Progress: the sound is cut into parts of at most
 30 seconds (Whisper's window); `step` / `step_count` count them, `detail`
 "Part 2 of 7";
 `generating_started_ms` is reset at the first part, so the ETA counts parts
@@ -1827,11 +1828,16 @@ slower computers.
 
 Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
 (`#10`, on every platform; the file is empty when nothing was heard), served
-as `text/plain; charset=utf-8`. The item:
+as `text/plain; charset=utf-8`. A transcript with text also gets two subtitle
+files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
+`<id>.vtt` (`vtt_url`, `text/vtt; charset=utf-8`). The item:
 
 ```json
 {"id": "20261214-101500-123", "kind": "transcript", "file": "20261214-101500-123.txt",
  "url": "/files/transcript/20261214-101500-123.txt",
+ "companions": {"srt": "20261214-101500-123.srt", "vtt": "20261214-101500-123.vtt"},
+ "srt_url": "/files/transcript/20261214-101500-123.srt",
+ "vtt_url": "/files/transcript/20261214-101500-123.vtt",
  "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
  "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
@@ -1839,6 +1845,34 @@ as `text/plain; charset=utf-8`. The item:
    "cut_part_count": 0, "preview": "The start of the text, on one line",
    "elapsed_seconds": 14.1}}
 ```
+
+**Subtitles.** `srt_url` and `vtt_url` are both there or both absent. They are
+absent when nothing was heard, when making the subtitles failed (the
+transcript stays) and for an item made by a version without subtitles. Both
+files are UTF-8 with LF line ends and times from the start of the sound,
+hours always written with at least two digits. The VTT is a line `WEBVTT`, an
+empty line, then per cue a times line, one or two text lines and an empty
+line; it has no cue names, settings, notes or styles, and writes `&`, `<` and
+`>` as `&amp;`, `&lt;` and `&gt;`:
+
+```
+WEBVTT
+
+00:00:11.640 --> 00:00:15.920
+He hoped there would be stew for dinner,
+turnips and carrots and bruised potatoes
+
+```
+
+The SRT numbers its cues from 1, writes `,` before the milliseconds, escapes
+nothing and replaces `-->` in the text with an arrow character. A cue has at
+most two lines of 42 characters and lasts at most 7 seconds; it also ends
+at a pause of 0.8 seconds and after a sentence. Cues are in time order, do
+not overlap and last at least a millisecond. The times are approximate: they
+come from the decoder's attention to the sound (`WhisperWordTimestamps`), so
+a word next to a pause may take up to 2 seconds of the pause. Where the
+aligned words do not give the text of a part, that part's time is shared over
+its text by character count.
 
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language).

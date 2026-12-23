@@ -881,10 +881,6 @@ procedure FillTokenPrefixGuard(const Tokens: TNeuralIntegerArray;
 // True when Tokens holds exactly Guard's ids right before Position.
 function TokenPrefixGuardMatches(const Guard: TTokenPrefixGuard;
   const Tokens: TNeuralIntegerArray; Position: integer): boolean;
-// Number of trailing bytes of S that open a UTF-8 sequence S has not
-// finished (0 when S ends on a whole codepoint, on ASCII, or on bytes no
-// sequence could still complete).
-function Utf8IncompleteTailLen(const S: string): integer;
 // Streaming helper: Pending + S with any unfinished trailing UTF-8 sequence
 // held back into Pending. What is returned is always whole codepoints, so a
 // client decoding every chunk on its own never sees half a character.
@@ -2116,26 +2112,6 @@ begin
     (Guard.Count <> Min(Position, csTokenPrefixGuardLen)) then exit(false);
   Result := (Guard.Count = 0) or CompareMem(@Tokens[Position - Guard.Count],
     @Guard.Tokens[0], Guard.Count * csIntegerSize);
-end;
-
-function Utf8IncompleteTailLen(const S: string): integer;
-var
-  Len, Pos, Need: integer;
-  B: byte;
-begin
-  Result := 0;
-  Len := Length(S);
-  Pos := Len;
-  // Back over at most three continuation bytes to the candidate lead byte.
-  while (Pos > 0) and (Len - Pos < 3) and ((Ord(S[Pos]) and $C0) = $80) do
-    Dec(Pos);
-  if Pos = 0 then exit;
-  B := Ord(S[Pos]);
-  if (B and $E0) = $C0 then Need := 2
-  else if (B and $F0) = $E0 then Need := 3
-  else if (B and $F8) = $F0 then Need := 4
-  else exit; // ASCII, a run of stray continuation bytes, or an invalid lead
-  if Len - Pos + 1 < Need then Result := Len - Pos + 1;
 end;
 
 function TakeCompleteUtf8(var Pending: string; const S: string): string;

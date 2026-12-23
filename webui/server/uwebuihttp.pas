@@ -830,6 +830,8 @@ begin
   else if Extension = '.webm' then Result := 'video/webm'
   else if Extension = '.ico' then Result := 'image/x-icon'
   else if Extension = '.txt' then Result := 'text/plain; charset=utf-8'
+  else if Extension = '.srt' then Result := 'application/x-subrip'
+  else if Extension = '.vtt' then Result := 'text/vtt; charset=utf-8'
   else Result := 'application/octet-stream';
 end;
 

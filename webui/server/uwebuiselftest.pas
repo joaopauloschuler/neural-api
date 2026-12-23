@@ -39,7 +39,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  neuralpretrained, neuralhftokenizer, Types, Classes, SysUtils, StrUtils, Math,
+  SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
@@ -1820,8 +1821,11 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.map') = 'application/json') and
       (ContentTypeForFile('a.ico') = 'image/x-icon') and
       (ContentTypeForFile('a.txt') = 'text/plain; charset=utf-8') and
+      (ContentTypeForFile('a.srt') = 'application/x-subrip') and
+      (ContentTypeForFile('a.vtt') = 'text/vtt; charset=utf-8') and
       (ContentTypeForFile('a.bin') = 'application/octet-stream'),
-      'content types: html css js svg png jpg wav json map ico txt, others octet-stream');
+      'content types: html css js svg png jpg wav json map ico txt srt vtt, others' +
+      ' octet-stream');
   end;
 
   procedure JobChecks();
@@ -11497,6 +11501,112 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // GroupSubtitleCues, ShareTimeOverText, SrtText and VttText on made-up words.
+  procedure SubtitleTextChecks();
+  var
+    Words: TWebUITimedTexts;
+
+    procedure AddWord(const Text: string; StartSeconds, EndSeconds: double);
+    begin
+      SetLength(Words, Length(Words) + 1);
+      Words[High(Words)].Text := Text;
+      Words[High(Words)].StartSeconds := StartSeconds;
+      Words[High(Words)].EndSeconds := EndSeconds;
+    end;
+
+    // The cues of Words as "start-end text|...", "/" between lines, after a
+    // check of what holds for all cues; forgets Words.
+    function CuesText(): string;
+    var
+      Cues: TWebUITimedTexts;
+      CuePos, LinePos: integer;
+      Lines: TStringArray;
+      IsRight: boolean;
+    begin
+      Cues := GroupSubtitleCues(Words);
+      Words := nil;
+      Result := '';
+      IsRight := true;
+      for CuePos := 0 to High(Cues) do
+      begin
+        Lines := Cues[CuePos].Text.Split([#10]);
+        IsRight := IsRight and (Length(Lines) in [1, 2]) and
+          (Cues[CuePos].EndSeconds > Cues[CuePos].StartSeconds) and
+          (Cues[CuePos].EndSeconds - Cues[CuePos].StartSeconds < 7.0011) and
+          ((CuePos = 0) or
+          (Cues[CuePos].StartSeconds >= Cues[CuePos - 1].EndSeconds));
+        for LinePos := 0 to High(Lines) do
+          IsRight := IsRight and (Lines[LinePos] <> '') and
+            (CodePointCount(Lines[LinePos]) <= 42);
+        if CuePos > 0 then Result := Result + '|';
+        Result := Result + Format('%.3f-%.3f ', [Cues[CuePos].StartSeconds,
+          Cues[CuePos].EndSeconds]) +
+          StringReplace(Cues[CuePos].Text, #10, '/', [rfReplaceAll]);
+      end;
+      if not IsRight then Result := Result + ' (wrong cues)';
+    end;
+
+  const
+    csNi = #$E4#$BD#$A0;           // one Chinese character
+    csFullStop = #$E3#$80#$82;     // the ideographic full stop
+  var
+    Text: string;
+    WordPos: integer;
+  begin
+    AddWord(' Hello', 0, 0.5);
+    AddWord(' there.', 0.5, 1);
+    AddWord(' Version', 1, 1.5);
+    AddWord(' 3.5', 1.5, 2);
+    AddWord(' then', 2.79, 3);
+    AddWord(' stop', 3.8, 4);
+    Text := CuesText();
+    Check(Text = '0.000-1.000 Hello there.|1.000-3.000 Version 3.5 then|' +
+      '3.800-4.000 stop', 'subtitles: a cue ends at a sentence end and at a' +
+      ' pause of 0.8 s, not at 0.79 s nor inside a number: ' + Text);
+    for WordPos := 0 to 8 do AddWord(' word', WordPos, WordPos + 1);
+    Text := CuesText();
+    AddWord('long', 1, 20);
+    AddWord(' next', 20, 20);
+    AddWord(' last', 20, 20.1);
+    AddWord('!', 19, 19);
+    AddWord(' ', 20.1, 20.1);
+    AddWord('So', 20.1, 20.1);
+    Text := Text + '|' + CuesText();
+    Check(Text = '0.000-7.000 word word word word word word word|7.000-9.000' +
+      ' word word|1.000-8.000 long|20.000-20.100 next last!|20.100-20.101 So',
+      'subtitles: a cue lasts at most 7 s and at least 1 ms, and cues do not' +
+      ' overlap: ' + Text);
+    for WordPos := 0 to 18 do AddWord(' ninechars', WordPos / 10, WordPos / 10 + 0.1);
+    Text := CuesText();
+    Check(Text = '0.000-0.800 ninechars ninechars ninechars ninechars/' +
+      'ninechars ninechars ninechars ninechars|0.800-1.600 ninechars ninechars' +
+      ' ninechars ninechars/ninechars ninechars ninechars ninechars|' +
+      '1.600-1.900 ninechars ninechars ninechars', 'subtitles: two lines of at' +
+      ' most 42 characters, broken at spaces: ' + Text);
+    AddWord(DupeString(csNi, 100), 0, 10);
+    Text := CuesText();
+    Words := ShareTimeOverText(csNi + csNi + csFullStop + csNi + ' ok', 7, true);
+    Text := Text + '|' + IntToStr(Length(Words)) + '|' + CuesText();
+    Words := ShareTimeOverText('one  three', 10, false);
+    Text := Text + '|' + CuesText();
+    Check(Text = '0.000-4.200 ' + DupeString(csNi, 42) + '|4.200-10.000 ' +
+      DupeString(csNi, 42) + '/' + DupeString(csNi, 16) + '|6|0.000-3.000 ' +
+      csNi + csNi + csFullStop + '|3.000-7.000 ' + csNi + ' ok|0.000-3.000 one|' +
+      '4.000-10.000 three', 'subtitles: unspaced text is cut by characters,' +
+      ' time is shared by character count, and an ideographic full stop ends' +
+      ' a cue: ' + Text);
+    AddWord(' a<b & --> c', 3661.0014, 3662.5);
+    AddWord(' caf'#$C3#$A9, 3664, 3665.25);
+    Text := SrtText(GroupSubtitleCues(Words));
+    Check(Text = '1'#10'01:01:01,001 --> 01:01:02,500'#10'a<b & '#$E2#$86#$92 +
+      ' c'#10#10'2'#10'01:01:04,000 --> 01:01:05,250'#10'caf'#$C3#$A9#10#10,
+      'subtitles: the SRT text of times over an hour: ' + Text);
+    Text := VttText(GroupSubtitleCues(Words));
+    Check(Text = 'WEBVTT'#10#10'01:01:01.001 --> 01:01:02.500'#10'a&lt;b &amp;' +
+      ' --&gt; c'#10#10'01:01:04.000 --> 01:01:05.250'#10'caf'#$C3#$A9#10#10,
+      'subtitles: the VTT text escapes & < >: ' + Text);
+  end;
+
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
   procedure TranscribeChecks(const ClientDir: string);
@@ -11834,6 +11944,49 @@ function RunWebUISelfTest(): integer;
         'transcribe: 1 s of 22.05 kHz stereo (resampled to 16 kHz mono) is 4' +
         ' parts of the pico model''s 0.26 s; the text file, the record and' +
         ' the phases; the upload is gone: ' + Phases + ' ' + Body);
+      ErrorText := '';
+      Bytes := '';
+      Base := '';
+      if IsInState then
+      begin
+        Base := OutputDir + Output.Get('id', '');
+        ErrorText := Server.Call('GET', Output.Get('srt_url', ''), '');
+        IsInState := Pos('Content-Type: application/x-subrip', Server.Headers) > 0;
+        Bytes := Server.Call('GET', Output.Get('vtt_url', ''), '');
+        IsInState := IsInState and
+          (Pos('Content-Type: text/vtt; charset=utf-8', Server.Headers) > 0);
+      end;
+      // The WordPiece fixture's text differs from its joined tokens, so these
+      // times are each part's time shared over its text.
+      Check(IsInState and (Trim(Body) <> '') and
+        (Output.Get('srt_url', '') = '/files/transcript/' +
+        Output.Get('id', '') + '.srt') and
+        (Pos('1'#10'00:00:00,', ErrorText) = 1) and (Pos(' --> ', ErrorText) > 0) and
+        (Pos('WEBVTT'#10#10'00:00:00.', Bytes) = 1) and
+        FileExists(Base + '.srt') and FileExists(Base + '.vtt'),
+        'transcribe: the subtitle files, their URLs and content types: ' +
+        ErrorText + Bytes);
+      Server.Call('DELETE', '/api/outputs/transcript/' + ExtractFileName(Base), '');
+      Check((Server.Code = 200) and (Base <> '') and
+        not FileExists(Base + '.txt') and not FileExists(Base + '.srt') and
+        not FileExists(Base + '.vtt'),
+        'transcribe: Delete removes the text and its subtitles');
+
+      UploadId := UploadIdOf(PostAudio(SampleWav(22050, 2, 22050), 'audio/wav'));
+      WebUISubtitleFailureForTest := true;
+      try
+        IsInState := RunTranscribe('{"upload": "' + UploadId + '"}', 'done');
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Output := Server.OutputOfJob();
+      Check(IsInState and (Output.Find('srt_url') = nil) and
+        (Output.Find('vtt_url') = nil) and (Output.Find('companions') = nil) and
+        (Server.Call('GET', Output.Get('url', ''), '') = Body) and
+        (Pos('"The subtitles could not be made"', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = '') and (FilesIn(OutputDir, '.srt') = ''),
+        'transcribe: a subtitle failure keeps the transcript, names no' +
+        ' subtitle file and leaves none: ' + Phases);
 
       UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +
@@ -16921,6 +17074,7 @@ begin
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
     WhisperPartStartsChecks();
+    SubtitleTextChecks();
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);

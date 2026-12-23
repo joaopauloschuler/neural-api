@@ -741,13 +741,22 @@ where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
 on the first part detects the language when asked (`DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
-too), with `ReportStep` after each part. The limits of the details reply
+too), with `ReportStep` after each part. `PartWords` times the words right after
+`DecodePart`, while the decoder still holds the attention of the last step
+(`WhisperWordTimestamps`): it gives each token the attention row that
+predicted it, which is the row of the token before. After the text,
+`GroupSubtitleCues`, `SrtText` and `VttText` make the two subtitle files, and
+`Generate` declares the `srt` and `vtt` companions only once both are
+written, because `Publish` fails an output whose declared companion is
+missing. Any exception in the subtitle steps ends only the subtitles. The limits of the details reply
 come from `TranscribeLimitsJSON` through `RegisterWebUIEntryLimits`. The
 selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
 parts and the upload's deletion. `WhisperPartStarts` is checked on
-synthetic sounds.
+synthetic sounds, the cue grouping and both formats on made-up words. The
+job's own subtitles use the shared times of `ShareTimeOverText`, since the
+WordPiece tokenizer's words do not join to its text.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
 /api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
