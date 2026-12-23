@@ -397,7 +397,9 @@ function editPattern(row) {
     if (forgetRowSteps(name)) showInspector();
     close();
   };
+  let isKept = Boolean(opened); // whether this row's text was kept and not saved since
   const keep = (text, r) => {
+    isKept = true;
     keepRowSteps(name, text, r);
     input.defaultValue = text;
     showProblem(r);
@@ -421,7 +423,11 @@ function editPattern(row) {
     if (error) return keep(text, refuse(error));
     const kept = keptRowSteps(name);
     const isLatest = () => keptRowSteps(name) === kept; // false: the inspector kept newer steps
-    const forget = () => isLatest() && forgetRowSteps(name);
+    const forget = () => {
+      if (!isLatest()) return false;
+      isKept = false;
+      return forgetRowSteps(name);
+    };
     const mine = saving = { text };
     const r = await ctx.commit(ops(text), `${name}: steps`, forget);
     if (saving !== mine) return;
@@ -447,7 +453,9 @@ function editPattern(row) {
   });
   // Switching windows also blurs the field, but it stays the active element.
   input.addEventListener("blur", () => ctx.delayEdit(input, 120, () => {
-    if (!isClosed && document.activeElement !== input) save(false);
+    if (isClosed || document.activeElement === input) return;
+    if (isKept && !keptRowSteps(name)) close(); // Revert in the inspector discards this text too
+    else save(false);
   }));
 }
 

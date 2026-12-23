@@ -1055,7 +1055,10 @@ function forgetRefusedSteps(key) {
 // The whole-track steps typed in a track row that are not saved: the row and the inspector share them.
 const rowKey = (name) => stepsKey({ name }, null);
 export const keptRowSteps = (name) => refusedSteps.get(rowKey(name)) ?? null;
-export const isSavingSteps = (name) => Boolean(workingSteps.get(rowKey(name))?.waiting || workingSteps.get(rowKey(name))?.sending);
+export function isSavingSteps(name) {
+  const working = workingSteps.get(rowKey(name));
+  return Boolean(working?.waiting || working?.sending);
+}
 
 export function keepRowSteps(name, text, problem) {
   keepRefusedSteps(name, null, rowKey(name), text, problem);
