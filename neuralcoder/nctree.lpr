@@ -29,11 +29,14 @@ Coded by Claude (AI).
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, SysUtils, StrUtils, nccommand, ncfiles, nctesting;
+  Classes, SysUtils, StrUtils, nccommand, ncfiles, nctext, nctesting;
 
 const
   csDescription = 'nctree: directory tree with the line count of each text file;' +
     ' -s adds the signatures of Pascal files';
+  csUsage = 'nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]';
+  csOptions: array[0..5] of string = ('-d', '--depth', '--no-files', '-s',
+    '--signatures', '--skip-dirs');
   csDefaultDepth = 6;
   csDefaultSkipDirs = 'build,dist,__pycache__,venv,env,node_modules,' +
     'bower_components,coverage,target,vendor,CMakeFiles,Pods,DerivedData,out,bin,' +
@@ -517,7 +520,7 @@ end;
 
 procedure PrintUsage();
 begin
-  WriteLn('Usage: nctree [folder] [options]');
+  WriteLn('Usage: ', csUsage);
   WriteLn('Shows the tree of a folder (default: the current one) with the line count of');
   WriteLn('each text file. Hidden entries are left out; symbolic links are not followed.');
   WriteLn;
@@ -582,7 +585,8 @@ begin
     else if (Flag = '-s') or (Flag = '--signatures') then
       Result.ShowsSignatures := true
     else if Flag = '--skip-dirs' then Result.SkipDirs := TakeValue()
-    else if AnsiStartsStr('-', Flag) then Fail('unknown option ' + Flag + ' (see --help)')
+    else if AnsiStartsStr('-', Flag) then
+      Fail(UnknownOptionText(Flag, csOptions, csUsage))
     else if HasFolder then Fail('more than one folder: ' + Flag)
     else
     begin
@@ -663,6 +667,15 @@ begin
   {$ENDIF}
 end;
 
+procedure TestUnknownOption(const Folder: string);
+var
+  Output: string;
+begin
+  Output := Trim(RunShellCommands('nctree --dept 2', 10, 1000, Folder).Output);
+  Check(Output = 'nctree: unknown option --dept; did you mean --depth? Usage: ' + csUsage,
+    'an unknown option is refused with a hint: ' + Output);
+end;
+
 procedure TestSignatures(const Folder: string);
 const
   csUnit = '{ unit Wrong; }'#10'unit My.Shapes;'#10'(' + '* procedure Hidden; *' +
@@ -727,6 +740,7 @@ begin
   begin
     TestInTemporaryFolder(@TestTree);
     TestInTemporaryFolder(@TestSignatures);
+    TestInTemporaryFolder(@TestUnknownOption);
     if not ChecksPassed() then Halt(1);
   end
   else

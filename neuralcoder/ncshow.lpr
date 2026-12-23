@@ -31,11 +31,11 @@ uses
   // Not neuraldatasets for the files: it brings neuralnetwork, and with it OpenCL.
   Classes, SysUtils, StrUtils, Math, FPimage, FPReadPNG, FPReadJPEG, FPReadGif,
   FPReadBMP, FPWritePNG, FPWriteJPEG, FPWriteBMP, neuralvolume, neuralimageresize,
-  ncbackend, nccommand, ncfiles, ncpictures, nctesting;
+  ncbackend, nccommand, ncfiles, ncpictures, nctext, nctesting;
 
 const
-  csDescription = 'ncshow: shows picture files (PNG, JPEG, BMP, GIF) to you: ncshow' +
-    ' FILE... [--max-side N]';
+  csUsage = 'ncshow FILE... [--max-side N]';
+  csDescription = 'ncshow: shows picture files (PNG, JPEG, BMP, GIF) to you: ' + csUsage;
   // The longest side that every Anthropic model takes; the newer ones take 2576
   // pixels, for up to three times the tokens. Source: "Resolution and token cost" in
   // platform.claude.com/docs/en/build-with-claude/vision
@@ -91,7 +91,7 @@ end;
 
 procedure PrintUsage();
 begin
-  WriteLn('Usage: ncshow FILE... [--max-side N]');
+  WriteLn('Usage: ', csUsage);
   WriteLn('Shows PNG, JPEG, BMP and GIF files to the model of NeuralCoder: the pictures come');
   WriteLn('with the output of the command block. Of an animation, the first picture is shown.');
   WriteLn;
@@ -129,11 +129,11 @@ begin
         Fail(Format('--max-side needs a whole number from 1 to %d', [csMaxPictureSide]));
     end
     else if AnsiStartsStr('-', ParamStr(ArgPos)) then
-      Fail('unknown option ' + ParamStr(ArgPos) + ' (see --help)')
+      Fail(UnknownOptionText(ParamStr(ArgPos), ['--max-side'], csUsage))
     else Insert(ParamStr(ArgPos), Result.FileNames, Length(Result.FileNames));
     Inc(ArgPos);
   end;
-  if Length(Result.FileNames) = 0 then Fail('no file given (see --help)');
+  if Length(Result.FileNames) = 0 then Fail('no file given. Usage: ' + csUsage);
 end;
 
 // The position in csPictureFormats; raises an exception for another file.
@@ -454,6 +454,10 @@ begin
   Check((CommandResult.ExitCode = csNoPicturesExitCode) and
     (Trim(CommandResult.Output) = csNoPicturesMessage),
     'a model that takes no pictures: ' + CommandResult.Output);
+  CommandResult := RunShellCommands('ncshow a.png --max 100', 10, 1000);
+  Check((CommandResult.ExitCode = csFailedExitCode) and (Trim(CommandResult.Output) =
+    'ncshow: unknown option --max; did you mean --max-side? Usage: ' + csUsage),
+    'an unknown option is refused with a hint: ' + CommandResult.Output);
 end;
 
 begin

@@ -39,7 +39,7 @@ const
   // The API requires a limit, which also covers the reasoning of the model. This
   // is the maximum of the default model, as its documentation advises for coding.
   csAnthropicMaxTokens = 128000;
-  csEffortNames: array[0..4] of string = ('low', 'medium', 'high', 'xhigh', 'max');
+  csEffortNames: array[0..4] of string = (csLowestEffort, 'medium', 'high', 'xhigh', 'max');
   csContextLengthFlag = '--context-length';
   csContextLengthVariable = 'NEURALCODER_CONTEXT_LENGTH';
   csOmittedEffort = 'omit'; // sends no effort: some models refuse the field
@@ -219,14 +219,14 @@ begin
   if FOptions.Endpoint = csOpenAIEndpoint then
     Result.Add('stream_options', TJSONObject.Create(['include_usage', true]));
   if FOptions.HasTemperature then Result.Add('temperature', FOptions.Temperature);
-  if FOptions.MaxTokens > 0 then
+  if RequestMaxTokens(0) > 0 then
   begin
     // Newer OpenAI models refuse max_tokens; other servers may know only that.
     if FOptions.Endpoint = csOpenAIEndpoint then
-      Result.Add('max_completion_tokens', FOptions.MaxTokens)
-    else Result.Add('max_tokens', FOptions.MaxTokens);
+      Result.Add('max_completion_tokens', RequestMaxTokens(0))
+    else Result.Add('max_tokens', RequestMaxTokens(0));
   end;
-  if FOptions.Effort <> '' then Result.Add('reasoning_effort', FOptions.Effort);
+  if RequestEffort() <> '' then Result.Add('reasoning_effort', RequestEffort());
   MessageArray := TJSONArray.Create();
   Result.Add('messages', MessageArray);
   for MessagePos := 0 to High(Messages) do
@@ -288,10 +288,9 @@ begin
   Result := TJSONObject.Create();
   Result.Add('model', JSONString(FOptions.Model));
   Result.Add('stream', true);
-  if FOptions.MaxTokens > 0 then Result.Add('max_tokens', FOptions.MaxTokens)
-  else Result.Add('max_tokens', csAnthropicMaxTokens);
-  if FOptions.Effort <> '' then
-    Result.Add('output_config', TJSONObject.Create(['effort', FOptions.Effort]));
+  Result.Add('max_tokens', RequestMaxTokens(csAnthropicMaxTokens));
+  if RequestEffort() <> '' then
+    Result.Add('output_config', TJSONObject.Create(['effort', RequestEffort()]));
   MessageArray := TJSONArray.Create();
   Result.Add('messages', MessageArray);
   SystemText := '';

@@ -382,7 +382,7 @@ begin
     Terminal.PrintModelText(AgentLoop.FinalAnswer);
     Terminal.PrintText(LineEnding);
   end
-  else Terminal.PrintNotice(LineEnding + TurnProblem(TurnResult, AgentLoop.MaxSteps));
+  else Terminal.PrintNotice(LineEnding + TurnProblem(AgentLoop, TurnResult));
 end;
 
 procedure RunInteractive(AgentLoop: TNCAgentLoop; Backend: TNCBackend;

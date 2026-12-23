@@ -37,7 +37,7 @@ const
   csContextAlertPercent = 90;    // CONTEXT_USE_ALERT_PERCENT
   csMaxKeptSteps = 40;           // keep_recent_steps
   csStepsBetweenReductions = 10; // max_uncompressed_steps - keep_recent_steps
-  csMinReducedBytes = 4096;      // min_compression_chars
+  csMinReducedBytes = 4096;      // min_compression_chars; see csMinReducedFraction
   csShortenedBytes = 500;        // what its summary prompt shows of a long reply
 
   // Shares of the context length without a counterpart in bpsa. The kept steps get
@@ -45,6 +45,10 @@ const
   // steps share the other half.
   csKeptFraction = 0.375;
   csReducedFraction = 0.6;       // a reduction that ends above it is not enough
+  // A summary, with the kept steps and the system prompt, has to end below it.
+  csSummaryFraction = 0.125;
+  // csMinReducedBytes is more than a short context can save: this share limits it.
+  csMinReducedFraction = 0.04;
 
   // Each request sends all pictures again. Above csMaxPictures the oldest ones go,
   // several at once so that the prompt cache is lost once, and those of one whole
@@ -54,6 +58,9 @@ const
 
   csSummaryOpen = '[COMPRESSED HISTORY - earlier steps summarized]';
   csSummaryClose = '[END COMPRESSED HISTORY]';
+  // Stands for steps that neither fit nor could be summarised.
+  csLeftOutNote = '[Steps are left out here: they did not fit the context length.' +
+    ' What they changed on disk is still there.]';
 
 type
   // The conversation before a step (a task, a reply or a summary) was added to it.
@@ -80,9 +87,9 @@ function FirstKeptStep(const Conversation: TNCConversation; KeptBytes: Int64): i
 
 // Cuts long outputs and file bodies: of the old steps, which lose their pictures too,
 // and of the last reply when it exceeds KeptBytes. Returns the steps changed, 0 when
-// it saves too little.
+// it saves less than MinSavedBytes.
 function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
-  KeptBytes: Int64): integer;
+  KeptBytes: Int64; MinSavedBytes: integer = csMinReducedBytes): integer;
 // The old steps as text for the model that summarises them. StepCount leaves out
 // what stays or was a summary before; 0 when there is nothing to summarise.
 function OldStepsText(const Conversation: TNCConversation; FirstKept: integer;
@@ -91,6 +98,10 @@ function OldStepsText(const Conversation: TNCConversation; FirstKept: integer;
 // task. The latest task stays too. OldStepsText has to give a StepCount above 0.
 procedure ReplaceOldSteps(var Conversation: TNCConversation; FirstKept: integer;
   const Summary: string);
+// Puts csLeftOutNote in the place of the old steps, behind an earlier summary among
+// them when KeepsSummary. FirstKept has to be above 1.
+procedure LeaveOutOldSteps(var Conversation: TNCConversation; FirstKept: integer;
+  KeepsSummary: boolean);
 // Takes out the oldest pictures but KeptCount and names them in the text. Returns how
 // many; the arrays of other copies of Conversation stay as they are.
 function DropPictures(var Conversation: TNCConversation; KeptCount: integer): integer;
@@ -330,7 +341,7 @@ begin
 end;
 
 function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
-  KeptBytes: Int64): integer;
+  KeptBytes: Int64; MinSavedBytes: integer): integer;
 var
   Shorter: TNCConversation;
   StepPos, LastReply, SavedBytes, ChangedCount, PicturesLeft: integer;
@@ -395,7 +406,7 @@ begin
     if StepBytes(Shorter, StepPos) > KeptBytes then ShortenReply(KeptBytes);
     if IsChanged then Inc(ChangedCount);
   end;
-  if SavedBytes < csMinReducedBytes then exit(0);
+  if SavedBytes < MinSavedBytes then exit(0);
   Conversation := Shorter;
   Result := ChangedCount;
 end;
@@ -534,6 +545,27 @@ begin
   New.Messages[1] := NCMessage(nrUser, FirstMessage);
   New.Messages[1].Pictures := FirstPictures;
   Conversation := New;
+end;
+
+procedure LeaveOutOldSteps(var Conversation: TNCConversation; FirstKept: integer;
+  KeepsSummary: boolean);
+var
+  StepPos: integer;
+  Summary, Text: string;
+begin
+  Summary := '';
+  if KeepsSummary then
+    for StepPos := 1 to FirstKept - 1 do
+    begin
+      if StepKind(Conversation, StepPos) = skReply then continue;
+      Text := TrimLeft(TaskText(Conversation, StepPos));
+      if not IsSummary(Text) then continue;
+      Delete(Text, 1, Length(csSummaryOpen));
+      Summary := Trim(Copy(Text, 1, Pos(csSummaryClose, Text) - 1));
+    end;
+  if not AnsiEndsStr(csLeftOutNote, Summary) then
+    Summary := Trim(Summary + LineEnding + csLeftOutNote);
+  ReplaceOldSteps(Conversation, FirstKept, Summary);
 end;
 
 end.

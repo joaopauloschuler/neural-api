@@ -123,7 +123,7 @@ function LoadInstructions(const Directory: string; out Notice: string): string;
 // from csContextAlertPercent on.
 function ContextPercentText(Percent: integer; UseStyles: boolean): string;
 // Why a turn ended without an answer, '' for ntrAnswered.
-function TurnProblem(TurnResult: TNCTurnResult; MaxSteps: integer): string;
+function TurnProblem(AgentLoop: TNCAgentLoop; TurnResult: TNCTurnResult): string;
 
 // From here until EndInterruptible, Ctrl-C stops the work of AgentLoop, and a
 // second one that comes before the work has ended ends the program.
@@ -262,16 +262,27 @@ begin
   Notice := Notice + 'No instruction file found in ' + Directory;
 end;
 
-function TurnProblem(TurnResult: TNCTurnResult; MaxSteps: integer): string;
+function TurnProblem(AgentLoop: TNCAgentLoop; TurnResult: TNCTurnResult): string;
 begin
   case TurnResult of
     ntrAnswered: Result := '';
-    ntrStepLimit: Result := '[no final answer after ' + IntToStr(MaxSteps) +
-      ' steps; --max-steps raises the limit]';
+    ntrStepLimit:
+      if AgentLoop.EndedOnSameReply then Result := Format('[no final answer: the model' +
+        ' wrote the same reply %d times, without commands or an answer]',
+        [csMaxSameReplies])
+      else Result := '[no final answer after ' + IntToStr(AgentLoop.MaxSteps) +
+        ' steps; --max-steps raises the limit]';
     ntrNotApproved: Result := 'Execution rejected by user.';
-    ntrContextFull: Result := '[no final answer: the conversation fills the' +
-      ' context length; --ctx sets it for a local model, ' + csContextLengthFlag +
-      ' N tells it for a provider, so that old steps are shortened in time]';
+    ntrContextFull:
+      if (AgentLoop.ContextLength() = 0) or
+        (AgentLoop.ContextTokens() < AgentLoop.ContextLength()) then
+        Result := '[no final answer: the model reports that the conversation does not' +
+          ' fit its context length; ' + csContextLengthFlag + ' N tells NeuralCoder' +
+          ' that length, so that old steps are shortened in time]'
+      else Result := Format('[no final answer: the system prompt, the tasks and the last' +
+        ' step take %d tokens and do not fit the context length of %d tokens; --ctx' +
+        ' sets it for a local model, %s for a provider]', [AgentLoop.ContextTokens(),
+        AgentLoop.ContextLength(), csContextLengthFlag]);
     ntrStopped: Result := 'Stopped by the user.';
   end;
 end;
@@ -551,7 +562,7 @@ begin
   BeginInterruptible(FAgentLoop);
   try
     TurnResult := FAgentLoop.RunTurn(FullTask, TaskPictures);
-    Failure := TurnProblem(TurnResult, FAgentLoop.MaxSteps);
+    Failure := TurnProblem(FAgentLoop, TurnResult);
     if TurnResult = ntrStopped then
       Failure := Failure + ' The conversation is kept.'
     else if TurnResult = ntrContextFull then

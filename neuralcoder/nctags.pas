@@ -77,6 +77,7 @@ type
     Body: string;
     HasClosingTag: boolean;
     Files: TNCFileTags;  // the file tags before the block, in reply order
+    Prose: string;       // the text before the block, without reasoning and file tags
   end;
 
 // Where the text after a leading <think> section starts: 1 without such a
@@ -93,6 +94,10 @@ function FindClosingTag(Kind: TNCTagKind; const Reply: string;
 // The first <runcode> or <final_answer> outside the file tags decides the kind.
 // Text inside a tag, or after an unclosed file tag, is never read as tags.
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
+// The next <Name> or <Name Arguments> at the start of a line of Prose, from FromPos
+// on, which moves behind it. False when there is none.
+function NextOtherTag(const Prose: string; var FromPos: integer;
+  out Name, Arguments: string): boolean;
 
 implementation
 
@@ -300,6 +305,7 @@ begin
   Result.Body := '';
   Result.HasClosingTag := false;
   Result.Files := nil;
+  Result.Prose := '';
   Position := AnswerStart(Reply);
   if Position = 0 then exit;
   while NextOpeningTag(Reply, Position, {MayContinue=}false, Tag) = otsWhole do
@@ -308,6 +314,7 @@ begin
     IsClosed := ClosePos > 0;
     if not IsClosed then ClosePos := Length(Reply) + 1;
     TagBody := Copy(Reply, Tag.BodyStart, ClosePos - Tag.BodyStart);
+    Result.Prose := Result.Prose + Copy(Reply, Position, Tag.TagStart - Position);
     if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then
     begin
       TakeBlock();
@@ -322,6 +329,33 @@ begin
     if not IsClosed then exit;
     Position := ClosePos + Length(ClosingTag(Tag.Kind));
   end;
+  Result.Prose := Result.Prose + Copy(Reply, Position, MaxInt);
+end;
+
+function NextOtherTag(const Prose: string; var FromPos: integer;
+  out Name, Arguments: string): boolean;
+const
+  csNameCharacters = ['A'..'Z', 'a'..'z', '0'..'9', '_', '-', '.', '+'];
+var
+  TagStart, NameEnd, TagEnd: integer;
+begin
+  Result := false;
+  repeat
+    TagStart := PosEx('<', Prose, FromPos);
+    if TagStart = 0 then exit;
+    FromPos := TagStart + 1;
+    if not StartsLine(Prose, TagStart) then continue;
+    NameEnd := FromPos;
+    while (NameEnd <= Length(Prose)) and (Prose[NameEnd] in csNameCharacters) do
+      Inc(NameEnd);
+    TagEnd := PosEx('>', Prose, NameEnd);
+    if (NameEnd = FromPos) or (TagEnd = 0) or
+      not (Prose[NameEnd] in csBlanks + ['>']) then continue;
+    Name := Copy(Prose, FromPos, NameEnd - FromPos);
+    Arguments := Trim(Copy(Prose, NameEnd, TagEnd - NameEnd));
+    FromPos := TagEnd + 1;
+    exit(true);
+  until false;
 end;
 
 end.

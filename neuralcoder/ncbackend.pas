@@ -74,6 +74,8 @@ type
   TNCBackend = class(TObject)
   private
     FStopCheck: TNCStopCheck;
+    FMaxReplyTokens: integer;
+    FAvoidsReasoning: boolean;
   protected
     FInputTokens, FOutputTokens: integer;
   public
@@ -92,6 +94,11 @@ type
     function TakesPictures(): boolean; virtual;
     // The agent loop sets it for each Generate call; nil never stops.
     property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
+    // The agent loop sets both for a request that needs only a short text.
+    // MaxReplyTokens limits the reply besides the limit of the backend; 0 for none.
+    property MaxReplyTokens: integer read FMaxReplyTokens write FMaxReplyTokens;
+    // Asks for no reasoning, or for little of it where it cannot be turned off.
+    property AvoidsReasoning: boolean read FAvoidsReasoning write FAvoidsReasoning;
     // Tokens of the last reply, 0 when the backend does not report them.
     property InputTokens: integer read FInputTokens;
     property OutputTokens: integer read FOutputTokens;

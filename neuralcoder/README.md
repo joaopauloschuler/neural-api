@@ -40,6 +40,9 @@ interactive session starts. `--help` lists all options.
 | `<appendtofile filename="...">` | appends to a file |
 | `<final_answer>` | ends the turn with the answer |
 
+A turn also ends after `--max-steps` replies, or when the model writes the same reply
+without a tag three times in a row.
+
 ## Approval
 
 NeuralCoder shows each command block and each file write and asks before it
@@ -61,7 +64,10 @@ Above 75% of the context length, NeuralCoder shortens the outputs and files of
 the old steps, and lets the model summarise these steps when that is not enough.
 The first task, the latest task and the recent steps stay: as many of the last 40
 steps as fit in 37.5% of the context length, and at least the last one, whose
-output is shortened when it alone is larger. A local model has the length of
+output is shortened when it alone is larger. The request for a summary asks for no
+reasoning, or for low effort, and limits the reply to 12.5% of the context length.
+When there is no summary and the context is 90% full, a note takes the place of the
+old steps. A local model has the length of
 `--ctx`; for a provider give `--context-length N`. Without it nothing is reduced
 unless you type `/compress`, which then keeps the last 40 steps.
 
@@ -69,8 +75,8 @@ unless you type `/compress`, which then keeps the last 40 steps.
 
 - `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory
   tree with line counts; `-s` adds the signatures of Pascal files
-- `ncedit FILE --old OLDFILE --new NEWFILE [--all]`: replaces one exact text;
-  `--old-text` and `--new-text` take short texts directly
+- `ncedit FILE --old-text TEXT --new-text TEXT [--all]`: replaces one exact text;
+  `--old-file` and `--new-file` name files that hold the texts
 
 To add a tool, put an executable in a directory named in `NEURALCODER_TOOLS`. It
 answers `--describe` with one line (its name and what it does) and `--help` with
@@ -78,7 +84,8 @@ its usage. NeuralCoder runs every executable of these directories with
 `--describe` when it starts, so keep only tools there.
 
 The system prompt also names tmux, xdotool, ImageMagick, tesseract and a
-headless browser when they are installed.
+headless browser when they are installed. It names xdotool and shows how to take a
+screenshot only when NeuralCoder has a display (`DISPLAY` or `WAYLAND_DISPLAY`).
 
 ## Pictures
 

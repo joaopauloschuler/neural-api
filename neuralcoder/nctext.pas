@@ -47,11 +47,72 @@ function VisibleLine(const S: string): string;
 function JsonLiteral(const S: string): string;
 // S in quotes and in ASCII, as the ascii() of Python writes it.
 function QuotedAscii(const S: string): string;
+// The error for an option that a program does not have: its name, the ones of
+// KnownOptions that it resembles, and Usage.
+function UnknownOptionText(const Option: string; const KnownOptions: array of string;
+  const Usage: string): string;
 
 implementation
 
 uses
-  SysUtils;
+  SysUtils, StrUtils;
+
+// How many characters to insert, delete or replace to make Second out of First.
+function EditDistance(const First, Second: string): integer;
+var
+  Distances: array of integer; // of the part of First so far to each start of Second
+  FirstPos, SecondPos, Diagonal, Replacing: integer;
+begin
+  SetLength(Distances, Length(Second) + 1);
+  for SecondPos := 0 to Length(Second) do Distances[SecondPos] := SecondPos;
+  for FirstPos := 1 to Length(First) do
+  begin
+    Diagonal := Distances[0];
+    Distances[0] := FirstPos;
+    for SecondPos := 1 to Length(Second) do
+    begin
+      Replacing := Diagonal + Ord(First[FirstPos] <> Second[SecondPos]);
+      Diagonal := Distances[SecondPos];
+      Distances[SecondPos] := Replacing;
+      if Diagonal + 1 < Distances[SecondPos] then
+        Distances[SecondPos] := Diagonal + 1;
+      if Distances[SecondPos - 1] + 1 < Distances[SecondPos] then
+        Distances[SecondPos] := Distances[SecondPos - 1] + 1;
+    end;
+  end;
+  Result := Distances[Length(Second)];
+end;
+
+function UnknownOptionText(const Option: string; const KnownOptions: array of string;
+  const Usage: string): string;
+const
+  csLongName = 6; // a shorter one is near to too many others with two errors
+var
+  Name, Known, Similar: string;
+
+  procedure AddSimilar();
+  begin
+    Similar := Similar + IfThen(Similar <> '', ' or ') + Known;
+  end;
+
+begin
+  Name := Copy2Symb(Option, '=');
+  Result := 'unknown option ' + Name;
+  Similar := '';
+  if AnsiMatchStr(Name, KnownOptions) then
+    Similar := Name + ' with its value as the next argument'
+  else if Length(Name) > 2 then
+    for Known in KnownOptions do
+      if AnsiStartsStr(Name, Known) or
+        ((Length(Known) > 2) and AnsiStartsStr(Known, Name)) then AddSimilar();
+  if (Similar = '') and (Length(Name) > 2) then
+    for Known in KnownOptions do
+      if EditDistance(Name, Known) <= 1 + Ord(Length(Name) >= csLongName) then
+        AddSimilar();
+  if Similar <> '' then Result := Result + '; did you mean ' + Similar + '?'
+  else Result := Result + '.';
+  Result := Result + ' Usage: ' + Usage;
+end;
 
 function ValidCharacterLength(const S: string; Position: integer): integer;
 var

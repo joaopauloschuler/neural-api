@@ -730,7 +730,13 @@ begin
       FOnModelText(FAgentLoop.FinalAnswer);
       FOnText(#10);
     end;
-    ntrStepLimit: PrintLine(Format('%s reached the limit of %d steps without' +
+    ntrStepLimit:
+      if FAgentLoop.EndedOnSameReply then
+      begin
+        FOnText('Final answer:'#10);
+        PrintLine(TurnProblem(FAgentLoop, TurnResult));
+      end
+      else PrintLine(Format('%s reached the limit of %d steps without' +
       ' finishing; %s Waiting for messages.', [RunName, FAgentLoop.MaxSteps,
       csNotDeliveredAgain]));
     ntrStopped:
@@ -738,7 +744,7 @@ begin
         PrintLine(RunName + ' interrupted by SIGINT; ' + csNotDeliveredAgain +
           ' Waiting for messages.')
       else PrintLine(RunName + ' ended by a reset request; ' + csNotDeliveredAgain);
-  else PrintLine(RunName + ' failed: ' + TurnProblem(TurnResult, FAgentLoop.MaxSteps) +
+  else PrintLine(RunName + ' failed: ' + TurnProblem(FAgentLoop, TurnResult) +
     '; ' + csNotDeliveredAgain + ' Waiting for messages.');
   end;
   FStatus.AddRun(FAgentLoop.TurnInputTokens, FAgentLoop.TurnOutputTokens);

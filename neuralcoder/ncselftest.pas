@@ -49,6 +49,7 @@ type
     FContextLength: integer;
     FTakesPictures: boolean;
     FSummaryReply: string; // to a request without a system prompt, when not ''
+    FSummaryLimit: integer; // MaxReplyTokens of such a request without reasoning
     FRequests: array of TNCMessages; // of each Generate call
   public
     constructor Create(const Replies: array of string;
@@ -251,6 +252,7 @@ var
 begin
   SetLength(FRequests, Length(FRequests) + 1);
   FRequests[High(FRequests)] := Copy(Messages);
+  if AvoidsReasoning then FSummaryLimit := MaxReplyTokens;
   if (FContextLength > 0) and (CountTokens(Messages) >= FContextLength) then
   begin
     Result.Text := '';
@@ -461,9 +463,12 @@ begin
 end;
 
 {$IFDEF UNIX}
-// The output of Commands when Variables are the environment of this program.
-function OutputWithEnvironment(const Variables: array of string;
-  const Commands: string): string;
+type
+  TTextFunction = function(const Argument: string): string;
+
+// The result of TextFunction when Variables are the environment of this program.
+function ResultWithEnvironment(const Variables: array of string;
+  TextFunction: TTextFunction; const Argument: string): string;
 var
   Environment: array of PChar;
   SavedEnvironment: PPChar;
@@ -476,10 +481,32 @@ begin
   SavedEnvironment := envp;
   envp := @Environment[0];
   try
-    Result := RunShellCommands(Commands, 10, 10000).Output;
+    Result := TextFunction(Argument);
   finally
     envp := SavedEnvironment;
   end;
+end;
+
+function CommandOutput(const Commands: string): string;
+begin
+  Result := RunShellCommands(Commands, 10, 10000).Output;
+end;
+
+function OutputWithEnvironment(const Variables: array of string;
+  const Commands: string): string;
+begin
+  Result := ResultWithEnvironment(Variables, @CommandOutput, Commands);
+end;
+
+// The program notes with one tool of this name.
+function NotesOnTool(const Name: string): string;
+var
+  Tools: TNCTools;
+begin
+  SetLength(Tools, 1);
+  Tools[0].Name := Name;
+  Tools[0].Description := 'x';
+  Result := ProgramNotes(Tools);
 end;
 
 procedure TestCommandsGetNoKeys();
@@ -876,6 +903,53 @@ begin
     AgentLoop.Messages[9].Content) and (AgentLoop.Messages[10].Role = nrAssistant),
     'the task after a step limit joins the last user message');
   AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<think>a</think>I finished.', '<think>b</think>I finished.'],
+    true, TurnResult, Printed);
+  Check((TurnResult = ntrStepLimit) and AgentLoop.EndedOnSameReply and
+    (AgentLoop.TurnSteps = 3) and (Length(AgentLoop.Messages) = 7) and
+    (Pos('the same reply 3 times', TurnProblem(AgentLoop, TurnResult)) > 0),
+    'the same reply without a tag ends the turn after two reminders');
+  AgentLoop.Free;
+  AgentLoop := RunScriptedTurn(['a', 'a', '<runcode>true</runcode>', 'a'], true,
+    TurnResult, Printed);
+  Check((TurnResult = ntrStepLimit) and not AgentLoop.EndedOnSameReply,
+    'commands between the same replies');
+  AgentLoop.Free;
+end;
+
+// Replies that name a program as if it were a tag.
+procedure TestProgramAsTag();
+const
+  csNotRun = '<ncmsg ...> is not a tag: nothing was run.';
+var
+  Session: TNCScriptedSession;
+  Tools: TNCTools;
+begin
+  SetLength(Tools, 1);
+  Tools[0].Name := 'ncmsg';
+  Tools[0].Description := 'x';
+  Session := TNCScriptedSession.Create(['<think>I start it.</think>'#10 +
+    '<ncmsg start --count 1>', 'Sent:'#10'<ncmsg send --to lead>15</ncmsg>'#10 +
+    '<final_answer>one</final_answer>', 'It is'#10'<b>bold</b> and <ncmsg new>.',
+    '<ncmsg new>'#10'<runcode>echo ran</runcode>',
+    '<ncmsg new>'#10'<final_answer>two</final_answer>']);
+  try
+    Session.FLoop.Tools := Tools;
+    Session.Take('task');
+    Check((Pos(csNotRun, Session.Content(3)) = 1) and
+      (Pos(#10'<runcode>'#10'ncmsg start --count 1'#10'</runcode>'#10,
+      Session.Content(3)) > 0), 'a program as a tag: ' + Session.Content(3));
+    Check((Pos(csNotRun, Session.Content(5)) = 1) and
+      (Pos(#10'ncmsg ...'#10, Session.Content(5)) > 0),
+      'an answer beside a program that did not run: ' + Session.Content(5));
+    Check(Session.Content(7) = csNoTagReminder, 'a mention and another tag');
+    Check((Pos('Execution logs:'#10'ran', Session.Content(9)) = 1) and
+      (Pos(csNotRun, Session.Content(9)) > 0), 'commands beside a program as a tag');
+    Check(Session.FLoop.FinalAnswer = 'two', 'the second answer ends the turn');
+  finally
+    Session.Free;
+  end;
 end;
 
 { TNCTurnObserver }
@@ -1402,7 +1476,7 @@ end;
 
 function RunProvider(const Options: TNCProviderOptions;
   const Messages: TNCMessages; const Answers: array of string;
-  ChunkLength: integer = 7): TProviderRun;
+  ChunkLength: integer = 7; MaxReplyTokens: integer = 0): TProviderRun;
 var
   Transport: TNCRecordedTransport;
   Backend: TNCHttpBackend;
@@ -1412,6 +1486,8 @@ begin
   Transport := TNCRecordedTransport.Create(Answers, ChunkLength);
   Backend := CreateProviderBackend(Options, Transport);
   Streamed := TNCTextCollector.Create();
+  Backend.MaxReplyTokens := MaxReplyTokens;
+  Backend.AvoidsReasoning := MaxReplyTokens > 0;
   try
     try
       Result.Reply := Backend.Generate(Messages, [csRunCodeClose,
@@ -1544,6 +1620,10 @@ begin
     'openai: the token counts are the only field nobody asked for');
   Request.Free;
 
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIEnd('stop')], 7, 40);
+  Check((Pos('"max_completion_tokens" : 40', ProviderRun.Body) > 0) and
+    (Pos('reasoning_effort', ProviderRun.Body) = 0),
+    'openai: a short reply, without an effort nobody set');
   Options.MaxTokens := 50;
   Options.HasTemperature := true;
   Options.Temperature := 0.5;
@@ -1657,6 +1737,12 @@ begin
     'two') and (JSONText(Request, 'messages[1].role') = 'assistant') and
     (JSONText(Request, 'messages[2].content') = 'four'),
     'anthropic: system field, merged roles, no empty message');
+  Request.Free;
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + StreamEnd('end_turn')],
+    7, 40);
+  Request := GetJSON(ProviderRun.Body);
+  Check((JSONText(Request, 'output_config.effort') = 'low') and
+    (JSONCount(Request, 'max_tokens', 0) = 40), 'anthropic: a short reply with low effort');
   Request.Free;
 
   Options.Effort := 'low';
@@ -2432,13 +2518,14 @@ procedure TestShortContext();
 const
   csAnswer = '<final_answer>ok</final_answer>';
   csLongOutput = '<runcode>printf "%0*d" 19000 7; echo END</runcode>';
+  csShortOutput = '<runcode>printf "%0*d" 2600 7</runcode>';
   csSummary = '<summary>S</summary>';
 var
   Session: TNCScriptedSession;
   Backend: TNCScriptedBackend;
   Observer: TNCTurnObserver;
   IsLastWhole: boolean; // in every request CheckRequests saw
-  Prose: string;
+  Prose, Shown: string;
 
   procedure Start(const Replies: array of string; ContextLength: integer);
   begin
@@ -2501,6 +2588,39 @@ begin
       (Length(Session.Content(3)) > 2 * csShortenedBytes) and
       AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)),
       'the last output is cut to the share');
+
+    // A context too short to save csMinReducedBytes.
+    Start([csShortOutput, csShortOutput, csShortOutput, csShortOutput, csShortOutput,
+      csAnswer], 0);
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 3000;
+    Shown := Session.Take('task');
+    Check((Session.FLoop.FinalAnswer = 'ok') and
+      (Pos('[context: shortened the outputs and files of ', Shown) > 0),
+      'outputs are shortened on a small context');
+
+    // The model only reasons when it is asked for a summary.
+    Prose := StringOfChar('p', 1500) + csShortOutput;
+    Start([Prose, Prose, Prose, Prose, Prose, Prose, Prose, csAnswer], 0);
+    Backend.FSummaryReply := '<think>hm';
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 3000;
+    Shown := Session.Take('task');
+    Check((Session.FLoop.FinalAnswer = 'ok') and
+      (Pos(': the reply holds only reasoning]', Shown) > 0) and
+      (Pos('[context: left out ', Shown) > 0), 'the turn goes on without old steps: ' + Shown);
+    Check((Pos('task'#10#10 + csSummaryOpen + #10 + csLeftOutNote + #10 + csSummaryClose,
+      Session.Content(1)) = 1) and Alternates(Session.FLoop.Messages) and
+      (Pos('0007', Session.Content(High(Session.FLoop.Messages) - 1)) > 0),
+      'a note stands for the steps, and the last output is there');
+    Check((Backend.FSummaryLimit = Trunc(Backend.FContextLength * csSummaryFraction)) and
+      not Backend.AvoidsReasoning and (Backend.MaxReplyTokens = 0),
+      'limits of a summary request');
+
+    // Not even the last step fits.
+    Start([csLongOutput, csAnswer], 0);
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 1;
+    Shown := Session.Take('task that is longer than what is left');
+    Check((Pos('do not fit the context length of ', Shown) > 0) and
+      (Pos('/clear', Shown) > 0), 'reason of a full context: ' + Shown);
 
     // The old steps alone are longer than the context length.
     Start([csAnswer], 0);
@@ -3278,8 +3398,7 @@ begin
     (Session.FBackend as TNCScriptedBackend).FTakesPictures := true;
     Session.FLoop.Tools := FindTools(OwnDirectory(), [], Shown);
     Check((Pos(#10'- ncshow: shows picture files', Session.Content(0)) > 0) and
-      ((Pos(#10'import -window root screen.png && ncshow screen.png'#10,
-      Session.Content(0)) > 0) = IsOnSearchPath('import')), 'ncshow in the prompt');
+      (Pos(#10'ncshow picture.png'#10, Session.Content(0)) > 0), 'ncshow in the prompt');
   finally
     Session.Free;
   end;
@@ -3416,7 +3535,7 @@ procedure TestTools(const Folder: string);
 var
   Session: TNCScriptedSession;
   Tools: TNCTools;
-  Notice, Prompt, Output, OwnFolder, UserFolder: string;
+  Notice, Prompt, Output, OwnFolder, UserFolder, Variable: string;
 
   procedure SaveTool(const FileName, Commands: string);
   begin
@@ -3476,6 +3595,21 @@ begin
     'no advice on ncedit without it');
   Tools[0].Name := 'ncedit';
   Check(Pos('ncedit FILE --old', ProgramNotes(Tools)) > 0, 'advice on ncedit');
+  SaveTool(UserFolder + 'import', 'true');
+  for Variable in TStringArray.Create('DISPLAY', 'WAYLAND_DISPLAY') do
+  begin
+    Prompt := ResultWithEnvironment(['PATH=' + UserFolder, Variable + '=:0'],
+      @NotesOnTool, csShowToolName);
+    Check((Pos('import -window root "' + GetTempDir(), Prompt) > 0) and
+      (Pos('- import: ', Prompt) > 0) and (Pos(#10'ncshow picture.png'#10, Prompt) > 0),
+      'screenshot note with ' + Variable + ': ' + Prompt);
+  end;
+  Prompt := ResultWithEnvironment(['PATH=' + UserFolder, 'DISPLAY='], @NotesOnTool,
+    csShowToolName);
+  Check((Pos('import', Prompt) = 0) and (Pos(#10'ncshow picture.png'#10, Prompt) > 0),
+    'no screenshot note without a display: ' + Prompt);
+  Check(Pos('--old-text "good morning" --new-text "good evening"',
+    CommandOutput('ncedit --describe')) > 0, 'ncedit describes itself with an example');
 end;
 {$ENDIF}
 
@@ -3495,7 +3629,8 @@ begin
     Settings.Folders[0].Path := '/x/team';
     Session.FLoop.MessageSettings := Settings;
     Check((Pos('You are agent ''leader''', Session.Content(0)) > 0) and
-      (Pos(LineEnding + 'ncmsg new ', Session.Content(0)) > 0) and
+      (Pos('<runcode>ncmsg new</runcode>', Session.Content(0)) > 0) and
+      (Pos(LineEnding + 'ncmsg', Session.Content(0)) = 0) and
       (Pos('--folder', Session.Content(0)) = 0), 'the prompt explains the messages');
     Check((Pos('ncmsg start', Session.Content(0)) = 0) and
       (Pos('do not reach you', Session.Content(0)) > 0), 'prompt without members');
@@ -3504,6 +3639,7 @@ begin
     Settings.IsListener := true;
     Session.FLoop.MessageSettings := Settings;
     Check((Pos('up to 3 at one time', Session.Content(0)) > 0) and
+      (Pos('<runcode>ncmsg start</runcode>', Session.Content(0)) > 0) and
       (Pos('do not reach you', Session.Content(0)) = 0) and
       (Pos('You work without a user', Session.Content(0)) > 0),
       'prompt of a listener that leads');
@@ -3627,6 +3763,24 @@ begin
       FileText(Folder + '.me.status.json')) > 0, 'status after the session budget');
     Check(FileText(Folder + '.me.read.json') = '{"boss": 3}'#10,
       'the message after the session budget stays unread');
+  finally
+    Backend.Free;
+  end;
+end;
+
+procedure TestSameReplyOfListener(const Folder: string);
+var
+  Backend: TNCListenerBackend;
+begin
+  SendMessage(Folder, 'boss', 'me', 'first');
+  Backend := TNCListenerBackend.Create(['I finished working.']);
+  try
+    Backend.FFolder := Folder;
+    Backend.FEndText := 'Run 1: 3 steps';
+    Backend.Listen(0);
+    Check((Backend.ReplyCount = 3) and (Pos('Final answer:'#10'[no final answer: the' +
+      ' model wrote the same reply 3 times', Backend.FShown) > 0),
+      'a listener ends a run of the same replies: ' + Backend.FShown);
   finally
     Backend.Free;
   end;
@@ -3879,6 +4033,7 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
+  TestProgramAsTag();
   TestStopDuringReply();
   TestStopAtApproval();
   TestBorrowedEngine();
@@ -3921,6 +4076,7 @@ begin
   TestMessageSettings();
   TestInTemporaryFolder(@TestListener);
   TestInTemporaryFolder(@TestSessionBudget);
+  TestInTemporaryFolder(@TestSameReplyOfListener);
   TestInTemporaryFolder(@TestEndBeforeDelivery);
   TestMemberArguments();
   {$IFDEF LINUX}

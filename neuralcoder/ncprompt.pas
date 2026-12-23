@@ -91,6 +91,11 @@ function SummaryPrompt(const FirstTask, OldSteps: string): string;
 // The summary in a reply to SummaryPrompt, '' when there is none. Without its tags
 // the reply counts as one, unless it goes on with the task.
 function SummaryFromReply(const Reply: string): string;
+// Sent when a reply names a program as a tag, <Name Arguments>, which runs nothing.
+function ProgramTagReminder(const Name, Arguments: string;
+  HasClosingTag: boolean): string;
+// Whether this program has a display, of which a command can take a screenshot.
+function HasDisplay(): boolean;
 // The part of the system prompt on Tools and on known programs found on PATH.
 function ProgramNotes(const Tools: TNCTools): string;
 // The part of the system prompt on messages, '' when they are off.
@@ -245,30 +250,60 @@ const
 type
   TKnownProgram = record
     Purpose: integer; // only the first program found for a purpose is named
+    NeedsDisplay: boolean;
     Name, Description: string;
   end;
 
 const
   csEditToolName = 'ncedit';
   csKnownPrograms: array[0..9] of TKnownProgram = (
-    (Purpose: 1; Name: 'tmux';
+    (Purpose: 1; NeedsDisplay: false; Name: 'tmux';
      Description: 'long-running or interactive programs in a detached session'),
-    (Purpose: 2; Name: 'xdotool'; Description: 'keyboard and mouse input on X11'),
-    (Purpose: 3; Name: 'magick'; Description: 'change or convert images (ImageMagick)'),
-    (Purpose: 3; Name: {$IFDEF UNIX}'convert'{$ELSE}''{$ENDIF};
+    (Purpose: 2; NeedsDisplay: true; Name: 'xdotool';
+     Description: 'keyboard and mouse input on X11'),
+    (Purpose: 3; NeedsDisplay: false; Name: 'magick';
      Description: 'change or convert images (ImageMagick)'),
-    (Purpose: 4; Name: 'import';
-     Description: 'screenshot (ImageMagick): import -window root FILE.png'),
-    (Purpose: 5; Name: 'tesseract';
+    (Purpose: 3; NeedsDisplay: false; Name: {$IFDEF UNIX}'convert'{$ELSE}''{$ENDIF};
+     Description: 'change or convert images (ImageMagick)'),
+    (Purpose: 4; NeedsDisplay: true; Name: 'import';
+     Description: 'screenshot (ImageMagick): import -window root NEWFILE.png'),
+    (Purpose: 5; NeedsDisplay: false; Name: 'tesseract';
      Description: 'text from an image: tesseract FILE.png stdout'),
-    (Purpose: 6; Name: 'chromium';
+    (Purpose: 6; NeedsDisplay: false; Name: 'chromium';
      Description: 'rendered web page: chromium --headless --dump-dom URL'),
-    (Purpose: 6; Name: 'chromium-browser';
+    (Purpose: 6; NeedsDisplay: false; Name: 'chromium-browser';
      Description: 'rendered web page: chromium-browser --headless --dump-dom URL'),
-    (Purpose: 6; Name: 'google-chrome';
+    (Purpose: 6; NeedsDisplay: false; Name: 'google-chrome';
      Description: 'rendered web page: google-chrome --headless --dump-dom URL'),
-    (Purpose: 6; Name: 'firefox';
+    (Purpose: 6; NeedsDisplay: false; Name: 'firefox';
      Description: 'picture of a web page: firefox --headless --screenshot FILE.png URL'));
+
+function ProgramTagReminder(const Name, Arguments: string;
+  HasClosingTag: boolean): string;
+const
+  csMaxExampleBytes = 200;
+var
+  CommandLine: string;
+begin
+  // What stands between two tags is not part of a command line that could be shown.
+  CommandLine := Name + ' ...';
+  if (Arguments <> '') and not HasClosingTag and (Pos(#10, Arguments) = 0) and
+    (Length(Arguments) <= csMaxExampleBytes) then CommandLine := Name + ' ' + Arguments;
+  Result := '<' + Name + ' ...> is not a tag: nothing was run. To run a program,' +
+    ' write its command line inside <runcode>...</runcode>:' + LineEnding +
+    '<runcode>' + LineEnding + CommandLine + LineEnding + '</runcode>' + LineEnding +
+    'When you finish, respond with <final_answer>your answer</final_answer>.';
+end;
+
+function HasDisplay(): boolean;
+begin
+  {$IFDEF UNIX}
+  Result := (GetEnvironmentVariable('DISPLAY') <> '') or
+    (GetEnvironmentVariable('WAYLAND_DISPLAY') <> '');
+  {$ELSE}
+  Result := true;
+  {$ENDIF}
+end;
 
 function ProgramNotes(const Tools: TNCTools): string;
 var
@@ -276,7 +311,7 @@ var
   Known: TKnownProgram;
   HasEditTool, HasShowTool: boolean;
   NamedPurpose: integer;
-  KnownLines: string;
+  KnownLines, ScreenshotFile: string;
 begin
   Result := '';
   HasEditTool := false;
@@ -291,26 +326,30 @@ begin
     Result := 'Your commands can call these programs. PROGRAM --help shows the full' +
       ' usage:' + LineEnding + Result;
   if HasEditTool then
-    Result := Result + 'Create a file with <savetofile>. To change a part of a file,' +
-      ' save the old text and' + LineEnding + 'the new text to two temporary files with' +
-      ' <savetofile>, then run:' + LineEnding + csEditToolName +
-      ' FILE --old OLDFILE --new NEWFILE' + LineEnding +
+    Result := Result + 'Create a file with <savetofile>. To change several lines of a' +
+      ' file, save the old text' + LineEnding + 'and the new text to two temporary files' +
+      ' with <savetofile>, and after these tags write:' + LineEnding + '<runcode>' +
+      csEditToolName + ' FILE --old-file OLDFILE --new-file NEWFILE</runcode>' + LineEnding +
       'In both files, start the text right after the opening tag and end it with a line' +
       ' break.' + LineEnding;
   if HasShowTool then
   begin
     Result := Result + 'To see a picture, call ' + csShowToolName + ' in a <runcode>' +
       ' block. It comes with the output of the block:' + LineEnding;
-    if IsOnSearchPath('import') then
-      Result := Result + 'import -window root screen.png && ' + csShowToolName +
-        ' screen.png' + LineEnding
-    else Result := Result + csShowToolName + ' picture.png' + LineEnding;
+    Result := Result + csShowToolName + ' picture.png' + LineEnding;
+    if HasDisplay() and IsOnSearchPath('import') then
+    begin
+      ScreenshotFile := Format('"%sneuralcoder-%d-screenshot.png"', [GetTempDir(),
+        GetProcessID()]);
+      Result := Result + 'To see the screen:' + LineEnding + 'import -window root ' +
+        ScreenshotFile + ' && ' + csShowToolName + ' ' + ScreenshotFile + LineEnding;
+    end;
   end;
   KnownLines := '';
   NamedPurpose := 0;
   for Known in csKnownPrograms do
     if (Known.Purpose <> NamedPurpose) and (Known.Name <> '') and
-      IsOnSearchPath(Known.Name) then
+      (HasDisplay() or not Known.NeedsDisplay) and IsOnSearchPath(Known.Name) then
     begin
       NamedPurpose := Known.Purpose;
       KnownLines := KnownLines + '- ' + Known.Name + ': ' + Known.Description +
@@ -325,12 +364,12 @@ function LeaderNotes(const Settings: TNCMessageSettings): string;
 begin
   Result := 'You may start agents and lead them, up to ' +
     IntToStr(Settings.MaxGroupMembers) + ' at one time:' + LineEnding +
-    'ncmsg start [--count N] [--directory DIR]  starts agents named ''' +
-    Settings.AgentName + '-1'', ''' + Settings.AgentName + '-2''' + LineEnding +
-    '                                           and so on, which work in DIR' + LineEnding +
-    'ncmsg list, ncmsg status                   which ones run; what each is doing' + LineEnding +
-    'ncmsg reset --to AGENT                     clears its conversation for a new topic' + LineEnding +
-    'ncmsg stop AGENT|all                       ends them' + LineEnding +
+    '<runcode>ncmsg start</runcode> starts the agent ''' + Settings.AgentName +
+    '-1'', the next time ''' + Settings.AgentName + '-2'';' + LineEnding +
+    '--count N starts several at once, --directory DIR says where they work' + LineEnding +
+    '<runcode>ncmsg status</runcode> shows which ones run and what each is doing' + LineEnding +
+    '<runcode>ncmsg reset --to AGENT</runcode> clears its conversation for a new topic' + LineEnding +
+    '<runcode>ncmsg stop AGENT</runcode> ends it; all in the place of AGENT ends all' + LineEnding +
     'An agent that you start knows nothing until you send it a message. It acts without' + LineEnding +
     'asking anybody. Stop the agents you no longer need. When the time limit of your' + LineEnding +
     'commands ends ncmsg start, ncmsg status shows which agents came up.' + LineEnding;
@@ -342,13 +381,13 @@ var
 begin
   if Settings.AgentName = '' then exit('');
   Result := 'You are agent ''' + Settings.AgentName + ''' and you work in a team of' +
-    ' agents. Your commands' + LineEnding +
-    'exchange messages with the other agents through ' + csMessageToolName + ':' + LineEnding +
-    'ncmsg send --to AGENT "text"      sends a message; --to all reaches every agent' + LineEnding +
-    'cat FILE | ncmsg send --to AGENT  sends the text of a file' + LineEnding +
-    'ncmsg new                         prints the messages you have not read' + LineEnding +
-    'ncmsg wait --timeout 60           the same, but first waits until one arrives;' + LineEnding +
-    '                                  exit code 3: none arrived in that time' + LineEnding;
+    ' agents. You exchange' + LineEnding +
+    'messages with the others by running the program ' + csMessageToolName + ':' + LineEnding +
+    '<runcode>ncmsg send --to AGENT "text"</runcode> sends a message; --to all reaches all' + LineEnding +
+    '<runcode>cat FILE | ncmsg send --to AGENT</runcode> sends the text of a file' + LineEnding +
+    '<runcode>ncmsg new</runcode> prints the messages you have not read' + LineEnding +
+    '<runcode>ncmsg wait --timeout 60</runcode> the same, but first waits until one' + LineEnding +
+    'arrives; exit code 3: none arrived in that time' + LineEnding;
   if Length(Settings.Folders) > 1 then
   begin
     Result := Result + 'You have several message folders: add --folder FOLDER to each' +

@@ -29,11 +29,14 @@ Coded by Claude (AI).
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  Classes, SysUtils, StrUtils, ncfiles, nctesting;
+  Classes, SysUtils, StrUtils, ncfiles, nctext, nctesting;
 
 const
-  csDescription = 'ncedit: replace one exact text in a file; fails without a change' +
-    ' unless it occurs exactly once';
+  csDescription = 'ncedit: replace a text that occurs exactly once in a file:' +
+    ' ncedit notes.txt --old-text "good morning" --new-text "good evening"';
+  csUsage = 'ncedit FILE --old-text TEXT --new-text TEXT [--all]';
+  csOptions: array[0..4] of string = ('--old-text', '--new-text', '--old-file',
+    '--new-file', '--all');
   csMaxNamedLines = 20; // line numbers in a message
 
 type
@@ -252,15 +255,15 @@ end;
 
 procedure PrintUsage();
 begin
-  WriteLn('Usage: ncedit FILE --old OLDFILE --new NEWFILE [--all]');
-  WriteLn('       ncedit FILE --old-text TEXT --new-text TEXT [--all]');
+  WriteLn('Usage: ', csUsage);
+  WriteLn('       ncedit FILE --old-file OLDFILE --new-file NEWFILE [--all]');
   WriteLn('Replaces the old text in FILE by the new text. Both are exact: blanks and line');
   WriteLn('breaks count, and nothing in them is special.');
   WriteLn;
-  WriteLn('  --old OLDFILE       the old text is the whole content of OLDFILE');
-  WriteLn('  --new NEWFILE       the new text is the whole content of NEWFILE');
   WriteLn('  --old-text TEXT     the old text, for a short one');
   WriteLn('  --new-text TEXT     the new text; "" deletes the old text');
+  WriteLn('  --old-file OLDFILE  the old text is the whole content of OLDFILE');
+  WriteLn('  --new-file NEWFILE  the new text is the whole content of NEWFILE');
   WriteLn('  --all               replaces every occurrence');
   WriteLn('  --describe          one line about this program');
   WriteLn('  --help              this text');
@@ -272,7 +275,7 @@ begin
 end;
 
 // Does what the command line says; returns the line that reports it.
-function EditByArguments(): string;
+function EditByArguments(const Arguments: TStringArray): string;
 var
   ArgPos: integer;
   Flag, FileName, OldText, NewText: string;
@@ -280,10 +283,12 @@ var
 
   procedure TakeText(var Text: string; var HasText: boolean; IsFile: boolean);
   begin
-    if ArgPos >= ParamCount then raise EEditError.Create(Flag + ' needs a value');
+    if ArgPos >= High(Arguments) then raise EEditError.Create(Flag +
+      ' needs a value. Usage: ' + csUsage);
     if HasText then raise EEditError.Create(Flag + ': this text was already given');
     Inc(ArgPos);
-    if IsFile then Text := ReadTextFile(ParamStr(ArgPos)) else Text := ParamStr(ArgPos);
+    if IsFile then Text := ReadTextFile(Arguments[ArgPos])
+    else Text := Arguments[ArgPos];
     HasText := true;
   end;
 
@@ -295,18 +300,19 @@ begin
   HasOld := false;
   HasNew := false;
   ReplacesAll := false;
-  ArgPos := 1;
-  while ArgPos <= ParamCount do
+  ArgPos := 0;
+  while ArgPos <= High(Arguments) do
   begin
-    Flag := ParamStr(ArgPos);
-    if (Flag = '--old') or (Flag = '--old-text') then
-      TakeText(OldText, HasOld, Flag = '--old')
-    else if (Flag = '--new') or (Flag = '--new-text') then
-      TakeText(NewText, HasNew, Flag = '--new')
+    Flag := Arguments[ArgPos];
+    if (Flag = '--old-file') or (Flag = '--old-text') then
+      TakeText(OldText, HasOld, Flag = '--old-file')
+    else if (Flag = '--new-file') or (Flag = '--new-text') then
+      TakeText(NewText, HasNew, Flag = '--new-file')
     else if Flag = '--all' then ReplacesAll := true
     else if AnsiStartsStr('-', Flag) then
-      raise EEditError.Create('unknown option ' + Flag + ' (see --help)')
-    else if HasFile then raise EEditError.Create('more than one file: ' + Flag)
+      raise EEditError.Create(UnknownOptionText(Flag, csOptions, csUsage))
+    else if HasFile then
+      raise EEditError.Create('more than one file: ' + Flag + '. Usage: ' + csUsage)
     else
     begin
       FileName := Flag;
@@ -315,7 +321,8 @@ begin
     Inc(ArgPos);
   end;
   if not (HasFile and HasOld and HasNew) then
-    raise EEditError.Create('needs a file, an old text and a new text (see --help)');
+    raise EEditError.Create('needs a file, an old text and a new text. Usage: ' +
+      csUsage);
   Result := EditFile(FileName, OldText, NewText, ReplacesAll);
 end;
 
@@ -354,6 +361,21 @@ var
       (FileText(FileName) = Content), 'failure: ' + Reason + ': ' + Report);
   end;
 
+  // The report of a command line, or the message of its failure.
+  function Answer(const Arguments: array of string): string;
+  var
+    ArgumentList: TStringArray;
+    ArgPos: integer;
+  begin
+    SetLength(ArgumentList, Length(Arguments));
+    for ArgPos := 0 to High(Arguments) do ArgumentList[ArgPos] := Arguments[ArgPos];
+    try
+      Result := EditByArguments(ArgumentList);
+    except
+      on E: Exception do Result := E.Message;
+    end;
+  end;
+
 var
   Entry: TSearchRec;
   {$IFDEF UNIX}
@@ -383,6 +405,23 @@ begin
   CheckFailure('aaa', 'aa', 'b', 'occurs 2 times');
   CheckFailure('abc', '', 'y', 'is empty');
   CheckFailure('abc', 'b', 'b', 'are the same');
+  WriteTextFile(FileName, 'good morning', false);
+  Check(Answer([FileName, '--old', 'morning', '--new', 'evening']) = 'unknown option' +
+    ' --old; did you mean --old-text or --old-file? Usage: ' + csUsage,
+    '--old is refused with a hint: ' + Answer([FileName, '--old', 'morning']));
+  Check(Pos('did you mean --new-text?', Answer([FileName, '--new-txet', 'x'])) > 0,
+    'a typing error in an option');
+  Check(Pos('--old-text with its value as the next argument', Answer([FileName,
+    '--old-text=morning'])) > 0, 'a value behind =');
+  Check(Answer([FileName, '-x']) = 'unknown option -x. Usage: ' + csUsage,
+    'an option like no other');
+  Check(FileText(FileName) = 'good morning', 'a refused command line changes nothing');
+  Check(Pos('replaced at line 1', Answer([FileName, '--old-text', 'morning',
+    '--new-text', 'evening'])) > 0, 'the texts as arguments');
+  WriteTextFile(Folder + 'old', 'evening', false);
+  WriteTextFile(Folder + 'new', 'night', false);
+  Answer([FileName, '--old-file', Folder + 'old', '--new-file', Folder + 'new']);
+  Check(FileText(FileName) = 'good night', 'the texts as files');
   {$IFDEF UNIX}
   WriteTextFile(FileName, 'abc', false);
   FpChmod(FileName, &751);
@@ -423,7 +462,12 @@ begin
   SysUtils.FindClose(Entry);
 end;
 
+var
+  Arguments: TStringArray;
+  ArgPos: integer;
 begin
+  SetLength(Arguments, ParamCount);
+  for ArgPos := 1 to ParamCount do Arguments[ArgPos - 1] := ParamStr(ArgPos);
   if ParamStr(1) = '--describe' then WriteLn(csDescription)
   else if (ParamStr(1) = '--help') or (ParamStr(1) = '-h') then PrintUsage()
   else if ParamStr(1) = '--selftest' then
@@ -433,7 +477,7 @@ begin
   end
   else
   try
-    WriteLn(EditByArguments());
+    WriteLn(EditByArguments(Arguments));
   except
     on E: Exception do
     begin

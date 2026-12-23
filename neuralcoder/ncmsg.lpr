@@ -46,6 +46,10 @@ const
   csExitInterrupted = 130;
   csCommands: array[0..7] of string = ('send', 'new', 'wait', 'reset', 'list',
     'status', 'start', 'stop');
+  csUsages: array[0..High(csCommands)] of string = ('send --to AGENT "TEXT"',
+    'new [--peek]', 'wait [--timeout S] [--peek]', 'reset --to AGENT', 'list [--all]',
+    'status [--all]', 'start [--count N] [--directory DIR] [--group-folder FOLDER]' +
+    ' [--max-members M]', 'stop AGENT|all');
   csOptions: array[0..9] of string = ('--folder', '--name', '--to', '--timeout',
     '--peek', '--all', '--count', '--directory', '--group-folder', '--max-members');
 
@@ -116,14 +120,20 @@ begin
 end;
 
 // As argparse of Python: a text with a blank and a negative number are values, but
-// --name=value is an option whatever the value holds.
+// --name=value is an option whatever the value holds; here also one with an unknown
+// name, which would be sent as a text.
 function LooksLikeOption(const Argument: string): boolean;
 var
   Number: double;
-  ErrorPos: integer;
+  ErrorPos, NamePos: integer;
 begin
-  if AnsiMatchStr(Copy(Argument, 1, Pos('=', Argument) - 1), csOptions) then
-    exit(true);
+  if AnsiStartsStr('--', Argument) then
+  begin
+    NamePos := 3;
+    while (NamePos <= Length(Argument)) and (Argument[NamePos] in ['a'..'z', '-']) do
+      Inc(NamePos);
+    if (NamePos > 3) and (Copy(Argument, NamePos, 1) = '=') then exit(true);
+  end;
   Result := (Length(Argument) > 1) and (Argument[1] = '-') and (Pos(' ', Argument) = 0);
   if not Result or not (Argument[2] in ['0'..'9', '.']) then exit;
   Val(Argument, Number, ErrorPos);
@@ -243,7 +253,8 @@ begin
       end;
       '--group-folder':
         Insert(TakeValue(['start']), Result.GroupFolders, Length(Result.GroupFolders));
-    else raise EUsageError.Create('unknown option ' + Flag);
+    else raise EUsageError.Create(UnknownOptionText(Flag, csOptions, 'ncmsg ' +
+      csUsages[AnsiIndexStr(Result.Command, csCommands)]));
     end;
     Inc(ArgPos);
   end;
@@ -852,6 +863,10 @@ begin
     csExitError, 'stop of another agent');
   CheckShell('"$M" start --folder "$F" --name a --count 0', 'Error: --count must be a' +
     ' whole number of at least 1. No agent was started.'#10, csExitError, '--count 0');
+  CheckShell('"$M" send --tp b x', 'Error: unknown option --tp; did you mean --to? Usage:' +
+    ' ncmsg send --to AGENT "TEXT" (see ncmsg --help)'#10, csExitUsage, 'unknown option');
+  Check(Shell(Folder, '"$M" send --to b --message="x y"').ExitCode = csExitUsage,
+    'an unknown option with a value is not sent as a text');
   Check((Shell(Folder, '"$M" send --name a x').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new --timeout 3').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new x').ExitCode = csExitUsage) and

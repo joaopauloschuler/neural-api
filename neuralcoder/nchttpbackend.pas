@@ -141,6 +141,11 @@ type
     procedure DecodeEvent(Event: TJSONObject); virtual; abstract;
     procedure TakeText(const Text: string);
     procedure EndReply();
+    // The output token limit to send: the one of the user, else Default (0 for
+    // none), and never above MaxReplyTokens.
+    function RequestMaxTokens(Default: integer): integer;
+    // The effort to send, '' for none: an effort nobody set may be refused.
+    function RequestEffort(): string;
   public
     // Owns Transport; nil is the real one.
     constructor Create(const Options: TNCProviderOptions;
@@ -162,6 +167,7 @@ type
   end;
 
 const
+  csLowestEffort = 'low';
   csProviderNames: array[TNCProvider] of string = ('local', 'openai',
     'anthropic');
 
@@ -612,6 +618,20 @@ destructor TNCHttpBackend.Destroy();
 begin
   FTransport.Free;
   inherited Destroy();
+end;
+
+function TNCHttpBackend.RequestMaxTokens(Default: integer): integer;
+begin
+  Result := FOptions.MaxTokens;
+  if Result = 0 then Result := Default;
+  if (MaxReplyTokens > 0) and ((Result = 0) or (Result > MaxReplyTokens)) then
+    Result := MaxReplyTokens;
+end;
+
+function TNCHttpBackend.RequestEffort(): string;
+begin
+  Result := FOptions.Effort;
+  if AvoidsReasoning and (Result <> '') then Result := csLowestEffort;
 end;
 
 procedure TNCHttpBackend.TakeText(const Text: string);

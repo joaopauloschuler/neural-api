@@ -43,6 +43,7 @@ type
   private
     FEngine: TChatEngine;
     FOwnsEngine: boolean;
+    FOnNotice: TNCTextEvent;
     FPreviousPrefillStep, FPreviousDecodeStep: TChatNotifyEvent;
     FScanner: TNCStopScanner; // of the Generate call in progress
     FRefusedPictures: TNCRefusedPictures;
@@ -51,6 +52,9 @@ type
     // Forgets the refused pictures that Messages no longer has.
     procedure KeepRefusedPicturesOf(const Messages: TNCMessages);
     function RefusedPictureCount(): integer;
+    // Passes on the notices of an own engine, but not the one on a full context: it
+    // names commands of another program, and the front end reports that itself.
+    procedure TakeNotice(const S: string);
     procedure TakeToken(const S: string);
     procedure EndDecoding();
     // The step events of the engine: the previous handler, then the stop check.
@@ -59,6 +63,7 @@ type
     // True when the chat template already opened the <think> section, so that
     // the reply starts inside it.
     function PromptOpensReasoning(const ChatMessages: TChatMessages): boolean;
+    function ReplyReasoningEffort(): TChatReasoningEffort;
     // How ChatReply renders a conversation.
     function ReplyTemplateOptions(): TChatTemplateOptions;
     // MessagesForTemplate with a placeholder for each picture; one that the
@@ -222,7 +227,8 @@ begin
     raise ENCBackendError.Create(csNoRawFormat);
   FOwnsEngine := true;
   FEngine := TChatEngine.Create();
-  FEngine.OnNotice := OnNotice;
+  FOnNotice := OnNotice;
+  FEngine.OnNotice := @TakeNotice;
   // Files and command output reach the model as text, not as control tokens.
   LoadOptions := Options;
   LoadOptions.PlainTextContent := true;
@@ -243,6 +249,12 @@ destructor TNCLocalBackend.Destroy();
 begin
   if FOwnsEngine then FEngine.Free;
   inherited Destroy();
+end;
+
+procedure TNCLocalBackend.TakeNotice(const S: string);
+begin
+  if Assigned(FOnNotice) and not AnsiStartsStr('[context window full', S) then
+    FOnNotice(S);
 end;
 
 procedure TNCLocalBackend.TakeToken(const S: string);
@@ -272,11 +284,16 @@ begin
   if StopRequested() then EndDecoding();
 end;
 
+function TNCLocalBackend.ReplyReasoningEffort(): TChatReasoningEffort;
+begin
+  if AvoidsReasoning then Result := reOff
+  else Result := FEngine.Opt.ReasoningEffort;
+end;
+
 function TNCLocalBackend.ReplyTemplateOptions(): TChatTemplateOptions;
 begin
   Result := ChatTemplateOptions({AddGenerationPrompt=}true,
-    {ContinueFinalMessage=}false, FEngine.Opt.ReasoningEffort,
-    {PlainTextContent=}true);
+    {ContinueFinalMessage=}false, ReplyReasoningEffort(), {PlainTextContent=}true);
 end;
 
 function TNCLocalBackend.ContextLength(): integer;
@@ -395,6 +412,9 @@ begin
   FOutputTokens := 0;
   ReplyOptions := FEngine.Opt;
   ReplyOptions.PlainTextContent := true;
+  ReplyOptions.ReasoningEffort := ReplyReasoningEffort();
+  if (MaxReplyTokens > 0) and (MaxReplyTokens < ReplyOptions.MaxNewTokens) then
+    ReplyOptions.MaxNewTokens := MaxReplyTokens;
   EngineSeqLen := FEngine.SeqLen;
   PreviousToken := FEngine.OnToken;
   FPreviousPrefillStep := FEngine.OnPrefillStep;
