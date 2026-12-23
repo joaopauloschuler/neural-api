@@ -496,7 +496,7 @@ screen; the latter goes when the task ends.
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
-| `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
+| `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
 | `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
@@ -712,7 +712,7 @@ User message, `data-state`: `done`, `editing`.
 | `data-field="text"` | Plain text, not Markdown |
 | `data-action="copy"` | Copies the text |
 | `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload |
-| `data-action="save-edit"` | Replaces the message, removes the messages after it (`#chat-undo` brings them back), generates again (also Ctrl+Enter in the edit box). Until the model has loaded nothing is replaced and the edit box stays open, read-only and without Cancel; when the load fails or is stopped it can be edited again and gets the focus |
+| `data-action="save-edit"` | Replaces the message, removes the messages after it (`#chat-undo` brings them back), generates again (also Ctrl+Enter in the edit box). Until the model has loaded nothing is replaced and the edit box stays open, read-only and without Cancel; when the load fails or is stopped it can be edited again and gets the focus, unless the message box has it. Stop during the load focuses the edit box at once |
 | `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
 
 Assistant message, `data-state`: `streaming`, `done`, `stopped` (Stop, or a

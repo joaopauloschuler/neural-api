@@ -2123,10 +2123,12 @@
     updateJumpRow();
   }
 
-  // The edit box of a question sent again whose reply has not begun; null when none is on the page.
+  // The edit box of a question sent again whose reply has not begun; null when its conversation
+  // is not open (a copy has the same message ids).
   function unsentEditBox(request) {
     var message = request.replaced && request.replaced.message;
-    var element = message && message.isEditing ? messageElements[message.id] : null;
+    var isShown = message && message.isEditing && request.conversation.id === data.openId;
+    var element = isShown ? messageElements[message.id] : null;
     return element ? webui.field(element, 'edit-input') : null;
   }
 
@@ -2137,9 +2139,13 @@
     renderAttachControls();
   }
 
-  // Back to the message box, or to editBox, unless the person is working elsewhere on the page.
+  // Back to the message box, or to editBox unless the person went on in the message box;
+  // the focus stays when the person is working elsewhere on the page.
   function focusInput(editBox) {
     var focused = document.activeElement;
+    if (editBox && focused === input) {
+      return;
+    }
     if (!focused || focused === document.body || focused === byId('chat-stop') ||
         screen.contains(focused) && !byId('chat-settings').contains(focused) && !byId('chat-sidebar').contains(focused)) {
       // The error of a failed load stays in view.
@@ -2930,7 +2936,7 @@
         webui.jobs.cancel(request.loadJobId).catch(function () {});
       }
     }
-    input.focus();
+    (unsentEditBox(request) || input).focus();
   }
 
   // Asks first when the chat model may not fit in memory (once per model).
