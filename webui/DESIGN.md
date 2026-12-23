@@ -23,7 +23,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
-| `client/js/datasets.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View classes and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -983,6 +983,14 @@ only. A failed list request offers “Try again”.
   up the repository. Each dialog has its own form and download progress.
   Closing after a save brings the saved row into view. See the [Datasets
   routes](docs/CLIENT.md#datasets) and [server API](docs/API.md#datasets).
+
+**View classes** (`#dataset-pictures`) opens from a ready image row on
+Datasets or Train, also for an external folder. Under the dataset name, a
+table lists each class with its “Training” and “Held out” picture counts. When
+the largest class has at least 5 times the training pictures of the smallest,
+a sentence above the table names both and says that the classifier may
+recognise the smaller one less well. A failed request offers “Try again”. A
+missing dataset shows “This dataset was deleted.”
 
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for

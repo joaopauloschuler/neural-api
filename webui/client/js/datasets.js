@@ -515,6 +515,15 @@
   var addDataset = imageDialog('add-dataset', false);
   var downloadImage = imageDialog('download-image-dataset', true);
   var transform = webui.createDatasetTransform(datasetDialog(byId('dataset-transform')));
+  // A dataset that arrives while the classes are shown takes the focus after the dialog closes.
+  byId('dataset-pictures').addEventListener('show.bs.modal', function () { dialogOpen = true; });
+  byId('dataset-pictures').addEventListener('hidden.bs.modal', function () {
+    dialogOpen = false;
+    var id = !screen.hidden && (completedDataset() || pendingId);
+    if (id) {
+      reveal(id);
+    }
+  });
   byId('datasets-add').addEventListener('click', function () {
     addDataset(this);
   });
@@ -536,6 +545,7 @@
     var download = webui.field(row, 'download');
     var cancel = webui.field(row, 'cancel');
     var deleteButton = webui.field(row, 'delete');
+    webui.field(row, 'view').hidden = true;
     link.hidden = download.hidden = cancel.hidden = deleteButton.hidden = true;
     hub.hidden = !entry.repo;
     if (entry.repo) {

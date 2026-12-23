@@ -3065,6 +3065,11 @@ h3[tabindex="-1"]:focus {
   vertical-align: middle;
 }
 
+/* A long class name wraps; the counts stay whole. */
+#dataset-pictures-table .text-end {
+  white-space: nowrap;
+}
+
 .classifiers-row-state {
   display: block;
   max-width: 28rem;

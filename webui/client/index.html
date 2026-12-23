@@ -3145,6 +3145,29 @@
   </div>
 </div>
 
+<div class="modal" id="dataset-pictures" tabindex="-1" aria-labelledby="dataset-pictures-title">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5 text-break" id="dataset-pictures-title"></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body text-break">
+        <p class="mb-0" id="dataset-pictures-status" role="status" hidden></p>
+        <div class="alert alert-danger mb-0" id="dataset-pictures-error" role="alert" hidden></div>
+        <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="dataset-pictures-retry" hidden>Try again</button>
+        <p class="small text-warning-emphasis" id="dataset-pictures-imbalance" role="status" hidden></p>
+        <div class="classifiers-table-box" id="dataset-pictures-table" tabindex="0" role="region" aria-label="Classes" hidden>
+          <table class="table table-sm classifiers-table" aria-labelledby="dataset-pictures-title">
+            <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">Training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+            <tbody id="dataset-pictures-classes"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <template id="tpl-dataset-entry">
   <li class="checkpoint-row" tabindex="-1">
     <div class="checkpoint-row-open dataset-row">
@@ -3161,6 +3184,7 @@
         <span data-field="progress"></span>
         <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden>Train with it</a>
         <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog" hidden>Transform…</a>
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-field="view" aria-haspopup="dialog" hidden>View classes</button>
         <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
         <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
@@ -3182,6 +3206,7 @@
     <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-field="classifier" data-action="train">Train with it</a>
       <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog">Transform…</a>
+      <button class="btn btn-sm btn-outline-secondary" type="button" data-field="view" aria-haspopup="dialog">View classes</button>
       <button type="button" class="text-button ms-auto" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span data-field="delete-label"></span><span class="visually-hidden" data-field="delete-name"></span></button>
     </div>
     <div class="disabled-reason" data-field="delete-reason"></div>
@@ -3330,6 +3355,7 @@
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
 </body>

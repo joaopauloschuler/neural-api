@@ -856,11 +856,12 @@ window.webui.createImageDatasetForm = function (dialog) {
   function setDatasetActions(row, dataset, prefix) {
     var train = webui.field(row, 'classifier');
     var transform = webui.field(row, 'transform');
+    var view = webui.field(row, 'view');
     var reason = webui.field(row, 'train-reason');
     var ready = dataset.state === 'ready';
     reason.id = prefix + dataset.id + '-train-reason';
     reason.textContent = ready ? datasetTrainingReason(dataset) : '';
-    train.hidden = transform.hidden = !ready;
+    train.hidden = transform.hidden = view.hidden = !ready;
     train.setAttribute('aria-label', 'Train with ' + dataset.name);
     train.classList.toggle('disabled', Boolean(reason.textContent));
     if (reason.textContent) {
@@ -874,6 +875,10 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
     transform.setAttribute('aria-label', 'Transform ' + dataset.name);
     transform.href = webui.datasetTransformHash(dataset.id);
+    view.setAttribute('aria-label', 'View classes of ' + dataset.name);
+    view.onclick = function () {
+      webui.openDatasetPictures(dataset, view);
+    };
   }
 
   function setDatasetDeleteReason(row, button, dataset, prefix) {

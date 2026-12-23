@@ -967,6 +967,12 @@ links image downloads to `#datasets/image` and other downloads to `#datasets`.
 For a successful download, `webui.jobScreenHash` adds the saved row id
 (`#datasets/image/<id>` or `#datasets/all/<id>`).
 
+**View classes.** `webui.openDatasetPictures(dataset, opener)` in
+`client/js/dataset-pictures.js` reads the class counts from
+`GET /api/datasets/<id>`, drops replies for a dataset shown earlier and
+closes on a route change. Focus returns to `opener`, or to the screen heading
+when the row is gone.
+
 **Transform.** `webui.datasetTransformHash(id, width, height)` opens
 `#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
 mixed dataset selects **Resize all pictures**. `client/js/dataset-transform.js`
