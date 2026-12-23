@@ -265,6 +265,7 @@ export function showSectionBar() {
   const name = bar.querySelector("#sec-name");
   const bars = bar.querySelector("#sec-bars");
   const focused = document.activeElement;
+  const pressed = focused?.closest("#section-bar button")?.dataset.act;
   // A commit can return after Tab has moved to the next field. Keep that input and its pending change.
   if (name && (focused === name || focused === bars) && name.disabled === !written &&
       (name.defaultValue === s.name || name.value.trim() === s.name)) {
@@ -286,6 +287,8 @@ export function showSectionBar() {
     <button class="btn small" data-act="duplicate" disabled="${!written}" title="${noList || `Add a copy of ${s.name} after it, with every track's settings`}">duplicate</button>
     <button class="btn small danger" data-act="remove" disabled="${!removable}" title="${removable ? null : written ? "The only section cannot be removed" : noList}">remove</button>`);
   bar.querySelector(".sec-dot").style.background = ctx.colour(index);
+  // The buttons are new: the one that had the focus keeps it.
+  if (pressed) bar.querySelector(`button[data-act="${pressed}"]`)?.focus({ preventScroll: true });
 }
 
 function onSectionBarChange(e) {
