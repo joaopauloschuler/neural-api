@@ -45,6 +45,7 @@
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 4v15"/><path d="M6 13l6 6 6-6"/></symbol>
   <symbol id="icon-enlarge" viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10" rx="1"/><path d="M14 3h7v7"/><path d="M21 3l-8 8"/></symbol>
   <symbol id="icon-actual-size" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l1.5-1v6"/><path d="M15 10l1.5-1v6"/><path d="M12 10v.5"/><path d="M12 14v.5"/></symbol>
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
@@ -364,7 +365,7 @@
           </button>
         </div>
 
-        <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-scroll" id="chat-scroll" tabindex="-1">
           <div class="chat-column">
 
             <div id="chat-checkpoint-panel" data-show-in="missing downloading"></div>
@@ -402,6 +403,12 @@
             </div>
 
           </div>
+        </div>
+
+        <div class="chat-jump" id="chat-jump" hidden>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-jump-button">
+            <svg class="icon" aria-hidden="true"><use href="#icon-arrow-down"/></svg> <span id="chat-jump-label">Jump to latest</span>
+          </button>
         </div>
 
         <form class="chat-composer" id="chat-form">

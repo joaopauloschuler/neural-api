@@ -92,6 +92,7 @@
 
   var screen = byId('screen-chat');
   var scroller = byId('chat-scroll');
+  var jumpRow = byId('chat-jump');
   var messageList = byId('chat-messages');
   var conversationList = byId('chat-conversation-list');
   var search = byId('chat-search');
@@ -108,6 +109,7 @@
   var activeRequest = null;         // the reply being loaded or streamed
   var messageElements = {};         // message id -> element of the open conversation
   var isStuckToEnd = true;
+  var scrollerSize = '';            // of the scroller and the jump row together
   var renamingId = null;
   var isStorageBroken = false;
   // The cards above the message box: {kind, name, state ('reading', 'sending', 'ready'),
@@ -1331,6 +1333,46 @@
     if (isStuckToEnd) {
       scroller.scrollTop = scroller.scrollHeight;
     }
+    updateJumpRow();
+  }
+
+  function isNearEnd() {
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_END_PX;
+  }
+
+  // Shows the jump button away from the end; a scroller that was at the end and changed
+  // its size stays there. A hidden screen has no size.
+  function updateJumpRow() {
+    if (!scroller.clientHeight) {
+      scrollerSize = '';
+      return;
+    }
+    // With the row's own height, so that showing the row does not count as a new size.
+    var size = scroller.offsetWidth + 'x' + (scroller.offsetHeight + jumpRow.offsetHeight);
+    if (size !== scrollerSize && isStuckToEnd && jumpRow.hidden) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+    scrollerSize = size;
+    var isFollowing = activeRequest && activeRequest.isStreaming && activeRequest.conversation.id === data.openId;
+    webui.setTextIfChanged(byId('chat-jump-label'), isFollowing ? 'Follow the answer' : 'Jump to latest');
+    var hadFocus = jumpRow.contains(document.activeElement);
+    jumpRow.hidden = isNearEnd();
+    if (jumpRow.hidden && hadFocus) {
+      focusAfterJump();
+    }
+  }
+
+  // Instant: the scroll events of a smooth scroll would end the following of a reply.
+  function jumpToEnd() {
+    isStuckToEnd = true;
+    scrollToEndIfStuck();
+    focusAfterJump();
+  }
+
+  // On a touch screen the message box would open the keyboard over the messages.
+  function focusAfterJump() {
+    var isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    (isTouch ? scroller : input).focus({ preventScroll: true });
   }
 
   function renderHeader() {
@@ -1370,6 +1412,7 @@
     saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
     renderUndo();
+    updateJumpRow();
   }
 
   function renderAll() {
@@ -3428,8 +3471,15 @@
       }
     });
     scroller.addEventListener('scroll', function () {
-      isStuckToEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_END_PX;
+      updateJumpRow();
+      if (scroller.clientHeight) {
+        isStuckToEnd = isNearEnd();
+      }
     });
+    byId('chat-jump-button').addEventListener('click', jumpToEnd);
+    var scrollerResize = new ResizeObserver(updateJumpRow);
+    scrollerResize.observe(scroller);
+    scrollerResize.observe(scroller.querySelector('.chat-column'));
     screen.addEventListener('webui:checkpoint', function (event) {
       fetchDefaults(event.detail && event.detail.state === 'ready' ? event.detail.entry : null);
       if (isStorageBroken && screenState() !== 'failed') {
@@ -3438,7 +3488,10 @@
     });
     window.addEventListener('storage', onStorageChange);
     // A hidden box has no height to measure.
-    document.addEventListener('webui:route', fitInput);
+    document.addEventListener('webui:route', function () {
+      fitInput();
+      updateJumpRow();
+    });
     wireSettings();
     wireAttachments();
     wireBackup();

@@ -1347,6 +1347,12 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-secondary-color);
 }
 
+/* A row of its own: a button over the messages would cover their actions. */
+.chat-jump {
+  padding: 0.25rem 1rem;
+  text-align: center;
+}
+
 .chat-composer {
   padding: 0.75rem 1rem;
   border-top: 1px solid var(--bs-border-color);
