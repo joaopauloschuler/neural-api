@@ -830,8 +830,10 @@ export function applyState(doc) {
   ctx.state.session = doc.session;
   $("studio-project").textContent = doc.session.title;
   setNotes(doc);
-  showVersions();
-  showNotes();
+  ctx.whenReleased("notes", () => {
+    showVersions();
+    showNotes();
+  });
   if (before !== ctx.playingVersion()) ctx.refreshAudio();
 }
 

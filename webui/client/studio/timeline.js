@@ -10,7 +10,7 @@ const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
 const barLabel = (bars) => `${bars} bar${bars > 1 ? "s" : ""}`;
 
 let ctx = null;
-let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
+let drag = null; // {section, index, sections, startX, startBars, pxPerBar, bars, el}; sections: as drawn at the press
 
 export function initTimeline(context) {
   ctx = context;
@@ -81,10 +81,12 @@ function setBars(index, bars) {
   ctx.commit([{ op: "set", path: barsPath(index), value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`).then((r) => {
     if (r.ok) return;
     // refused: the timeline and the field go back to the score's length; a newer typed value stays
-    showTimeline();
-    const field = document.getElementById("sec-bars");
-    const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
-    if (field && shown && Number(field.value) === bars) field.value = shown.bars;
+    ctx.whenReleased("timeline", () => {
+      showTimeline();
+      const field = document.getElementById("sec-bars");
+      const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
+      if (field && shown && Number(field.value) === bars) field.value = shown.bars;
+    });
   });
 }
 
@@ -98,7 +100,7 @@ function startDrag(e) {
   e.preventDefault();
   const timeline = document.getElementById("timeline");
   const pxPerBar = timeline.getBoundingClientRect().width / ctx.outline().bars;
-  drag = { ...s, startX: e.clientX, startBars: s.section.bars, pxPerBar, bars: s.section.bars, el: edge.closest(".section") };
+  drag = { ...s, sections: ctx.outline().sections, startX: e.clientX, startBars: s.section.bars, pxPerBar, bars: s.section.bars, el: edge.closest(".section") };
   edge.setPointerCapture(e.pointerId);
   timeline.classList.add("dragging");
   edge.addEventListener("pointermove", moveDrag);
@@ -111,7 +113,7 @@ function moveDrag(e) {
   const bars = Math.max(1, Math.min(MAX_BARS, Math.round(drag.startBars + (e.clientX - drag.startX) / drag.pxPerBar)));
   if (bars === drag.bars) return;
   drag.bars = bars;
-  sizeSections(ctx.outline().sections, drag);
+  sizeSections(drag.sections, drag);
   drag.el.querySelector(".bars").textContent = barLabel(bars);
   drag.el.dataset.drag = barLabel(bars);
 }
@@ -124,10 +126,12 @@ function endDrag(e) {
   setTimeout(() => { drag = null; }, 0); // the click that ends a drag is not a seek
   if (!done) return;
   delete done.el.dataset.drag;
-  if (done.bars !== done.startBars) {
-    sizeSections(ctx.outline().sections);
-    setBars(done.index, done.bars);
-  }
+  if (done.bars === done.startBars) return;
+  sizeSections(done.sections);
+  const sections = ctx.outline()?.sections || [];
+  const isSame = sections.length === done.sections.length && sections.every((s, i) => s.name === done.sections[i].name);
+  if (isSame && sections[done.index].bars === done.startBars) setBars(done.index, done.bars);
+  else ctx.problem("The sections changed. Try again.");
 }
 
 // ----- drawing -------------------------------------------------------------------------------
@@ -146,6 +150,8 @@ export function showTimeline() {
   const outline = ctx.outline();
   const timeline = document.getElementById("timeline");
   const edge = document.activeElement?.closest("#timeline .edge")?.closest(".section").dataset.name;
+  drag = null; // its edge goes with the sections
+  timeline.classList.remove("dragging");
   for (const el of timeline.querySelectorAll(".section, .empty")) el.remove();
   const loop = document.getElementById("loop");
   loop.replaceChildren(new Option("whole", ""));
@@ -160,7 +166,6 @@ export function showTimeline() {
   const names = outline.sections.map((s) => s.name);
   sizeSections(outline.sections);
   nav.append(html`<span class="dim">Show section</span>`);
-  if (ctx.state.loop && !names.includes(ctx.state.loop)) ctx.state.loop = null;
   if (ctx.state.selectedSection && !names.includes(ctx.state.selectedSection)) ctx.state.selectedSection = null;
   outline.sections.forEach((s, i) => {
     const el = document.createElement("div");
@@ -396,7 +401,7 @@ async function duplicateSection(clicked) {
   }, () => {
     if (ctx.state.selectedSection === source) ctx.state.selectedSection = copy;
   });
-  if (r.ok && ctx.state.selectedSection === copy) revealSection(copy);
+  if (r.ok && ctx.state.selectedSection === copy) ctx.whenReleased("reveal", () => revealSection(copy));
 }
 
 // Swap the section with the one before it (step -1) or after it (step 1). Tracks name their
@@ -416,7 +421,7 @@ async function moveSection(clicked, step) {
       { op: "insert", path: "sections", index: to, value: data.sections[from] },
     ], `section ${name} moved ${step < 0 ? "earlier" : "later"}`);
   });
-  if (r.ok && ctx.state.selectedSection === moved) revealSection(moved);
+  if (r.ok && ctx.state.selectedSection === moved) ctx.whenReleased("reveal", () => revealSection(moved));
 }
 
 function onSectionBarClick(e) {

@@ -88,24 +88,91 @@ function chordSection() {
 
 // ----- showing the score ------------------------------------------------------------------
 
+// The new score counts at once. The controls are redrawn when no press or edit is under way.
 function show(doc, before = null) {
   state.session = doc.session;
   state.score = doc.score;
   const o = outline();
+  if (o && !o.sections.some((s) => s.name === state.loop)) state.loop = null;
   $("studio-project").textContent = state.session.title;
-  showVersions();
-  showCheckVersion();
+  $("yaml-name").textContent = `· ${state.session.title}`;
   showVariationsButton();
   setNotes(doc);
-  $("yaml-name").textContent = `· ${state.session.title}`;
+  showScoreText(state.score?.text || "", state.score?.problems || [], before);
+  whenReleased("score", drawScore);
+  refreshAudio({ delay: 400 });
+}
+
+function drawScore() {
+  const o = outline();
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
+  showVersions();
+  showCheckVersion();
   showTimeline();
   showFacts();
   showTracks();
   showInspector();
-  showScoreText(state.score?.text || "", state.score?.problems || [], before);
   showNotes();
-  refreshAudio({ delay: 400 });
+}
+
+// ----- redraws that wait ------------------------------------------------------------------
+// A redraw replaces the controls: under a pressed pointer or Space it would lose the click or the
+// drag, and during an edit it would show the value before it.
+
+const waitingDraws = new Map(); // key → draw: the latest of each kind
+let isPressed = false;
+let releaseTimer = 0;
+
+// Run `draw` now, or once the press and the edits under way have ended.
+function whenReleased(key, draw) {
+  waitingDraws.set(key, draw);
+  drawWaiting();
+}
+
+function drawWaiting() {
+  if (isPressed || editsPending || delayedEdits.size) return;
+  const draws = new Map(waitingDraws);
+  waitingDraws.clear();
+  draws.get("score")?.(); // first: the others show problems on top of it
+  draws.delete("score");
+  for (const draw of draws.values()) draw();
+}
+
+function press() {
+  clearTimeout(releaseTimer);
+  isPressed = true;
+}
+
+// The click comes after the release, on touch a moment later: `delay` leaves it time.
+function release(delay) {
+  if (!isPressed) return;
+  clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(() => {
+    isPressed = false;
+    drawWaiting();
+  }, delay);
+}
+
+// Another project opens: nothing of the last one is drawn or held any more.
+function dropPress() {
+  clearTimeout(releaseTimer);
+  isPressed = false;
+  waitingDraws.clear();
+}
+
+function wirePress() {
+  const on = (type, listener) => document.addEventListener(type, listener, true);
+  const isSpace = (e) => e.key === " " || e.code === "Space";
+  on("pointerdown", (e) => { if (e.isPrimary && e.button === 0) press(); });
+  on("pointerup", (e) => { if (e.isPrimary) release(100); });
+  on("pointercancel", (e) => { if (e.isPrimary) release(100); });
+  on("keydown", (e) => { if (isSpace(e)) press(); });
+  on("keyup", (e) => { if (isSpace(e)) release(100); });
+  on("click", () => release(0));
+  // The list of a select can swallow the pointerup.
+  on("change", (e) => { if (e.target.matches("select")) release(0); });
+  on("pointermove", (e) => { if (e.pointerType === "mouse" && !e.buttons) release(0); });
+  window.addEventListener("blur", () => release(0));
 }
 
 function selectTrack(name, section = null, openEditor = false) {
@@ -156,6 +223,7 @@ function delayEdit(control, delay, apply) {
     delayedEdits.delete(control);
     const result = apply();
     showDraftState();
+    drawWaiting();
     return result;
   };
   if (!delay) return run();
@@ -288,6 +356,7 @@ function queueCommit(send, beforeShow) {
     busy(-1);
     editsPending--;
     showDraftState();
+    drawWaiting();
   });
 }
 
@@ -587,7 +656,7 @@ const hasShortcuts = () => isShown() && !document.body.classList.contains("modal
 
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
-  show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown, hasShortcuts,
+  show, whenReleased, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown, hasShortcuts,
   serial, draftVersion, finishDraft, hasPendingEdits, delayEdit, flushEdits, scrollBelowTransport,
 };
 
@@ -766,6 +835,7 @@ async function reconnect() {
 }
 
 function wire() {
+  wirePress();
   wireKeys();
   wireHint();
   wireConnection();
@@ -856,6 +926,7 @@ async function route() {
     api.useSession(id);
     studio.hidden = false;
     resetListening();
+    dropPress();
     show(doc);
     showMuted();
     restoreVariations();

@@ -254,9 +254,19 @@ async function duplicateTrack(name) {
     return api.edit(version, [{ op: "set", path: `tracks.${copy}`, value: data.tracks[name] }], `+ track ${copy} (copy of ${name})`);
   });
   if (!r.ok) return;
-  ctx.selectTrack(copy);
-  const row = [...document.querySelectorAll("#tracks .track")].find((el) => el.dataset.name === copy);
-  row?.scrollIntoView({ block: "nearest" });
+  selectAdded(copy);
+  ctx.whenReleased("reveal", () => {
+    const row = [...document.querySelectorAll("#tracks .track")].find((el) => el.dataset.name === copy);
+    row?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+// Select the added track `name`, unless the press under way selects another one.
+function selectAdded(name) {
+  const { selected } = ctx.state;
+  ctx.whenReleased("select", () => {
+    if (ctx.state.selected === selected) ctx.selectTrack(name);
+  });
 }
 
 // Keyboard steps: shown at once, written 0.6 s after the last key.
@@ -290,7 +300,7 @@ function drawControl(row, what, value) {
 
 // A refused edit: the controls go back to the score's values.
 function showRefused(r) {
-  if (!r.ok) showTracks();
+  if (!r.ok) ctx.whenReleased("tracks", showTracks);
 }
 
 function commitVolume(name, value) {
@@ -315,6 +325,7 @@ function onPointerDown(e) {
   const name = row.dataset.name;
   const isVol = control.classList.contains("vol");
   const t = track(name);
+  if (!t) return;
   const start = { x: e.clientY, value: isVol ? t.volume : Number(t.pan) || 0 };
   let value = start.value;
   const box = control.getBoundingClientRect();
@@ -367,7 +378,7 @@ function editPattern(row) {
       ctx.status(`${name}: the steps were not saved. Fix them here or in the Inspector.`, "error");
     },
     forget: () => forgetRowSteps(name),
-    showForgotten: showInspector,
+    showForgotten: () => ctx.whenReleased("inspector", showInspector),
     mistake: (text) => {
       const { error } = readSteps(text);
       return error ? refuse(error) : null;
@@ -383,7 +394,7 @@ function editPattern(row) {
     close: () => {
       problem.hidden = true;
       input.replaceWith(cell);
-      showTracks();
+      ctx.whenReleased("tracks", showTracks);
     },
   });
 }
@@ -451,7 +462,7 @@ function wireInstrumentMenu() {
     close();
     const instrument = li.dataset.name;
     ctx.commit([{ op: "add_track", instrument }]).then((r) => {
-      if (r.ok) ctx.selectTrack(r.score.outline.tracks.at(-1).name);
+      if (r.ok) selectAdded(r.score.outline.tracks.at(-1).name);
     });
   };
   const activate = (li) => {

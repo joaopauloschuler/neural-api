@@ -904,7 +904,12 @@ before a check, save or download reads the draft. `commitWith` saves waiting
 score text before the edit. It refuses the edit, and keeps the typed text,
 when that text cannot be saved. `commit` also refuses an edit that addresses
 a section by index when the saved text changed the sections. After a refusal
-the control shows the score's value again. The Inspector
+the control shows the score's value again. A reply updates `state` at once,
+but a redraw replaces the controls, so it goes through `whenReleased(key,
+draw)`: it waits while a pointer or Space is pressed, an edit is delayed or
+a commit is pending. Code that runs after a commit and needs the new controls
+uses `whenReleased` too. When the sections changed during the drag of a
+section's edge, the drag is not saved and a message says so. The Inspector
 keeps edited step text per project, track and section until its last save
 ends or the painting stops; after that the server's score wins. Steps still
 being typed stay in the field, with the caret, when a save that ends redraws

@@ -2079,10 +2079,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (developer-tools noise only; removing the references would change the
       sha256 values recorded in `webui/client/vendor/VENDORED.md`).
 
-- [ ] Synth Studio: a save reply redraws the tracks and the inspector under the
-      pointer (`show`, `webui/client/studio/app.js`), so a quick second action
-      is lost without a message: a click on "+ bar" right after typing steps, a
-      second track's volume, the next inspector slider.
+- [ ] Synth Studio: a save reply that redraws the controls closes an open
+      select list, and empties a text field being typed in (accent, a slider's
+      number), except the steps, chords, name, bars, tempo and seed fields.
+- [ ] Synth Studio, timeline (`setBars`, `webui/client/studio/timeline.js`):
+      quick arrow keys on a section's edge add one bar in all, as each counts
+      from the saved length.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
