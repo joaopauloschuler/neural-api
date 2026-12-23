@@ -2390,6 +2390,11 @@ h3[tabindex="-1"]:focus {
   forced-color-adjust: none;
 }
 
+/* The white knob of a switch that is on would be lost on a light contrast theme. */
+.form-switch .form-check-input:checked {
+  forced-color-adjust: none;
+}
+
 @media (min-width: 992px) {
   .task-layout {
     grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
