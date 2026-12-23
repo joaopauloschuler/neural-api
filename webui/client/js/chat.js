@@ -1980,7 +1980,7 @@
     return element;
   }
 
-  // Rebuilds the list: on opening a conversation and after Edit or Regenerate cut it.
+  // Rebuilds the list: on opening a conversation and after its messages were exchanged.
   function renderMessages() {
     var conversation = openConversation();
     var messages = conversation ? conversation.messages : [];
@@ -2098,12 +2098,17 @@
   }
 
   // Save, the actions that change or copy messages and "Continue the answer" wait for the
-  // running reply; only the last answer offers "Continue the answer".
+  // running reply, a question sent again also its edit box; only the last answer offers "Continue the answer".
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
         ' [data-action="branch"], [data-action="continue"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
+    });
+    var sentEditBox = isBusy ? unsentEditBox(activeRequest) : null;
+    messageList.querySelectorAll('.chat-message-edit').forEach(function (form) {
+      var editBox = webui.field(form, 'edit-input');
+      editBox.readOnly = form.querySelector('[data-action="cancel-edit"]').disabled = editBox === sentEditBox;
     });
     var conversation = openConversation();
     var lastMessage = conversation ? conversation.messages[conversation.messages.length - 1] : null;
@@ -2118,6 +2123,13 @@
     updateJumpRow();
   }
 
+  // The edit box of a question sent again whose reply has not begun; null when none is on the page.
+  function unsentEditBox(request) {
+    var message = request.replaced && request.replaced.message;
+    var element = message && message.isEditing ? messageElements[message.id] : null;
+    return element ? webui.field(element, 'edit-input') : null;
+  }
+
   function renderAll() {
     renderConversationList();
     renderHeader();
@@ -2125,12 +2137,13 @@
     renderAttachControls();
   }
 
-  // Back to the message box, unless the person is working elsewhere on the page.
-  function focusInput() {
+  // Back to the message box, or to editBox, unless the person is working elsewhere on the page.
+  function focusInput(editBox) {
     var focused = document.activeElement;
     if (!focused || focused === document.body || focused === byId('chat-stop') ||
         screen.contains(focused) && !byId('chat-settings').contains(focused) && !byId('chat-sidebar').contains(focused)) {
-      input.focus();
+      // The error of a failed load stays in view.
+      (editBox || input).focus({ preventScroll: Boolean(editBox) && screenState() === 'failed' });
     }
   }
 
@@ -2464,7 +2477,7 @@
           request.abandonLoad = null;
           showProgress(job);
           if (job.state === 'done') {
-            resolve(true);
+            resolve(!request.isStopped);
           } else if (job.state === 'failed') {
             reject(new ReplyError(job.error));
           } else {
@@ -2721,7 +2734,7 @@
     if (request.pendingError) {
       showScreenError(request.pendingError.title, request.pendingError.text);
     }
-    focusInput();
+    focusInput(unsentEditBox(request));
   }
 
   function setReasoning(message, entryDefaults) {
@@ -2809,28 +2822,49 @@
     return false;
   }
 
-  // Adds an empty reply to the open conversation and fills it from the server.
-  function startReply(conversation) {
-    if (!hasChatModel()) {
-      return;
+  // Puts the empty reply at the end of its conversation, after cutting what it replaces;
+  // one write stores both. The uploads of the earlier undo go last: the new one may name them too.
+  function addReply(request) {
+    var conversation = request.conversation;
+    var isOpen = data.openId === conversation.id;
+    var earlierUndo = undos.get(conversation.id);
+    if (request.replaced) {
+      cutMessages(conversation, request.replaced, isOpen);
     }
+    request.attachmentKinds = replyAttachmentKinds(conversation);
+    conversation.messages.push(request.message);
+    touch(conversation);
+    saveConversation(conversation);
+    if (request.replaced && earlierUndo) {
+      deleteUndoUploads(earlierUndo);
+    }
+    if (isOpen) {
+      appendMessageElement(request.message);
+    }
+    renderConversationList();
+    renderBusy();
+    scrollToEndIfStuck();
+  }
+
+  // Loads the model, then fills an empty reply from the server (the caller asked hasChatModel).
+  // replaced ({message, text}, see cutMessages) stays in the conversation until the model is loaded.
+  function startReply(conversation, replaced) {
     var entry = selectedEntry();
     webui.checkpoints.noteUsed('chat', entry.id);
     var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id };
     var entryDefaults = defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null;
     var samplingFields = samplingRequestFields();
     setReasoning(message, entryDefaults);
-    conversation.messages.push(message);
-    touch(conversation);
     var request = {
       conversation: conversation,
       message: message,
+      replaced: replaced || null,
       entry: entry,
       requestId: newId('r'),
       samplingFields: samplingFields,
       // The longest answer in tokens, or null when it is not known.
       maxTokens: samplingFields.max_tokens || (entryDefaults ? modelDefault('max_tokens') : null),
-      attachmentKinds: replyAttachmentKinds(conversation),
+      attachmentKinds: [],
       controller: new window.AbortController(),
       loadJobId: null,
       isStopped: false,
@@ -2845,13 +2879,12 @@
     };
     activeRequest = request;
     isStuckToEnd = true;
-    saveConversation(conversation);
-    if (data.openId === conversation.id) {
-      appendMessageElement(message);
+    if (replaced) {
+      renderBusy();
+      scrollToEndIfStuck();
+    } else {
+      addReply(request);
     }
-    renderConversationList();
-    renderBusy();
-    scrollToEndIfStuck();
     ensureLoaded(request, true).then(function (isReady) {
       if (!isReady) {
         conversation.messages = conversation.messages.filter(function (other) {
@@ -2861,6 +2894,9 @@
           request.pendingError = request.loadError;
         }
         return null;
+      }
+      if (replaced) {
+        addReply(request);
       }
       return streamReply(request);
     }).catch(function (error) {
@@ -3258,16 +3294,27 @@
     });
   }
 
-  // Keeps the first keepCount messages; undo ({fromPos, messages, kind}) takes the place of
-  // the conversation's earlier one, whose uploads go last: the new one may name them too.
-  function cutMessages(conversation, keepCount, undo) {
-    var earlierUndo = undos.get(conversation.id);
-    undo.isSwapped = false;
-    undos.set(conversation.id, undo);
-    conversation.messages = conversation.messages.slice(0, keepCount);
-    saveConversation(conversation);
-    if (earlierUndo) {
-      deleteUndoUploads(earlierUndo);
+  // Takes replaced.message and all after it out of the conversation, and out of the page when
+  // isOpen, into a new undo. Of a question, a copy with replaced.text stays.
+  function cutMessages(conversation, replaced, isOpen) {
+    var fromPos = conversation.messages.indexOf(replaced.message);
+    var isEdit = replaced.message.role === 'user';
+    var cut = conversation.messages.slice(fromPos);
+    endEdit(replaced.message);
+    undos.set(conversation.id, { fromPos: fromPos, messages: cut, kind: isEdit ? 'edit' : 'regenerate', isSwapped: false });
+    conversation.messages = conversation.messages.slice(0, fromPos);
+    if (isOpen) {
+      cut.forEach(removeMessageElement);
+    }
+    if (isEdit) {
+      var question = JSON.parse(JSON.stringify(replaced.message));
+      question.text = replaced.text;
+      conversation.messages.push(question);
+      retitle(conversation);
+      if (isOpen) {
+        appendMessageElement(question);
+        renderHeader();
+      }
     }
   }
 
@@ -3291,13 +3338,12 @@
   }
 
   // The sentence and the button label of an undo.
-  function undoTexts(conversation, undo) {
+  function undoTexts(undo) {
     if (undo.isSwapped) {
       return { text: 'The earlier version is back.', label: 'Show the newer one' };
     }
     if (undo.kind === 'regenerate') {
-      var isReplaced = conversation.messages.length > undo.fromPos;
-      return { text: 'The earlier answer was ' + (isReplaced ? 'replaced.' : 'removed.'), label: 'Bring it back' };
+      return { text: 'The earlier answer was replaced.', label: 'Bring it back' };
     }
     var laterCount = undo.messages.length - 1;
     if (laterCount === 0) {
@@ -3324,7 +3370,7 @@
       }
       return;
     }
-    var texts = undoTexts(conversation, undo);
+    var texts = undoTexts(undo);
     webui.setTextIfChanged(byId('chat-undo-text'), texts.text);
     webui.setTextIfChanged(button, texts.label);
     button.disabled = activeRequest !== null || allAttachments(conversation).some(function (attachment) {
@@ -3349,9 +3395,6 @@
     // An error of the reply that was replaced does not stay below the earlier version.
     settleScreenState();
     saveConversation(conversation);
-    if (shown.length === 0) {
-      expireUndo(conversation.id);
-    }
     isStuckToEnd = true;
     renderAll();
     webui.announce(undo.isSwapped ? 'The earlier version is back.' : 'The newer version is back.');
@@ -3987,12 +4030,8 @@
       element.querySelector('[data-action="edit"]').focus();
     } else if (action === 'continue' && !activeRequest && !refuseResend() && hasChatModel()) {
       askQuestion(conversation, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
-    } else if (action === 'regenerate' && !activeRequest && !refuseResend()) {
-      var answerPos = conversation.messages.indexOf(message);
-      cutMessages(conversation, answerPos,
-        { fromPos: answerPos, messages: conversation.messages.slice(answerPos), kind: 'regenerate' });
-      renderMessages();
-      startReply(conversation);
+    } else if (action === 'regenerate' && !activeRequest && !refuseResend() && hasChatModel()) {
+      startReply(conversation, { message: message });
     }
   }
 
@@ -4006,19 +4045,10 @@
     var conversation = openConversation();
     var message = conversation ? findMessage(conversation, element.getAttribute('data-message-id')) : null;
     var text = webui.field(element, 'edit-input').value.trim();
-    if (!message || !text || activeRequest || refuseResend()) {
+    if (!message || !text || activeRequest || refuseResend() || !hasChatModel()) {
       return;
     }
-    var questionPos = conversation.messages.indexOf(message);
-    endEdit(message);
-    var earlierQuestion = JSON.parse(JSON.stringify(message));
-    message.text = text;
-    retitle(conversation);
-    cutMessages(conversation, questionPos + 1, { fromPos: questionPos,
-      messages: [earlierQuestion].concat(conversation.messages.slice(questionPos + 1)), kind: 'edit' });
-    renderMessages();
-    renderHeader();
-    startReply(conversation);
+    startReply(conversation, { message: message, text: text });
   }
 
   // Ctrl+Enter sends the edited message again; Escape leaves it as it was.
