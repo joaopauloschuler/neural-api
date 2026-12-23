@@ -66,7 +66,7 @@
     SANITIZE_NAMED_PROPS: true
   };
   // Elements that plainAnswerText puts on lines of their own.
-  var LINE_TAGS = /^(ADDRESS|ARTICLE|BLOCKQUOTE|DD|DETAILS|DIV|DL|DT|H[1-6]|HR|LI|OL|P|SECTION|SUMMARY|TABLE|TR|UL)$/;
+  var LINE_TAGS = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|CENTER|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|SECTION|SUMMARY|TABLE|TR|UL)$/;
   var LANGUAGE_CLASS = /^language-[\w+#.-]+$/;
   // The Advanced boxes: request field, element id, whole numbers only.
   var SAMPLING_FIELDS = [
@@ -1284,9 +1284,11 @@
 
     function addList(list) {
       var number = list.start;
-      Array.from(list.children).forEach(function (item) {
-        endLine();
-        itemMark = number++ + '. ';
+      list.childNodes.forEach(function (item) {
+        if (item.nodeName === 'LI') {
+          endLine();
+          itemMark = number++ + '. ';
+        }
         addNode(item);
         itemMark = '';
       });
@@ -1382,8 +1384,9 @@
     webui.setTextIfChanged(webui.field(element, 'reasoning'), parts.reasoning);
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
-      renderMarkdown(webui.field(element, 'text'), parts.answer);
-      element.querySelector('[data-action="speak"]').hidden = !parts.answer.trim();
+      var answerField = webui.field(element, 'text');
+      renderMarkdown(answerField, parts.answer);
+      element.querySelector('[data-action="speak"]').hidden = !answerField.textContent.trim();
     }
     element.setAttribute('data-state', message.state);
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
