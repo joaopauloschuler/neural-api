@@ -5741,27 +5741,16 @@ the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and
 
 A terminal program in Free Pascal in the manner of bpsa
 (`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
-calling: it acts only by writing OS shell commands inside
-`<runcode></runcode>`, and ends a turn with `<final_answer></final_answer>`.
-A tool is an executable in the file system. All of the code lives in the
-folder `neuralcoder/` at the repository root: the units (loop, tag parsing,
+calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
+writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+`<final_answer></final_answer>`. A tool is an executable in the file system.
+neuralcoder does not depend on Python in any form (program, tools, tests,
+build): bpsa is a source of ideas only. All of the code lives in the folder
+`neuralcoder/` at the repository root: the units (loop, tag parsing,
 command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
 README. Tasks are done in this order, each by one coding agent and then one
 reviewer.
 
-- [ ] NC1 — Loop, command runner and local model. `NeuralCoder <model>
-      [ChatTerminal flags] -p "task"` loads the checkpoint in-process through
-      `TChatEngine` (the default provider) and runs the loop: stream the
-      reply, stop generation at `</runcode>` or `</final_answer>`, run the
-      `<runcode>` text with `TProcess` through the OS shell in the working
-      directory (stdout and stderr merged, a timeout, the exit code), and send
-      the output back as the next user message with long output cut to its
-      head and tail. `<final_answer>` ends the turn and its text is printed.
-      A reply with neither tag gets a reminder message, as in bpsa; a step
-      limit ends a turn that never answers. The system prompt states these
-      rules with one example. Piped stdin is a one-shot task. `--selftest`
-      covers the tag parser, the output cut and the loop with a fake backend
-      (no model, no network).
 - [ ] NC2 — Approval, copied from bpsa (`interactive_approval_callback`,
       `approval_key_source`, `resolve_auto_approve`). Auto-approve is
       `--auto-approve on|off`, else `NEURALCODER_AUTO_APPROVE`, else off.
@@ -5770,6 +5759,16 @@ reviewer.
       The key comes from stdin when it is a terminal, else from `/dev/tty`
       when stdout is a terminal; with no terminal the answer is no and the
       message names `--auto-approve on`. A rejection is told to the model.
+- [ ] NC9 — File tags, with the semantics of bpsa (reference to read: the tag
+      handling in `agents.py` and `bp_utils.py` of `../bpsa`, and the examples
+      in `prompts/code_agent.yaml`). `<savetofile filename="...">text
+      </savetofile>` writes a file and `<appendtofile filename="...">`
+      appends to one; all `savetofile` tags of a reply run before its
+      `appendtofile` tags, and both run before its `<runcode>` block. A file
+      write asks for approval as a `<runcode>` block does, showing the target
+      path and a cut preview. The system prompt takes the matching passages
+      and examples of `code_agent.yaml`. There is no `includefile` tag. The
+      selftest covers the two tags and their order.
 - [ ] NC3 — OpenAI and Anthropic providers behind the same backend class as
       the local one: `--provider local|openai|anthropic`, `--model`,
       `--endpoint`, the key from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`.
@@ -5799,3 +5798,21 @@ reviewer.
       the context length.
 - [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
       browser executables), for providers and checkpoints with image input.
+- [ ] NC8 — Swarms: port of bpsa's agent-to-agent messages to Free Pascal
+      (reference to read: `bp_messages.py`, `run_listen` in `bp_cli.py` and
+      "Agent-to-Agent Messages" in `docs/CLI.md` of `../bpsa`). Same file
+      protocol: a message is one file `from_to_id.txt` in a shared message
+      folder (`to` is an agent name or `all`, `id` counts per sender and
+      folder), written atomically under a lock file per sender, body lines
+      prefixed with `|`; `.<reader>.read.json` holds the last id read per
+      sender; an empty `from_to_id.reset` file resets a listener.
+      `NeuralCoder listen` runs with no keyboard and auto-approve on: each
+      batch of new messages is its next task, messages that arrive during a
+      task are delivered between steps, a reset drops the task and starts a
+      fresh conversation. The tool executable `ncmsg` gives the agent and the
+      user `send`, `new`, `wait`, `reset`, `start`, `stop`, `list` and
+      `status`; `start` launches `NeuralCoder listen` processes named
+      `<parent>-<k>` up to a member limit, `stop` ends them, and a leader
+      that exits stops its members. Settings: the agent name (unset means
+      messaging is off), the message folders, the poll interval and the
+      member limit. Needs NC2 and NC5.

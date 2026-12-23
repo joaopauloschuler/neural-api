@@ -1,0 +1,335 @@
+unit ncselftest;
+
+(*
+ncselftest: NeuralCoder --selftest. Needs no model and no network.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+// Prints each failed check and a summary; true when every check passed.
+function RunSelfTest(): boolean;
+
+implementation
+
+uses
+  SysUtils, StrUtils, nctags, ncbackend, nccommand, ncprompt, ncagent;
+
+type
+  // Answers with a script of replies, streamed in pieces of three characters.
+  // Coded by Claude (AI).
+  TNCScriptedBackend = class(TNCBackend)
+  private
+    FReplies: array of string;
+    FStopReasonWithoutStop: TNCStopReason;
+    FReplyCount: integer;
+  public
+    constructor Create(const Replies: array of string;
+      StopReasonWithoutStop: TNCStopReason = nsrEndOfReply);
+    // The replies in turn; the last one repeats.
+    function Generate(const Messages: TNCMessages;
+      const StopStrings: array of string;
+      OnText: TNCTextEvent): TNCReply; override;
+    property ReplyCount: integer read FReplyCount;
+  end;
+
+  // Coded by Claude (AI).
+  TNCTextCollector = class(TObject)
+  private
+    FText: string;
+  public
+    procedure Add(const S: string);
+    property Text: string read FText;
+  end;
+
+var
+  PassedCount, FailedCount: integer;
+
+procedure Check(Condition: boolean; const Name: string);
+begin
+  if Condition then Inc(PassedCount)
+  else
+  begin
+    Inc(FailedCount);
+    WriteLn('FAILED: ', Name);
+  end;
+end;
+
+{ TNCScriptedBackend }
+
+constructor TNCScriptedBackend.Create(const Replies: array of string;
+  StopReasonWithoutStop: TNCStopReason);
+var
+  ReplyPos: integer;
+begin
+  inherited Create();
+  SetLength(FReplies, Length(Replies));
+  for ReplyPos := 0 to High(Replies) do FReplies[ReplyPos] := Replies[ReplyPos];
+  FStopReasonWithoutStop := StopReasonWithoutStop;
+end;
+
+function TNCScriptedBackend.Generate(const Messages: TNCMessages;
+  const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
+const
+  csChunkLength = 3;
+var
+  Scanner: TNCStopScanner;
+  Script: string;
+  CharPos: integer;
+begin
+  if FReplyCount < Length(FReplies) then Script := FReplies[FReplyCount]
+  else Script := FReplies[High(FReplies)];
+  Inc(FReplyCount);
+  Scanner := TNCStopScanner.Create(StopStrings, OnText);
+  try
+    CharPos := 1;
+    while (CharPos <= Length(Script)) and not Scanner.Stopped do
+    begin
+      Scanner.Add(Copy(Script, CharPos, csChunkLength));
+      Inc(CharPos, csChunkLength);
+    end;
+    Result.Text := Scanner.Text;
+    if Scanner.Stopped then Result.StopReason := nsrStopString
+    else Result.StopReason := FStopReasonWithoutStop;
+  finally
+    Scanner.Free;
+  end;
+end;
+
+{ TNCTextCollector }
+
+procedure TNCTextCollector.Add(const S: string);
+begin
+  FText := FText + S;
+end;
+
+procedure CheckReply(const Reply: string; CutAtTokenLimit: boolean;
+  Kind: TNCReplyKind; const Body, Name: string);
+var
+  ParsedReply: TNCParsedReply;
+begin
+  ParsedReply := ParseReply(Reply, CutAtTokenLimit);
+  Check((ParsedReply.Kind = Kind) and (ParsedReply.Body = Body), Name);
+end;
+
+procedure TestTagParser();
+begin
+  CheckReply('I will look.'#10'<runcode>'#10'ls -l'#10'</runcode> done', false,
+    nrkRunCode, 'ls -l', 'commands with text around the tags');
+  CheckReply('Done. <final_answer>It is 42.</final_answer>', false,
+    nrkFinalAnswer, 'It is 42.', 'final answer');
+  CheckReply('<runcode>ls', false, nrkRunCode, 'ls',
+    'unclosed <runcode> cut at a stop string');
+  CheckReply('<runcode>rm -r a', true, nrkCutRunCode, 'rm -r a',
+    'unclosed <runcode> cut at the token limit is not to be run');
+  CheckReply('<runcode>echo "</final_answer>', false, nrkCutRunCode,
+    'echo "</final_answer>', '<runcode> stopped at the other closing tag');
+  CheckReply('<final_answer>Half an ans', true, nrkFinalAnswer, 'Half an ans',
+    'unclosed final answer');
+  CheckReply('<runcode>ls</runcode><final_answer>ok</final_answer>', false,
+    nrkRunCode, 'ls', 'both tags: <runcode> first');
+  CheckReply('<final_answer>use <runcode>ls</runcode></final_answer>', false,
+    nrkFinalAnswer, 'use <runcode>ls</runcode>', 'both tags: answer first');
+  CheckReply('Hello.', false, nrkNoTag, '', 'no tag');
+  CheckReply('<runcode> </runcode>', false, nrkNoTag, '', 'empty commands');
+  CheckReply('With `<runcode>` I run: <runcode>pwd</runcode>', false, nrkRunCode,
+    'pwd', 'tag quoted in backticks');
+  CheckReply('<think>maybe <runcode>rm x</runcode></think><runcode>ls</runcode>',
+    false, nrkRunCode, 'ls', 'tags inside the reasoning are ignored');
+  CheckReply('<think>maybe <runcode>rm x</runcode>', true, nrkNoTag, '',
+    'reasoning without an end');
+end;
+
+procedure TestStopScanner();
+var
+  Backend: TNCScriptedBackend;
+  Streamed: TNCTextCollector;
+  Reply: TNCReply;
+begin
+  Backend := TNCScriptedBackend.Create([
+    'a<runcode>ls</runcode>more</final_answer>',
+    '<think>a</runcode></think>b</runcode>c']);
+  Streamed := TNCTextCollector.Create();
+  try
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose],
+      @Streamed.Add);
+    Check((Reply.Text = 'a<runcode>ls</runcode>') and
+      (Reply.StopReason = nsrStopString), 'reply cut after the stop string');
+    Check(Streamed.Text = Reply.Text, 'streamed text equals the cut reply');
+    Reply := Backend.Generate(nil, [csRunCodeClose], nil);
+    Check(Reply.Text = '<think>a</runcode></think>b</runcode>',
+      'no stop inside the reasoning');
+  finally
+    Streamed.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestOutputCut();
+var
+  OutputCut: TNCOutputCut;
+  LineCnt: integer;
+begin
+  Check(CutHeadAndTail('0123456789', 10) = '0123456789', 'output at the limit');
+  Check(CutHeadAndTail('0123456789abcdef', 10) = '01234' + LineEnding +
+    '... [6 bytes of output left out here] ...' + LineEnding + 'bcdef',
+    'output cut to head and tail');
+  // Two-byte characters: the cut falls inside one on both sides.
+  Check(CutHeadAndTail('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4) = 'a' + LineEnding +
+    '... [6 bytes of output left out here] ...' + LineEnding + 'bc',
+    'cut keeps UTF-8 characters whole');
+  OutputCut := TNCOutputCut.Create(20);
+  try
+    for LineCnt := 100 to 999 do OutputCut.Add(IntToStr(LineCnt) + ' ');
+    Check(AnsiStartsStr('100 101 10' + LineEnding, OutputCut.Text()) and
+      AnsiEndsStr(LineEnding + '7 998 999 ', OutputCut.Text()) and
+      (Pos('[3580 bytes', OutputCut.Text()) > 0), 'output cut over many chunks');
+  finally
+    OutputCut.Free;
+  end;
+end;
+
+procedure TestCommandRunner();
+var
+  CommandResult: TNCCommandResult;
+  StartTime: QWord;
+begin
+  CommandResult := RunShellCommands('echo hello', 10, 1000);
+  Check((CommandResult.Output = 'hello' + LineEnding) and
+    (CommandResult.ExitCode = 0) and not CommandResult.TimedOut, 'echo');
+  {$IFDEF UNIX}
+  CommandResult := RunShellCommands('echo out; echo err >&2'#10'exit 3', 10, 1000);
+  Check((CommandResult.Output = 'out'#10'err'#10) and
+    (CommandResult.ExitCode = 3), 'merged stderr and a non-zero exit code');
+  Check(RunShellCommands('kill -9 $$', 10, 1000).ExitCode = 137,
+    'exit code of a killed shell');
+  Check(RunShellCommands('cat', 10, 1000).ExitCode = 0, 'stdin is empty');
+  CommandResult := RunShellCommands('seq 100000', 10, 100);
+  Check(AnsiStartsStr('1'#10'2'#10, CommandResult.Output) and
+    AnsiEndsStr('100000'#10, CommandResult.Output) and
+    (Length(CommandResult.Output) < 200), 'long output');
+  StartTime := GetTickCount64();
+  // The second sleep is a child of the shell: it has to be killed as well.
+  CommandResult := RunShellCommands('echo a; (sleep 5.4321; true); echo b', 1, 1000);
+  Check(CommandResult.TimedOut and (CommandResult.Output = 'a'#10) and
+    (GetTickCount64() - StartTime < 4000), 'time limit');
+  Check(RunShellCommands('ps ax | grep "[s]leep 5.4321"', 10, 1000).Output = '',
+    'time limit kills the children of the shell');
+  StartTime := GetTickCount64();
+  CommandResult := RunShellCommands('sleep 3 & echo c', 10, 1000);
+  Check((CommandResult.Output = 'c'#10) and
+    (GetTickCount64() - StartTime < 2000), 'background process is not waited for');
+  {$ENDIF}
+end;
+
+// Runs one turn over the scripted Replies and hands back the loop, whose
+// backend is freed: only its results are to be read.
+function RunScriptedTurn(const Replies: array of string; AutoApprove: boolean;
+  out TurnResult: TNCTurnResult; out Printed: string;
+  StopReasonWithoutStop: TNCStopReason = nsrEndOfReply): TNCAgentLoop;
+var
+  Backend: TNCScriptedBackend;
+  Collector: TNCTextCollector;
+begin
+  Backend := TNCScriptedBackend.Create(Replies, StopReasonWithoutStop);
+  Collector := TNCTextCollector.Create();
+  try
+    Result := TNCAgentLoop.Create(Backend, NCSystemPrompt(''), @Collector.Add);
+    Result.AutoApprove := AutoApprove;
+    Result.MaxSteps := 4;
+    TurnResult := Result.RunTurn('the task');
+    Printed := Collector.Text;
+  finally
+    Collector.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestAgentLoop();
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+begin
+  AgentLoop := RunScriptedTurn(['Let me think.', 'I look.<runcode>echo $((6*7))',
+    '<final_answer>It is 42.</final_answer> ignored'], true, TurnResult, Printed);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = 'It is 42.'),
+    'loop reaches the final answer');
+  Check(Length(AgentLoop.Messages) = 7, 'message count of the conversation');
+  if Length(AgentLoop.Messages) = 7 then
+  begin
+    Check((AgentLoop.Messages[0].Role = nrSystem) and
+      (AgentLoop.Messages[1].Role = nrUser) and
+      (AgentLoop.Messages[1].Content = 'the task'), 'system prompt, then task');
+    Check((AgentLoop.Messages[3].Role = nrUser) and
+      (AgentLoop.Messages[3].Content = csNoTagReminder), 'reminder without a tag');
+    Check(AgentLoop.Messages[4].Content =
+      'I look.<runcode>echo $((6*7))</runcode>', 'missing closing tag is added');
+    Check((AgentLoop.Messages[5].Role = nrUser) and
+      (AgentLoop.Messages[5].Content = 'Execution logs:' + LineEnding + '42' +
+      LineEnding + 'Exit code: 0'), 'command output goes back to the model');
+  end;
+  Check((Pos('Let me think.', Printed) > 0) and (Pos('Exit code: 0', Printed) > 0)
+    and (Pos('ignored', Printed) = 0), 'replies and output are shown');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<runcode>true</runcode>'], true, TurnResult,
+    Printed);
+  Check((TurnResult = ntrStepLimit) and (Length(AgentLoop.Messages) = 10),
+    'step limit');
+  Check(Pos(csNoOutputMessage, AgentLoop.Messages[3].Content) = 1,
+    'commands without output');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<runcode>echo ran</runcode>'], false, TurnResult,
+    Printed);
+  Check((TurnResult = ntrNotApproved) and (Length(AgentLoop.Messages) = 3) and
+    (Pos('--auto-approve on', Printed) > 0), 'nothing runs without approval');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<runcode>echo ran', 'long text',
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed, nsrTokenLimit);
+  Check((TurnResult = ntrAnswered) and (Length(AgentLoop.Messages) = 7) and
+    (AgentLoop.Messages[3].Content = csCutCommandsMessage) and
+    (AgentLoop.Messages[5].Content = csCutReplyMessage),
+    'replies cut at the token limit');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn([''], true, TurnResult, Printed, nsrContextFull);
+  Check(TurnResult = ntrContextFull, 'full context ends the turn');
+  AgentLoop.Free;
+end;
+
+function RunSelfTest(): boolean;
+begin
+  PassedCount := 0;
+  FailedCount := 0;
+  TestTagParser();
+  TestStopScanner();
+  TestOutputCut();
+  TestCommandRunner();
+  TestAgentLoop();
+  WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
+  Result := FailedCount = 0;
+end;
+
+end.

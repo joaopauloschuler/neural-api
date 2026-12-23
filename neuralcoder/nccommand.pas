@@ -1,0 +1,292 @@
+unit nccommand;
+
+(*
+nccommand: runs shell commands with a time limit and cuts long output.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+type
+  TNCCommandResult = record
+    Output: string;      // stdout and stderr merged, cut to head and tail
+    ExitCode: integer;   // 128 + signal number when a signal ended the shell
+    TimedOut: boolean;
+  end;
+
+  // Collects text, keeping the first and the last MaxChars div 2 bytes.
+  // Coded by Claude (AI).
+  TNCOutputCut = class(TObject)
+  private
+    FHalfLimit: integer;
+    FHead, FTail: string;
+    FOmittedBytes: Int64;
+    procedure DropTailStart(ByteCount: integer);
+  public
+    constructor Create(MaxChars: integer);
+    procedure Add(const Chunk: string);
+    // The text; when bytes were left out, a line in the middle says how many.
+    function Text(): string;
+  end;
+
+// S cut by TNCOutputCut.
+function CutHeadAndTail(const S: string; MaxChars: integer): string;
+// Runs Commands through the shell of the platform in the current directory,
+// with empty stdin. A run past the time limit is killed with its children.
+function RunShellCommands(const Commands: string;
+  TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
+
+implementation
+
+uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  Classes, SysUtils, process;
+
+const
+  {$IFDEF UNIX}
+  csShellExecutable = 'bash';
+  csShellParameters: array[0..0] of string = ('-c');
+  {$ELSE}
+  csShellExecutable = 'powershell.exe';
+  csShellParameters: array[0..1] of string = ('-NoProfile', '-Command');
+  {$ENDIF}
+  csReadBufferBytes = 65536;
+  csPollMilliseconds = 5;
+
+function IsUtf8Continuation(C: char): boolean;
+begin
+  Result := (Ord(C) and $C0) = $80;
+end;
+
+{ TNCOutputCut }
+
+constructor TNCOutputCut.Create(MaxChars: integer);
+begin
+  inherited Create();
+  FHalfLimit := MaxChars div 2;
+  if FHalfLimit < 1 then FHalfLimit := 1;
+end;
+
+procedure TNCOutputCut.DropTailStart(ByteCount: integer);
+begin
+  Delete(FTail, 1, ByteCount);
+  Inc(FOmittedBytes, ByteCount);
+end;
+
+procedure TNCOutputCut.Add(const Chunk: string);
+var
+  HeadBytes: integer;
+begin
+  // Not Min(): fpc 3.2.2 -O2 loses its result here (HeadBytes stays unset).
+  HeadBytes := FHalfLimit - Length(FHead);
+  if HeadBytes > Length(Chunk) then HeadBytes := Length(Chunk);
+  FHead := FHead + Copy(Chunk, 1, HeadBytes);
+  FTail := FTail + Copy(Chunk, HeadBytes + 1, MaxInt);
+  // Trimmed at twice its size, so that short chunks do not move it each time.
+  if Length(FTail) > 2 * FHalfLimit then
+    DropTailStart(Length(FTail) - FHalfLimit);
+end;
+
+function TNCOutputCut.Text(): string;
+var
+  HeadBytes, SkippedBytes: integer;
+begin
+  if Length(FTail) > FHalfLimit then DropTailStart(Length(FTail) - FHalfLimit);
+  if FOmittedBytes = 0 then exit(FHead + FTail);
+  // Neither side of the cut keeps a part of a UTF-8 character.
+  HeadBytes := Length(FHead);
+  while (HeadBytes > 1) and (Length(FHead) - HeadBytes < 3) and
+    IsUtf8Continuation(FHead[HeadBytes]) do Dec(HeadBytes);
+  if Ord(FHead[HeadBytes]) >= $C0 then Dec(HeadBytes)
+  else HeadBytes := Length(FHead);
+  SkippedBytes := 0;
+  while (SkippedBytes < 3) and (SkippedBytes < Length(FTail)) and
+    IsUtf8Continuation(FTail[SkippedBytes + 1]) do Inc(SkippedBytes);
+  Result := Copy(FHead, 1, HeadBytes) + LineEnding +
+    Format('... [%d bytes of output left out here] ...', [FOmittedBytes +
+      Length(FHead) - HeadBytes + SkippedBytes]) + LineEnding +
+    Copy(FTail, SkippedBytes + 1, MaxInt);
+end;
+
+function CutHeadAndTail(const S: string; MaxChars: integer): string;
+var
+  OutputCut: TNCOutputCut;
+begin
+  OutputCut := TNCOutputCut.Create(MaxChars);
+  try
+    OutputCut.Add(S);
+    Result := OutputCut.Text();
+  finally
+    OutputCut.Free;
+  end;
+end;
+
+{$IFDEF UNIX}
+const
+  csForwardedSignals: array[0..2] of cint = (SIGINT, SIGTERM, SIGHUP);
+
+var
+  RunningProcessGroup: TPid = 0;
+
+// The commands run in their own session, so Ctrl-C does not reach them: end
+// them here, then let the signal end this program as it would have.
+procedure KillCommandsAndExit(Signal: cint); cdecl;
+begin
+  if RunningProcessGroup > 0 then FpKill(-RunningProcessGroup, SIGKILL);
+  FpSignal(Signal, SignalHandler(SIG_DFL));
+  FpKill(FpGetPid(), Signal);
+end;
+
+procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
+var
+  SignalPos: integer;
+  PreviousHandler: SignalHandler;
+begin
+  for SignalPos := 0 to High(csForwardedSignals) do
+  begin
+    PreviousHandler := FpSignal(csForwardedSignals[SignalPos], ToHandler);
+    // A signal somebody else handles or ignores (nohup) stays as it was.
+    if Pointer(PreviousHandler) <> Pointer(FromHandler) then
+      FpSignal(csForwardedSignals[SignalPos], PreviousHandler);
+  end;
+end;
+{$ENDIF}
+
+type
+  // TProcess whose child leads a session of its own, so that the shell and
+  // everything it started can be killed together.
+  // Coded by Claude (AI).
+  TNCShellProcess = class(TProcess)
+  private
+    {$IFDEF UNIX}
+    procedure StartSession(Sender: TObject);
+    {$ENDIF}
+  public
+    procedure Start();
+    procedure KillWithChildren();
+    function FinalExitCode(): integer;
+  end;
+
+{$IFDEF UNIX}
+procedure TNCShellProcess.StartSession(Sender: TObject);
+begin
+  FpSetsid();
+end;
+{$ENDIF}
+
+procedure TNCShellProcess.Start();
+begin
+  {$IFDEF UNIX}
+  OnForkEvent := @StartSession;
+  {$ENDIF}
+  Execute();
+  {$IFDEF UNIX}
+  RunningProcessGroup := ProcessID;
+  {$ENDIF}
+end;
+
+procedure TNCShellProcess.KillWithChildren();
+begin
+  {$IFDEF UNIX}
+  FpKill(-TPid(ProcessID), SIGKILL);
+  {$ENDIF}
+  Terminate(1);
+  WaitOnExit();
+end;
+
+function TNCShellProcess.FinalExitCode(): integer;
+begin
+  {$IFDEF UNIX}
+  if WIfSignaled(ExitStatus) then exit(128 + WTermSig(ExitStatus));
+  {$ENDIF}
+  Result := ExitCode;
+end;
+
+function RunShellCommands(const Commands: string;
+  TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
+var
+  Shell: TNCShellProcess;
+  OutputCut: TNCOutputCut;
+  Buffer: string;
+  Deadline: QWord;
+  ParameterPos: integer;
+
+  // Moves what the pipe holds now into OutputCut; false when it held nothing.
+  function ReadAvailable(): boolean;
+  var
+    ByteCount: integer;
+  begin
+    ByteCount := Shell.Output.NumBytesAvailable;
+    if ByteCount > csReadBufferBytes then ByteCount := csReadBufferBytes;
+    if ByteCount > 0 then
+    begin
+      SetLength(Buffer, ByteCount);
+      ByteCount := Shell.Output.Read(Buffer[1], ByteCount);
+      if ByteCount > 0 then OutputCut.Add(Copy(Buffer, 1, ByteCount));
+    end;
+    Result := ByteCount > 0;
+  end;
+
+begin
+  Result.TimedOut := false;
+  Shell := TNCShellProcess.Create(nil);
+  OutputCut := TNCOutputCut.Create(MaxOutputChars);
+  try
+    Shell.Executable := csShellExecutable;
+    for ParameterPos := 0 to High(csShellParameters) do
+      Shell.Parameters.Add(csShellParameters[ParameterPos]);
+    Shell.Parameters.Add(Commands);
+    Shell.Options := [poUsePipes, poStderrToOutPut];
+    {$IFDEF UNIX}
+    SetSignalHandlers(SignalHandler(SIG_DFL), @KillCommandsAndExit);
+    try
+    {$ENDIF}
+      Shell.Start();
+      Shell.CloseInput();
+      Deadline := GetTickCount64() + QWord(TimeoutSeconds) * 1000;
+      while Shell.Running do
+      begin
+        if GetTickCount64() >= Deadline then
+        begin
+          Result.TimedOut := true;
+          Shell.KillWithChildren();
+          break;
+        end;
+        if not ReadAvailable() then Sleep(csPollMilliseconds);
+      end;
+      // Not read to the end of the pipe: a background process may hold it open.
+      while ReadAvailable() and (GetTickCount64() < Deadline) do ;
+      Result.ExitCode := Shell.FinalExitCode();
+    {$IFDEF UNIX}
+    finally
+      RunningProcessGroup := 0;
+      SetSignalHandlers(@KillCommandsAndExit, SignalHandler(SIG_DFL));
+    end;
+    {$ENDIF}
+    Result.Output := OutputCut.Text();
+  finally
+    OutputCut.Free;
+    Shell.Free;
+  end;
+end;
+
+end.
