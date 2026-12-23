@@ -1965,6 +1965,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Image, Reuse settings: while the details of the image's model are still
+      loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
+      high res scale against the previously selected model's `limits`. A value
+      that model lacks is reset to the default with a false "no longer offered"
+      note, and stays reset when the right details arrive.
 - [ ] A double click on **Activity** or a settings button hides the panel while
       it opens; the panel then does not take the focus the next time it opens,
       so Escape does not close it (Bootstrap leaves its focus trap on;
