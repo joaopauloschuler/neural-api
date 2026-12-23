@@ -83,6 +83,7 @@ The item id goes in the attribute named in the table.
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
+| `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
@@ -256,6 +257,24 @@ detail pane such an entry shows "Part of the program" in place of the
 download size and no Download or Delete button. The catalogue flag
 `bundled` means the file comes with the program. The Models pane also
 uses `data-state="bundled"` for trained classifiers and folder imports.
+
+## Search in the recent lists
+
+Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
+Enlarge and Cut Out with their Video modes, Transcribe, Classify) has a search
+box beside the list's heading (below it on a phone), a clone of
+`tpl-recent-search`. It shows when the server keeps more than 8 results, or
+while it holds text.
+
+| Part | Shows |
+| --- | --- |
+| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, or the seed ("Seed 123456"). Esc empties the box |
+| `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty without a search |
+| `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
+| `data-field="hint"` | Transcribe only: "Searches file names and the start of each text." |
+
+"Show more" is hidden during a search. The result area does not change: a
+result that does not match still appears there.
 
 ## Screen states shared by Chat, Speak, Music, Image
 

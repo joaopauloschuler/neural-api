@@ -56,7 +56,7 @@ scripts loaded after it.
 | `webui.setScreenState(name, state)` | Sets `data-screen-state` on `#screen-<name>` |
 | `webui.cloneTemplate(id)`, `webui.cloneTemplateElements(id)` | Copy of a `<template>`'s first element / all elements |
 | `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts; text that did not change is not set again, so a `role="alert"` part is not read out again |
-| `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models and Chat) |
+| `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models, Chat and the recent lists) |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
@@ -303,6 +303,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Music and Synth Sound set both keys, Speak only `remove`. The component sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
+| Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
@@ -338,8 +339,8 @@ server's sentence in the error area. On a phone (below 768 px) it scrolls
 `#<screen>-progress` into view after submit (smoothly unless the system asks
 for reduced motion). Focus: Stop after a submit from
 the form; after the job the player (`focusAfterDoneId`), or Speak after Stop
-or a failure; after a delete the next row (else the previous one, else the
-text box). After a reload (or in another tab) it finds the running job of its
+or a failure; after a delete the next visible row (else the previous one, else
+the search box during a search, else the text box). After a reload (or in another tab) it finds the running job of its
 kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
 a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
@@ -347,6 +348,19 @@ kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
 Delete asks through `webui.confirm`. `reuseSettings` passes the output's
 settings to `applySettings`, which writes, saves and validates the form,
 then focuses `reuseFocus()` or the first editable field.
+
+**Search in the recent list.** `wireSearch` puts a clone of
+`tpl-recent-search` beside the section's `.recent-heading` and builds its
+label from that heading ("Search recent clips"). `applySearch`, which ends every
+`renderRecent`, sets `hidden` on the rows that do not match and keeps them in
+the list, since the clip comparison reads its labels from them. A row matches
+when every word (`webui.searchWords`, `webui.matchesWords`) is in its
+`data-field` texts, `settings.text`, `settings.prompt` or "Seed <info.seed>".
+The first word sends one request with `limit=200`, which replaces a pending
+Show more; further typing only filters, and every refresh during the search
+reads 200 too. When that request fails, the status line says how many results
+were searched until a refresh succeeds. A list without outputs empties the
+search. The search text is not stored.
 
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates
 `currentId` and the player through `showResult`, so all result actions

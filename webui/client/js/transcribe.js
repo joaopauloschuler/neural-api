@@ -401,6 +401,7 @@
     },
     resultBodyId: 'transcribe-result-body',
     recentListId: 'transcribe-list',
+    searchHint: 'Searches file names and the start of each text.',
     resultActionIds: { reuse: 'transcribe-reuse-settings', remove: 'transcribe-delete' },
     focusAfterDoneId: 'transcribe-result-text',
     renderResult: renderResult,

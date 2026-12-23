@@ -13,6 +13,7 @@
 
   var RECENT_PAGE = 20;
   var MAX_RECENT = 200; // GET /api/outputs/<kind> limit
+  var MAX_UNSEARCHED = 8; // a list this short has no search box
   var PHONE_QUERY = '(max-width: 767.98px)';
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
@@ -30,6 +31,9 @@
     var recentList = byId(config.recentListId || prefix + '-clip-list');
     var recentNote = byId(prefix + '-recent-note');
     var moreButton = byId(prefix + '-recent-more');
+    var searchGroup = webui.cloneTemplate('tpl-recent-search');
+    var searchInput = searchGroup.querySelector('input');
+    var searchedWords = [];       // the words of the search box; empty without a search
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
@@ -422,15 +426,13 @@
       }
     }
 
-    // "Seed 123456" when the output recorded the seed it was made with.
+    // Shown when the output recorded the seed it was made with.
     function renderSeedLine(output) {
       if (!seedLine) {
         return;
       }
-      var seed = output.info && output.info.seed;
-      var hasSeed = Number.isInteger(seed) && seed >= 0;
-      seedLine.hidden = !hasSeed;
-      webui.setTextIfChanged(seedLine.querySelector('[data-field="seed"]'), hasSeed ? 'Seed ' + seed : '');
+      seedLine.hidden = !seedText(output);
+      webui.setTextIfChanged(seedLine.querySelector('[data-field="seed"]'), seedText(output));
     }
 
     function clearPlayer() {
@@ -565,8 +567,111 @@
       });
     }
 
+    // ------------------------------------------------------------ search in the recent list
+
+    function hasUnlistedOutputs() {
+      return outputs.length < Math.min(outputTotal, MAX_RECENT);
+    }
+
+    // The row's own words (not its buttons' labels), the full text or description, and the seed.
+    function searchTextOf(row, output) {
+      var settings = output.settings || {};
+      return Array.from(row.querySelectorAll('[data-field]:not([data-action="again"] *)'), function (part) {
+        return part.textContent;
+      }).concat(settings.text || '', settings.prompt || '', seedText(output)).join('\n').toLowerCase();
+    }
+
+    function searchStatusText(shownCount) {
+      if (searchedWords.length === 0) {
+        return '';
+      }
+      if (hasUnlistedOutputs()) {
+        return recentRequest ? 'Reading all results…'
+          : 'Only the newest ' + outputs.length + ' results were searched.';
+      }
+      return shownCount > 0 ? shownCount + ' of ' + outputs.length : 'No matches';
+    }
+
+    // Hides the rows that do not match; the A/B comparison still reads its labels from them.
+    function applySearch() {
+      var shownCount = 0;
+      outputs.forEach(function (output, listPos) {
+        var row = recentList.children[listPos];
+        row.hidden = searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords);
+        shownCount += row.hidden ? 0 : 1;
+      });
+      searchGroup.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
+        !searchGroup.contains(document.activeElement);
+      searchGroup.querySelector('[data-action="clear-search"]').hidden = !searchInput.value;
+      webui.setTextIfChanged(webui.field(searchGroup, 'status'), searchStatusText(shownCount));
+      if (moreButton) {
+        moreButton.hidden = searchedWords.length > 0 || outputs.length >= outputTotal;
+      }
+    }
+
+    // The first word loads every kept output, in place of a pending Show more.
+    function onSearchInput() {
+      var wasSearching = searchedWords.length > 0;
+      searchedWords = webui.searchWords(searchInput.value);
+      if (!wasSearching && searchedWords.length > 0 && (recentRequest || hasUnlistedOutputs())) {
+        refreshRecent();
+      }
+      applySearch();
+    }
+
+    function clearSearch() {
+      searchInput.value = '';
+      searchInput.focus();
+      onSearchInput();
+    }
+
+    function wireSearch() {
+      var heading = recentSection.querySelector('.recent-heading');
+      var label = 'Search ' + heading.textContent.charAt(0).toLowerCase() + heading.textContent.slice(1);
+      var hint = webui.field(searchGroup, 'hint');
+      var head = document.createElement('div');
+      head.className = 'recent-head';
+      heading.replaceWith(head);
+      head.append(heading, searchGroup);
+      searchInput.id = prefix + '-recent-search';
+      searchInput.placeholder = label;
+      searchInput.setAttribute('aria-label', label);
+      searchInput.setAttribute('aria-controls', recentList.id);
+      if (config.searchHint) {
+        hint.id = prefix + '-recent-search-hint';
+        hint.textContent = config.searchHint;
+        hint.hidden = false;
+        searchInput.setAttribute('aria-describedby', hint.id);
+      }
+      searchInput.addEventListener('input', onSearchInput);
+      searchInput.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && searchInput.value && !event.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          clearSearch();
+        }
+      });
+      searchGroup.querySelector('[data-action="clear-search"]').addEventListener('click', clearSearch);
+    }
+
+    // A reload replaces the rows: the same button of the same row keeps the focus.
+    function renderRecentKeepingFocus() {
+      var focused = recentList.contains(document.activeElement) ? document.activeElement : null;
+      var row = focused && focused.closest('[data-output-id]');
+      renderRecent();
+      var target = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId +
+        '"] [data-action="' + focused.dataset.action + '"]');
+      if (target) {
+        target.focus({ preventScroll: true });
+      }
+    }
+
     function renderRecent() {
       recentSection.hidden = outputs.length === 0;
+      if (outputs.length === 0) {
+        searchInput.value = '';
+        searchedWords = [];
+      }
       recentList.textContent = '';
       outputs.forEach(function (output) {
         var item = config.renderItem(output);
@@ -620,12 +725,10 @@
       if (recentNote) {
         webui.setTextIfChanged(recentNote, maxKept > 0 ? config.keptText(maxKept) : '');
       }
-      if (moreButton) {
-        moreButton.hidden = outputs.length >= outputTotal;
-      }
       if (comparison && findOutput(currentId)) {
         renderComparison();
       }
+      applySearch();
     }
 
     function applyList(reply, isAppend) {
@@ -634,17 +737,19 @@
       outputs = isAppend ? outputs.concat(reply.outputs.filter(function (output) {
         return !findOutput(output.id);
       })) : reply.outputs;
-      renderRecent();
+      renderRecentKeepingFocus();
     }
 
     // When Show more overlaps a refresh, load both pages together. The old offset
-    // can point at a different clip after another tab adds or deletes one.
+    // can point at a different clip after another tab adds or deletes one. A search reads all.
     function refreshRecent(showMore) {
+      var isSearching = searchedWords.length > 0;
       var isAppend = showMore && !recentRequest && !pair;
-      var firstNewPos = showMore ? outputs.length : recentRequest && recentRequest.firstNewPos;
+      var firstNewPos = showMore ? outputs.length : !isSearching && recentRequest ? recentRequest.firstNewPos : null;
       var request = { firstNewPos: firstNewPos };
       recentRequest = request;
-      var limit = Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
+      var limit = isSearching ? MAX_RECENT
+        : Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
       var query = pair ? MAX_RECENT : limit;
       if (isAppend) {
         query = RECENT_PAGE + '&offset=' + firstNewPos;
@@ -676,6 +781,7 @@
       }).finally(function () {
         if (request === recentRequest) {
           recentRequest = null;
+          applySearch();
         }
       });
     }
@@ -696,11 +802,16 @@
       }
     }
 
-    // The item that takes the focus after a delete: the next one, else the previous.
-    function focusAfterDelete(nextId) {
-      var item = nextId ? recentList.querySelector('[data-output-id="' + nextId + '"]') : null;
+    // After the row at listPos (-1: it was not listed) is gone: the next visible row, else the previous one,
+    // else the search box during a search.
+    function focusAfterDelete(listPos) {
+      var rows = listPos >= 0 ? Array.from(recentList.children) : [];
+      var isVisible = function (row) {
+        return !row.hidden;
+      };
+      var item = rows.slice(listPos).filter(isVisible)[0] || rows.slice(0, listPos).filter(isVisible).pop();
       var target = item && (item.querySelector('[data-action="delete"]') || item.querySelector('button, a'));
-      (target || formFocusTarget() || submitButton).focus();
+      (target || (searchedWords.length > 0 && searchInput) || formFocusTarget() || submitButton).focus();
     }
 
     function deleteOutput(output, button) {
@@ -729,7 +840,6 @@
           if (listPos >= 0) {
             outputTotal = Math.max(0, outputTotal - 1);
           }
-          var next = outputs[listPos] || outputs[listPos - 1] || null;
           if (player && player.getAttribute('src') === output.url) {
             clearPlayer();
           }
@@ -741,7 +851,10 @@
             showResult(fallbackOutput(), false);
           }
           renderRecent();
-          focusAfterDelete(next && next.id);
+          focusAfterDelete(listPos);
+          if (searchedWords.length > 0 && hasUnlistedOutputs()) {
+            refreshRecent();
+          }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
           showError(config.deleteFailureTitle || 'The item was not deleted.', error.message);
@@ -870,6 +983,7 @@
       });
     }
     wireResultActions();
+    wireSearch();
     if (comparison) {
       wireComparison();
     }
@@ -1048,6 +1162,12 @@
   // "took 1 min 12 s"; "took under 1 s" where the rounded time would read "0 s".
   function tookText(seconds) {
     return seconds < 0.5 ? 'took under 1 s' : 'took ' + webui.formatDuration(seconds * 1000);
+  }
+
+  // "Seed 123456", or '' when the output recorded no seed.
+  function seedText(output) {
+    var seed = output.info && output.info.seed;
+    return Number.isInteger(seed) && seed >= 0 ? 'Seed ' + seed : '';
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}

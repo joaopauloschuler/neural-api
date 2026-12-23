@@ -1642,6 +1642,40 @@ h3[tabindex="-1"]:focus {
   font-size: 1.1rem;
 }
 
+.recent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  column-gap: 1rem;
+}
+
+.recent-search {
+  flex: 1 1 16rem;
+  max-width: 22rem;
+  margin-bottom: 0.5rem;
+}
+
+.recent-search .recent-note {
+  margin-top: 0.25rem;
+}
+
+.recent-search-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+/* The empty status stays displayed, so a screen reader hears its first text. */
+.recent-search-foot .recent-note {
+  display: block;
+}
+
+.recent-search-foot .text-button {
+  flex: none;
+}
+
 .clip-list {
   margin: 0;
   padding: 0;

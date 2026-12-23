@@ -2768,6 +2768,17 @@
   </div>
 </template>
 
+<template id="tpl-recent-search">
+  <div class="recent-search" role="search" hidden>
+    <input type="search" class="form-control" autocomplete="off" spellcheck="false">
+    <p class="recent-note" data-field="hint" hidden></p>
+    <div class="recent-search-foot">
+      <span class="recent-note" data-field="status" role="status"></span>
+      <button type="button" class="text-button" data-action="clear-search" hidden>Clear search</button>
+    </div>
+  </div>
+</template>
+
 <template id="tpl-clip-row">
   <li class="clip-row" data-clip-id="">
     <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
