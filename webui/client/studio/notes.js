@@ -139,8 +139,8 @@ export function hasUnsavedWords() {
   return $("note-text").value.trim() !== saved;
 }
 
-// Whether the open editor waits for its save; says so and puts the focus back in the words.
-function isStillSaving() {
+// While the open editor waits for its save: say so, put the focus back in the words, return true.
+function refuseWhileSaving() {
   if (!editor?.saving) return false;
   $("note-text").focus();
   ctx.status("the note is still being saved");
@@ -148,7 +148,7 @@ function isStillSaving() {
 }
 
 function openEditor(id, seconds) {
-  if (isStillSaving()) return;
+  if (refuseWhileSaving()) return;
   if (hasUnsavedWords()) {
     // words being written are never thrown away by a click elsewhere: back to them
     $("note-text").focus();
@@ -228,7 +228,7 @@ async function ask(question) {
 // Close the editor; unsaved words go only if the user says so. A save on its way may still fail.
 async function closeOrAsk() {
   const mine = editor;
-  if (!mine || isStillSaving()) return;
+  if (!mine || refuseWhileSaving()) return;
   const isAccepted = !hasUnsavedWords() || await ask({
     title: "Discard the unsaved words?",
     text: mine.id ? `The changes to note ${mine.id} are not saved.` : "The new note is not saved.",
@@ -243,7 +243,7 @@ async function closeOrAsk() {
 // Save the words, or make `change` ({status} or {delete}) to the open note with its changed words.
 // The editor closes once the server has answered, unless more words were typed meanwhile.
 async function saveEditor(change = null) {
-  if (!editor || isStillSaving()) return; // Enter twice is one note
+  if (!editor || refuseWhileSaving()) return; // Enter twice is one note
   const text = $("note-text").value.trim();
   if (!text && !change?.delete) {
     if (!editor.id) closeEditor();
