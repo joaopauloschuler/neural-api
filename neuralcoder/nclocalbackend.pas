@@ -326,15 +326,19 @@ function TNCLocalBackend.MessagesWithPictures(const Messages: TNCMessages;
 var
   MessagePos, SystemCount, TokenCount, RefusedPos: integer;
   Picture: TNCPicture;
+  ModelTakesPictures: boolean;
 begin
   ExtraTokens := 0;
   Result := MessagesForTemplate(FEngine.ChatFormat, Messages);
-  if not TakesPictures() then exit;
+  ModelTakesPictures := TakesPictures();
   SystemCount := Length(Messages) - Length(Result);
   for MessagePos := SystemCount to High(Messages) do
     for Picture in Messages[MessagePos].Pictures do
       with Result[MessagePos - SystemCount] do
-      try
+      if not ModelTakesPictures then
+        Content := Content + LineEnding + Format('[The picture %s is not' +
+          ' attached: this model takes no pictures]', [Picture.Name])
+      else try
         TokenCount := FEngine.ImagePromptTokens(Picture.Width, Picture.Height,
           FEngine.Opt);
         RefusedPos := RefusedPicturePos(Picture.PNG);

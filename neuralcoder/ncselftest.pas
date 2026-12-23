@@ -2986,6 +2986,25 @@ begin
     Check(Engine.RetainedAttachmentCount() = 0,
       'a cleared conversation leaves no soft tokens');
     TestPictureDecodes(Backend, Engine, Folder + 's.png');
+
+    // The same conversation after a change to a model that takes no pictures.
+    FreeAndNil(Backend);
+    FreeAndNil(Engine);
+    Engine := TChatEngine.Create();
+    Options.NoVision := true;
+    Check(Engine.LoadModel(Options, Failure), 'the checkpoint loads without' +
+      ' vision: ' + Failure);
+    if not Engine.Loaded then exit;
+    Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    Backend.Generate(Messages, [], nil);
+    Check(not Backend.TakesPictures() and (Pos('the logs' + LineEnding +
+      '[The picture s.png is not attached: this model takes no pictures]' +
+      LineEnding + '[The picture narrow.png is not attached: this model takes no' +
+      ' pictures]', Engine.Tokenizer.Decode(Engine.CachedTokens)) > 0),
+      'a model without vision is told about each picture');
+    Check((Backend.InputTokens = Backend.CountTokens(Messages)) and
+      (Messages[3].Content = 'the logs') and (Length(Messages[3].Pictures) = 2),
+      'these lines are counted, and the conversation keeps its pictures');
   finally
     Backend.Free;
     Engine.Free;
