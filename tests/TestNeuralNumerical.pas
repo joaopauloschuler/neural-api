@@ -40077,10 +40077,8 @@ begin
   end;
 end;
 
-// The target is the output, so the output error is 0 and only the log-det
-// term fills the deltas of the log-scales. TNNetInvertible1x1Conv starts with
-// s = 1; the conditioner of TNNetAffineCoupling is zeroed so s = 0 and
-// ds/ds_pre = 1. Both deltas are then LearningRate * LogDetLossWeight * SizeX * SizeY.
+// Target = output, so only the log-det term fills the log-scale deltas: s = 1 in
+// TNNetInvertible1x1Conv, s = 0 in the zeroed TNNetAffineCoupling; each is 4 * W.
 procedure CheckFlowLayerCloneLogDetDeltas(Test: TTestCase;
   FlowLayerClass: TNNetLayerClass);
 const
