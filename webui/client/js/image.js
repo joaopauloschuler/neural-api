@@ -106,6 +106,7 @@
       sizeOptions.querySelector('input').checked = true;
     }
     byId('image-size').hidden = false;
+    byId('image-count').hidden = false;
   }
 
   // ------------------------------------------------------------ sampler
@@ -693,12 +694,18 @@
     byId('image-guidance-time').hidden = !limits || !limits.guidance_doubles_step_time || !isGuided;
   }
 
+  // "Number of images": 1, 2 or 4.
+  function imageCount() {
+    return Number(form.elements['image-count'].value);
+  }
+
   function readForm() {
     var size = checkedSize();
     return advanced.read({
       prompt: promptBox.value,
       negativePrompt: negativeBox.value,
       size: size ? size.value : wantedSize,
+      count: imageCount(),
       sampler: chosenSampler,
       karras: karrasOverride === null ? '' : karrasOverride,
       karrasSampler: karrasSampler,
@@ -716,6 +723,9 @@
     }
     if (typeof values.size === 'string' && values.size !== '' && !checkSize(values.size)) {
       wantedSize = values.size;
+    }
+    if ([1, 2, 4].indexOf(values.count) >= 0) {
+      form.elements['image-count'].value = String(values.count);
     }
     if (typeof values.sampler === 'string') {
       chosenSampler = values.sampler;
@@ -756,7 +766,34 @@
     if (limits && negativeCount > limits.max_prompt_chars) {
       return webui.tooLongReason('"Leave out of the image"', negativeCount, limits.max_prompt_chars);
     }
-    return advanced.reason(values);
+    return advanced.reason(values) || (isEditingNow ? '' : batchSeedReason(values));
+  }
+
+  // Each image of several takes the next seed, so the last one must still be a seed the server takes.
+  function batchSeedReason(values) {
+    var count = imageCount();
+    var maxSeed = limits ? limits.seed_max - count + 1 : Infinity;
+    if (count === 1 || values.seedMode !== 'fixed' || Number(values.seed) <= maxSeed) {
+      return '';
+    }
+    byId('image-seed').classList.add('is-invalid');
+    return 'For ' + count + ' images, the seed under Advanced can be at most ' + maxSeed + '.';
+  }
+
+  // One body per image, a fixed seed counting up; an edit makes one image.
+  function batchBodies(body) {
+    var count = body.upload || body.output ? 1 : imageCount();
+    return Array.from({ length: count }, function (unused, imagePos) {
+      return Object.assign({}, body, Number.isInteger(body.seed) ? { seed: body.seed + imagePos } : {});
+    });
+  }
+
+  function batchText(madeCount, wantedCount) {
+    if (madeCount === wantedCount) {
+      return madeCount + ' images are ready.';
+    }
+    return madeCount === 0 ? 'None of the ' + wantedCount + ' images was made.'
+      : madeCount + ' of ' + wantedCount + ' images ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
   }
 
   // The size as width and height; only the Advanced values the user typed. An edit
@@ -989,6 +1026,9 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    batchBodies: batchBodies,
+    batchPartName: 'Image',
+    batchText: batchText,
     settingsFromOutput: settingsFromOutput,
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',

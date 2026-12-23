@@ -310,6 +310,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
+| Optional: `batchBodies(body)`, `batchPartName`, `batchText(madeCount, wantedCount)` | Several jobs from one submit (Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; the sentence at the end. See "Several jobs from one submit" below |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
@@ -319,6 +320,18 @@ deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(
 isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
+
+Several jobs from one submit (`batchBodies` returned more than one body): the
+component posts them one after another and follows each accepted job in order.
+An output goes to the recent list at once; the result area, the announcement
+and the focus wait for the last job. A refusal after the first job ends the
+sending and keeps the accepted jobs. The first error shows at the end under
+`batchText`. Stop ends the sending, cancels the waiting jobs, the newest
+first, then the running one, and cancels a job the server accepts after Stop.
+Stopping one job from Activity ends only that job. `sessionStorage`
+(`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
+`started_ms`, so a reload goes on with it; another run of the server drops it.
+A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
 and restores it; validates on every input through
@@ -525,7 +538,10 @@ open Advanced. The body sends `sampler` only when it is not the default and
 `karras_sigmas` only for a kept choice. The form remembers `sampler`,
 `karras` ('' = the default) and `karrasSampler` (the sampler the choice was
 made for). The body sends the chosen
-preset as `width` and `height`. The progress text is the server's detail
+preset as `width` and `height`. "Number of images" (`count` in the remembered
+form; Reuse settings leaves it alone) starts one job per image: a fixed seed
+goes up by one per image, a random one is left out, and an edit always starts
+one job. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
 from `info` before its `src`, so the page does not jump while it loads, `alt`
 to the prompt, the caption to the prompt and "512 × 512 · 25 steps · DPM++

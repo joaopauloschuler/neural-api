@@ -39,6 +39,8 @@
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
+    var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
+    var batch = null;             // the jobs of one submit that starts several, see startBatch
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
     var outputTotal = 0;          // how many the server keeps
@@ -149,11 +151,11 @@
     // The step text is the live region; elapsed time and ETA are not read out.
     function renderDefaultProgress(job) {
       var text = (config.progressText && config.progressText(job)) || webui.jobProgressText(job);
-      if (job.cancel_requested) {
+      if (job.cancel_requested || isBatchStopping()) {
         text = config.stoppingText || 'Stopping…';
       }
       webui.setTextIfChanged(byId(prefix + '-progress-text'),
-        text || (job.state === 'running' ? 'Starting' : ''));
+        batchPrefix() + (text || (job.state === 'running' ? 'Starting' : '')));
       var elapsed = job.state === 'running' ? webui.jobElapsedText(job) : '';
       webui.setTextIfChanged(byId(prefix + '-progress-eta'),
         [elapsed, job.cancel_requested ? '' : webui.jobEtaText(job)].filter(Boolean).join(' · '));
@@ -167,7 +169,9 @@
       if (screenState() !== stage) {
         webui.setScreenState(screen, stage);
       }
-      webui.setDisabledReason(stopButton, 'stopping', job.cancel_requested ? true : null);
+      // A job stopped from Activity leaves Stop usable for the rest of its batch.
+      var isStopping = batch ? batch.isStopping : job.cancel_requested;
+      webui.setDisabledReason(stopButton, 'stopping', isStopping ? true : null);
       webui.setTextIfChanged(byId(prefix + '-loading-name'), checkpoint.name || '');
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
         stage === 'loading' && job.state === 'running' ? webui.jobElapsedText(job) : '');
@@ -182,6 +186,10 @@
       stopTracking();
       webui.setDisabledReason(stopButton, 'stopping', null);
       webui.jobs.refresh().catch(function () {});
+      if (batch) {
+        finishBatchJob(job, hadFocus);
+        return;
+      }
       if (job.state === 'done') {
         var output = job.result && job.result.output;
         settleState('ready');
@@ -256,6 +264,10 @@
           finishJob(polledJob);
         },
         onError: function (error) {
+          if (batch) {
+            finishJob({ id: jobTracked.id, state: 'failed', error: error.message });
+            return;
+          }
           stopTracking();
           webui.setDisabledReason(stopButton, 'stopping', null);
           showError(word('failureTitle', jobTracked.job), error.message);
@@ -270,6 +282,12 @@
       stopTracking();
       finishedIds = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
+      if (batch) {
+        noteBatchError('The program was restarted before the rest were made. Press ' +
+          word('submitLabel', trackedJob) + ' again.');
+        endBatch();
+        return;
+      }
       if (wasTracked) {
         showError(word('failureTitle', trackedJob), 'The program was restarted, which ended it. Press ' +
           word('submitLabel', trackedJob) + ' again.');
@@ -282,7 +300,7 @@
     // A running job of this kind (another tab, or this page before a reload); with config.isOwnJob(job)
     // only one it accepts (Classify: a job of the view's model).
     function restoreRunningJob() {
-      if (tracked) {
+      if (tracked || batch || restoreBatch()) {
         return;
       }
       var running = webui.jobs.active().filter(function (job) {
@@ -293,11 +311,195 @@
       }
     }
 
+    // ------------------------------------------------------------ several jobs from one submit
+
+    // jobs: the accepted ones in order, jobs[pos] the one shown; error: the first one.
+    // sessionStorage keeps the batch over a reload.
+    function startBatch(bodies, firstJob) {
+      batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
+        wantedCount: bodies.length, madeCount: 0, lastOutputId: null, error: null,
+        isPosting: true, isStopping: false, hasFocus: false };
+    }
+
+    // A batch of one job needs no record: restoreRunningJob finds that job.
+    function saveBatch() {
+      try {
+        if (batch && batch.jobs.length > 1) {
+          window.sessionStorage.setItem(batchKey, JSON.stringify(batch));
+        } else {
+          window.sessionStorage.removeItem(batchKey);
+        }
+      } catch (storageError) {
+        // Without the record, a reload follows the jobs one by one.
+      }
+    }
+
+    function isBatchStopping() {
+      return batch !== null && batch.isStopping;
+    }
+
+    // "Image 2 of 4 · "; empty without a batch and while it stops.
+    function batchPrefix() {
+      var total = batch ? (batch.isPosting ? batch.wantedCount : batch.jobs.length) : 1;
+      return total > 1 && !batch.isStopping ? config.batchPartName + ' ' + (batch.pos + 1) + ' of ' + total + ' · ' : '';
+    }
+
+    function noteBatchError(text, code) {
+      batch.error = batch.error || { text: text, code: code };
+    }
+
+    // Sends the bodies after the first one by one. A refusal ends the sending and keeps the accepted jobs.
+    async function postBatch(bodies) {
+      var ownBatch = batch;
+      function isPosting() {
+        return batch === ownBatch && ownBatch.isPosting;
+      }
+      try {
+        for (var bodyPos = 1; bodyPos < bodies.length && isPosting(); bodyPos += 1) {
+          var reply = await postBody(bodies[bodyPos]);
+          if (!reply || !reply.job) {
+            throw new Error('The program did not start the next one.');
+          }
+          webui.jobs.follow(reply.job.id);
+          if (!isPosting()) {
+            // Accepted after Stop.
+            finishedIds[reply.job.id] = true;
+            webui.jobs.cancel(reply.job.id).catch(showStopError);
+            return;
+          }
+          ownBatch.jobs.push(reply.job);
+          saveBatch();
+          if (!tracked) {
+            showNextBatchJob();
+          }
+        }
+      } catch (error) {
+        if (isPosting()) {
+          noteBatchError(error.message, error.code);
+        }
+      }
+      if (isPosting()) {
+        ownBatch.isPosting = false;
+        saveBatch();
+        if (!tracked) {
+          showNextBatchJob();
+        }
+      }
+    }
+
+    // When every accepted job ended while more are being sent, postBatch calls this again.
+    function showNextBatchJob() {
+      var next = batch.jobs[batch.pos];
+      if (next) {
+        track(webui.jobs.find(next.id) || next, batch.hasFocus);
+      } else if (!batch.isPosting) {
+        endBatch();
+      }
+    }
+
+    function finishBatchJob(job, hadFocus) {
+      var output = job.state === 'done' && job.result && job.result.output;
+      batch.pos += 1;
+      batch.hasFocus = hadFocus;
+      if (output) {
+        batch.madeCount += 1;
+        batch.lastOutputId = output.id;
+        addOutput(output);
+        renderRecentKeepingFocus();
+      } else if (job.state !== 'cancelled') {
+        noteBatchError(job.error || 'It ended without a reason.');
+      }
+      saveBatch();
+      showNextBatchJob();
+    }
+
+    function endBatch() {
+      var ended = batch;
+      var isComplete = ended.madeCount === ended.wantedCount;
+      var text = config.batchText(ended.madeCount, ended.wantedCount);
+      var output = findOutput(ended.lastOutputId);
+      batch = null;
+      saveBatch();
+      if (ended.error) {
+        showError(text, ended.error.text, ended.error.code);
+        webui.announce(text + ' ' + ended.error.text);
+      } else {
+        settleState('ready');
+        webui.announce([isComplete ? '' : 'Stopped.', ended.madeCount > 0 ? text : ''].filter(Boolean).join(' '));
+      }
+      if (output) {
+        showResult(output, true);
+      }
+      moveFocusAfterJob(ended.hasFocus, isComplete ? byId(config.focusAfterDoneId) : focusAfterStop());
+      refreshRecent();
+      validate();
+      restoreRunningJob();
+    }
+
+    // Waiting jobs first, the newest first, so none starts when the running one ends.
+    async function stopBatch() {
+      var ownBatch = batch;
+      ownBatch.isStopping = true;
+      ownBatch.isPosting = false;
+      saveBatch();
+      if (!tracked) {
+        // Every accepted job has ended; only the answer of a POST was awaited.
+        endBatch();
+        return;
+      }
+      var waiting = ownBatch.jobs.slice(ownBatch.pos).reverse();
+      try {
+        for (var jobPos = 0; jobPos < waiting.length; jobPos += 1) {
+          await webui.jobs.cancel(waiting[jobPos].id);
+        }
+      } catch (error) {
+        if (batch === ownBatch) {
+          ownBatch.isStopping = false;
+          saveBatch();
+          showStopError(error);
+        }
+      }
+    }
+
+    // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
+    function restoreBatch() {
+      var stored = null;
+      try {
+        stored = config.batchBodies ? JSON.parse(window.sessionStorage.getItem(batchKey) || 'null') : null;
+      } catch (storageError) {
+        stored = null;
+      }
+      if (!stored || !webui.system) {
+        return stored !== null;
+      }
+      if (stored.startedMs !== webui.system.started_ms) {
+        saveBatch();
+        return false;
+      }
+      batch = stored;
+      if (batch.isPosting) {
+        batch.isPosting = false;
+        batch.wantedCount = batch.jobs.length;
+      }
+      batch.jobs.forEach(function (job) {
+        webui.jobs.follow(job.id);
+      });
+      showNextBatchJob();
+      if (isBatchStopping()) {
+        stopBatch();
+      }
+      return true;
+    }
+
     // ------------------------------------------------------------ submit / stop
+
+    function postBody(body) {
+      return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+    }
 
     function submit(event) {
       event.preventDefault();
-      if (submitButton.disabled || tracked || isSending) {
+      if (submitButton.disabled || tracked || batch || isSending) {
         return;
       }
       var values = config.readForm();
@@ -312,6 +514,7 @@
     function send(makeBody, hadFocus) {
       var entry = config.task ? webui.checkpoints.selected(config.task) : null;
       var sentBody = null;
+      var bodies = [];
       isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
       return (entry ? webui.checkpoints.confirmMemory(entry) : Promise.resolve(true)).then(function (isAccepted) {
@@ -323,7 +526,8 @@
             body.model = entry.id;
           }
           sentBody = body;
-          return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+          bodies = config.batchBodies ? config.batchBodies(body) : [body];
+          return postBody(bodies[0]);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
         isSending = false;
@@ -335,6 +539,9 @@
           showError(word('failureTitle'), 'The program did not start it. Press ' +
             word('submitLabel') + ' again.');
           return;
+        }
+        if (bodies.length > 1) {
+          startBatch(bodies, reply.job);
         }
         track(reply.job, false);
         if (config.onStarted) {
@@ -351,6 +558,9 @@
           byId(prefix + '-progress').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
         }
         webui.jobs.refresh().catch(function () {});
+        if (batch) {
+          postBatch(bodies);
+        }
       }
 
       function onSubmitFailed(error) {
@@ -364,17 +574,23 @@
       }
     }
 
+    function showStopError(error) {
+      webui.setDisabledReason(stopButton, 'stopping', null);
+      showError(word('failureTitle', tracked && tracked.job), error.message);
+    }
+
     function stop() {
-      if (!tracked) {
+      if (!tracked && !batch) {
         return;
       }
-      tracked.hasFocus = tracked.hasFocus || document.activeElement === stopButton;
+      (tracked || batch).hasFocus = (tracked || batch).hasFocus || document.activeElement === stopButton;
       webui.setDisabledReason(stopButton, 'stopping', true);
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
-      webui.jobs.cancel(tracked.id).catch(function (error) {
-        webui.setDisabledReason(stopButton, 'stopping', null);
-        showError(word('failureTitle', tracked && tracked.job), error.message);
-      });
+      if (batch) {
+        stopBatch();
+      } else {
+        webui.jobs.cancel(tracked.id).catch(showStopError);
+      }
     }
 
     // ------------------------------------------------------------ outputs
@@ -1015,6 +1231,9 @@
         restoreRunningJob();
       }
     });
+    if (config.batchBodies) {
+      webui.onSystem(restoreRunningJob);
+    }
     validate();
     refreshRecent();
 
@@ -1050,7 +1269,7 @@
         return outputs;
       },
       isBusy: function () {
-        return tracked !== null;
+        return tracked !== null || batch !== null;
       },
       followOwnJob: followOwnJob
     };
