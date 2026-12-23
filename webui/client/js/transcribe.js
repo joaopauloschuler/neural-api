@@ -42,7 +42,7 @@
   var shownOutput = null;         // the output in the result area
   var isTimesWanted = false;      // Show times was pressed; an output without subtitles shows its text
   var shownTimes = null;          // {id, cues} of the output whose times are shown; cues null until read
-  var drawnTimes = null;          // {cues, isSeekable} as the result area holds them, null for a text
+  var drawnTimes = null;          // {cues, isPlayable} as the result area holds them, null for a text
   var sentItem = null;            // the chosen sound of the last Transcribe
   var startedSound = null;        // {jobId, item} of the last job this page started
   var itemsByOutput = {};         // the sound of each text made from the sound still chosen
@@ -130,16 +130,12 @@
     pausePlayer(0);
   }
 
-  function playFrom(seconds) {
+  // onRefused (optional) is called when the browser refuses to play; the player is paused at seconds then.
+  function playFrom(seconds, onRefused) {
     var samples = playableSamples();
     stopSource(seconds);
     audioContext = audioContext || new window.AudioContext();
-    // Chromium ignores a suspend() that comes before the context runs, so a quick Pause repeats it.
-    audioContext.resume().then(function () {
-      if (!playedSource) {
-        audioContext.suspend();
-      }
-    });
+    var resumed = audioContext.resume();
     if (!playedBuffer) {
       playedBuffer = audioContext.createBuffer(1, samples.length, soundFile.SAMPLE_RATE);
       playedBuffer.copyToChannel(samples, 0);
@@ -152,6 +148,21 @@
     playedSource.start(0, seconds);
     playerTimer = window.setInterval(renderPlayer, PLAYER_TICK_MS);
     renderPlayer();
+    var startedSource = playedSource;
+    resumed.then(function () {
+      // Chromium ignores a suspend() that comes before the context runs, so a quick Pause repeats it.
+      if (!playedSource) {
+        audioContext.suspend();
+      }
+    }, function (error) {
+      window.console.error('Transcribe: the sound could not be played', error);
+      if (playedSource === startedSource) {
+        pausePlayer(seconds);
+        if (onRefused) {
+          onRefused();
+        }
+      }
+    });
   }
 
   playButton.addEventListener('click', function () {
@@ -606,7 +617,10 @@
       : isEmpty ? 'There is no text to copy.' : null);
   }
 
+  // The focus goes to the text when the control or line that had it went away.
   function renderResult(output) {
+    var focused = document.activeElement;
+    var hadFocus = byId('transcribe-result-body').contains(focused);
     shownOutput = output;
     webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
@@ -615,6 +629,9 @@
     readText(output);
     if (areTimesShown()) {
       readTimes(output);
+    }
+    if (hadFocus && (!focused.isConnected || focused.closest('[hidden]'))) {
+      textBox.focus({ preventScroll: true });
     }
   }
 
@@ -715,13 +732,20 @@
     renderTimes();
   }
 
-  // Whether the player holds the sound of the shown text and can move.
+  // Whether the player holds the sound of the shown text and can play.
   function isShownSoundPlayable() {
     return playableSamples() !== null && !isRecorderBusy() && itemsByOutput[shownOutput.id] === choice.chosen();
   }
 
-  function cueLine(cue, isSeekable) {
-    var line = document.createElement(isSeekable ? 'button' : 'div');
+  function playCue(cue) {
+    webui.setAlertText(timesError, '');
+    playFrom(cue.startSeconds, function () {
+      webui.setAlertText(timesError, 'The sound could not be played. Press the line again.');
+    });
+  }
+
+  function cueLine(cue, isPlayable) {
+    var line = document.createElement(isPlayable ? 'button' : 'div');
     var time = document.createElement('span');
     var text = document.createElement('span');
     line.className = 'transcript-cue';
@@ -729,11 +753,11 @@
     time.textContent = webui.formatClock(cue.startSeconds * 1000);
     text.textContent = cue.text;
     line.append(time, ' ', text);
-    if (isSeekable) {
+    if (isPlayable) {
       line.type = 'button';
-      line.title = 'Move the player to ' + time.textContent;
+      line.title = 'Play from ' + time.textContent;
       line.addEventListener('click', function () {
-        seekTo(cue.startSeconds);
+        playCue(cue);
       });
     }
     return line;
@@ -745,16 +769,16 @@
       return;
     }
     var cues = shownTimes.cues;
-    var isSeekable = isShownSoundPlayable();
-    if (drawnTimes && drawnTimes.cues === cues && drawnTimes.isSeekable === isSeekable) {
+    var isPlayable = isShownSoundPlayable();
+    if (drawnTimes && drawnTimes.cues === cues && drawnTimes.isPlayable === isPlayable) {
       return;
     }
     var hadFocus = textBox.contains(document.activeElement);
-    drawnTimes = { cues: cues, isSeekable: isSeekable };
+    drawnTimes = { cues: cues, isPlayable: isPlayable };
     textBox.setAttribute('data-empty', String(!cues));
     if (cues) {
       textBox.replaceChildren.apply(textBox, cues.map(function (cue) {
-        return cueLine(cue, isSeekable);
+        return cueLine(cue, isPlayable);
       }));
     } else {
       textBox.textContent = 'Reading the times…';

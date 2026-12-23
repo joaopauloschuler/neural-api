@@ -1247,6 +1247,9 @@ never as HTML. A reply for an output no longer shown is dropped. `requestBody`,
 `onStarted` and `onDone` note which chosen sound a finished text came from
 (`itemsByOutput`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
+Pressing a line calls `playFrom`, also when the player is paused; the slider only
+moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
+the line's time and `#transcribe-times-error` says so.
 
 The player plays the decoded samples with Web Audio, because the CSP allows no
 `blob:` media. Its `AudioContext` is made at the first Play and suspended while
