@@ -97,6 +97,9 @@ function OutputShowsStyles(): boolean;
 function ResolveAutoApprove(CommandLineValue: TNCSwitch;
   const EnvironmentValue: string; out Warning: string): boolean;
 
+// Whether text of the model and of commands is marked on stdout.
+function ModelTextIsMarked(StdoutIsTerminal, AutoApprove: boolean): boolean;
+
 function ChooseKeySource(StdinIsTerminal, StdoutIsTerminal,
   TerminalCanBeOpened: boolean): TNCKeySource;
 // ChooseKeySource for the terminals of this process.
@@ -434,6 +437,13 @@ begin
   {$ELSE}
   Result := false;
   {$ENDIF}
+end;
+
+function ModelTextIsMarked(StdoutIsTerminal, AutoApprove: boolean): boolean;
+begin
+  // A script that captures stdout gets the bytes as they are. When approval is
+  // asked, a pipe may still end at the terminal of the user ("| tee log").
+  Result := StdoutIsTerminal or not AutoApprove;
 end;
 
 function ChooseKeySource(StdinIsTerminal, StdoutIsTerminal,

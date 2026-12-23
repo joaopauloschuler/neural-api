@@ -551,6 +551,9 @@ begin
   end;
   Check(MarkedInChunks('a'#27'c', 2, true) = 'a'#27'[7m\x1b'#27'[27mc',
     'marks in reverse video');
+  Check(ModelTextIsMarked(true, true) and ModelTextIsMarked(true, false) and
+    ModelTextIsMarked(false, false), 'marked on a terminal or when asking');
+  Check(not ModelTextIsMarked(false, true), 'a script gets the bytes');
 end;
 
 // The conversation keeps the bytes that the terminal shows marked.

@@ -207,10 +207,8 @@ var
 begin
   Backend := nil;
   AgentLoop := nil;
-  // A script that captures stdout gets the bytes as they are. When approval is
-  // asked, a pipe may still end at the terminal of the user ("| tee log").
-  Terminal := TTerminalOutput.Create(HandleIsTerminal(StdOutputHandle) or
-    not AutoApprove);
+  Terminal := TTerminalOutput.Create(ModelTextIsMarked(
+    HandleIsTerminal(StdOutputHandle), AutoApprove));
   Approval := TNCApproval.Create(@Terminal.PrintText, OutputShowsStyles());
   try
     Backend := TNCLocalBackend.Create(ChatOptions, @Terminal.PrintNotice);
