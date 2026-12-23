@@ -1217,11 +1217,11 @@
     });
   }
 
-  // "12 tokens · 8.3 tokens per second"; '' while nothing is known.
   function tokensText(count) {
     return count === 1 ? '1 token' : count + ' tokens';
   }
 
+  // "12 tokens · 8.3 tokens per second"; '' while nothing is known.
   function statsText(message) {
     if (!isFiniteNumber(message.tokenCount) || message.tokenCount === 0) {
       return '';
@@ -2292,7 +2292,7 @@
   }
 
   // Why a message cannot go now; null when it can. Only Send (isSend) waits for the files
-  // being added and the cards; Send, Regenerate and Send again wait for the sent messages' files.
+  // being added and the cards; every other way to ask waits for the sent messages' files too.
   function attachmentsBlockReason(isSend) {
     if (isSend && waitingFileCount > 0) {
       return 'Wait until the ' + (waitingFileCount === 1 ? 'file has' : 'files have') + ' been read.';
@@ -2330,12 +2330,11 @@
     return null;
   }
 
-  // Regenerate and Send again obey the same reasons as Send; true when one stopped them.
+  // Regenerate, Send again and "Continue the answer" obey the same reasons as Send.
+  // Shows the reason, or empties an old one; true when there is one.
   function refuseResend() {
     var reason = attachmentsBlockReason(false);
-    if (reason) {
-      showAttachError(reason);
-    }
+    showAttachError(reason);
     return Boolean(reason);
   }
 
