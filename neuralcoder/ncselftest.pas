@@ -506,6 +506,17 @@ begin
   CommandResult := RunShellCommands('echo shown'#0'; echo hidden', 10, 1000);
   Check((CommandResult.Output = CommandsProblem(#0)) and
     (CommandResult.ExitCode = 127), 'commands with a NUL byte do not run');
+  CommandResult := RunShellCommands('echo é'#$C3, 10, 1000);
+  Check((Pos('not UTF-8', CommandResult.Output) > 0) and
+    (CommandResult.ExitCode = 127), 'commands that are not UTF-8 do not run');
+  {$IFDEF LINUX}
+  CommandResult := RunShellCommands('echo é #' + StringOfChar('x', 131071 - 9), 10, 1000);
+  Check((CommandResult.Output = 'é'#10) and (CommandResult.ExitCode = 0),
+    'the longest commands run: ' + CommandResult.Output);
+  CommandResult := RunShellCommands('echo é #' + StringOfChar('x', 131071 - 8), 10, 1000);
+  Check((Pos('131072 bytes', CommandResult.Output) > 0) and
+    (CommandResult.ExitCode = 127), 'longer commands do not run, with the reason');
+  {$ENDIF}
   {$IFDEF UNIX}
   CommandResult := RunShellCommands('echo out; echo err >&2'#10'exit 3', 10, 1000);
   Check((CommandResult.Output = 'out'#10'err'#10) and

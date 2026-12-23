@@ -74,8 +74,9 @@ function OwnDirectory(): string;
 function UserToolDirectories(): TStringArray;
 // The PATH of the commands: both of the above, then the PATH of this program.
 function CommandSearchPath(): string;
-// Why the shell would not run Commands as they are shown, '' when it would: they
-// are one argument of the shell, which ends at a NUL byte.
+// Why the shell would not run Commands as they are shown, '' when it would. They are
+// one argument of the shell, which ends at a NUL byte and has a largest length; the
+// page of the web UI shows any byte that is not UTF-8 as the same character.
 function CommandsProblem(const Commands: string): string;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
 // current directory of the process), with empty stdin, CommandSearchPath as PATH and
@@ -124,7 +125,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall,{$ENDIF}
   {$IFDEF UNIX}ctypes,{$ENDIF}
-  process, ncfiles;
+  process, ncfiles, nctext;
 
 const
   {$IFDEF UNIX}
@@ -135,6 +136,9 @@ const
   csReadBufferBytes = 65536;
   csPollMilliseconds = 5;
   csCannotRunExitCode = 127; // as a shell for a command it cannot find
+  {$IFDEF LINUX}
+  csMaxCommandBytes = 131071; // MAX_ARG_STRLEN with pages of 4 KB, without the NUL
+  {$ENDIF}
 
 function ShellExecutable(): string;
 begin
@@ -474,11 +478,36 @@ begin
   Target.Add('PATH=' + CommandSearchPath());
 end;
 
+function IsUtf8(const S: string): boolean;
+var
+  Position, ByteCount: integer;
+begin
+  Position := 1;
+  while Position <= Length(S) do
+  begin
+    ByteCount := ValidCharacterLength(S, Position);
+    if ByteCount = 0 then exit(false);
+    Inc(Position, ByteCount);
+  end;
+  Result := true;
+end;
+
 function CommandsProblem(const Commands: string): string;
 begin
-  if Pos(#0, Commands) = 0 then Result := ''
-  else Result := 'The commands were not run: they hold a NUL byte, where the shell' +
-    ' would cut them. Write them without it.';
+  Result := '';
+  if Pos(#0, Commands) > 0 then
+    Result := 'they hold a NUL byte, where the shell would cut them. Write them' +
+      ' without it.'
+  else if not IsUtf8(Commands) then
+    Result := 'they hold a byte that is not UTF-8, which cannot be shown as it is.' +
+      ' Write such a byte as an escape, for example printf ''\377''.'
+  {$IFDEF LINUX}
+  else if Length(Commands) > csMaxCommandBytes then
+    Result := Format('they have %d bytes, and the system takes at most %d. Write long' +
+      ' content to a file in parts, then use the file.',
+      [Length(Commands), csMaxCommandBytes])
+  {$ENDIF};
+  if Result <> '' then Result := 'The commands were not run: ' + Result;
 end;
 
 function RunShellCommands(const Commands: string;
