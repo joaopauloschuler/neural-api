@@ -147,7 +147,7 @@ Ctrl+C ends it at once.
 
 ## Train an image classifier
 
-On a phone, swipe the bottom bar or use its arrows to reach **Train**,
+On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
 **Models** and **Datasets**. Home also links to all three.
 
 1. Open **Datasets** and choose **Image classification**. To upload pictures,

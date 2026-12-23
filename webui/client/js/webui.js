@@ -1745,6 +1745,64 @@
 
   webui.closeActivity = closeActivity;
 
+  // ---------------------------------------------------------------- "All screens" panel
+
+  var isScreensPanelClosing = false;
+
+  // Closes the panel and gives the focus to the shown screen's h1. An opening panel is
+  // closed once it is open: Bootstrap would otherwise turn its focus trap on afterwards.
+  function closeScreensPanel() {
+    var panel = byId('screens-panel');
+    function close() {
+      keepFocusAfterHide(panel);
+      window.bootstrap.Offcanvas.getInstance(panel).hide();
+      document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
+    }
+    if (isScreensPanelClosing) {
+      return;
+    }
+    if (panel.classList.contains('showing')) {
+      isScreensPanelClosing = true;
+      panel.addEventListener('shown.bs.offcanvas', close, { once: true });
+    } else if (panel.classList.contains('show')) {
+      isScreensPanelClosing = true;
+      close();
+    }
+  }
+
+  function startScreensPanel() {
+    var panel = byId('screens-panel');
+    function hide() {
+      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
+    }
+    // Close, Escape or a second tap on "All" (it meets the backdrop) while the panel opens:
+    // hidden now, the panel would not take the focus the next time it opens.
+    panel.addEventListener('hide.bs.offcanvas', function (event) {
+      if (panel.classList.contains('showing')) {
+        event.preventDefault();
+        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
+      }
+    });
+    // "All" keeps the focus until the panel is open, so the panel misses an early Escape.
+    byId('screens-open').addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        hide();
+      }
+    });
+    panel.addEventListener('hidden.bs.offcanvas', function () {
+      isScreensPanelClosing = false;
+    });
+    document.addEventListener('webui:route', closeScreensPanel);
+    // The address already open changes nothing, so no webui:route follows.
+    byId('screens-list').addEventListener('click', function (event) {
+      var link = event.target.closest('a');
+      if (link && link.hash === window.location.hash) {
+        closeScreensPanel();
+      }
+    });
+    window.matchMedia('(min-width: 992px)').addEventListener('change', closeScreensPanel);
+  }
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
@@ -1989,6 +2047,7 @@
       renderActivity();
     });
     document.addEventListener('webui:route', renderActivity);
+    startScreensPanel();
     // Another tab marked jobs as seen or cleared its list.
     window.addEventListener('storage', function (event) {
       if (event.key === ACTIVITY_KEY && jobsStore.hasActivity && jobsStore.mergeStoredActivity()) {

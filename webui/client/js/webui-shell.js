@@ -7,6 +7,36 @@
   var screenLinks = nav.querySelectorAll('[data-screen-link]');
   var scrollLeftButton = document.getElementById('screen-nav-left');
   var scrollRightButton = document.getElementById('screen-nav-right');
+  var allButton = document.getElementById('screens-open');
+  var panelList = document.getElementById('screens-list');
+
+  function addPanelLink(screen, iconHref) {
+    var item = document.createElement('li');
+    item.innerHTML = '<a><svg class="icon" aria-hidden="true"><use/></svg><span></span></a>';
+    item.firstChild.href = '#' + screen.dataset.screen;
+    item.querySelector('use').setAttribute('href', iconHref);
+    item.querySelector('span').textContent = screen.dataset.screenTitle;
+    panelList.appendChild(item);
+  }
+
+  // "All screens": the bar's screens in its order, then the screens it leaves out.
+  function buildPanelList() {
+    var otherScreens = Array.from(document.querySelectorAll('[data-screen]'));
+    screenLinks.forEach(function (link) {
+      var screen = document.querySelector('[data-screen="' + link.dataset.screenLink + '"]');
+      otherScreens.splice(otherScreens.indexOf(screen), 1);
+      addPanelLink(screen, link.querySelector('use').getAttribute('href'));
+    });
+    otherScreens.forEach(function (screen) { addPanelLink(screen, '#icon-settings'); });
+  }
+
+  function markCurrent(link, isCurrent) {
+    if (isCurrent) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  }
 
   function updateScrollButtons() {
     scrollLeftButton.setAttribute('aria-disabled', nav.scrollLeft <= 0);
@@ -27,7 +57,7 @@
 
   function revealCurrentScreen() {
     nav.style.removeProperty('--screen-link-width');
-    var fits = nav.scrollWidth <= nav.parentElement.clientWidth;
+    var fits = nav.scrollWidth <= nav.parentElement.clientWidth - allButton.offsetWidth;
     scrollLeftButton.hidden = scrollRightButton.hidden = fits;
     if (fits) {
       return;
@@ -77,11 +107,10 @@
       }
     });
     screenLinks.forEach(function (link) {
-      if (link.dataset.screenLink === screenName) {
-        link.setAttribute('aria-current', 'page');
-      } else {
-        link.removeAttribute('aria-current');
-      }
+      markCurrent(link, link.dataset.screenLink === screenName);
+    });
+    panelList.querySelectorAll('a').forEach(function (link) {
+      markCurrent(link, link.hash === '#' + screenName);
     });
     revealCurrentScreen();
     var heading = document.querySelector('[data-screen="' + screenName + '"] h1');
@@ -115,5 +144,6 @@
   window.addEventListener('hashchange', function () {
     showScreenFromHash(true);
   });
+  buildPanelList();
   showScreenFromHash(false);
 })();
