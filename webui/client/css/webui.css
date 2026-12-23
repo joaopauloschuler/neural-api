@@ -3095,7 +3095,7 @@ h3[tabindex="-1"]:focus {
   animation: spinner-border 0.75s linear infinite;
 }
 
-/* The reason a button waits ("Accept the licence first.") stands above the buttons. */
+/* "Stop sending?" stands between the dialog's body and its footer. */
 .upload-question {
   display: flex;
   flex: none;
@@ -3112,6 +3112,7 @@ h3[tabindex="-1"]:focus {
   margin: 0;
 }
 
+/* The reason a button waits ("Accept the licence first.") stands above the buttons. */
 .add-model-reason {
   flex-basis: 100%;
   margin: 0 0 0.25rem;

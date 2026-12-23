@@ -658,7 +658,9 @@ window.webui.createImageDatasetForm = function (dialog) {
   // Ends a send that has not reached its finish: stops the pictures and deletes the dataset,
   // also one whose create answer comes only now. Resolves the delete's outcome.
   function cutSend(current) {
-    dialog.guard.setSending(false);
+    if (!current.isFinishing) {   // after the finish began, the dialog may be sending something else
+      dialog.guard.setSending(false);
+    }
     current.isStopped = true;
     current.controller.abort();
     return current.created.then(function (datasetId) {
