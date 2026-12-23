@@ -1752,6 +1752,8 @@
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
                   <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -2836,6 +2838,7 @@
       <span class="chat-message-stats" data-field="stats" data-show-when="done stopped"></span>
       <span class="chat-message-actions">
         <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+        <button type="button" class="text-button" data-action="speak" data-show-when="done stopped" title="Put this answer in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
         <button type="button" class="text-button" data-action="continue" data-show-when="done stopped" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Continue the answer</button>
         <button type="button" class="text-button" data-action="branch" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Continue in a new chat</button>
         <button type="button" class="text-button" data-action="regenerate"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> Regenerate</button>

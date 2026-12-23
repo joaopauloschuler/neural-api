@@ -65,6 +65,8 @@
     ALLOW_DATA_ATTR: false,
     SANITIZE_NAMED_PROPS: true
   };
+  // Elements that plainAnswerText puts on lines of their own.
+  var LINE_TAGS = /^(ADDRESS|ARTICLE|BLOCKQUOTE|DD|DETAILS|DIV|DL|DT|H[1-6]|HR|LI|OL|P|SECTION|SUMMARY|TABLE|TR|UL)$/;
   var LANGUAGE_CLASS = /^language-[\w+#.-]+$/;
   // The Advanced boxes: request field, element id, whole numbers only.
   var SAMPLING_FIELDS = [
@@ -664,6 +666,40 @@
     input.focus();
   }
 
+  // Opens a new chat with text in the message box and sends nothing; asks first when that removes unsent files.
+  function startWithText(text) {
+    if (isStorageBroken) {
+      webui.openScreen('chat', function () {});
+      return;
+    }
+    var hasUnsentFiles = pendingAttachments.length > 0 || waitingFileCount > 0;
+    (hasUnsentFiles ? webui.confirm({
+      title: 'Start a new chat?',
+      text: 'The files not yet sent in the open chat are removed.',
+      acceptLabel: 'Start new chat',
+      cancelLabel: 'Cancel'
+    }) : Promise.resolve(true)).then(function (isAccepted) {
+      if (!isAccepted) {
+        return;
+      }
+      // Always: startNewConversation keeps the files of a chat that is otherwise empty.
+      dropPendingAttachments();
+      if (!activeRequest) {
+        settleScreenState();
+      }
+      startNewConversation();
+      input.value = text + '\n\n';
+      onInputChange();
+      webui.openScreen('chat', function () {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.scrollTop = input.scrollHeight;
+      });
+    });
+  }
+
+  webui.chatScreen = { startWithText: startWithText };
+
   function startRename(row, conversation) {
     renamingId = conversation.id;
     row.setAttribute('data-state', 'renaming');
@@ -1196,9 +1232,104 @@
     });
   }
 
-  function renderMarkdown(container, markdownText) {
+  // Sanitized HTML of Markdown; with hasImageText images leave their alternative text.
+  function safeHtml(markdownText, hasImageText) {
     var html = window.marked.parse(markdownText, { gfm: true, breaks: false, async: false });
-    container.innerHTML = window.DOMPurify.sanitize(html, PURIFY_OPTIONS);
+    if (hasImageText) {
+      var template = document.createElement('template');
+      template.innerHTML = html;
+      template.content.querySelectorAll('img').forEach(function (image) {
+        image.replaceWith(image.alt);
+      });
+      html = template.innerHTML;
+    }
+    return window.DOMPurify.sanitize(html, PURIFY_OPTIONS);
+  }
+
+  // The visible text of node: one line per block, "1. " before ordered items, a table row's cells joined.
+  function plainText(node) {
+    var lines = [''];
+    var itemMark = '';            // written before the next text
+
+    function endLine() {
+      if (lines[lines.length - 1].trim()) {
+        lines.push('');
+      }
+    }
+
+    function addText(text) {
+      var linePos = lines.length - 1;
+      if (/\s$/.test(lines[linePos]) || !lines[linePos]) {
+        text = text.replace(/^\s+/, '');
+      }
+      if (text) {
+        lines[linePos] += itemMark + text;
+        itemMark = '';
+      }
+    }
+
+    function addCode(text) {
+      text.replace(/\s+$/, '').split('\n').forEach(function (line) {
+        lines[lines.length - 1] = itemMark + line;
+        lines.push('');
+        itemMark = '';
+      });
+    }
+
+    function addRow(row) {
+      addText(Array.from(row.cells, function (cell) {
+        return plainText(cell).replace(/\n/g, ' ');
+      }).filter(Boolean).join(', '));
+    }
+
+    function addList(list) {
+      var number = list.start;
+      Array.from(list.children).forEach(function (item) {
+        endLine();
+        itemMark = number++ + '. ';
+        addNode(item);
+        itemMark = '';
+      });
+    }
+
+    function addNode(child) {
+      if (child.nodeType === window.Node.TEXT_NODE) {
+        addText(child.nodeValue.replace(/\s+/g, ' '));
+        return;
+      }
+      var isBlock = LINE_TAGS.test(child.tagName) || child.tagName === 'PRE' || child.tagName === 'BR';
+      if (isBlock) {
+        endLine();
+      }
+      if (child.tagName === 'PRE') {
+        addCode(child.textContent);
+      } else if (child.tagName === 'TR') {
+        addRow(child);
+      } else if (child.tagName === 'OL') {
+        addList(child);
+      } else {
+        child.childNodes.forEach(addNode);
+      }
+      if (isBlock) {
+        endLine();
+      }
+    }
+
+    node.childNodes.forEach(addNode);
+    return lines.map(function (line) {
+      return line.replace(/\s+$/, '');
+    }).join('\n').trim();
+  }
+
+  // An answer without its reasoning and without Markdown marks, for Speak.
+  function plainAnswerText(message) {
+    var template = document.createElement('template');
+    template.innerHTML = safeHtml(answerText(message), true);
+    return plainText(template.content);
+  }
+
+  function renderMarkdown(container, markdownText) {
+    container.innerHTML = safeHtml(markdownText, false);
     stripClasses(container);
     container.querySelectorAll('a[href]').forEach(function (link) {
       link.setAttribute('target', '_blank');
@@ -1252,6 +1383,7 @@
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
       renderMarkdown(webui.field(element, 'text'), parts.answer);
+      element.querySelector('[data-action="speak"]').hidden = !parts.answer.trim();
     }
     element.setAttribute('data-state', message.state);
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
@@ -3249,6 +3381,8 @@
       dropFromMessage(conversation, message, attachment);
     } else if (action === 'copy') {
       webui.copyText(button, answerText(message));
+    } else if (action === 'speak') {
+      webui.speakScreen.takeText(plainAnswerText(message));
     } else if (action === 'branch' && !activeRequest) {
       branchConversation(conversation, message);
     } else if (action === 'edit' && !activeRequest) {

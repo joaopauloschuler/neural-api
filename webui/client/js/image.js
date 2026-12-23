@@ -603,11 +603,9 @@
       promptBox.scrollIntoView({ block: 'nearest' });
       return;
     }
-    document.addEventListener('webui:route', function focusPrompt() {
-      document.removeEventListener('webui:route', focusPrompt);
+    webui.openScreen('image', function () {
       promptBox.focus();
     });
-    window.location.hash = '#image';
   }
 
   function imageName(output) {

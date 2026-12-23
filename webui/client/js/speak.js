@@ -25,6 +25,8 @@
   var shownVoicesKey = '';
   var limits = null;            // "limits" of the voice model in GET /api/checkpoints/<id>
   var taskScreen = null;
+  var submittedText = '';       // the text of the last request
+  var shownClipText = '';       // of the clip last shown, which may be deleted since
 
   function codePointCount(text) {
     return Array.from(text).length;
@@ -215,6 +217,7 @@
 
   function requestBody(values) {
     hideReuseNote();
+    submittedText = values.text;
     return { text: values.text, voice: values.voice, speed: values.speed };
   }
 
@@ -226,7 +229,8 @@
   // The player itself is filled by createTaskScreen (config.playerId).
   function renderResult(output) {
     var settings = output.settings || {};
-    webui.setTextIfChanged(byId('speak-result-text'), settings.text || '');
+    shownClipText = settings.text || '';
+    webui.setTextIfChanged(byId('speak-result-text'), shownClipText);
     webui.setTextIfChanged(byId('speak-result-detail'),
       [voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name].filter(Boolean).join(' · '));
     resultNote.hidden = !hasSkippedText(output.info);
@@ -240,6 +244,42 @@
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
+
+  // ------------------------------------------------------------ text from another screen
+
+  // Whether replacing the text of the box loses text that no clip and no running request has.
+  function isTextUnspoken() {
+    var text = textBox.value.trim();
+    var spokenTexts = taskScreen.outputs().map(function (output) {
+      return (output.settings && output.settings.text) || '';
+    }).concat(shownClipText, taskScreen.isBusy() || taskScreen.isSending() ? submittedText : '');
+    return text !== '' && !spokenTexts.some(function (spokenText) {
+      return spokenText.trim() === text;
+    });
+  }
+
+  // Opens Speak with text in the box, the voice and the speed as they were; starts nothing.
+  function takeText(text) {
+    var isAsked = isTextUnspoken() && textBox.value.trim() !== text.trim();
+    (isAsked ? webui.confirm({
+      title: 'Replace the text in Speak?',
+      text: 'The text there has not been spoken yet.',
+      acceptLabel: 'Replace',
+      cancelLabel: 'Cancel'
+    }) : Promise.resolve(true)).then(function (isAccepted) {
+      if (!isAccepted) {
+        return;
+      }
+      webui.openScreen('speak', function () {
+        hideReuseNote();
+        taskScreen.applySettings({ text: text });
+        textBox.setSelectionRange(0, 0);
+        textBox.scrollTop = 0;
+      });
+    });
+  }
+
+  webui.speakScreen = { takeText: takeText };
 
   voiceSelect.textContent = '';
   showSpeed();

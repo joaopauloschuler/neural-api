@@ -581,6 +581,17 @@
     });
   }
 
+  // Opens a screen and calls onShown after webui-shell.js has focused its heading, so onShown may move the focus.
+  function openScreen(screenName, onShown) {
+    var hash = '#' + screenName;
+    if (window.location.hash === hash) {
+      onShown();
+      return;
+    }
+    document.addEventListener('webui:route', onShown, { once: true });
+    window.location.hash = hash;
+  }
+
   // ---------------------------------------------------------------- phase lines
 
   // Phase lines every load job writes (uwebuijobs, uwebuioutputs, uwebuichat);
@@ -693,6 +704,7 @@
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
+  webui.openScreen = openScreen;
 
   // ---------------------------------------------------------------- connection
 

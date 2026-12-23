@@ -15,7 +15,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
   can carry pictures and sounds (add, drop or paste them). **Continue the
   answer** goes on with a stopped or cut-off answer. **Continue in a new
-  chat** under a message copies the conversation up to there. **Save all
+  chat** under a message copies the conversation up to there. **Speak**
+  under an answer puts its text in the Speak screen. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
@@ -43,7 +44,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays, up to 10 minutes) or of a microphone recording into text with OpenAI's Whisper; the
-  language is detected or chosen, and the text can be copied or saved. A chosen
+  language is detected or chosen, and the text can be copied, saved, or put in
+  Speak or a new chat. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Its
