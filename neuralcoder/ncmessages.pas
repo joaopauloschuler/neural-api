@@ -77,6 +77,7 @@ type
     PollSeconds: double;
     MaxGroupMembers: integer; // the agents it may have running at one time
     IsListener: boolean;      // messages reach the model by themselves
+    LedFolders: TNCMessageFolders; // where this process stops its agents at its end
   end;
 
   TNCFileRead = (nfrRead, nfrMissing,
@@ -140,6 +141,12 @@ function MaxGroupMembers(): integer;
 function LoadMessageSettings(): TNCMessageSettings;
 
 function PathInFolder(const Folder, FileName: string): string;
+// Opens the file .LockName.lock in Folder and waits for its lock, which ends when
+// the file is closed.
+function OpenLockInFolder(const Folder, LockName: string): THandle;
+// What the open lock file holds, '' when that is more than MaxBytes.
+function LockFileText(Lock: THandle; MaxBytes: integer): string;
+function SetLockFileText(Lock: THandle; const Text: string): boolean;
 // Raises EJSON or EParserError for what is no JSON or is nested too deeply.
 function ParseJson(const Content: string): TJSONData;
 // The names in Folder in no order; raises an exception when it cannot be listed.
@@ -679,11 +686,9 @@ begin
   end;
 end;
 
-{ Sending }
+{ Lock files }
 
-// Opens the lock file of Sender, which holds the highest id, and waits for its
-// lock. Closing it ends the lock.
-function OpenSenderLock(const Folder, Sender: string): THandle;
+function OpenLockInFolder(const Folder, LockName: string): THandle;
 var
   Path: string;
   ErrorCode: integer;
@@ -696,7 +701,7 @@ var
   end;
 
 begin
-  Path := PathInFolder(Folder, '.' + Sender + '.lock');
+  Path := PathInFolder(Folder, '.' + LockName + '.lock');
   Result := OpenOrCreateLockFile(Path);
   if Result = feInvalidHandle then
   begin
@@ -713,26 +718,27 @@ begin
   end;
 end;
 
-// 0 when the lock file holds no id.
-function StoredMessageId(Lock: THandle): Int64;
-var
-  Content: string;
+function LockFileText(Lock: THandle; MaxBytes: integer): string;
 begin
   FileSeek(Lock, 0, fsFromBeginning);
-  Content := ReadUpTo(Lock, csMaxLockFileBytes + 1);
-  if Length(Content) > csMaxLockFileBytes then exit(0);
-  Result := NumberFromDigits(TrimSet(Content, [' ', #9..#13]));
+  Result := ReadUpTo(Lock, MaxBytes + 1);
+  if Length(Result) > MaxBytes then Result := '';
 end;
 
-// The message is sent already: a failure leaves the id to the listing.
-procedure StoreMessageId(Lock: THandle; Id: Int64);
-var
-  Content: string;
+function SetLockFileText(Lock: THandle; const Text: string): boolean;
 begin
-  Content := IntToStr(Id) + #10;
   FileSeek(Lock, 0, fsFromBeginning);
-  if FileWrite(Lock, Content[1], Length(Content)) = Length(Content) then
-    FileTruncate(Lock, Length(Content));
+  Result := (FileWrite(Lock, PChar(Text)^, Length(Text)) = Length(Text)) and
+    FileTruncate(Lock, Length(Text));
+end;
+
+{ Sending }
+
+// The highest id of a sender is in its lock file; 0 when that holds none.
+function StoredMessageId(Lock: THandle): Int64;
+begin
+  Result := NumberFromDigits(TrimSet(LockFileText(Lock, csMaxLockFileBytes),
+    [' ', #9..#13]));
 end;
 
 // The caller holds the lock of Sender.
@@ -796,7 +802,7 @@ begin
     finally
       FileClose(Handle);
     end;
-    Lock := OpenSenderLock(Folder, Sender);
+    Lock := OpenLockInFolder(Folder, Sender);
     try
       AttemptedName := '';
       repeat
@@ -804,7 +810,8 @@ begin
         Result := MessageFileName(Sender, Target, Id, IsReset);
         if MakeHardLink(TemporaryPath, PathInFolder(Folder, Result)) then
         begin
-          StoreMessageId(Lock, Id);
+          // The message is sent already: a failure leaves the id to the listing.
+          SetLockFileText(Lock, IntToStr(Id) + #10);
           exit;
         end;
         ErrorCode := GetLastOSError();

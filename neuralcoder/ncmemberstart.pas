@@ -82,7 +82,13 @@ function StopMembers(const Members: TNCMemberRecords): string;
 function OwnMembers(const Folders: TNCMessageFolders; const ParentName: string;
   out Problems: string): TNCMemberRecords;
 function LiveMembers(const Members: TNCMemberRecords): TNCMemberRecords;
-// Stops what the agent of Settings started; one line per member.
+// Records this process as the leader of the agents of its name. Returns the folders
+// of Settings where that worked: not those where another running process is
+// recorded, such as the NeuralCoder of which this one is a command. Problems has a
+// line for each folder whose record failed.
+function ClaimLeadership(const Settings: TNCMessageSettings;
+  out Problems: string): TNCMessageFolders;
+// Stops the agents of Settings in its LedFolders; one line per member.
 function StopOwnMembers(const Settings: TNCMessageSettings): string;
 // For a member that has ended: stops the agents that it left running. A line about
 // them, or '' when there were none.
@@ -209,6 +215,107 @@ begin
     Result := Result + IfThen(Result <> '', ', ') + Member.Name;
 end;
 
+{ The leader }
+
+{$IFDEF LINUX}
+const
+  // Of .LEADER.members.lock: no agent name holds a dot, so it is no sender's lock.
+  // The file holds the process id and the start time of the leader.
+  csMembersLockSuffix = '.members';
+  csMaxLeaderBytes = 50;
+
+type
+  TNCLocks = array of THandle;
+
+procedure CloseLocks(const Locks: TNCLocks);
+var
+  Lock: THandle;
+begin
+  for Lock in Locks do FileClose(Lock);
+end;
+
+// Locks the members of LeaderName in all Folders. Every process takes the locks in
+// one order, so that no two wait for each other, and one lock for two paths of
+// the same folder, which would wait for itself.
+function LockMembers(const Folders: TNCMessageFolders;
+  const LeaderName: string): TNCLocks;
+var
+  Keys: TStringList;
+  Info: TStat;
+  FolderPos, KeyPos: integer;
+begin
+  Result := nil;
+  Keys := TStringList.Create();
+  try
+    Keys.Sorted := true; // which drops duplicates
+    for FolderPos := 0 to High(Folders) do
+    begin
+      if FpStat(Folders[FolderPos].Path, Info) <> 0 then
+        raise ENCMessageError.CreateFmt('%s: %s.', [SysErrorMessage(FpGetErrno()),
+          QuotedStr(Folders[FolderPos].Path)]);
+      Keys.AddObject(HexStr(Info.st_dev, 16) + HexStr(Info.st_ino, 16),
+        TObject(PtrInt(FolderPos)));
+    end;
+    try
+      for KeyPos := 0 to Keys.Count - 1 do
+        Insert(OpenLockInFolder(Folders[PtrInt(Keys.Objects[KeyPos])].Path,
+          LeaderName + csMembersLockSuffix), Result, Length(Result));
+    except
+      CloseLocks(Result);
+      raise;
+    end;
+  finally
+    Keys.Free;
+  end;
+end;
+
+function IsOtherLiveProcess(const LeaderText: string): boolean;
+var
+  Numbers: TStringArray;
+  ProcessId, StartTicks: Int64;
+begin
+  Numbers := Trim(LeaderText).Split([' ']);
+  Result := (Length(Numbers) = 2) and TryStrToInt64(Numbers[0], ProcessId) and
+    TryStrToInt64(Numbers[1], StartTicks) and (ProcessId <> GetProcessID()) and
+    IsProcessLive(ProcessId, StartTicks);
+end;
+
+function ClaimLeadership(const Settings: TNCMessageSettings;
+  out Problems: string): TNCMessageFolders;
+var
+  Folder: TNCMessageFolder;
+  Lock: THandle;
+begin
+  Result := nil;
+  Problems := '';
+  for Folder in Settings.Folders do
+  try
+    Lock := OpenLockInFolder(Folder.Path, Settings.AgentName + csMembersLockSuffix);
+    try
+      if IsOtherLiveProcess(LockFileText(Lock, csMaxLeaderBytes)) then continue;
+      if not SetLockFileText(Lock, Format('%d %d'#10, [GetProcessID(),
+        ProcessStartTicks(GetProcessID())])) then
+        raise ENCMessageError.Create(SysErrorMessage(GetLastOSError()));
+      Insert(Folder, Result, Length(Result));
+    finally
+      FileClose(Lock);
+    end;
+  except
+    on E: Exception do
+      Problems := Problems + VisibleLine(Format('Message folder %s: %s could not be' +
+        ' recorded as the leader of its agents, so its end does not stop them: %s',
+        [Folder.FolderLabel, Settings.AgentName, E.Message])) + #10;
+  end;
+end;
+{$ELSE}
+function ClaimLeadership(const Settings: TNCMessageSettings;
+  out Problems: string): TNCMessageFolders;
+begin
+  Result := nil; // it can start no agents
+  Problems := '';
+end;
+{$ENDIF}
+
 { Stopping }
 
 {$IFDEF LINUX}
@@ -333,7 +440,7 @@ function StopOwnMembers(const Settings: TNCMessageSettings): string;
 var
   Problems: string;
 begin
-  Result := StopMembers(LiveMembers(OwnMembers(Settings.Folders, Settings.AgentName,
+  Result := StopMembers(LiveMembers(OwnMembers(Settings.LedFolders, Settings.AgentName,
     Problems)));
   Result := Problems + Result;
 end;
@@ -594,17 +701,21 @@ begin
     Limit, MayStart]);
 end;
 
-// The agents of ParentName in Options.Folder and in its folders of the environment: the
-// member limit and the numbers count over all of them.
-function ExistingMembers(const Options: TNCStartOptions): TNCMemberRecords;
+// Options.Folder and the folders of ParentName in the environment: the member limit
+// and the numbers count over all of them.
+function LeaderFolders(const Options: TNCStartOptions): TNCMessageFolders;
+begin
+  Result := nil;
+  if GetEnvironmentVariable(csAgentNameVariable) = Options.ParentName then
+    Result := MessageFoldersOfPaths(MessageFolderPaths());
+  Insert(Options.Folder, Result, 0);
+end;
+
+function ExistingMembers(const Options: TNCStartOptions;
+  const Folders: TNCMessageFolders): TNCMemberRecords;
 var
-  Folders: TNCMessageFolders;
   Problems: string;
 begin
-  Folders := nil;
-  if GetEnvironmentVariable(csAgentNameVariable) = Options.ParentName then
-    Folders := MessageFoldersOfPaths(MessageFolderPaths());
-  Insert(Options.Folder, Folders, 0);
   Result := OwnMembers(Folders, Options.ParentName, Problems);
   if Problems <> '' then raise ENCMessageError.Create(Trim(Problems) + '.');
 end;
@@ -615,10 +726,9 @@ var
   Processes: array of TNCMemberProcess;
   IsPending: array of boolean;
   Arguments: TStringArray;
-  Existing: TNCMemberRecords;
-  Folder: TNCMessageFolder;
+  LedFolders: TNCMessageFolders;
+  Locks: TNCLocks;
   StartPos, TimeoutSeconds: integer;
-  FirstNumber: Int64;
   PollSeconds: double;
   Deadline: QWord;
   HasPending, IsTimeOver: boolean;
@@ -683,41 +793,62 @@ var
       [Start.Member.Name, TimeoutSeconds]) + LogText;
   end;
 
+  // Checks the limits and gives each member its name and what its record holds.
+  procedure PlanMembers();
+  var
+    Existing: TNCMemberRecords;
+    Folder: TNCMessageFolder;
+    FirstNumber: Int64;
+    PlanPos: integer;
+  begin
+    Existing := ExistingMembers(Options, LedFolders);
+    CheckMemberLimit(Options, LiveMembers(Existing));
+    FirstNumber := 1;
+    if Length(Existing) > 0 then
+      FirstNumber := MemberNumber(Options.ParentName, Existing[High(Existing)].Name) + 1;
+    SetLength(Result, Options.Count);
+    for PlanPos := 0 to High(Result) do
+      with Result[PlanPos] do
+      begin
+        Member.Name := Options.ParentName + '-' + IntToStr(FirstNumber + PlanPos);
+        if not IsValidAgentName(Member.Name) then
+          raise ENCMessageError.CreateFmt('the member name %s is longer than 64' +
+            ' characters; this agent''s own name leaves no room for a member number.',
+            [Member.Name]);
+        Member.LogPath := PathInFolder(Options.Folder.Path, Member.Name + '.log');
+        Member.MaxMembers := Options.MaxMembers;
+        Member.RecordFolder := Options.Folder.Path;
+        Member.FolderPaths := TStringArray.Create(Options.Folder.Path);
+        for Folder in Options.FurtherFolders do
+          Insert(Folder.Path, Member.FolderPaths, Length(Member.FolderPaths));
+      end;
+    CheckMemory(Arguments, Options.Count);
+  end;
+
 begin
   Result := nil;
   Arguments := LoadMemberArguments();
   PollSeconds := MessagePollSeconds();
-  Existing := ExistingMembers(Options);
-  CheckMemberLimit(Options, LiveMembers(Existing));
-  FirstNumber := 1;
-  if Length(Existing) > 0 then
-    FirstNumber := MemberNumber(Options.ParentName, Existing[High(Existing)].Name) + 1;
-  SetLength(Result, Options.Count);
-  for StartPos := 0 to High(Result) do
-    with Result[StartPos] do
-    begin
-      Member.Name := Options.ParentName + '-' + IntToStr(FirstNumber + StartPos);
-      if not IsValidAgentName(Member.Name) then
-        raise ENCMessageError.CreateFmt('the member name %s is longer than 64' +
-          ' characters; this agent''s own name leaves no room for a member number.',
-          [Member.Name]);
-      Member.LogPath := PathInFolder(Options.Folder.Path, Member.Name + '.log');
-      Member.MaxMembers := Options.MaxMembers;
-      Member.RecordFolder := Options.Folder.Path;
-      Member.FolderPaths := TStringArray.Create(Options.Folder.Path);
-      for Folder in Options.FurtherFolders do
-        Insert(Folder.Path, Member.FolderPaths, Length(Member.FolderPaths));
-    end;
-  CheckMemory(Arguments, Options.Count);
+  LedFolders := LeaderFolders(Options);
   Processes := nil;
-  SetLength(Processes, Options.Count);
   IsPending := nil;
-  SetLength(IsPending, Options.Count);
   try
-    for StartPos := 0 to High(Result) do
-    begin
-      Launch(Result[StartPos], Processes[StartPos]);
-      IsPending[StartPos] := Result[StartPos].Problem = '';
+    // Another start for this leader waits until the records of this one exist: they
+    // take the names and, while their processes run, count for the limit.
+    Locks := LockMembers(LedFolders, Options.ParentName);
+    try
+      PlanMembers();
+      SetLength(Processes, Options.Count);
+      SetLength(IsPending, Options.Count);
+      for StartPos := 0 to High(Result) do
+      begin
+        Launch(Result[StartPos], Processes[StartPos]);
+        IsPending[StartPos] := Result[StartPos].Problem = '';
+      end;
+      // A process without a record must not outlive the lock: its name is free.
+      StopFailed({IncludingListening=}false);
+    finally
+      CloseLocks(Locks);
     end;
     TimeoutSeconds := csStartTimeoutSeconds + (Options.Count - 1) *
       csStartTimeoutSecondsPerFurtherMember;

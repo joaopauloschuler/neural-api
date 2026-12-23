@@ -947,10 +947,11 @@ procedure TestStartAndStop(const Folder: string);
 const
   csScript = '#!/bin/sh'#10'echo "$*"; pwd'#10 +
     'env | grep -A1 ^NEURALCODER'#10 +
-    'case $NEURALCODER_AGENT_NAME in *-3) echo broken; exit 7;; esac'#10 +
+    'case $NEURALCODER_AGENT_NAME in boss-3) echo broken; exit 7;; esac'#10 +
     'trap "exit 0" TERM'#10 +
     'echo "Listening for messages: agent $NEURALCODER_AGENT_NAME, folders x"'#10 +
     'while :; do sleep 0.1; done'#10;
+  csTwoFolders = csMessageFoldersVariable + '="$(printf ''%s\n%s'' "${F}t" "${F}g")"; ';
 var
   Outcome: TNCCommandResult;
   Members: TNCMemberRecords;
@@ -970,6 +971,37 @@ var
   begin
     Check((Pos(Text, Outcome.Output) > 0) and (Outcome.ExitCode = ExitCode), Name + ': ' +
       Outcome.Output + ' ' + IntToStr(Outcome.ExitCode));
+  end;
+
+  // Six processes start an agent for one leader at once, in two folders.
+  procedure TestConcurrentStarts();
+  const
+    csLeader = csAgentNameVariable + '=crowd; ' + csTwoFolders;
+    csMembersLeft = 'ps ax -o args | grep -c "^/bin/sh ${F}bin/NeuralCoder"';
+  var
+    Names: TStringList;
+    Member: TNCMemberRecord;
+  begin
+    Names := TStringList.Create();
+    try
+      Names.Sorted := true;
+      Run(csLeader + 'export ' + csMaxGroupMembersVariable + '=4; for i in 1 2 3; do' +
+        ' for d in t g; do "$M" start --folder "$F$d" & done; done; wait');
+      Check(Length(Outcome.Output.Split(['4 of your agents run (crowd-1, crowd-2, crowd-3,' +
+        ' crowd-4)'])) = 3, 'member limit of concurrent starts: ' + Outcome.Output);
+      for Member in LiveMembers(Concat(MemberRecords(Team, 'crowd'),
+        MemberRecords(MessageFoldersOfPaths([Folder + 'g'])[0], 'crowd'))) do
+        Names.Add(Member.Name);
+      Check(Names.CommaText = 'crowd-1,crowd-2,crowd-3,crowd-4',
+        'names of concurrent starts: ' + Names.CommaText);
+      Run(csMembersLeft);
+      Check(Outcome.Output = '4'#10, 'each agent has a record: ' + Outcome.Output);
+    finally
+      Names.Free;
+      Run(csLeader + '"$M" stop --all --folder "${F}t"; "$M" stop --all --folder "${F}g"');
+    end;
+    Run(csMembersLeft + '; pkill -f "^/bin/sh ${F}bin/NeuralCoder"');
+    Check(Outcome.Output = '0'#10, 'agents left after the stop: ' + Outcome.Output);
   end;
 
 begin
@@ -1014,9 +1046,10 @@ begin
     Run('"$M" stop boss-4');
     CheckOutput(Format('Stopped boss-4 (process %d).'#10,
       [MemberRecords(Team, 'boss')[3].ProcessId]), 0, 'stop');
-    // The numbers count over all folders of the leader.
-    Run(csMessageFoldersVariable + '="$(printf ''%s\n%s'' "${F}t" "${F}g")"; "$M" start' +
-      ' --folder "${F}g" && "$M" stop boss-5 --folder "${F}g"');
+    // The numbers count over all folders of the leader; the agents that failed or
+    // were stopped do not count for the limit.
+    Run('export ' + csMaxGroupMembersVariable + '=3; ' + csTwoFolders +
+      '"$M" start --folder "${F}g" && "$M" stop boss-5 --folder "${F}g"');
     CheckOutput('Stopped boss-5 (process ', 0, 'start in a second folder');
     // Forged records: another program, and the listener of another name.
     Run('R="${F}t/.boss-9.agent.json"; sleep 30 & printf ''{"process_id": %d,' +
@@ -1039,6 +1072,7 @@ begin
   CheckOutput(Format('Stopped boss-2 (process %d).'#10, [Members[1].ProcessId]), 0,
     'stop of all');
   Check(Length(LiveMembers(MemberRecords(Team, 'boss'))) = 0, 'no agent runs');
+  TestConcurrentStarts();
 end;
 {$ENDIF}
 

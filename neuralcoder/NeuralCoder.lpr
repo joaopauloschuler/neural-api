@@ -558,6 +558,11 @@ begin
       Fail('NeuralCoder ' + csListenCommand + ' takes no -p: its tasks are messages');
     PrepareListener(MessageSettings, AutoApprove);
   end;
+  if MessageSettings.AgentName <> '' then
+  begin
+    MessageSettings.LedFolders := ClaimLeadership(MessageSettings, Warning);
+    Write(StdErr, Warning);
+  end;
   ResolveProvider(AgentOptions, ChatOptions);
   if MessageSettings.AgentName <> '' then
     ExportMemberSettings(MemberArguments(Arguments, ChatOptions.ModelDir),

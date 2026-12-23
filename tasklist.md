@@ -5766,12 +5766,6 @@ reviewer.
       refuses inside NeuralCoder, because the commands of the model do not get
       the key. The leader process, which has it, could start the agents on a
       request of `ncmsg`, so that no command sees the key.
-- [ ] NC8d — Swarm start races. Two `ncmsg start` at the same moment can
-      choose the same member name; one member then has no record and nothing
-      stops it (take the name under a lock in the message folder). A
-      `NeuralCoder -p` run as a command inside a leader inherits the leader's
-      agent name, so its exit stops the leader's members: a process stops
-      only the members it is the recorded leader of.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
       reusing the neuralcoder units (no second loop):
       `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,

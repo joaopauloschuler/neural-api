@@ -51,6 +51,8 @@ function MemberNumber(const ParentName, MemberName: string): Int64;
 function MemberRecords(const Folder: TNCMessageFolder;
   const ParentName: string): TNCMemberRecords;
 function IsMemberLive(const Member: TNCMemberRecord): boolean;
+// Whether the process with this id and start time still runs.
+function IsProcessLive(ProcessId, StartTicks: Int64): boolean;
 // The start time of a process in the unit of StartTicks; -1 when there is no such
 // process or no /proc.
 function ProcessStartTicks(ProcessId: Int64): Int64;
