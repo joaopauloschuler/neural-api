@@ -285,16 +285,21 @@ function drawControl(row, what, value) {
   }
 }
 
+// A refused edit: the controls go back to the score's values.
+function showRefused(r) {
+  if (!r.ok) showTracks();
+}
+
 function commitVolume(name, value) {
   const t = track(name);
   if (!t || t.volume === value) return;
-  ctx.commit([{ op: "set", path: `tracks.${name}.volume`, value }], `${name}: volume ${dB(value)}`);
+  ctx.commit([{ op: "set", path: `tracks.${name}.volume`, value }], `${name}: volume ${dB(value)}`).then(showRefused);
 }
 
 function commitPan(name, value) {
   const t = track(name);
   if (!t || Number(t.pan || 0) === value) return;
-  ctx.commit([{ op: "set", path: `tracks.${name}.pan`, value }], `${name}: pan ${panText(value)}`);
+  ctx.commit([{ op: "set", path: `tracks.${name}.pan`, value }], `${name}: pan ${panText(value)}`).then(showRefused);
 }
 
 // ----- dragging the volume bar and the pan knob ----------------------------------------------

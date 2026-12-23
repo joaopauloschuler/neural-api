@@ -877,7 +877,8 @@ flushes delayed controls and typed score text and waits for the queue
 before a check, save or download reads the draft. `commitWith` saves waiting
 score text before the edit. It refuses the edit, and keeps the typed text,
 when that text cannot be saved. `commit` also refuses an edit that addresses
-a section by index when the saved text changed the sections. The Inspector
+a section by index when the saved text changed the sections. After a refusal
+the control shows the score's value again. The Inspector
 keeps edited step text per project, track and section until its last save
 ends or the painting stops; after that the server's score wins. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
