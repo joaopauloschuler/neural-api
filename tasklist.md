@@ -5760,7 +5760,8 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
-- [ ] NC7b — Pictures for local checkpoints with vision (Qwen3.5, Gemma 4 /
-      MedGemma 2). Open: a run with a real vision checkpoint, on a GPU above
-      1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
-      yourself the picture FILE.png with ncshow and describe it."`.
+- [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
+      shortened" also when steps were left out: `coder.js` ignores the text of
+      the `reduction` event. The screenshot note of the system prompt is
+      offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
+      (X11 programs) do not work.
