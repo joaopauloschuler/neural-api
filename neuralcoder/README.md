@@ -14,9 +14,10 @@ lazbuild neuralcoder/NeuralCoder.lpi
 lazbuild neuralcoder/nctree.lpi
 lazbuild neuralcoder/ncedit.lpi
 lazbuild neuralcoder/ncmsg.lpi
+lazbuild neuralcoder/ncshow.lpi
 ```
 
-The four programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
+The five programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
 beside itself. Each program has a `--selftest`.
 
 ## Run
@@ -78,6 +79,22 @@ its usage. NeuralCoder runs every executable of these directories with
 
 The system prompt also names tmux, xdotool, ImageMagick, tesseract and a
 headless browser when they are installed.
+
+## Pictures
+
+`ncshow FILE... [--max-side N]` shows PNG, JPEG, BMP and GIF files to the model: the
+pictures go with the output of the command block. **This sends the picture to the
+model provider.** Text that a command prints never attaches anything.
+
+- `--pictures on|off`: on by default for anthropic, off for openai, because an
+  OpenAI-style server does not tell whether its model takes pictures. Local models
+  take none. When it is off, the system prompt leaves `ncshow` out.
+- A picture is scaled down to a longest side of 1568 pixels, or of `--max-side N`,
+  up to 8000. It is sent as PNG of up to 7.5 MB, with transparent parts in white.
+- A command block shows up to 4 pictures. When the conversation holds more than 8,
+  only the newest 4 stay; a line in the text names the others.
+- `!!ncshow FILE` and `!!!ncshow FILE` show a picture yourself; `/undo-steps` takes a
+  picture out with its step. A session file keeps the text about a picture only.
 
 ## Messages between agents
 

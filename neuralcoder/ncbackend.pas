@@ -34,9 +34,19 @@ type
 
   TNCRole = (nrSystem, nrUser, nrAssistant);
 
+  // A picture as the model gets it.
+  TNCPicture = record
+    PNG: string;            // the bytes of the file; '' in an event
+    Width, Height: integer; // of PNG
+    Name: string;           // of the file it was made from
+    OriginalWidth, OriginalHeight: integer; // of that file, 0 when unknown
+  end;
+  TNCPictures = array of TNCPicture;
+
   TNCMessage = record
     Role: TNCRole;
     Content: string;
+    Pictures: TNCPictures;  // of a user message; they come before Content
   end;
   TNCMessages = array of TNCMessage;
 
@@ -78,6 +88,8 @@ type
     function ContextLength(): integer; virtual;
     // Tokens of Messages; this one estimates them from the bytes.
     function CountTokens(const Messages: TNCMessages): integer; virtual;
+    // Whether Generate gives the model the pictures of Messages; false here.
+    function TakesPictures(): boolean; virtual;
     // The agent loop sets it for each Generate call; nil never stops.
     property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
     // Tokens of the last reply, 0 when the backend does not report them.
@@ -116,8 +128,12 @@ const
   csAnthropicKeyVariable = 'ANTHROPIC_API_KEY';
 
 function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
-// Bytes of all contents.
+// Bytes of all contents; a picture counts as text with as many tokens.
 function MessageBytes(const Messages: TNCMessages): Int64;
+// The text bytes that Pictures count as.
+function PictureBytes(const Pictures: TNCPictures): Int64;
+function PictureCount(const Messages: TNCMessages): integer;
+procedure AddPictures(var Target: TNCPictures; const Added: TNCPictures);
 
 implementation
 
@@ -128,6 +144,44 @@ function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 begin
   Result.Role := Role;
   Result.Content := Content;
+  Result.Pictures := nil;
+end;
+
+// The visual tokens of an Anthropic model: one per started patch of 28x28 pixels.
+// The service scales a larger picture down to the maximum. Source: "Resolution and
+// token cost" in platform.claude.com/docs/en/build-with-claude/vision
+function PictureTokens(Width, Height: integer): integer;
+const
+  csPatchSide = 28;
+  csMaxPictureTokens = 4784;
+begin
+  Result := ((Width + csPatchSide - 1) div csPatchSide) *
+    ((Height + csPatchSide - 1) div csPatchSide);
+  if Result > csMaxPictureTokens then Result := csMaxPictureTokens;
+end;
+
+function PictureBytes(const Pictures: TNCPictures): Int64;
+var
+  Picture: TNCPicture;
+begin
+  Result := 0;
+  for Picture in Pictures do
+    Inc(Result, PictureTokens(Picture.Width, Picture.Height) * csBytesPerToken);
+end;
+
+function PictureCount(const Messages: TNCMessages): integer;
+var
+  Message: TNCMessage;
+begin
+  Result := 0;
+  for Message in Messages do Inc(Result, Length(Message.Pictures));
+end;
+
+procedure AddPictures(var Target: TNCPictures; const Added: TNCPictures);
+var
+  Picture: TNCPicture;
+begin
+  for Picture in Added do Insert(Picture, Target, Length(Target));
 end;
 
 function MessageBytes(const Messages: TNCMessages): Int64;
@@ -135,7 +189,8 @@ var
   Message: TNCMessage;
 begin
   Result := 0;
-  for Message in Messages do Inc(Result, Length(Message.Content));
+  for Message in Messages do
+    Inc(Result, Length(Message.Content) + PictureBytes(Message.Pictures));
 end;
 
 { TNCBackend }
@@ -148,6 +203,11 @@ end;
 function TNCBackend.CountTokens(const Messages: TNCMessages): integer;
 begin
   Result := MessageBytes(Messages) div csBytesPerToken;
+end;
+
+function TNCBackend.TakesPictures(): boolean;
+begin
+  Result := false;
 end;
 
 function TNCBackend.StopRequested(): boolean;

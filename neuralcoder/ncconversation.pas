@@ -46,6 +46,12 @@ const
   csKeptFraction = 0.375;
   csReducedFraction = 0.6;       // a reduction that ends above it is not enough
 
+  // Each request sends all pictures again. Above csMaxPictures the oldest ones go,
+  // several at once so that the prompt cache is lost once, and those of one whole
+  // command block (csMaxBlockPictures) stay.
+  csMaxPictures = 8;
+  csKeptPictures = 4;
+
   csSummaryOpen = '[COMPRESSED HISTORY - earlier steps summarized]';
   csSummaryClose = '[END COMPRESSED HISTORY]';
 
@@ -54,6 +60,7 @@ type
   TNCStepMark = record
     MessageCount: integer;
     LastLength: integer;   // of the last message, which a task may have joined
+    PictureCount: integer; // of the last message
     PendingReport: string;
   end;
   TNCStepMarks = array of TNCStepMark;
@@ -71,8 +78,9 @@ function FirstKeptStep(const Conversation: TNCConversation; KeptBytes: Int64): i
 
 // "Old" steps are the ones between the first task and FirstKept.
 
-// Cuts long outputs and file bodies: of the old steps, and of the last reply when it
-// exceeds KeptBytes. Returns the steps changed, 0 when it saves too little.
+// Cuts long outputs and file bodies: of the old steps, which lose their pictures too,
+// and of the last reply when it exceeds KeptBytes. Returns the steps changed, 0 when
+// it saves too little.
 function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
   KeptBytes: Int64): integer;
 // The old steps as text for the model that summarises them. StepCount leaves out
@@ -83,6 +91,9 @@ function OldStepsText(const Conversation: TNCConversation; FirstKept: integer;
 // task. The latest task stays too. OldStepsText has to give a StepCount above 0.
 procedure ReplaceOldSteps(var Conversation: TNCConversation; FirstKept: integer;
   const Summary: string);
+// Takes out the oldest pictures but KeptCount and names them in the text. Returns how
+// many; the arrays of other copies of Conversation stay as they are.
+function DropPictures(var Conversation: TNCConversation; KeptCount: integer): integer;
 // Tokens as a percentage of ContextLength, which is above 0.
 function ContextPercent(Tokens, ContextLength: integer): integer;
 // The task that starts the conversation; needs a second step.
@@ -170,12 +181,99 @@ begin
   if Result < 0 then Result := 0;
 end;
 
+// The pictures that came with the task StepPos, or with the report on the reply
+// StepPos: Count of the message MessagePos, from FirstPos on.
+procedure FindStepPictures(const Conversation: TNCConversation; StepPos: integer;
+  out MessagePos, FirstPos, Count: integer);
+begin
+  MessagePos := Conversation.Steps[StepPos].MessageCount;
+  FirstPos := 0;
+  Count := 0;
+  case StepKind(Conversation, StepPos) of
+    skReply: Inc(MessagePos);
+    skJoinedTask:
+    begin
+      Dec(MessagePos);
+      FirstPos := Conversation.Steps[StepPos].PictureCount;
+    end;
+  end;
+  if MessagePos > High(Conversation.Messages) then exit;
+  Count := Length(Conversation.Messages[MessagePos].Pictures) - FirstPos;
+  if StepPos = High(Conversation.Steps) then exit;
+  // The next step is a task in a message of its own: the reply has no report.
+  if Conversation.Steps[StepPos + 1].MessageCount = MessagePos then Count := 0
+  else if Conversation.Steps[StepPos + 1].MessageCount = MessagePos + 1 then
+    Count := Conversation.Steps[StepPos + 1].PictureCount - FirstPos;
+end;
+
+function StepPictures(const Conversation: TNCConversation;
+  StepPos: integer): TNCPictures;
+var
+  MessagePos, FirstPos, Count: integer;
+begin
+  FindStepPictures(Conversation, StepPos, MessagePos, FirstPos, Count);
+  if Count = 0 then exit(nil);
+  Result := Copy(Conversation.Messages[MessagePos].Pictures, FirstPos, Count);
+end;
+
 function StepBytes(const Conversation: TNCConversation; StepPos: integer): integer;
 begin
+  Result := PictureBytes(StepPictures(Conversation, StepPos));
   if StepKind(Conversation, StepPos) <> skReply then
-    exit(Length(TaskText(Conversation, StepPos)));
-  Result := Length(ReportText(Conversation, StepPos)) + Length(
-    Conversation.Messages[Conversation.Steps[StepPos].MessageCount].Content);
+    exit(Result + Length(TaskText(Conversation, StepPos)));
+  Inc(Result, Length(ReportText(Conversation, StepPos)) + Length(
+    Conversation.Messages[Conversation.Steps[StepPos].MessageCount].Content));
+end;
+
+// Takes the first MaxCount pictures of a step out and lowers MaxCount by their
+// number; a line at the end of the text names them. Returns the bytes saved.
+function TakeOutPictures(var Conversation: TNCConversation; StepPos: integer;
+  var MaxCount: integer): integer;
+const
+  csMaxNamesBytes = 150; // the note survives where a text is shortened
+var
+  MessagePos, FirstPos, Count, PicturePos, MarkPos: integer;
+  Pictures: TNCPictures;
+  Names, Note: string;
+begin
+  FindStepPictures(Conversation, StepPos, MessagePos, FirstPos, Count);
+  if Count > MaxCount then Count := MaxCount;
+  if Count = 0 then exit(0);
+  Dec(MaxCount, Count);
+  Pictures := Copy(Conversation.Messages[MessagePos].Pictures, FirstPos, Count);
+  Names := Pictures[0].Name;
+  for PicturePos := 1 to High(Pictures) do
+    Names := Names + ', ' + Pictures[PicturePos].Name;
+  Note := LineEnding + '[No longer attached: ' + CutLine(Names, csMaxNamesBytes) +
+    '. ncshow FILE shows a picture again.]';
+  Result := PictureBytes(Pictures) - Length(Note);
+  Insert(Note, Conversation.Messages[MessagePos].Content,
+    TextEnd(Conversation, StepPos, MessagePos) + 1);
+  Pictures := Copy(Conversation.Messages[MessagePos].Pictures);
+  Delete(Pictures, FirstPos, Count);
+  Conversation.Messages[MessagePos].Pictures := Pictures;
+  for MarkPos := StepPos + 1 to High(Conversation.Steps) do
+    with Conversation.Steps[MarkPos] do
+    begin
+      if MessageCount > MessagePos + 1 then break;
+      if MessageCount < MessagePos + 1 then continue;
+      Inc(LastLength, Length(Note));
+      Dec(PictureCount, Count);
+    end;
+end;
+
+function DropPictures(var Conversation: TNCConversation; KeptCount: integer): integer;
+var
+  StepPos, LeftCount: integer;
+begin
+  LeftCount := PictureCount(Conversation.Messages) - KeptCount;
+  if LeftCount <= 0 then exit(0);
+  Result := LeftCount;
+  Conversation.Messages := Copy(Conversation.Messages);
+  Conversation.Steps := Copy(Conversation.Steps);
+  for StepPos := 0 to High(Conversation.Steps) do
+    if LeftCount > 0 then TakeOutPictures(Conversation, StepPos, LeftCount);
+  Dec(Result, LeftCount);
 end;
 
 function FirstKeptStep(const Conversation: TNCConversation; KeptBytes: Int64): integer;
@@ -235,7 +333,7 @@ function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
   KeptBytes: Int64): integer;
 var
   Shorter: TNCConversation;
-  StepPos, LastReply, SavedBytes, ChangedCount: integer;
+  StepPos, LastReply, SavedBytes, ChangedCount, PicturesLeft: integer;
   IsChanged: boolean;
 
   // The first OldLength bytes of a message become NewText.
@@ -262,16 +360,15 @@ var
     ReplyPos: integer;
     Report: string;
   begin
-    IsChanged := false;
     ReplyPos := Shorter.Steps[StepPos].MessageCount;
     Change(ReplyPos, Length(Shorter.Messages[ReplyPos].Content),
       ShortenFiles(Shorter.Messages[ReplyPos].Content));
-    Dec(MaxBytes, Length(Shorter.Messages[ReplyPos].Content));
+    Dec(MaxBytes, Length(Shorter.Messages[ReplyPos].Content) +
+      PictureBytes(StepPictures(Shorter, StepPos)));
     if MaxBytes < csShortenedBytes then MaxBytes := csShortenedBytes;
     Report := ReportText(Shorter, StepPos);
     if Length(Report) > MaxBytes then
       Change(ReplyPos + 1, Length(Report), Shortened(Report, 'output', MaxBytes));
-    if IsChanged then Inc(ChangedCount);
   end;
 
 begin
@@ -283,14 +380,20 @@ begin
   StepPos := 1;
   while StepPos < FirstKept do
   begin
+    PicturesLeft := MaxInt;
+    Inc(SavedBytes, TakeOutPictures(Shorter, StepPos, PicturesLeft));
+    IsChanged := PicturesLeft < MaxInt;
     if StepKind(Shorter, StepPos) = skReply then ShortenReply(0);
+    if IsChanged then Inc(ChangedCount);
     Inc(StepPos);
   end;
   LastReply := LastReplyStep(Shorter);
   if (LastReply > 0) and (LastReply >= FirstKept) then
   begin
     StepPos := LastReply;
+    IsChanged := false;
     if StepBytes(Shorter, StepPos) > KeptBytes then ShortenReply(KeptBytes);
+    if IsChanged then Inc(ChangedCount);
   end;
   if SavedBytes < csMinReducedBytes then exit(0);
   Conversation := Shorter;
@@ -359,12 +462,16 @@ var
   LatestTask, StepPos, MarkCount: integer;
   JoinedPos: integer;  // the message whose end goes into the first user message
   Joined: string;      // what the kept steps have of it
+  JoinedPictures: TNCPictures; // and what they have of its pictures
   FirstMessage: string;
+  FirstPictures: TNCPictures;
 
-  procedure AddMark(MessageCount, LastLength: integer; const PendingReport: string);
+  procedure AddMark(MessageCount, LastLength, PictureCount: integer;
+    const PendingReport: string);
   begin
     New.Steps[MarkCount].MessageCount := MessageCount;
     New.Steps[MarkCount].LastLength := LastLength;
+    New.Steps[MarkCount].PictureCount := PictureCount;
     New.Steps[MarkCount].PendingReport := PendingReport;
     Inc(MarkCount);
   end;
@@ -374,14 +481,21 @@ begin
   New := Default(TNCConversation);
   LatestTask := OldLatestTask(Old, FirstKept);
   JoinedPos := Old.Steps[FirstKept].MessageCount - 1;
+  JoinedPictures := nil;
   case StepKind(Old, FirstKept) of
     skNewTask:
     begin
       Inc(JoinedPos);
       Joined := csSeparator + Old.Messages[JoinedPos].Content;
+      JoinedPictures := Old.Messages[JoinedPos].Pictures;
     end;
-    skJoinedTask: Joined := Copy(Old.Messages[JoinedPos].Content,
-      Old.Steps[FirstKept].LastLength + 1, MaxInt);
+    skJoinedTask:
+    begin
+      Joined := Copy(Old.Messages[JoinedPos].Content,
+        Old.Steps[FirstKept].LastLength + 1, MaxInt);
+      JoinedPictures := Copy(Old.Messages[JoinedPos].Pictures,
+        Old.Steps[FirstKept].PictureCount, MaxInt);
+    end;
     skReply: Joined := '';
   end;
 
@@ -390,28 +504,35 @@ begin
   New.Steps[0] := Old.Steps[0];
   MarkCount := 1;
   FirstMessage := FirstTask(Old);
-  AddMark(2, Length(FirstMessage), '');
+  FirstPictures := StepPictures(Old, 0);
+  AddMark(2, Length(FirstMessage), Length(FirstPictures), '');
   FirstMessage := FirstMessage + csSeparator + csSummaryOpen + LineEnding +
     Summary + LineEnding + csSummaryClose;
   if LatestTask > 0 then
   begin
-    AddMark(2, Length(FirstMessage), '');
+    AddMark(2, Length(FirstMessage), Length(FirstPictures), '');
     FirstMessage := FirstMessage + csSeparator + TaskText(Old, LatestTask);
+    AddPictures(FirstPictures, StepPictures(Old, LatestTask));
   end;
   FirstMessage := FirstMessage + Joined;
+  AddPictures(FirstPictures, JoinedPictures);
 
   for StepPos := FirstKept to High(Old.Steps) do
     with Old.Steps[StepPos] do
       if MessageCount = JoinedPos then
-        AddMark(2, Length(FirstMessage) - Length(Joined), PendingReport)
+        AddMark(2, Length(FirstMessage) - Length(Joined),
+          Length(FirstPictures) - Length(JoinedPictures), PendingReport)
       else if MessageCount = JoinedPos + 1 then
         AddMark(2, Length(FirstMessage) - Length(Old.Messages[JoinedPos].Content) +
-          LastLength, PendingReport)
-      else AddMark(MessageCount - JoinedPos + 1, LastLength, PendingReport);
+          LastLength, Length(FirstPictures) -
+          Length(Old.Messages[JoinedPos].Pictures) + PictureCount, PendingReport)
+      else AddMark(MessageCount - JoinedPos + 1, LastLength, PictureCount,
+        PendingReport);
 
   New.Messages := Copy(Old.Messages, JoinedPos - 1, MaxInt);
   New.Messages[0] := Old.Messages[0];
   New.Messages[1] := NCMessage(nrUser, FirstMessage);
+  New.Messages[1].Pictures := FirstPictures;
   Conversation := New;
 end;
 

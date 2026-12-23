@@ -38,7 +38,8 @@ type
     InputTokens, OutputTokens: Int64;
   end;
 
-// Writes the conversation, without the system prompt. Provider and Model are for
+// Writes the conversation, without the system prompt and with the names of its pictures
+// only. Provider and Model are for
 // the reader of the file only.
 procedure SaveSession(const FileName: string; AgentLoop: TNCAgentLoop;
   const Stats: TNCSessionStats; const Provider, Model: string);
@@ -72,6 +73,7 @@ var
   Text: RawByteString;
 begin
   Conversation := AgentLoop.Conversation();
+  DropPictures(Conversation, {KeptCount=}0);
   Root := TJSONObject.Create();
   try
     Root.Add('version', csSessionVersion);

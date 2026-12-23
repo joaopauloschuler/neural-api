@@ -87,6 +87,7 @@ type
     WriteError: string;         // the reason of nwrFailed
     FileSize: Int64;            // of the whole file after nwrDone
     CommandResult: TNCCommandResult;
+    Pictures: TNCPictures;      // that go to the model with CommandResult; no bytes
     TurnResult: TNCTurnResult;
     Reduction: TNCReduction;
   end;
@@ -127,7 +128,8 @@ type
     procedure MarkStep();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
-    procedure AddMessage(Role: TNCRole; const Content: string);
+    procedure AddMessage(Role: TNCRole; const Content: string;
+      const Pictures: TNCPictures = nil);
     procedure Print(const S: string);
     function NewEvent(Kind: TNCAgentEventKind; const Text: string = ''): TNCAgentEvent;
     procedure SendEvent(const Event: TNCAgentEvent);
@@ -151,29 +153,33 @@ type
     // Before a reply above the limit: shortens the old steps, then summarises them
     // when that is not enough. Else the conversation and its KV cache stay.
     procedure ReduceIfNeeded();
+    // Above csMaxPictures, takes all but the last csKeptPictures out.
+    procedure DropOldPictures();
     procedure AddArrivedText();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
       const WriteTarget: string = ''): boolean;
     // Fills the file fields of Event; returns the line about the file for the model.
     function WriteFile(const FileTag: TNCFileTag; var Event: TNCAgentEvent): string;
-    function TakeSteps(const Task: string): TNCTurnResult;
+    function TakeSteps(const Task: string; const Pictures: TNCPictures): TNCTurnResult;
     // Report is what the model has to know of the stopped step.
     function StopTurn(const Report: string): TNCTurnResult;
   protected
     // Writes the <savetofile> tags, then the <appendtofile> tags, asking for each,
     // up to the first failure, rejection or stop. Report holds the outcomes.
     function WriteFiles(const Files: TNCFileTags; out Report: string): TNCWriteResult;
-    // Runs an approved block; returns the user message that reports it.
-    function RunCommands(const Commands: string): string;
+    // Runs an approved block; returns the user message that reports it, and the
+    // pictures that go with it.
+    function RunCommands(const Commands: string; out Pictures: TNCPictures): string;
   public
     // Backend and Approval stay owned by the caller. OnText (may be nil) receives
     // the streamed replies and the command output as text to show.
     constructor Create(Backend: TNCBackend; Approval: TNCApproval;
       const ExtraInstructions: string; OnText: TNCTextEvent);
     // Works on Task until the model gives its final answer, a limit is reached
-    // or RequestStop is called.
-    function RunTurn(const Task: string): TNCTurnResult;
+    // or RequestStop is called. Pictures belong to Task.
+    function RunTurn(const Task: string;
+      const Pictures: TNCPictures = nil): TNCTurnResult;
     // Ends the running turn soon. Only sets a flag: it may be called from any
     // thread and from a signal handler. With no turn running it ends the next one.
     procedure RequestStop();
@@ -210,8 +216,8 @@ type
     // it. Default: the current directory at creation. Set it between turns.
     property WorkingDirectory: string read FWorkingDirectory
       write SetWorkingDirectory;
-    // The tool programs the system prompt names. Default: none, and no other
-    // program either. Set it between turns.
+    // The tool programs the system prompt names, without ncshow when the backend takes
+    // no pictures. Default: none, and no other program either. Set it between turns.
     property Tools: TNCTools read FTools write SetTools;
     // The name and the folders of this agent for messages, which the system prompt
     // then explains. Default: none. Set it between turns.
@@ -237,7 +243,7 @@ function CommandReport(const CommandResult: TNCCommandResult;
 implementation
 
 uses
-  SysUtils, ncprompt, ncfiles;
+  SysUtils, ncprompt, ncfiles, ncpictures;
 
 function CommandReport(const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
@@ -285,7 +291,8 @@ end;
 procedure TNCAgentLoop.SetTools(const Tools: TNCTools);
 begin
   FTools := Tools;
-  FProgramNotes := ProgramNotes(Tools);
+  if not FBackend.TakesPictures() then FTools := WithoutTool(Tools, csShowToolName);
+  FProgramNotes := ProgramNotes(FTools);
   UpdateSystemPrompt();
 end;
 
@@ -316,6 +323,7 @@ var
 begin
   Mark.MessageCount := Length(FMessages);
   Mark.LastLength := Length(FMessages[High(FMessages)].Content);
+  Mark.PictureCount := Length(FMessages[High(FMessages)].Pictures);
   Mark.PendingReport := FPendingReport;
   SetLength(FSteps, StepCount() + 1);
   FSteps[StepCount() - 1] := Mark;
@@ -341,7 +349,10 @@ begin
   FNextReductionStep := 0;
   SetLength(FMessages, Mark.MessageCount);
   if FMessages[High(FMessages)].Role = nrUser then
+  begin
     SetLength(FMessages[High(FMessages)].Content, Mark.LastLength);
+    SetLength(FMessages[High(FMessages)].Pictures, Mark.PictureCount);
+  end;
   FPendingReport := Mark.PendingReport;
   Result := true;
 end;
@@ -366,16 +377,19 @@ begin
   FMessages[0] := SystemPrompt;
 end;
 
-procedure TNCAgentLoop.AddMessage(Role: TNCRole; const Content: string);
+procedure TNCAgentLoop.AddMessage(Role: TNCRole; const Content: string;
+  const Pictures: TNCPictures);
 begin
   if (Role = nrUser) and (FMessages[High(FMessages)].Role = nrUser) then
   begin
     FMessages[High(FMessages)].Content := FMessages[High(FMessages)].Content +
       LineEnding + LineEnding + Content;
+    AddPictures(FMessages[High(FMessages)].Pictures, Pictures);
     exit;
   end;
   SetLength(FMessages, Length(FMessages) + 1);
   FMessages[High(FMessages)] := NCMessage(Role, Content);
+  FMessages[High(FMessages)].Pictures := Pictures;
 end;
 
 procedure TNCAgentLoop.Print(const S: string);
@@ -571,6 +585,20 @@ begin
     FNextReductionStep := StepCount() + csStepsBetweenReductions;
 end;
 
+procedure TNCAgentLoop.DropOldPictures();
+var
+  Reduced: TNCConversation;
+  DroppedCount: integer;
+begin
+  if PictureCount(FMessages) <= csMaxPictures then exit;
+  Reduced := Conversation();
+  DroppedCount := DropPictures(Reduced, csKeptPictures);
+  FMessages := Reduced.Messages;
+  FSteps := Reduced.Steps;
+  Print(Format('[context: the %d oldest pictures are no longer sent]',
+    [DroppedCount]) + LineEnding);
+end;
+
 procedure TNCAgentLoop.AddArrivedText();
 var
   ArrivedText: string;
@@ -679,13 +707,20 @@ begin
     end;
 end;
 
-function TNCAgentLoop.RunCommands(const Commands: string): string;
+function TNCAgentLoop.RunCommands(const Commands: string;
+  out Pictures: TNCPictures): string;
 var
   Event: TNCAgentEvent;
+  PicturePos: integer;
 begin
   Event := NewEvent(nakCommandOutput);
-  Event.CommandResult := RunShellCommands(Commands, FCommandTimeoutSeconds,
-    FMaxOutputChars, FWorkingDirectory, @StopRequested);
+  Event.CommandResult := RunWithPictures(Commands, FBackend.TakesPictures(),
+    FCommandTimeoutSeconds, FMaxOutputChars, FWorkingDirectory, @StopRequested,
+    Pictures);
+  // TakeSteps drops the message of a turn that was stopped after the commands ended.
+  if StopRequested() then Pictures := nil;
+  Event.Pictures := Copy(Pictures);
+  for PicturePos := 0 to High(Event.Pictures) do Event.Pictures[PicturePos].PNG := '';
   Result := CommandReport(Event.CommandResult, FCommandTimeoutSeconds);
   Print(Result + LineEnding);
   SendEvent(Event);
@@ -697,7 +732,8 @@ begin
   Result := ntrStopped;
 end;
 
-function TNCAgentLoop.RunTurn(const Task: string): TNCTurnResult;
+function TNCAgentLoop.RunTurn(const Task: string;
+  const Pictures: TNCPictures): TNCTurnResult;
 var
   Event: TNCAgentEvent;
 begin
@@ -706,7 +742,7 @@ begin
   FTurnInputTokens := 0;
   FTurnOutputTokens := 0;
   try
-    Result := TakeSteps(Task);
+    Result := TakeSteps(Task, Pictures);
   finally
     ClearStopRequest();
   end;
@@ -715,8 +751,10 @@ begin
   SendEvent(Event);
 end;
 
-function TNCAgentLoop.TakeSteps(const Task: string): TNCTurnResult;
+function TNCAgentLoop.TakeSteps(const Task: string;
+  const Pictures: TNCPictures): TNCTurnResult;
 var
+  BlockPictures: TNCPictures;
   StepCnt: integer;
   Reply: TNCReply;
   ParsedReply: TNCParsedReply;
@@ -724,13 +762,14 @@ var
 begin
   MarkStep();
   if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
-  AddMessage(nrUser, FPendingReport + Task);
+  AddMessage(nrUser, FPendingReport + Task, Pictures);
   FPendingReport := '';
   for StepCnt := 1 to FMaxSteps do
   begin
     if StopRequested() then exit(StopTurn(''));
     FStep := StepCnt;
     AddArrivedText();
+    DropOldPictures();
     ReduceIfNeeded();
     if StopRequested() then exit(StopTurn(''));
     if Assigned(FOnReplyRequest) then FOnReplyRequest();
@@ -774,9 +813,9 @@ begin
           FPendingReport := WriteReport;
           exit(ntrNotApproved);
         end;
-        WriteReport := WriteReport + RunCommands(ParsedReply.Body);
+        WriteReport := WriteReport + RunCommands(ParsedReply.Body, BlockPictures);
         if StopRequested() then exit(StopTurn(WriteReport + LineEnding));
-        AddMessage(nrUser, WriteReport);
+        AddMessage(nrUser, WriteReport, BlockPictures);
       end;
       nrkCutRunCode: AddMessage(nrUser, WriteReport + csCutCommandsMessage);
       nrkNoTag:

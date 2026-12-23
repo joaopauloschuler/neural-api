@@ -207,6 +207,8 @@ begin
   WriteLn('                        openai: sent only when given), or ', csOmittedEffort,
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
+  WriteLn('  --pictures on|off     send the pictures that ', csShowToolName, ' shows to the model');
+  WriteLn('                        (default: anthropic on, openai off)');
   WriteLn('  --context-length N    tokens the model can hold: old steps are shortened');
   WriteLn('                        before the conversation exceeds it (default:');
   WriteLn('                        ', csContextLengthVariable, ', else unknown)');
@@ -290,6 +292,7 @@ begin
     end
     else if Flag = '--model' then Options.Provider.Model := TakeValue()
     else if Flag = '--endpoint' then Options.Provider.Endpoint := TakeValue()
+    else if Flag = '--pictures' then Options.Provider.Pictures := TakeOnOff()
     else if Flag = csContextLengthFlag then
       Options.Provider.ContextLength := TakePositiveInteger()
     else if Flag = '--effort' then

@@ -65,6 +65,7 @@ type
     FInstructions: string;
     FNeedsInstructions: boolean; // the conversation does not hold them yet
     FShellReports: string;       // of !!cmd, for the next task
+    FShellPictures: TNCPictures; // and what ncshow showed in them
     FStats: TNCSessionStats;
     // One or more lines of NeuralCoder, control characters marked.
     procedure PrintLine(const S: string);
@@ -84,9 +85,10 @@ type
     function UserPath(const Path: string): string;
     // Joins continued lines; false at the end of the input.
     function ReadInput(out Text: string): boolean;
-    // Runs a command of the user; returns the text that reports it to the model.
-    function RunUserCommand(const Command: string): string;
-    procedure RunTask(const Task: string);
+    // Runs a command of the user; returns the text that reports it to the model, and
+    // the pictures that go with it.
+    function RunUserCommand(const Command: string; out Pictures: TNCPictures): string;
+    procedure RunTask(const Task: string; const Pictures: TNCPictures = nil);
     procedure ChangeDirectory(const Directory: string);
     procedure ChangeModel(const Name: string);
     procedure ChangeAutoApprove(const Value: string);
@@ -139,7 +141,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
-  ncproviders, ncconversation, ncmessages, ncmemberstart;
+  ncproviders, ncconversation, ncmessages, ncmemberstart, ncpictures;
 
 type
   TCommandHelp = record
@@ -461,6 +463,8 @@ begin
     if Options.HasTemperature then
       PrintSetting('Temperature', FormatFloat('0.######', Options.Temperature));
   end;
+  PrintSetting('Pictures', IfThen(FBackend.TakesPictures(),
+    'sent to the model (' + csShowToolName + ')', 'not sent'));
   PrintSetting('Context length', ContextLengthText());
   PrintSetting('Max steps', IntToStr(FAgentLoop.MaxSteps));
   PrintSetting('Command timeout', IntToStr(FAgentLoop.CommandTimeoutSeconds) + 's');
@@ -488,16 +492,18 @@ begin
     ' | Auto-approve: ' + OnOff(FApproval.AutoApprove) + ' | Context: ', ContextUse());
 end;
 
-function TNCRepl.RunUserCommand(const Command: string): string;
+function TNCRepl.RunUserCommand(const Command: string;
+  out Pictures: TNCPictures): string;
 var
   CommandResult: TNCCommandResult;
   Note: string;
 begin
   BeginInterruptible(FAgentLoop);
   try
-    CommandResult := RunShellCommands(Command, FAgentLoop.CommandTimeoutSeconds,
-      FAgentLoop.MaxOutputChars, FAgentLoop.WorkingDirectory,
-      @FAgentLoop.StopRequested, @FTerminal.PrintModelText);
+    CommandResult := RunWithPictures(Command, FBackend.TakesPictures(),
+      FAgentLoop.CommandTimeoutSeconds, FAgentLoop.MaxOutputChars,
+      FAgentLoop.WorkingDirectory, @FAgentLoop.StopRequested, Pictures,
+      @FTerminal.PrintModelText);
   finally
     EndInterruptible();
   end;
@@ -523,8 +529,9 @@ begin
     '<output>' + LineEnding + Result + '</output>' + LineEnding + '</shell>';
 end;
 
-procedure TNCRepl.RunTask(const Task: string);
+procedure TNCRepl.RunTask(const Task: string; const Pictures: TNCPictures);
 var
+  TaskPictures: TNCPictures;
   FullTask, Failure: string;
   TurnResult: TNCTurnResult;
   StartTime: QWord;
@@ -535,11 +542,15 @@ begin
   FNeedsInstructions := false;
   FullTask := FullTask + FShellReports;
   FShellReports := '';
+  // In the order of the text.
+  TaskPictures := Copy(Pictures);
+  AddPictures(TaskPictures, FShellPictures);
+  FShellPictures := nil;
   Failure := '';
   StartTime := GetTickCount64();
   BeginInterruptible(FAgentLoop);
   try
-    TurnResult := FAgentLoop.RunTurn(FullTask);
+    TurnResult := FAgentLoop.RunTurn(FullTask, TaskPictures);
     Failure := TurnProblem(TurnResult, FAgentLoop.MaxSteps);
     if TurnResult = ntrStopped then
       Failure := Failure + ' The conversation is kept.'
@@ -623,6 +634,7 @@ begin
   FAgentLoop.RestoreConversation(Default(TNCConversation));
   FStats := Default(TNCSessionStats);
   FShellReports := '';
+  FShellPictures := nil;
   FNeedsInstructions := true;
   PrintBanner();
 end;
@@ -739,6 +751,7 @@ var
   Text, Arguments, ShellCommand: string;
   Command: TNCSlashCommand;
   MarkCount: integer;
+  Pictures: TNCPictures;
 begin
   Result := true;
   Text := Trim(Input);
@@ -763,10 +776,15 @@ begin
       (Text[MarkCount + 1] = '!') do Inc(MarkCount);
     ShellCommand := Trim(Copy(Text, MarkCount + 1, MaxInt));
     if ShellCommand = '' then exit;
-    Arguments := RunUserCommand(ShellCommand);
-    if MarkCount = 2 then FShellReports := FShellReports + LineEnding + Arguments
+    Arguments := RunUserCommand(ShellCommand, Pictures);
+    if MarkCount = 2 then
+    begin
+      FShellReports := FShellReports + LineEnding + Arguments;
+      AddPictures(FShellPictures, Pictures);
+    end
     else if MarkCount = 3 then
-      RunTask('Analyze the output of the command above.' + LineEnding + Arguments);
+      RunTask('Analyze the output of the command above.' + LineEnding + Arguments,
+        Pictures);
   except
     on E: Exception do PrintLine('Error: ' + E.Message);
   end;

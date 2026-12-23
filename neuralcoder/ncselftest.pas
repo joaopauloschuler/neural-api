@@ -36,7 +36,7 @@ uses
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
-  ncmemberstart, nclisten, ncrepl;
+  ncmemberstart, nclisten, ncrepl, neuralvolume, neuraldatasets, base64;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -47,12 +47,14 @@ type
     FStopReasonWithoutStop: TNCStopReason;
     FReplyCount: integer;
     FContextLength: integer;
+    FTakesPictures: boolean;
     FSummaryReply: string; // to a request without a system prompt, when not ''
     FRequests: array of TNCMessages; // of each Generate call
   public
     constructor Create(const Replies: array of string;
       StopReasonWithoutStop: TNCStopReason = nsrEndOfReply);
     function ContextLength(): integer; override;
+    function TakesPictures(): boolean; override;
     // The replies in turn; the last one repeats.
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -230,6 +232,11 @@ end;
 function TNCScriptedBackend.ContextLength(): integer;
 begin
   Result := FContextLength;
+end;
+
+function TNCScriptedBackend.TakesPictures(): boolean;
+begin
+  Result := FTakesPictures;
 end;
 
 function TNCScriptedBackend.Generate(const Messages: TNCMessages;
@@ -866,6 +873,8 @@ begin
 end;
 
 procedure TNCTurnObserver.TakeEvent(const Event: TNCAgentEvent);
+var
+  Picture: TNCPicture;
 begin
   if Event.Kind = nakReplyText then
   begin
@@ -881,8 +890,14 @@ begin
     nakFileOutcome: FEvents := FEvents + Format('|%s:%s:%s:%d:%d',
       [csTagNames[Event.FileTagKind], Event.FileName, Event.WriteTarget,
       Ord(Event.WriteResult), Event.FileSize]);
-    nakCommandOutput: FEvents := FEvents + Format('|output:%s:%d',
-      [Event.CommandResult.Output, Event.CommandResult.ExitCode]);
+    nakCommandOutput:
+    begin
+      FEvents := FEvents + Format('|output:%s:%d',
+        [Event.CommandResult.Output, Event.CommandResult.ExitCode]);
+      for Picture in Event.Pictures do
+        FEvents := FEvents + Format('|picture:%s:%dx%d:%d', [Picture.Name,
+          Picture.Width, Picture.Height, Length(Picture.PNG)]);
+    end;
     nakReduction:
     begin
       FReducedSteps := Event.Reduction.StepCount;
@@ -2721,6 +2736,367 @@ begin
   end;
 end;
 
+const
+  csPictureLine = 'Picture 1: s.png, 60x30, sent as 60x30';
+
+procedure SaveTestPicture(const FileName: string);
+var
+  Volume: TNNetVolume;
+begin
+  Volume := TNNetVolume.Create(60, 30, 3, 100);
+  try
+    SaveImageFromVolumeIntoPNGFile(Volume, FileName, {pByteSamples=}true);
+  finally
+    Volume.Free;
+  end;
+end;
+
+function TestPicture(const Name: string; Width, Height: integer): TNCPicture;
+begin
+  Result := Default(TNCPicture);
+  Result.PNG := 'png of ' + Name;
+  Result.Name := Name;
+  Result.Width := Width;
+  Result.Height := Height;
+end;
+
+// A block shows a picture; Answers are the two replies of the server. The body of the
+// second request has the picture in message MessagePos.
+procedure CheckPictureRequest(Provider: TNCProvider; const Folder: string;
+  const Answers: array of string; MessagePos: integer;
+  const DataPath, DataPrefix: string);
+var
+  Session: TNCScriptedSession;
+  Transport: TNCRecordedTransport;
+  Options: TNCProviderOptions;
+  Request: TJSONData;
+  Name, Path: string;
+begin
+  Name := csProviderNames[Provider] + ': ';
+  Options := TestOptions(Provider);
+  Options.Pictures := nswOn;
+  Transport := TNCRecordedTransport.Create(Answers, 1000);
+  Session := TNCScriptedSession.Create([], CreateProviderBackend(Options, Transport));
+  try
+    Session.Take('/cd ' + Folder);
+    Session.Take('look');
+    Request := GetJSON(Transport.FBody);
+    try
+      Path := 'messages[' + IntToStr(MessagePos) + '].content';
+      Check((PictureCount(Session.FLoop.Messages) = 1) and
+        (Request.FindPath(Path).Count = 2) and (JSONText(Request, Path + DataPath) =
+        DataPrefix + EncodeStringBase64(Session.FLoop.Messages[3].Pictures[0].PNG)),
+        Name + 'the picture is in the request');
+      Check((JSONText(Request, Path + '[1].type') = 'text') and
+        (JSONText(Request, Path + '[1].text') = Session.Content(3)) and
+        (Pos(csPictureLine, Session.Content(3)) > 0), Name + 'the text follows');
+      Check((JSONText(Request, Path + '[0].type') + JSONText(Request, Path +
+        '[0].source.type') + JSONText(Request, Path + '[0].source.media_type') =
+        IfThen(Provider = npAnthropic, 'imagebase64image/png', 'image_url')),
+        Name + 'type of the picture');
+      Check(Pos('{ "role" : "user", "content" : "look" }', Transport.FBody) > 0,
+        Name + 'a message without pictures stays a string');
+    finally
+      Request.Free;
+    end;
+    Check(Pos('sent to the model (ncshow)', Session.Take('/show-config')) > 0,
+      Name + '/show-config');
+  finally
+    Session.Free;
+  end;
+end;
+
+procedure TestPictureRequests(const Folder: string);
+const
+  csBlock = '<runcode>ncshow s.png</runcode>';
+  csAnswer = '<final_answer>ok</final_answer>';
+var
+  Messages: TNCMessages;
+  Options: TNCProviderOptions;
+  Request: TJSONData;
+
+  function AnthropicAnswer(const Text: string): string;
+  begin
+    Result := '200||' + AnthropicDelta('"type": "text_delta", "text": "' + Text + '"') +
+      AnthropicEvent('message_stop', '');
+  end;
+
+  function HasAdvice(const Answer: string): boolean;
+  begin
+    Result := Pos('--pictures off stops', RunProvider(Options, Messages,
+      [Answer]).Error) > 0;
+  end;
+
+begin
+  SaveTestPicture(Folder + 's.png');
+  CheckPictureRequest(npAnthropic, Folder, [AnthropicAnswer(csBlock),
+    AnthropicAnswer(csAnswer)], 2, '[0].source.data', '');
+  CheckPictureRequest(npOpenAI, Folder, ['200||' + OpenAIText(csBlock) +
+    OpenAIEnd('stop'), '200||' + OpenAIText(csAnswer) + OpenAIEnd('stop')], 3,
+    '[0].image_url.url', 'data:image/png;base64,');
+
+  Options := TestOptions(npAnthropic);
+  SetLength(Messages, 2);
+  Messages[0] := NCMessage(nrUser, 'one');
+  Messages[1] := NCMessage(nrUser, 'two');
+  Check(not HasAdvice('400||{}'), 'no advice without a picture');
+  AddPictures(Messages[0].Pictures, [TestPicture('a', 1, 1)]);
+  AddPictures(Messages[1].Pictures, [TestPicture('b', 1, 1)]);
+  Request := GetJSON(RunProvider(Options, Messages, [AnthropicAnswer('x')]).Body);
+  Check((Request.FindPath('messages').Count = 1) and
+    (DecodeStringBase64(JSONText(Request, 'messages[0].content[0].source.data')) =
+    'png of a') and (DecodeStringBase64(JSONText(Request,
+    'messages[0].content[1].source.data')) = 'png of b') and (JSONText(Request,
+    'messages[0].content[2].text') = 'one' + LineEnding + LineEnding + 'two'),
+    'merged messages keep their pictures in order');
+  Request.Free;
+  Check(HasAdvice('400||{}') and not HasAdvice('401||{}'),
+    'advice when the server refuses a picture');
+
+  Options := TestOptions(npOpenAI);
+  with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
+  begin
+    Check(not TakesPictures(), 'openai: no pictures by default');
+    Free;
+  end;
+  Options := TestOptions(npAnthropic);
+  with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
+  begin
+    Check(TakesPictures(), 'anthropic: pictures by default');
+    Free;
+  end;
+  Options.Pictures := nswOff;
+  with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
+  begin
+    Check(not TakesPictures(), 'anthropic: --pictures off');
+    Free;
+  end;
+  Options := Default(TNCProviderOptions);
+  Options.Pictures := nswOn;
+  Check(Pos('--pictures on needs', CompleteProviderOptions(Options)) = 1,
+    'local: --pictures on is refused');
+end;
+
+{$IFDEF UNIX}
+// A session whose model takes pictures.
+function PictureSession(const Folder: string;
+  const Replies: array of string): TNCScriptedSession;
+begin
+  Result := TNCScriptedSession.Create(Replies);
+  (Result.FBackend as TNCScriptedBackend).FTakesPictures := true;
+  Result.Take('/cd ' + Folder);
+end;
+
+procedure TestPictureBlocks(const Folder: string);
+const
+  csAnswer = '<final_answer>ok</final_answer>';
+  csThree = '<runcode>ncshow s.png s.png s.png</runcode>';
+var
+  Session, Loaded: TNCScriptedSession;
+  Observer: TNCTurnObserver;
+  Shown, Before, BlockFolder: string;
+
+  function Pictures(MessagePos: integer): integer;
+  begin
+    Result := Length(Session.FLoop.Messages[MessagePos].Pictures);
+  end;
+
+begin
+  Check(IsOnSearchPath('ncshow'), 'ncshow is beside NeuralCoder (lazbuild ncshow.lpi)');
+  SaveTestPicture(Folder + 's.png');
+  Observer := TNCTurnObserver.Create();
+  Session := PictureSession(Folder, ['<runcode>echo "' + csPictureLine + '"</runcode>',
+    '<runcode>D="$NEURALCODER_PICTURES"; stat -c %a "$D"; mkdir "$D/1" "$D/2";' +
+    ' echo no >"$D/1/picture.png"; ln -s "$PWD/s.png" "$D/2/picture.png";' +
+    ' ncshow s.png; echo "$D" >folder</runcode>', csAnswer]);
+  try
+    Session.FLoop.OnEvent := @Observer.TakeEvent;
+    Session.Take('look');
+    Check((Pos(csPictureLine, Session.Content(3)) > 0) and (Pictures(3) = 0),
+      'printed text attaches nothing');
+    Check((Pictures(5) = 1) and (Session.FLoop.Messages[5].Pictures[0].Name = 's.png') and
+      (Pos('700'#10'Picture 3: s.png', Session.Content(5)) > 0),
+      'only the picture of ncshow is attached: ' + Session.Content(5));
+    Check(Pos(':0|picture:s.png:60x30:0|', Observer.FEvents) > 0,
+      'the event names the picture: ' + Observer.FEvents);
+    BlockFolder := Trim(FileText(Folder + 'folder'));
+    Check((BlockFolder <> '') and not DirectoryExists(BlockFolder),
+      'the folder of the block is removed');
+    Session.Take('/undo-steps 2');
+    Check(PictureCount(Session.FLoop.Messages) = 0, 'undo removes the picture');
+
+    Session.Take('!ncshow s.png');
+    Session.Take('!!ncshow s.png');
+    Session.Take('!!!ncshow s.png s.png');
+    Check((Pictures(3) = 3) and (Pos(csPictureLine, Session.Content(3)) > 0),
+      '!! and !!! attach pictures');
+    Before := Session.Content(3);
+    Session.Take('/undo-steps');
+    Session.FLoop.RunTurn('more', [TestPicture('t', 9, 9)]);
+    Check((Pictures(3) = 4) and (Session.Content(3) = Before + #10#10'more'),
+      'a task with a picture joins the message');
+    Session.Take('/undo-steps 2');
+    Check((Pictures(3) = 3) and (Session.Content(3) = Before),
+      'undo takes only the picture of the task out');
+  finally
+    Session.Free;
+    Observer.Free;
+  end;
+
+  Session := PictureSession(Folder, [csThree, csThree, csThree, csAnswer]);
+  Loaded := TNCScriptedSession.Create([csAnswer]);
+  try
+    Session.Take('look');
+    Check((Pictures(3) = 0) and (Pictures(5) = 1) and (Pictures(7) = 3) and
+      (PictureCount((Session.FBackend as TNCScriptedBackend).FRequests[2]) = 6) and
+      (PictureCount((Session.FBackend as TNCScriptedBackend).FRequests[3]) = 4),
+      'above 8 pictures the newest 4 stay');
+    Check(AnsiEndsStr(#10'[No longer attached: s.png, s.png, s.png. ncshow FILE shows' +
+      ' a picture again.]', Session.Content(3)), 'a note names the dropped pictures: ' +
+      Session.Content(3));
+    Before := Session.Content(5);
+    Session.Take('/session-save p');
+    Check((PictureCount(Session.FLoop.Messages) = 4) and
+      (Session.Content(5) = Before), 'saving keeps the pictures of the session');
+    Loaded.Take('/session-load ' + Folder + 'p');
+    Shown := Loaded.Content(7);
+    Check((PictureCount(Loaded.FLoop.Messages) = 0) and
+      (Pos(csPictureLine, Shown) > 0) and (Pos('[No longer attached: s.png', Shown) > 0)
+      and (Loaded.FLoop.StepCount() = 5), 'a loaded session has the lines only');
+    Session.Take('/undo-steps 2');
+    Check((Session.Content(5) = Before) and (Pictures(5) = 1) and
+      (Length(Session.FLoop.Messages) = 6), 'undo after pictures were dropped');
+  finally
+    Loaded.Free;
+    Session.Free;
+  end;
+
+  Session := PictureSession(Folder, ['<runcode>ncshow s.png; kill -INT $PPID;' +
+    ' sleep 7.6543</runcode>', csAnswer]);
+  CatchInterrupts();
+  try
+    Session.Take('look');
+    Session.Take('go on');
+    Check((Pos(csPictureLine, Session.Content(3)) > 0) and
+      (PictureCount(Session.FLoop.Messages) = 0), 'a stopped block attaches nothing');
+  finally
+    ReleaseInterrupts();
+    Session.Free;
+  end;
+
+  Session := TNCScriptedSession.Create(['<runcode>ncshow s.png</runcode>', csAnswer]);
+  try
+    Session.Take('/cd ' + Folder);
+    Session.FLoop.Tools := FindTools(OwnDirectory(), [], Shown);
+    Check((Pos('ncshow', Session.Content(0)) = 0) and
+      (Pos('not sent', Session.Take('/show-config')) > 0),
+      'the prompt has no ncshow for a model without pictures');
+    Session.Take('look');
+    Check((Pos('tesseract FILE stdout'#10'Exit code: 2', Session.Content(3)) > 0) and
+      (Pictures(3) = 0), 'ncshow tells that the model takes no pictures');
+    (Session.FBackend as TNCScriptedBackend).FTakesPictures := true;
+    Session.FLoop.Tools := FindTools(OwnDirectory(), [], Shown);
+    Check((Pos(#10'- ncshow: shows picture files', Session.Content(0)) > 0) and
+      ((Pos(#10'import -window root screen.png && ncshow screen.png'#10,
+      Session.Content(0)) > 0) = IsOnSearchPath('import')), 'ncshow in the prompt');
+  finally
+    Session.Free;
+  end;
+end;
+{$ENDIF}
+
+// Undoing the last Count steps takes the same number of pictures from both.
+function UndoTakesSamePictures(const First, Second: TNCConversation;
+  Count: integer): boolean;
+var
+  Loops: array[0..1] of TNCAgentLoop;
+  Before: array[0..1] of integer;
+  Backend: TNCScriptedBackend;
+  Removed: TNCMessage;
+  LoopPos: integer;
+begin
+  Result := true;
+  Backend := TNCScriptedBackend.Create(['ok']);
+  for LoopPos := 0 to 1 do
+    Loops[LoopPos] := TNCAgentLoop.Create(Backend, nil, '', nil);
+  Loops[0].RestoreConversation(First);
+  Loops[1].RestoreConversation(Second);
+  while Count > 0 do
+  begin
+    for LoopPos := 0 to 1 do
+    begin
+      Before[LoopPos] := PictureCount(Loops[LoopPos].Messages);
+      Result := Result and Loops[LoopPos].UndoStep(Removed);
+      Dec(Before[LoopPos], PictureCount(Loops[LoopPos].Messages));
+    end;
+    Result := Result and (Before[0] = Before[1]);
+    Dec(Count);
+  end;
+  for LoopPos := 0 to 1 do Loops[LoopPos].Free;
+  Backend.Free;
+end;
+
+procedure TestPicturesOfOldSteps();
+var
+  Conversation, Reduced: TNCConversation;
+  TaskPos, FirstKept, StepCount, ExpectedCount: integer;
+  IsNewMessage, IsRight: boolean;
+
+  // One picture for each task and each report.
+  procedure AddOneEach(var Target: TNCConversation);
+  var
+    Position: integer;
+  begin
+    for Position := 1 to High(Target.Messages) do
+      if Target.Messages[Position].Role = nrUser then
+        AddPictures(Target.Messages[Position].Pictures, [TestPicture('a', 1568, 784)]);
+    for Position := 0 to High(Target.Steps) do
+      with Target.Steps[Position] do
+      begin
+        PictureCount := Length(Target.Messages[MessageCount - 1].Pictures);
+        // A second task joined the message: the picture behind the mark is its own.
+        if (MessageCount > 1) and
+          (LastLength < Length(Target.Messages[MessageCount - 1].Content)) then
+          AddPictures(Target.Messages[MessageCount - 1].Pictures,
+            [TestPicture('b', 1568, 784)]);
+      end;
+  end;
+
+begin
+  Check((MessageBytes([NCMessage(nrUser, 'abc')]) = 3) and
+    (PictureBytes([TestPicture('a', 1092, 1092)]) = 1521 * csBytesPerToken) and
+    (PictureBytes([TestPicture('a', 3840, 2160)]) = 4784 * csBytesPerToken),
+    'pictures count as the documented tokens');
+  for TaskPos := 1 to 4 do
+    for IsNewMessage := false to true do
+      for FirstKept := 2 to 5 do
+      begin
+        Conversation := LongConversation(4, TaskPos, IsNewMessage);
+        AddOneEach(Conversation);
+        Reduced := Conversation;
+        IsRight := DropPictures(Reduced, 2) = PictureCount(Conversation.Messages) - 2;
+        IsRight := IsRight and (PictureCount(Reduced.Messages) = 2) and
+          (Length(Reduced.Steps) = 6);
+        Reduced := Conversation;
+        // The only old step has no report and no picture: that saves too little.
+        if IsNewMessage and (TaskPos = 1) and (FirstKept = 2) then ExpectedCount := 0
+        else ExpectedCount := FirstKept - 1;
+        IsRight := IsRight and (ShortenSteps(Reduced, FirstKept, High(Int64)) =
+          ExpectedCount) and UndoTakesSamePictures(Conversation, Reduced,
+          6 - FirstKept) and
+          (PictureCount(Conversation.Messages) = 6 - Ord(IsNewMessage));
+        Check(IsRight, Format('pictures of shortened steps: %d %d %s',
+          [TaskPos, FirstKept, BoolToStr(IsNewMessage, true)]));
+        OldStepsText(Conversation, FirstKept, StepCount);
+        if StepCount = 0 then continue;
+        Reduced := Conversation;
+        ReplaceOldSteps(Reduced, FirstKept, 'summary');
+        Check(UndoTakesSamePictures(Conversation, Reduced, 6 - FirstKept),
+          Format('pictures of steps kept by a summary: %d %d %s',
+          [TaskPos, FirstKept, BoolToStr(IsNewMessage, true)]));
+      end;
+end;
+
 procedure TestInstructions(const Folder: string);
 var
   Session: TNCScriptedSession;
@@ -3150,9 +3526,10 @@ end;
 procedure TestMemberArguments();
 begin
   Check(MemberArguments(TStringArray.Create('listen', 'm', '-p', 'x', '--ctx', '9',
-    '--grammar', 'g', '--auto-approve', 'on', '--system', 'a'#10'b', '--gpu'), 'm') =
+    '--grammar', 'g', '--auto-approve', 'on', '--system', 'a'#10'b', '--gpu',
+    '--pictures', 'on'), 'm') =
     ExpandFileName('m') + #10'--ctx'#10'9'#10'--grammar'#10 + ExpandFileName('g') +
-    #10'--gpu', 'arguments of a member');
+    #10'--gpu'#10'--pictures'#10'on', 'arguments of a member');
   {$IFDEF UNIX}
   ExportMemberSettings('--model'#10'a', 'K');
   ExportMemberModel('b');
@@ -3204,8 +3581,11 @@ begin
   TestInTemporaryFolder(@TestSessionFile);
   TestInTemporaryFolder(@TestReplProvider);
   TestInTemporaryFolder(@TestInstructions);
+  TestPicturesOfOldSteps();
+  TestInTemporaryFolder(@TestPictureRequests);
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);
+  TestInTemporaryFolder(@TestPictureBlocks);
   {$ENDIF}
   TestMessageSettings();
   TestInTemporaryFolder(@TestListener);

@@ -38,6 +38,9 @@ function WriteTextFile(const WriteTarget, Content: string;
 function ReadTextFile(const FileName: string): string;
 // The bytes of stdin up to its end.
 function ReadStdin(): string;
+// Deletes Folder, which ends with a path delimiter, and what it holds; a symbolic
+// link is deleted, not followed.
+procedure DeleteFolder(const Folder: string);
 
 implementation
 
@@ -171,6 +174,21 @@ begin
     Text.Free;
     Source.Free;
   end;
+end;
+
+procedure DeleteFolder(const Folder: string);
+var
+  Found: TSearchRec;
+begin
+  if FindFirst(Folder + '*', faAnyFile or faSymLink, Found) = 0 then
+  repeat
+    if (Found.Name = '.') or (Found.Name = '..') then continue;
+    if (Found.Attr and (faDirectory or faSymLink)) = faDirectory then
+      DeleteFolder(Folder + Found.Name + PathDelim)
+    else DeleteFile(Folder + Found.Name);
+  until FindNext(Found) <> 0;
+  FindClose(Found);
+  RemoveDir(Folder);
 end;
 
 end.

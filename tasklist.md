@@ -5760,26 +5760,14 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
-- [ ] NC7a — Showing a picture to the model, for the openai and anthropic
-      providers. The tool executable `ncshow FILE...` (PNG, JPEG, BMP, GIF in;
-      downscaled to a longest side, `--max-side N`; PNG out) writes the
-      pictures into a private folder that NeuralCoder names in
-      `NEURALCODER_PICTURES` for each command block; the loop takes them when
-      the block ends and attaches them to the next user message, with one
-      text line per picture. Text printed by a command never attaches
-      anything. `TNCMessage` carries pictures; `TNCBackend.TakesPictures`
-      says whether the model takes them (anthropic: yes; openai:
-      `--pictures on`); without it `ncshow` is left out of the system prompt
-      and answers with a hint to use `tesseract`. The context reduction drops
-      the pictures of old steps; session files keep the text line only.
 - [ ] NC7b — Pictures for local checkpoints with vision. `TNCLocalBackend`
       sets `PlainTextContent`, and the engine refuses attachments with it:
       `ChatReply` needs a form that takes the pictures per message, where
       only the placeholders the engine inserts become control tokens. Needs
-      NC7a and a run with a real vision checkpoint.
+      a run with a real vision checkpoint.
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
       and the names and sizes of the pictures in the `output` event. Needs
-      NC7a and NC14.
+      NC14.
 - [ ] NC8c — Agents for a leader whose provider needs an API key: `ncmsg start`
       refuses inside NeuralCoder, because the commands of the model do not get
       the key. The leader process, which has it, could start the agents on a

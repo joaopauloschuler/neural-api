@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, ssockets, ncbackend;
+  Classes, SysUtils, fpjson, ssockets, ncbackend, ncapproval;
 
 const
   csConnectTimeoutMs = 15000;
@@ -106,6 +106,7 @@ type
     Temperature: double;
     ContextLength: integer;      // 0 = unknown
     ContextLengthSource: string; // the flag or variable that gave it
+    Pictures: TNCSwitch;         // unset: as the provider is known to take them
   end;
 
   // A provider adds the request and the decoding of one event.
@@ -117,6 +118,7 @@ type
     FScanner: TNCStopScanner;    // of the Generate call in progress
     FErrorBody: string;
     FHasReplyEnded: boolean;
+    FIsRefused: boolean;         // the server refused the content of the request
     FStopStringTime: QWord;      // when FScanner stopped
     FOnNotice: TNCTextEvent;
     FTokensPerByte: double;      // of the last counted conversation, else 0
@@ -151,6 +153,7 @@ type
     // What the server reported for the last conversation, scaled to the bytes of
     // Messages; the estimate until a server reports its input tokens.
     function CountTokens(const Messages: TNCMessages): integer; override;
+    function TakesPictures(): boolean; override;
     property Options: TNCProviderOptions read FOptions;
     // Set it between replies; the other options stay.
     property Model: string read FOptions.Model write FOptions.Model;
@@ -180,6 +183,8 @@ uses
 
 const
   csMaskedKey = '[key]';
+  csPictureAdvice = ' (the request holds pictures: /undo-steps removes the picture;' +
+    ' --pictures off stops sending them)';
   csMaxErrorBodyBytes = 65536;
   csStopPollMs = 100;
   {$IFDEF WINDOWS}
@@ -580,6 +585,16 @@ begin
   end;
 end;
 
+// Whether the status may be about the content of the request, and not about the key,
+// the address or the load of the server. Some servers answer a picture with 500.
+function IsContentStatus(StatusCode: integer): boolean;
+begin
+  case StatusCode of
+    401, 403, 404, 408, 409, 429, 501..599: Result := false;
+    else Result := true;
+  end;
+end;
+
 constructor TNCHttpBackend.Create(const Options: TNCProviderOptions;
   Transport: TNCHttpTransport);
 begin
@@ -732,10 +747,12 @@ begin
   while not StopRequested() do
   begin
     Answer.RetryAfter := '';
+    FIsRefused := false;
     try
       Answer := Exchange(Body);
       if IsSuccess(Answer.StatusCode) then exit;
       Failure := StatusFailure();
+      FIsRefused := IsContentStatus(Answer.StatusCode);
       CanRetry := IsRetryStatus(Answer.StatusCode);
     except
       on E: ENCBackendError do
@@ -799,6 +816,8 @@ begin
         if FOptions.Key <> '' then
           ErrorMessage := StringReplace(ErrorMessage, FOptions.Key, csMaskedKey,
             [rfReplaceAll]);
+        if FIsRefused and (PictureCount(Messages) > 0) then
+          ErrorMessage := ErrorMessage + csPictureAdvice;
         raise ENCBackendError.Create(ErrorMessage);
       end;
     end;
@@ -811,6 +830,13 @@ begin
   finally
     FreeAndNil(FScanner);
   end;
+end;
+
+function TNCHttpBackend.TakesPictures(): boolean;
+begin
+  // An OpenAI-style server does not tell whether its model takes them.
+  Result := (FOptions.Pictures = nswOn) or
+    ((FOptions.Pictures = nswUnset) and (FOptions.Provider = npAnthropic));
 end;
 
 function TNCHttpBackend.ContextLength(): integer;

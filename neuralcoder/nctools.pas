@@ -29,6 +29,7 @@ interface
 
 const
   csOwnToolPrefix = 'nc';
+  csShowToolName = 'ncshow';   // useful only when the model takes pictures
   csMaxTools = 32;             // executables asked for a description
   csMaxDescriptionBytes = 160;
   csDescribeTimeoutSeconds = 3;
@@ -47,6 +48,7 @@ function FindTools(const OwnDirectory: string;
 // The tools of this program and of NEURALCODER_TOOLS, without the message tool
 // when messages are off.
 function FindInstalledTools(out Notice: string): TNCTools;
+function WithoutTool(const Tools: TNCTools; const Name: string): TNCTools;
 // The names, separated by commas; 'none' without a tool.
 function ToolNames(const Tools: TNCTools): string;
 // Whether a command finds the program Name on its PATH.
@@ -209,13 +211,19 @@ begin
 end;
 
 function FindInstalledTools(out Notice: string): TNCTools;
-var
-  ToolPos: integer;
 begin
   Result := FindTools(OwnDirectory(), UserToolDirectories(), Notice);
-  if GetEnvironmentVariable(csAgentNameVariable) <> '' then exit;
-  for ToolPos := High(Result) downto 0 do
-    if Result[ToolPos].Name = csMessageToolName then Delete(Result, ToolPos, 1);
+  if GetEnvironmentVariable(csAgentNameVariable) = '' then
+    Result := WithoutTool(Result, csMessageToolName);
+end;
+
+function WithoutTool(const Tools: TNCTools; const Name: string): TNCTools;
+var
+  Tool: TNCTool;
+begin
+  Result := nil;
+  for Tool in Tools do
+    if Tool.Name <> Name then Insert(Tool, Result, Length(Result));
 end;
 
 function ToolNames(const Tools: TNCTools): string;

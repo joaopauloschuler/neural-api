@@ -81,7 +81,38 @@ function CreateProviderBackend(const Options: TNCProviderOptions;
 implementation
 
 uses
-  SysUtils, StrUtils;
+  SysUtils, StrUtils, base64, ncapproval;
+
+type
+  TPictureObject = function(const Picture: TNCPicture): TJSONObject;
+
+// MessageObject; with Pictures, its content is a list: the pictures, then the text.
+function PictureMessageObject(Role: TNCRole; const Content: string;
+  const Pictures: TNCPictures; PictureObject: TPictureObject): TJSONObject;
+var
+  Parts: TJSONArray;
+  Picture: TNCPicture;
+begin
+  if Length(Pictures) = 0 then exit(MessageObject(Role, Content));
+  Parts := TJSONArray.Create();
+  for Picture in Pictures do Parts.Add(PictureObject(Picture));
+  Parts.Add(TJSONObject.Create(['type', 'text', 'text', JSONString(Content)]));
+  Result := TJSONObject.Create(['role', csRoleNames[Role], 'content', Parts]);
+end;
+
+function OpenAIPicture(const Picture: TNCPicture): TJSONObject;
+begin
+  Result := TJSONObject.Create(['type', 'image_url', 'image_url',
+    TJSONObject.Create(['url', 'data:image/png;base64,' +
+    EncodeStringBase64(Picture.PNG)])]);
+end;
+
+function AnthropicPicture(const Picture: TNCPicture): TJSONObject;
+begin
+  Result := TJSONObject.Create(['type', 'image', 'source', TJSONObject.Create([
+    'type', 'base64', 'media_type', 'image/png', 'data',
+    EncodeStringBase64(Picture.PNG)])]);
+end;
 
 function NCProviderFromName(const Name: string; out Provider: TNCProvider): boolean;
 var
@@ -107,6 +138,8 @@ begin
     if Options.ContextLength > 0 then
       exit(csContextLengthFlag + ' needs --provider openai or anthropic (--ctx' +
         ' sets the one of a local model)');
+    if Options.Pictures = nswOn then
+      exit('--pictures on needs --provider openai or anthropic');
     exit('');
   end;
   if (Options.Effort <> '') and (Options.Effort <> csOmittedEffort) and
@@ -197,8 +230,8 @@ begin
   MessageArray := TJSONArray.Create();
   Result.Add('messages', MessageArray);
   for MessagePos := 0 to High(Messages) do
-    MessageArray.Add(MessageObject(Messages[MessagePos].Role,
-      Messages[MessagePos].Content));
+    with Messages[MessagePos] do
+      MessageArray.Add(PictureMessageObject(Role, Content, Pictures, @OpenAIPicture));
 end;
 
 procedure TNCOpenAIBackend.DecodeEvent(Event: TJSONObject);
@@ -234,11 +267,14 @@ var
   MessageArray: TJSONArray;
   MessagePos: integer;
   SystemText, Content: string;
+  Pictures: TNCPictures;
   Role: TNCRole;
 
   procedure AddMerged();
   begin
-    if Content <> '' then MessageArray.Add(MessageObject(Role, Content));
+    if Content <> '' then MessageArray.Add(PictureMessageObject(Role, Content, Pictures,
+      @AnthropicPicture));
+    Pictures := nil;
     Content := '';
   end;
 
@@ -260,6 +296,7 @@ begin
   Result.Add('messages', MessageArray);
   SystemText := '';
   Content := '';
+  Pictures := nil;
   Role := nrUser;
   for MessagePos := 0 to High(Messages) do
   begin
@@ -274,6 +311,7 @@ begin
     if Messages[MessagePos].Role <> Role then AddMerged();
     Role := Messages[MessagePos].Role;
     Join(Content, Messages[MessagePos].Content);
+    AddPictures(Pictures, Messages[MessagePos].Pictures);
   end;
   AddMerged();
   if SystemText <> '' then Result.Add('system', JSONString(SystemText));

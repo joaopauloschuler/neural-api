@@ -68,21 +68,6 @@ begin
   else Result := '(no file)';
 end;
 
-procedure DeleteFolder(const Folder: string);
-var
-  Found: TSearchRec;
-begin
-  if FindFirst(Folder + '*', faAnyFile or faSymLink, Found) = 0 then
-  repeat
-    if (Found.Name = '.') or (Found.Name = '..') then continue;
-    if (Found.Attr and (faDirectory or faSymLink)) = faDirectory then
-      DeleteFolder(Folder + Found.Name + PathDelim)
-    else DeleteFile(Folder + Found.Name);
-  until FindNext(Found) <> 0;
-  FindClose(Found);
-  RemoveDir(Folder);
-end;
-
 procedure TestInTemporaryFolder(FolderTest: TNCFolderTest);
 var
   Folder: string;

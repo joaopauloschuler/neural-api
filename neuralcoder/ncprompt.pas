@@ -274,16 +274,18 @@ function ProgramNotes(const Tools: TNCTools): string;
 var
   Tool: TNCTool;
   Known: TKnownProgram;
-  HasEditTool: boolean;
+  HasEditTool, HasShowTool: boolean;
   NamedPurpose: integer;
   KnownLines: string;
 begin
   Result := '';
   HasEditTool := false;
+  HasShowTool := false;
   for Tool in Tools do
   begin
     Result := Result + '- ' + Tool.Name + ': ' + Tool.Description + LineEnding;
     if Tool.Name = csEditToolName then HasEditTool := true;
+    if Tool.Name = csShowToolName then HasShowTool := true;
   end;
   if Result <> '' then
     Result := 'Your commands can call these programs. PROGRAM --help shows the full' +
@@ -295,6 +297,15 @@ begin
       ' FILE --old OLDFILE --new NEWFILE' + LineEnding +
       'In both files, start the text right after the opening tag and end it with a line' +
       ' break.' + LineEnding;
+  if HasShowTool then
+  begin
+    Result := Result + 'To see a picture, call ' + csShowToolName + ' in a <runcode>' +
+      ' block. It comes with the output of the block:' + LineEnding;
+    if IsOnSearchPath('import') then
+      Result := Result + 'import -window root screen.png && ' + csShowToolName +
+        ' screen.png' + LineEnding
+    else Result := Result + csShowToolName + ' picture.png' + LineEnding;
+  end;
   KnownLines := '';
   NamedPurpose := 0;
   for Known in csKnownPrograms do
