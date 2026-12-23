@@ -316,6 +316,7 @@ function onSectionBarChange(e) {
     const to = e.target.value.trim();
     if (to === s.name) return;
     ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
+      renames.push({ from: s.name, to });
       if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
       if (ctx.state.loop === s.name) ctx.state.loop = to;
     }).then((r) => {
@@ -348,31 +349,33 @@ export function duplicateSectionOps(data, name) {
 
 const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
 
-// The score as saved now and the name there of the section clicked at `index` of `sections`:
-// {data, name}, or {refused}, the answer that says why not.
-function readClickedSection(sections, index) {
-  let data;
-  try {
-    data = JSON.parse(ctx.state.score.text);
-  } catch {
-    return { refused: refuse("Fix the score text first.") };
-  }
-  const clicked = sections[index].name;
-  const written = Array.isArray(data.sections) ? data.sections.map((section) => section.name) : [];
-  if (written.includes(clicked)) return { data, name: clicked };
-  // An edit saved since the click may have renamed the section, and another may have moved it. A name
-  // the click already knew is another section.
-  const added = written.filter((name) => !sections.some((section) => section.name === name));
-  if (added.includes(written[index])) return { data, name: written[index] };
-  if (added.length === 1 && written.length === sections.length) return { data, name: added[0] };
-  return { refused: refuse(`there is no section ${clicked} any more`) };
+// Every section rename saved from the section bar, in order, as {from, to}.
+const renames = [];
+
+// Follow the section named `name` at the click through renames saved before its edit runs. Returns a
+// reader of the current score: {data, name}, or {refused}, the answer that says why not.
+function followSection(name) {
+  const known = renames.length;
+  return () => {
+    let data;
+    try {
+      data = JSON.parse(ctx.state.score.text);
+    } catch {
+      return { refused: refuse("Fix the score text first.") };
+    }
+    let current = name;
+    for (const { from, to } of renames.slice(known)) if (from === current) current = to;
+    if (Array.isArray(data.sections) && data.sections.some((section) => section.name === current)) return { data, name: current };
+    return { refused: refuse(`there is no section ${current} any more`) };
+  };
 }
 
-async function duplicateSection(sections, index) {
+async function duplicateSection(clicked) {
+  const readSection = followSection(clicked);
   let source = null;
   let copy = null;
   const r = await ctx.commitWith((version) => {
-    const { data, name, refused } = readClickedSection(sections, index);
+    const { data, name, refused } = readSection();
     if (refused) return refused;
     source = name;
     const ops = duplicateSectionOps(data, source);
@@ -386,10 +389,11 @@ async function duplicateSection(sections, index) {
 
 // Swap the section with the one before it (step -1) or after it (step 1). Tracks name their
 // sections, so their settings follow.
-async function moveSection(sections, index, step) {
+async function moveSection(clicked, step) {
+  const readSection = followSection(clicked);
   let moved = null;
   const r = await ctx.commitWith((version) => {
-    const { data, name, refused } = readClickedSection(sections, index);
+    const { data, name, refused } = readSection();
     if (refused) return refused;
     moved = name;
     const from = data.sections.findIndex((section) => section.name === name);
@@ -418,9 +422,9 @@ function onSectionBarClick(e) {
       if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
     });
   } else if (act === "duplicate" && s) {
-    duplicateSection(outline.sections, index);
+    duplicateSection(s.name);
   } else if ((act === "earlier" || act === "later") && s) {
-    moveSection(outline.sections, index, act === "earlier" ? -1 : 1);
+    moveSection(s.name, act === "earlier" ? -1 : 1);
   } else if (act === "remove" && s) {
     ctx.commit([{ op: "remove_section", name: s.name }]);
   } else if (act === "own" && s) {
