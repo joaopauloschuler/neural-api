@@ -1976,8 +1976,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       resolving from the list by keyboard loses the focus.
 - [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
       letter shortcuts such as M (mute) act while the list has the focus.
-- [ ] Chat: a Markdown image in an answer shows nothing, not even its
-      alternative text (`renderMarkdown`, `webui/client/js/chat.js`).
 - [ ] A failed Cancel download shows no reason in the download panels
       (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
@@ -2059,8 +2057,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
 - [ ] Chat: if another browser tab deletes the conversation this tab is
-      streaming into, later saves bring it back. With `reasoning` true, text
-      shows as the answer until `</think>` arrives.
+      streaming into, later saves bring it back.
 - [ ] Chat asks the memory question on Send only, not on regenerate or edit.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.

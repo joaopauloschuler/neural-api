@@ -214,6 +214,10 @@ function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
 // section ("<think>...</think>") before the answer.
 function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
   const ModelDir: string): boolean;
+// True when the generation prompt of the model in ModelDir ends with an open
+// "<think>", so a reply starts inside its reasoning without the opening mark.
+function ChatPromptOpensReasoning(const LaunchOptions: TChatOptions;
+  const ModelDir: string): boolean;
 // The text a completion request is about: the last user message of a chat
 // request, else the prompt; '' when there is none.
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -320,6 +324,16 @@ begin
   ConfigFile := IncludeTrailingPathDelimiter(ModelDir) + 'tokenizer_config.json';
   Result := FileExists(ConfigFile) and
     (Pos('</think>', LoadChatTemplateString(ConfigFile)) > 0);
+end;
+
+function ChatPromptOpensReasoning(const LaunchOptions: TChatOptions;
+  const ModelDir: string): boolean;
+var
+  ChatFormat: TNeuralChatFormat;
+begin
+  ChatFormat := ChatFormatOfModel(LaunchOptions, ModelDir);
+  Result := (ChatFormat in [cfQwen3_5, cfQwen3_8]) and
+    (ResolveReasoningEffort(ChatFormat, LaunchOptions.ReasoningEffort) <> reOff);
 end;
 
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -971,6 +985,8 @@ begin
   Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
     Entry.SnapshotDir(0)));
   Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
+    Entry.SnapshotDir(0)));
+  Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(LaunchOptions(),
     Entry.SnapshotDir(0)));
   Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
     Entry.SnapshotDir(0)));

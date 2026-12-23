@@ -582,7 +582,10 @@ top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
 the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
 on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
 the model's chat template (or `--format`) writes a `<think>...</think>`
-section before the answer. `"reasoning_marks"` is `{"start": "<|channel>",
+section before the answer. `"reasoning_in_prompt"` is true when the prompt
+itself opens that section (the Qwen3.5, 3.6 and 3.8 formats, unless the launch
+options turn reasoning off): a reply then starts with reasoning, without
+`<think>`. `"reasoning_marks"` is `{"start": "<|channel>",
 "end": "<channel|>"}` for a model of the Gemma 4 chat format, else null: such
 a model may write a thinking block between those marks inside its reply (see
 below). `"attachments"` lists what a message to this model may carry,
@@ -664,9 +667,11 @@ HTTP thread without touching the engine.
 
 The server sends the reply unchanged. The client uses the model's defaults
 to separate reasoning from the answer. For Qwen thinking templates, the
-server reports `"reasoning": true`. The template ends the generation prompt
-with `<think>\n`, so the client treats the first `</think>` outside a fenced
-code block as the end of the reasoning. When Gemma 4 thinks, its reply
+server reports `"reasoning": true`, and the client treats the first `</think>`
+outside a fenced code block as the end of the reasoning. With
+`"reasoning_in_prompt": true` the generation prompt ends with `<think>\n`, so
+a reply without `</think>`, for example a stopped one, is all reasoning and has
+no answer. When Gemma 4 thinks, its reply
 starts with `<|channel>thought\n...<channel|>`, then the answer
 (`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
 think (it sends no reasoning effort, and the engine's default for the Gemma 4

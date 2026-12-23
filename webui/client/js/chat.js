@@ -362,6 +362,9 @@
     if (typeof raw.hasReasoning === 'boolean') {
       message.hasReasoning = raw.hasReasoning;
     }
+    if (typeof raw.isReasoningOpen === 'boolean') {
+      message.isReasoningOpen = raw.isReasoningOpen;
+    }
     var marks = raw.reasoningMarks;
     if (marks && typeof marks === 'object' && isShortText(marks.start, MARK_MAX_LENGTH) && isShortText(marks.end, MARK_MAX_LENGTH)) {
       message.reasoningMarks = { start: marks.start, end: marks.end };
@@ -1404,8 +1407,8 @@
     return { reasoning: blocks.filter(Boolean).join('\n\n'), answer: answer.replace(/^\s+/, '') };
   }
 
-  // {reasoning, answer} of a reply. Qwen templates open <think> in the prompt, so
-  // "reasoning</think>answer" may have no opening mark; its first close ends it.
+  // {reasoning, answer} of a reply; the first close outside a code block ends the reasoning.
+  // isReasoningOpen: the prompt opened <think>, so a text without a close has no answer yet.
   function splitReasoning(message) {
     var text = message.text;
     var marks = messageMarks(message);
@@ -1418,13 +1421,17 @@
     var leading = /^\s*<think>/.exec(text);
     var reasoningStart = leading ? leading[0].length : 0;
     var closePos = reasoningEndPos(text, marks.end);
+    if (closePos < 0 && message.isReasoningOpen && message.state === 'done' && !message.cutOff) {
+      // A finished reply has an answer: a code block left open in the reasoning hid its close.
+      closePos = text.lastIndexOf(marks.end);
+    }
     if (closePos >= reasoningStart) {
       return {
         reasoning: text.slice(reasoningStart, closePos).trim(),
         answer: text.slice(closePos + marks.end.length).replace(/^\s+/, '')
       };
     }
-    if (leading) {
+    if (leading || message.isReasoningOpen) {
       return { reasoning: withoutPartialMark(text.slice(reasoningStart), marks.end).trim(), answer: '' };
     }
     return { reasoning: '', answer: text };
@@ -1847,18 +1854,15 @@
     }]
   });
 
-  // Sanitized HTML of Markdown; with hasImageText images leave their alternative text.
-  function safeHtml(markdownText, hasImageText) {
-    var html = answerMarkdown.parse(markdownText);
-    if (hasImageText) {
-      var template = document.createElement('template');
-      template.innerHTML = html;
-      template.content.querySelectorAll('img').forEach(function (image) {
-        image.replaceWith(image.alt);
-      });
-      html = template.innerHTML;
-    }
-    return window.DOMPurify.sanitize(html, PURIFY_OPTIONS);
+  // Sanitized HTML of Markdown, each image replaced by its alternative text.
+  // The template is inert: no image is requested.
+  function safeHtml(markdownText) {
+    var template = document.createElement('template');
+    template.innerHTML = answerMarkdown.parse(markdownText);
+    template.content.querySelectorAll('img').forEach(function (image) {
+      image.replaceWith(image.alt);
+    });
+    return window.DOMPurify.sanitize(template.innerHTML, PURIFY_OPTIONS);
   }
 
   // The visible text of node: one line per block, "1. " before ordered items, a table row's cells joined.
@@ -1941,12 +1945,12 @@
   // An answer without its reasoning and without Markdown marks, for Speak.
   function plainAnswerText(message) {
     var template = document.createElement('template');
-    template.innerHTML = safeHtml(answerText(message), true);
+    template.innerHTML = safeHtml(answerText(message));
     return plainText(template.content);
   }
 
   function renderMarkdown(container, markdownText) {
-    container.innerHTML = safeHtml(markdownText, false);
+    container.innerHTML = safeHtml(markdownText);
     stripClasses(container);
     container.querySelectorAll('a[href]').forEach(function (link) {
       link.setAttribute('target', '_blank');
@@ -2833,6 +2837,9 @@
 
   function setReasoning(message, entryDefaults) {
     message.hasReasoning = entryDefaults ? entryDefaults.reasoning === true : false;
+    if (entryDefaults && entryDefaults.reasoning_in_prompt === true) {
+      message.isReasoningOpen = true;
+    }
     var marks = entryDefaults && entryDefaults.reasoning_marks;
     if (marks && isShortText(marks.start, MARK_MAX_LENGTH) && isShortText(marks.end, MARK_MAX_LENGTH)) {
       message.reasoningMarks = { start: marks.start, end: marks.end };
@@ -2888,7 +2895,7 @@
           : 'The model did not finish its reply.');
       }
       var content = choice.message && choice.message.content;
-      var message = { text: typeof content === 'string' ? content : '' };
+      var message = { text: typeof content === 'string' ? content : '', state: 'done' };
       setReasoning(message, defaults);
       var answer = splitReasoning(message).answer;
       if (!answer.trim()) {
