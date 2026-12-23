@@ -40,10 +40,43 @@ type
     ntrAnswered,      // FinalAnswer holds the answer
     ntrStepLimit,     // MaxSteps replies without a final answer
     ntrNotApproved,   // the user rejected a block; the model is not told
-    ntrContextFull    // the conversation no longer fits the context length
+    ntrContextFull,   // the conversation no longer fits the context length
+    ntrStopped        // RequestStop; the next task tells the model
   );
 
-  TNCWriteResult = (nwrDone, nwrFailed, nwrNotApproved);
+  TNCWriteResult = (
+    nwrDone,
+    nwrFailed,
+    nwrNotAttempted,  // a write before it failed
+    nwrNotApproved,
+    nwrStopped        // the turn was stopped before the write
+  );
+
+  TNCAgentEventKind = (
+    nakReplyText,     // Text: the next piece of the reply, tags included
+    nakCommands,      // Text: a command block, before it is asked for and run
+    nakFileOutcome,   // one file tag: File...
+    nakCommandOutput, // CommandResult
+    nakFinalAnswer,   // Text: the answer
+    nakTurnEnd        // TurnResult; not sent when RunTurn raises an exception
+  );
+
+  // The fields without a note of a kind above are empty in its events. No text
+  // is marked or shortened for display.
+  TNCAgentEvent = record
+    Kind: TNCAgentEventKind;
+    Step: integer;              // which reply of the turn, from 1
+    Text: string;
+    FileTagKind: TNCFileTagKind;
+    FileName: string;           // as the model wrote it
+    WriteTarget: string;        // the resolved path; '' when it was not resolved
+    WriteResult: TNCWriteResult;
+    WriteError: string;         // the reason of nwrFailed
+    FileSize: Int64;            // of the whole file after nwrDone
+    CommandResult: TNCCommandResult;
+    TurnResult: TNCTurnResult;
+  end;
+  TNCAgentEventHandler = procedure(const Event: TNCAgentEvent) of object;
 
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
@@ -52,30 +85,61 @@ type
     FBackend: TNCBackend;
     FApproval: TNCApproval;
     FOnText: TNCTextEvent;
+    FOnEvent: TNCAgentEventHandler;
+    FExtraInstructions, FWorkingDirectory: string;
+    FStopFlag: longint; // 1 after RequestStop
+    FStep: integer;
     FMessages: TNCMessages;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
     FMaxOutputChars: integer;
     FFinalAnswer: string;
-    FPendingReport: string; // file outcomes that go in front of the next task
+    FPendingReport: string; // what goes in front of the next task
+    procedure SetWorkingDirectory(const Directory: string);
+    // Joins a user message to a user message before it: the chat templates of
+    // Gemma, Mistral and Llama 2 refuse two in a row.
     procedure AddMessage(Role: TNCRole; const Content: string);
     procedure Print(const S: string);
-    // Outcome is the line about this file for the model.
-    function WriteFile(const FileTag: TNCFileTag; out Outcome: string): TNCWriteResult;
+    function NewEvent(Kind: TNCAgentEventKind; const Text: string = ''): TNCAgentEvent;
+    procedure SendEvent(const Event: TNCAgentEvent);
+    procedure TakeReplyText(const S: string);
+    function GenerateReply(): TNCReply;
+    // Asks for approval unless a stop was requested, before or meanwhile.
+    function MayAct(const TagType, Content: string;
+      const WriteTarget: string = ''): boolean;
+    // Fills the file fields of Event; returns the line about the file for the model.
+    function WriteFile(const FileTag: TNCFileTag; var Event: TNCAgentEvent): string;
+    function TakeSteps(const Task: string): TNCTurnResult;
+    // Report is what the model has to know of the stopped step.
+    function StopTurn(const Report: string): TNCTurnResult;
   protected
     // Writes the <savetofile> tags, then the <appendtofile> tags, asking for each,
-    // up to the first failure or rejection. Report holds the outcomes.
+    // up to the first failure, rejection or stop. Report holds the outcomes.
     function WriteFiles(const Files: TNCFileTags; out Report: string): TNCWriteResult;
     // Runs an approved block; returns the user message that reports it.
     function RunCommands(const Commands: string): string;
   public
-    // Backend and Approval stay owned by the caller. OnText receives the
-    // streamed replies and the command output.
+    // Backend and Approval stay owned by the caller. OnText (may be nil) receives
+    // the streamed replies and the command output as text to show.
     constructor Create(Backend: TNCBackend; Approval: TNCApproval;
-      const SystemPrompt: string; OnText: TNCTextEvent);
-    // Works on Task until the model gives its final answer or a limit ends
-    // the turn.
+      const ExtraInstructions: string; OnText: TNCTextEvent);
+    // Works on Task until the model gives its final answer, a limit is reached
+    // or RequestStop is called.
     function RunTurn(const Task: string): TNCTurnResult;
+    // Ends the running turn soon. Only sets a flag: it may be called from any
+    // thread and from a signal handler. With no turn running it ends the next one.
+    procedure RequestStop();
+    // Drops a request. RunTurn does it at its end; a front end does it before it
+    // hands over a task when a late request may have followed the last turn.
+    procedure ClearStopRequest();
+    function StopRequested(): boolean;
+    // The same events as data, for a front end that does not show OnText. Called
+    // in the thread of RunTurn.
+    property OnEvent: TNCAgentEventHandler read FOnEvent write FOnEvent;
+    // Where commands run and relative file names start; the system prompt names
+    // it. Default: the current directory at creation. Set it between turns.
+    property WorkingDirectory: string read FWorkingDirectory
+      write SetWorkingDirectory;
     property Messages: TNCMessages read FMessages;
     property FinalAnswer: string read FFinalAnswer;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
@@ -99,7 +163,9 @@ begin
   if Trim(CommandResult.Output) = '' then Result := csNoOutputMessage
   else Result := 'Execution logs:' + LineEnding + TrimRight(CommandResult.Output);
   Result := Result + LineEnding;
-  if CommandResult.TimedOut then
+  if CommandResult.Stopped then
+    Result := Result + 'The commands were stopped by the user.'
+  else if CommandResult.TimedOut then
     Result := Result + Format('The commands were stopped at the time limit of' +
       ' %d seconds.', [TimeoutSeconds])
   else Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
@@ -108,7 +174,7 @@ end;
 { TNCAgentLoop }
 
 constructor TNCAgentLoop.Create(Backend: TNCBackend; Approval: TNCApproval;
-  const SystemPrompt: string; OnText: TNCTextEvent);
+  const ExtraInstructions: string; OnText: TNCTextEvent);
 begin
   inherited Create();
   FBackend := Backend;
@@ -117,11 +183,40 @@ begin
   FMaxSteps := csDefaultMaxSteps;
   FCommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
   FMaxOutputChars := csDefaultMaxOutputChars;
-  AddMessage(nrSystem, SystemPrompt);
+  FExtraInstructions := ExtraInstructions;
+  FWorkingDirectory := GetCurrentDir();
+  AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory));
+end;
+
+procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);
+begin
+  FWorkingDirectory := ExpandFileName(Directory);
+  FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory);
+end;
+
+procedure TNCAgentLoop.RequestStop();
+begin
+  InterlockedExchange(FStopFlag, 1);
+end;
+
+procedure TNCAgentLoop.ClearStopRequest();
+begin
+  InterlockedExchange(FStopFlag, 0);
+end;
+
+function TNCAgentLoop.StopRequested(): boolean;
+begin
+  Result := FStopFlag <> 0;
 end;
 
 procedure TNCAgentLoop.AddMessage(Role: TNCRole; const Content: string);
 begin
+  if (Role = nrUser) and (FMessages[High(FMessages)].Role = nrUser) then
+  begin
+    FMessages[High(FMessages)].Content := FMessages[High(FMessages)].Content +
+      LineEnding + LineEnding + Content;
+    exit;
+  end;
   SetLength(FMessages, Length(FMessages) + 1);
   FMessages[High(FMessages)] := NCMessage(Role, Content);
 end;
@@ -131,17 +226,59 @@ begin
   if Assigned(FOnText) then FOnText(S);
 end;
 
-function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
-  out Outcome: string): TNCWriteResult;
-var
-  WriteTarget, TagName, ShownName: string;
-  FileSize: Int64;
+function TNCAgentLoop.NewEvent(Kind: TNCAgentEventKind;
+  const Text: string): TNCAgentEvent;
+begin
+  Result := Default(TNCAgentEvent);
+  Result.Kind := Kind;
+  Result.Step := FStep;
+  Result.Text := Text;
+  Result.FileTagKind := Low(TNCFileTagKind);
+end;
 
-  function Failure(const Reason: string): TNCWriteResult;
+procedure TNCAgentLoop.SendEvent(const Event: TNCAgentEvent);
+begin
+  if Assigned(FOnEvent) then FOnEvent(Event);
+end;
+
+procedure TNCAgentLoop.TakeReplyText(const S: string);
+begin
+  Print(S);
+  if S <> '' then SendEvent(NewEvent(nakReplyText, S));
+end;
+
+function TNCAgentLoop.GenerateReply(): TNCReply;
+var
+  PreviousStopCheck: TNCStopCheck;
+begin
+  PreviousStopCheck := FBackend.StopCheck;
+  FBackend.StopCheck := @StopRequested;
+  try
+    Result := FBackend.Generate(FMessages, [csRunCodeClose, csFinalAnswerClose],
+      @TakeReplyText);
+  finally
+    FBackend.StopCheck := PreviousStopCheck;
+  end;
+end;
+
+function TNCAgentLoop.MayAct(const TagType, Content: string;
+  const WriteTarget: string): boolean;
+begin
+  Result := not StopRequested() and
+    FApproval.Approved(TagType, Content, WriteTarget) and not StopRequested();
+end;
+
+function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
+  var Event: TNCAgentEvent): string;
+var
+  TagName, ShownName: string;
+
+  function Failure(const Reason: string): string;
   begin
-    Outcome := 'Could not write file ''' + ShownName + ''' from <' + TagName +
+    Event.WriteResult := nwrFailed;
+    Event.WriteError := Reason;
+    Result := 'Could not write file ''' + ShownName + ''' from <' + TagName +
       '>: ' + Reason;
-    Result := nwrFailed;
   end;
 
 begin
@@ -156,20 +293,24 @@ begin
   if (ExtractFileName(FileTag.FileName) = '') or
     (ExtractFileName(FileTag.FileName) = '.') then
     exit(Failure('the path names a directory.'));
-  WriteTarget := ResolveWriteTarget(FileTag.FileName);
-  if not FApproval.Approved(TagName, FileTag.Content, WriteTarget) then
-    exit(nwrNotApproved);
+  Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
+  if not MayAct(TagName, FileTag.Content, Event.WriteTarget) then
+  begin
+    if StopRequested() then Event.WriteResult := nwrStopped
+    else Event.WriteResult := nwrNotApproved;
+    exit('');
+  end;
   try
-    FileSize := WriteTextFile(WriteTarget, FileTag.Content,
+    Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
   except
     on E: Exception do exit(Failure(E.Message));
   end;
   if FileTag.Kind = ntkSaveToFile then
-    Outcome := Format('Saved ''%s'' with %d bytes.', [ShownName, FileSize])
-  else Outcome := Format('Appended to ''%s''. Total size: %d bytes.',
-    [ShownName, FileSize]);
-  Result := nwrDone;
+    Result := Format('Saved ''%s'' with %d bytes.', [ShownName, Event.FileSize])
+  else Result := Format('Appended to ''%s''. Total size: %d bytes.',
+    [ShownName, Event.FileSize]);
+  Event.WriteResult := nwrDone;
 end;
 
 function TNCAgentLoop.WriteFiles(const Files: TNCFileTags;
@@ -178,6 +319,7 @@ var
   Kind: TNCFileTagKind;
   FilePos: integer;
   Outcome: string;
+  Event: TNCAgentEvent;
 begin
   Result := nwrDone;
   Report := '';
@@ -185,45 +327,86 @@ begin
     for FilePos := 0 to High(Files) do
     begin
       if Files[FilePos].Kind <> Kind then continue;
+      Event := NewEvent(nakFileOutcome);
+      Event.FileTagKind := Kind;
+      Event.FileName := Files[FilePos].FileName;
       if Result = nwrFailed then
+      begin
+        Event.WriteResult := nwrNotAttempted;
         Outcome := 'Not attempted: <' + csTagNames[Kind] + '> ''' +
-          MarkControlCharacters(Files[FilePos].FileName, false) + '''.'
-      else Result := WriteFile(Files[FilePos], Outcome);
-      if Result = nwrNotApproved then exit;
+          MarkControlCharacters(Files[FilePos].FileName, false) + '''.';
+      end
+      else
+      begin
+        Outcome := WriteFile(Files[FilePos], Event);
+        Result := Event.WriteResult;
+      end;
+      SendEvent(Event);
+      if Result in [nwrNotApproved, nwrStopped] then exit;
       Print(Outcome + LineEnding);
       Report := Report + Outcome + LineEnding;
     end;
 end;
 
 function TNCAgentLoop.RunCommands(const Commands: string): string;
+var
+  Event: TNCAgentEvent;
 begin
-  Result := CommandReport(RunShellCommands(Commands, FCommandTimeoutSeconds,
-    FMaxOutputChars), FCommandTimeoutSeconds);
+  Event := NewEvent(nakCommandOutput);
+  Event.CommandResult := RunShellCommands(Commands, FCommandTimeoutSeconds,
+    FMaxOutputChars, FWorkingDirectory, @StopRequested);
+  Result := CommandReport(Event.CommandResult, FCommandTimeoutSeconds);
   Print(Result + LineEnding);
+  SendEvent(Event);
+end;
+
+function TNCAgentLoop.StopTurn(const Report: string): TNCTurnResult;
+begin
+  FPendingReport := Report + csTurnStoppedMessage + LineEnding;
+  Result := ntrStopped;
 end;
 
 function TNCAgentLoop.RunTurn(const Task: string): TNCTurnResult;
+var
+  Event: TNCAgentEvent;
+begin
+  FFinalAnswer := '';
+  FStep := 0;
+  try
+    Result := TakeSteps(Task);
+  finally
+    ClearStopRequest();
+  end;
+  Event := NewEvent(nakTurnEnd);
+  Event.TurnResult := Result;
+  SendEvent(Event);
+end;
+
+function TNCAgentLoop.TakeSteps(const Task: string): TNCTurnResult;
 var
   StepCnt: integer;
   Reply: TNCReply;
   ParsedReply: TNCParsedReply;
   WriteReport: string;
 begin
-  FFinalAnswer := '';
   if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
   AddMessage(nrUser, FPendingReport + Task);
   FPendingReport := '';
   for StepCnt := 1 to FMaxSteps do
   begin
-    Reply := FBackend.Generate(FMessages, [csRunCodeClose, csFinalAnswerClose],
-      FOnText);
+    if StopRequested() then exit(StopTurn(''));
+    FStep := StepCnt;
+    Reply := GenerateReply();
     Print(LineEnding);
+    // A reply that was cut is dropped: its tags would read as if they had run.
+    if StopRequested() then exit(StopTurn(''));
     if Reply.StopReason = nsrContextFull then exit(ntrContextFull);
     ParsedReply := ParseReply(Reply.Text, Reply.StopReason = nsrTokenLimit);
     if (ParsedReply.Kind = nrkRunCode) and not ParsedReply.HasClosingTag then
       Reply.Text := Reply.Text + csRunCodeClose;
     AddMessage(nrAssistant, Reply.Text);
     case WriteFiles(ParsedReply.Files, WriteReport) of
+      nwrStopped: exit(StopTurn(WriteReport));
       nwrNotApproved:
       begin
         FPendingReport := WriteReport;
@@ -240,16 +423,21 @@ begin
       begin
         FFinalAnswer := ParsedReply.Body;
         FPendingReport := WriteReport;
+        SendEvent(NewEvent(nakFinalAnswer, FFinalAnswer));
         exit(ntrAnswered);
       end;
       nrkRunCode:
       begin
-        if not FApproval.Approved('runcode', ParsedReply.Body) then
+        SendEvent(NewEvent(nakCommands, ParsedReply.Body));
+        if not MayAct('runcode', ParsedReply.Body) then
         begin
+          if StopRequested() then exit(StopTurn(WriteReport));
           FPendingReport := WriteReport;
           exit(ntrNotApproved);
         end;
-        AddMessage(nrUser, WriteReport + RunCommands(ParsedReply.Body));
+        WriteReport := WriteReport + RunCommands(ParsedReply.Body);
+        if StopRequested() then exit(StopTurn(WriteReport + LineEnding));
+        AddMessage(nrUser, WriteReport);
       end;
       nrkCutRunCode: AddMessage(nrUser, WriteReport + csCutCommandsMessage);
       nrkNoTag:

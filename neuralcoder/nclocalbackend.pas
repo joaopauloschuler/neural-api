@@ -35,8 +35,14 @@ type
   TNCLocalBackend = class(TNCBackend)
   private
     FEngine: TChatEngine;
+    FOwnsEngine: boolean;
+    FPreviousPrefillStep, FPreviousDecodeStep: TChatNotifyEvent;
     FScanner: TNCStopScanner; // of the Generate call in progress
     procedure TakeToken(const S: string);
+    procedure EndDecoding();
+    // The step events of the engine: the previous handler, then the stop check.
+    procedure PrefillStep();
+    procedure DecodeStep();
     // True when the chat template already opened the <think> section, so that
     // the reply starts inside it.
     function PromptOpensReasoning(const ChatMessages: TChatMessages): boolean;
@@ -44,6 +50,9 @@ type
     // Loads the checkpoint Options names; raises ENCBackendError when it
     // cannot. OnNotice receives the progress lines of the engine.
     constructor Create(const Options: TChatOptions; OnNotice: TNCTextEvent);
+    // Borrows a loaded engine, which has to outlive the backend. Generate leaves
+    // its settings and events as they were; its OnToken gets no text meanwhile.
+    constructor CreateBorrowed(Engine: TChatEngine);
     destructor Destroy(); override;
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -59,6 +68,13 @@ implementation
 
 uses
   SysUtils, StrUtils, nctags;
+
+const
+  csNoRawFormat = '--format raw has no chat roles; NeuralCoder needs a chat format';
+
+type
+  // Leaves the prefill of the engine.
+  ENCPrefillStopped = class(Exception);
 
 function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
   const Messages: TNCMessages): TChatMessages;
@@ -96,28 +112,54 @@ var
 begin
   inherited Create();
   if LowerCase(Options.FormatName) = 'raw' then
-    raise ENCBackendError.Create('--format raw has no chat roles;' +
-      ' NeuralCoder needs a chat format');
+    raise ENCBackendError.Create(csNoRawFormat);
+  FOwnsEngine := true;
   FEngine := TChatEngine.Create();
-  FEngine.OnToken := @TakeToken;
   FEngine.OnNotice := OnNotice;
   if not FEngine.LoadModel(Options, ErrorMsg) then
     raise ENCBackendError.Create(ErrorMsg);
 end;
 
+constructor TNCLocalBackend.CreateBorrowed(Engine: TChatEngine);
+begin
+  inherited Create();
+  if not Engine.Loaded then
+    raise ENCBackendError.Create('the chat engine has no loaded model');
+  if Engine.RawMode then raise ENCBackendError.Create(csNoRawFormat);
+  FEngine := Engine;
+end;
+
 destructor TNCLocalBackend.Destroy();
 begin
-  FEngine.Free;
+  if FOwnsEngine then FEngine.Free;
   inherited Destroy();
 end;
 
 procedure TNCLocalBackend.TakeToken(const S: string);
 begin
   FScanner.Add(S);
+  if FScanner.Stopped then EndDecoding();
+end;
+
+procedure TNCLocalBackend.EndDecoding();
+begin
   // The engine has no stop strings. Its decode loop ends normally once the
-  // conversation is as long as SeqLen; raising from here would end it too, but
+  // conversation is as long as SeqLen; raising an exception would end it too, but
   // drop the KV cache, and every step would prefill the whole conversation.
-  if FScanner.Stopped then FEngine.SeqLen := 0;
+  FEngine.SeqLen := 0;
+end;
+
+procedure TNCLocalBackend.PrefillStep();
+begin
+  if Assigned(FPreviousPrefillStep) then FPreviousPrefillStep();
+  // Only an exception ends the prefill; the engine then empties its KV cache.
+  if StopRequested() then raise ENCPrefillStopped.Create('');
+end;
+
+procedure TNCLocalBackend.DecodeStep();
+begin
+  if Assigned(FPreviousDecodeStep) then FPreviousDecodeStep();
+  if StopRequested() then EndDecoding();
 end;
 
 function TNCLocalBackend.PromptOpensReasoning(
@@ -134,26 +176,38 @@ function TNCLocalBackend.Generate(const Messages: TNCMessages;
 var
   ChatMessages: TChatMessages;
   ContextLength: integer;
+  PreviousToken: TChatTextEvent;
 begin
   ChatMessages := MessagesForTemplate(FEngine.ChatFormat, Messages);
   ContextLength := FEngine.SeqLen;
+  PreviousToken := FEngine.OnToken;
+  FPreviousPrefillStep := FEngine.OnPrefillStep;
+  FPreviousDecodeStep := FEngine.OnDecodeStep;
   FScanner := TNCStopScanner.Create(StopStrings, OnText);
   try
+    FEngine.OnToken := @TakeToken;
+    FEngine.OnPrefillStep := @PrefillStep;
+    FEngine.OnDecodeStep := @DecodeStep;
     try
       if PromptOpensReasoning(ChatMessages) then
         FScanner.Add(csReasoningOpen + LineEnding);
       FEngine.ChatReply(ChatMessages, FEngine.Opt);
     except
+      on ENCPrefillStopped do ;
       on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
     end;
     Result.Text := FScanner.Text;
     if FEngine.ContextFull then Result.StopReason := nsrContextFull
     else if FScanner.Stopped then Result.StopReason := nsrStopString
+    else if StopRequested() then Result.StopReason := nsrStopped
     else if FEngine.LastFinishReason = 'stop' then
       Result.StopReason := nsrEndOfReply
     else Result.StopReason := nsrTokenLimit;
   finally
     FEngine.SeqLen := ContextLength;
+    FEngine.OnToken := PreviousToken;
+    FEngine.OnPrefillStep := FPreviousPrefillStep;
+    FEngine.OnDecodeStep := FPreviousDecodeStep;
     FreeAndNil(FScanner);
   end;
 end;

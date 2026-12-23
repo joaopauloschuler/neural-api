@@ -26,16 +26,16 @@ Coded by Claude (AI).
 
 interface
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  ncbackend;
 
 type
   TNCCommandResult = record
     Output: string;      // stdout and stderr merged, cut to head and tail
     ExitCode: integer;   // 128 + signal number when a signal ended the shell
     TimedOut: boolean;
+    Stopped: boolean;    // the stop check ended the run
   end;
 
   // Collects text, keeping the first and the last MaxChars div 2 bytes.
@@ -55,11 +55,13 @@ type
 
 // S cut by TNCOutputCut.
 function CutHeadAndTail(const S: string; MaxChars: integer): string;
-// Runs Commands through the shell of the platform in the current directory,
-// with empty stdin and without the API keys in the environment. A run past the
-// time limit is killed with its children.
+// Runs Commands through the shell of the platform in WorkingDirectory ('' is the
+// current directory of the process), with empty stdin and without the API keys in
+// the environment. A run past the time limit, or during which StopCheck becomes
+// true, is killed with its children.
 function RunShellCommands(const Commands: string;
-  TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
+  TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
+  StopCheck: TNCStopCheck = nil): TNCCommandResult;
 
 {$IFDEF UNIX}
 // Moves SIGINT, SIGTERM and SIGHUP from FromHandler to ToHandler; a signal that
@@ -72,7 +74,9 @@ procedure EndBySignal(Signal: cint);
 implementation
 
 uses
-  Classes, SysUtils, process, ncbackend;
+  {$IFDEF LINUX}Syscall,{$ENDIF}
+  {$IFDEF UNIX}ctypes,{$ENDIF}
+  Classes, SysUtils, process;
 
 const
   {$IFDEF UNIX}
@@ -84,6 +88,7 @@ const
   {$ENDIF}
   csReadBufferBytes = 65536;
   csPollMilliseconds = 5;
+  csCannotRunExitCode = 127; // as a shell for a command it cannot find
 
 function IsUtf8Continuation(C: char): boolean;
 begin
@@ -196,7 +201,7 @@ type
   TNCShellProcess = class(TProcess)
   private
     {$IFDEF UNIX}
-    procedure StartSession(Sender: TObject);
+    procedure PrepareChild(Sender: TObject);
     {$ENDIF}
   public
     procedure Start();
@@ -205,16 +210,42 @@ type
   end;
 
 {$IFDEF UNIX}
-procedure TNCShellProcess.StartSession(Sender: TObject);
+// Closes every file above stderr. System calls only: it runs between fork and
+// exec, where another thread of the parent may hold the lock of the heap.
+procedure CloseInheritedFiles();
+const
+  csFirstFile = 3;
+  csMaxClosedFile = 65535;
+  {$IFDEF LINUX}
+  csSyscallCloseRange = 436;
+  {$ENDIF}
+var
+  Limit: TRLimit;
+  LastFile, FilePos: cint;
+begin
+  {$IFDEF LINUX}
+  if Do_SysCall(csSyscallCloseRange, csFirstFile, TSysParam(High(cuint)), 0) = 0 then
+    exit;
+  {$ENDIF}
+  LastFile := csMaxClosedFile;
+  if (FpGetRLimit(RLIMIT_NOFILE, @Limit) = 0) and
+    (Limit.rlim_cur <= csMaxClosedFile) then LastFile := cint(Limit.rlim_cur) - 1;
+  for FilePos := csFirstFile to LastFile do FpClose(FilePos);
+end;
+
+procedure TNCShellProcess.PrepareChild(Sender: TObject);
 begin
   FpSetsid();
+  // exec keeps an ignored signal ignored: "yes | head" would report errors.
+  FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
+  CloseInheritedFiles();
 end;
 {$ENDIF}
 
 procedure TNCShellProcess.Start();
 begin
   {$IFDEF UNIX}
-  OnForkEvent := @StartSession;
+  OnForkEvent := @PrepareChild;
   {$ENDIF}
   Execute();
   {$IFDEF UNIX}
@@ -254,7 +285,8 @@ begin
 end;
 
 function RunShellCommands(const Commands: string;
-  TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
+  TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
+  StopCheck: TNCStopCheck): TNCCommandResult;
 var
   Shell: TNCShellProcess;
   OutputCut: TNCOutputCut;
@@ -279,7 +311,16 @@ var
   end;
 
 begin
-  Result.TimedOut := false;
+  Result := Default(TNCCommandResult);
+  // A process whose own current directory was deleted still runs commands in it.
+  if (WorkingDirectory <> '') and not DirectoryExists(WorkingDirectory) and
+    (GetCurrentDir() <> '') then
+  begin
+    Result.Output := 'The commands were not run: the working directory ' +
+      WorkingDirectory + ' does not exist.';
+    Result.ExitCode := csCannotRunExitCode;
+    exit;
+  end;
   Shell := TNCShellProcess.Create(nil);
   OutputCut := TNCOutputCut.Create(MaxOutputChars);
   try
@@ -288,6 +329,8 @@ begin
       Shell.Parameters.Add(csShellParameters[ParameterPos]);
     Shell.Parameters.Add(Commands);
     CopyEnvironmentWithoutKeys(Shell.Environment);
+    if DirectoryExists(WorkingDirectory) then
+      Shell.CurrentDirectory := WorkingDirectory;
     Shell.Options := [poUsePipes, poStderrToOutPut];
     {$IFDEF UNIX}
     SetSignalHandlers(SignalHandler(SIG_DFL), @KillCommandsAndExit);
@@ -298,9 +341,10 @@ begin
       Deadline := GetTickCount64() + QWord(TimeoutSeconds) * 1000;
       while Shell.Running do
       begin
-        if GetTickCount64() >= Deadline then
+        Result.Stopped := Assigned(StopCheck) and StopCheck();
+        Result.TimedOut := not Result.Stopped and (GetTickCount64() >= Deadline);
+        if Result.Stopped or Result.TimedOut then
         begin
-          Result.TimedOut := true;
           Shell.KillWithChildren();
           break;
         end;

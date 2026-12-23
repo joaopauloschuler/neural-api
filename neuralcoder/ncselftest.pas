@@ -34,6 +34,7 @@ implementation
 uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders;
 
 type
@@ -102,7 +103,8 @@ type
   end;
 
   // Serves two requests on 127.0.0.1: status 503, then the start of a reply on
-  // a connection that stays open until the client closes it.
+  // a connection that stays open until the client closes it. When IsSilent: one
+  // request that gets no byte of an answer.
   // Coded by Claude (AI).
   TNCLoopbackServer = class(TThread)
   private
@@ -110,14 +112,47 @@ type
     FPort: integer;
     FRequestCount: integer;
     FRequest: string;
-    FIsClosedByClient: boolean;
+    FIsSilent, FIsClosedByClient: boolean;
     procedure StopWhenTerminated(Sender: TObject);
     procedure Serve(Sender: TObject; Client: TSocketStream);
   protected
     procedure Execute(); override;
   public
-    constructor Create();
+    constructor Create(IsSilent: boolean = false);
     destructor Destroy(); override;
+  end;
+
+  // Writes down the events of a turn, and requests a stop when StopText was shown.
+  // Coded by Claude (AI).
+  TNCTurnObserver = class(TObject)
+  private
+    FAgentLoop: TNCAgentLoop;
+    FShown, FStopText, FEvents: string;
+    FReplyStep: integer; // of the reply text at the end of FEvents, else 0
+  public
+    procedure TakeText(const S: string);
+    procedure TakeEvent(const Event: TNCAgentEvent);
+  end;
+
+  // Requests a stop, then approves.
+  // Coded by Claude (AI).
+  TNCStoppingApproval = class(TNCApproval)
+  private
+    FAgentLoop: TNCAgentLoop;
+  public
+    function Approved(const TagType, Content: string;
+      const WriteTarget: string = ''): boolean; override;
+  end;
+
+  // Requests a stop from another thread after a short time.
+  // Coded by Claude (AI).
+  TNCDelayedStop = class(TThread)
+  private
+    FAgentLoop: TNCAgentLoop;
+  protected
+    procedure Execute(); override;
+  public
+    constructor Create(AgentLoop: TNCAgentLoop);
   end;
 
 var
@@ -161,13 +196,15 @@ begin
   Scanner := TNCStopScanner.Create(StopStrings, OnText);
   try
     CharPos := 1;
-    while (CharPos <= Length(Script)) and not Scanner.Stopped do
+    while (CharPos <= Length(Script)) and not Scanner.Stopped and
+      not StopRequested() do
     begin
       Scanner.Add(Copy(Script, CharPos, csChunkLength));
       Inc(CharPos, csChunkLength);
     end;
     Result.Text := Scanner.Text;
     if Scanner.Stopped then Result.StopReason := nsrStopString
+    else if StopRequested() then Result.StopReason := nsrStopped
     else Result.StopReason := FStopReasonWithoutStop;
   finally
     Scanner.Free;
@@ -463,7 +500,7 @@ begin
   try
     Approval.AutoApprove := AutoApprove;
     Approval.Keys := Keys;
-    Result := TNCAgentLoop.Create(Backend, Approval, NCSystemPrompt(''),
+    Result := TNCAgentLoop.Create(Backend, Approval, '',
       @Collector.Add);
     Result.MaxSteps := 4;
     TurnResult := Result.RunTurn('the task');
@@ -734,6 +771,188 @@ begin
   AgentLoop := RunScriptedTurn([''], true, TurnResult, Printed, nsrContextFull);
   Check(TurnResult = ntrContextFull, 'full context ends the turn');
   AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<runcode>true</runcode>'], true, TurnResult,
+    Printed, nsrEndOfReply, '', 'next');
+  Check((Length(AgentLoop.Messages) = 18) and
+    (AgentLoop.Messages[9].Role = nrUser) and
+    AnsiEndsStr('Exit code: 0' + LineEnding + LineEnding + 'next',
+    AgentLoop.Messages[9].Content) and (AgentLoop.Messages[10].Role = nrAssistant),
+    'the task after a step limit joins the last user message');
+  AgentLoop.Free;
+end;
+
+{ TNCTurnObserver }
+
+procedure TNCTurnObserver.TakeText(const S: string);
+begin
+  FShown := FShown + S;
+  if (FStopText <> '') and (Pos(FStopText, FShown) > 0) then
+    FAgentLoop.RequestStop();
+end;
+
+procedure TNCTurnObserver.TakeEvent(const Event: TNCAgentEvent);
+begin
+  if Event.Kind = nakReplyText then
+  begin
+    if FReplyStep <> Event.Step then
+      FEvents := FEvents + '|reply ' + IntToStr(Event.Step) + ':';
+    FReplyStep := Event.Step;
+    FEvents := FEvents + Event.Text;
+    exit;
+  end;
+  FReplyStep := 0;
+  case Event.Kind of
+    nakCommands: FEvents := FEvents + '|commands:' + Event.Text;
+    nakFileOutcome: FEvents := FEvents + Format('|%s:%s:%s:%d:%d',
+      [csTagNames[Event.FileTagKind], Event.FileName, Event.WriteTarget,
+      Ord(Event.WriteResult), Event.FileSize]);
+    nakCommandOutput: FEvents := FEvents + Format('|output:%s:%d',
+      [Event.CommandResult.Output, Event.CommandResult.ExitCode]);
+    nakFinalAnswer: FEvents := FEvents + '|answer:' + Event.Text;
+    nakTurnEnd: FEvents := FEvents + '|end:' + IntToStr(Ord(Event.TurnResult));
+  end;
+end;
+
+{ TNCStoppingApproval }
+
+function TNCStoppingApproval.Approved(const TagType, Content: string;
+  const WriteTarget: string): boolean;
+begin
+  FAgentLoop.RequestStop();
+  Result := true;
+end;
+
+{ TNCDelayedStop }
+
+constructor TNCDelayedStop.Create(AgentLoop: TNCAgentLoop);
+begin
+  FAgentLoop := AgentLoop;
+  inherited Create({CreateSuspended=}false);
+end;
+
+procedure TNCDelayedStop.Execute();
+begin
+  Sleep(300);
+  FAgentLoop.RequestStop();
+end;
+
+// Runs one turn that a stop from another thread has to end within two seconds.
+procedure CheckDelayedStop(AgentLoop: TNCAgentLoop; const Name: string);
+var
+  DelayedStop: TNCDelayedStop;
+  StartTime: QWord;
+begin
+  StartTime := GetTickCount64();
+  DelayedStop := TNCDelayedStop.Create(AgentLoop);
+  try
+    Check((AgentLoop.RunTurn('the task') = ntrStopped) and
+      (GetTickCount64() - StartTime < 2000), Name);
+  finally
+    DelayedStop.WaitFor();
+    DelayedStop.Free;
+  end;
+end;
+
+procedure TestStopDuringReply();
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  Observer: TNCTurnObserver;
+begin
+  Backend := TNCScriptedBackend.Create(['I think.<runcode>echo ran</runcode>',
+    '<final_answer>ok</final_answer>']);
+  Approval := TNCApproval.Create(nil, false);
+  Observer := TNCTurnObserver.Create();
+  Observer.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '',
+    @Observer.TakeText);
+  try
+    Approval.AutoApprove := true;
+    Observer.FAgentLoop.OnEvent := @Observer.TakeEvent;
+    Observer.FStopText := 'think';
+    Check((Observer.FAgentLoop.RunTurn('the task') = ntrStopped) and
+      (Length(Observer.FAgentLoop.Messages) = 2) and
+      (Observer.FEvents = '|reply 1:I think.<|end:' + IntToStr(Ord(ntrStopped))),
+      'stop during a reply');
+    Observer.FStopText := '';
+    Check((Observer.FAgentLoop.RunTurn('next') = ntrAnswered) and
+      (Length(Observer.FAgentLoop.Messages) = 3) and
+      (Observer.FAgentLoop.Messages[1].Content = 'the task' + LineEnding +
+      LineEnding + csTurnStoppedMessage + LineEnding + LineEnding + 'next'),
+      'the next task after a stop');
+    Observer.FAgentLoop.RequestStop();
+    Observer.FAgentLoop.ClearStopRequest();
+    Check(Observer.FAgentLoop.RunTurn('last') = ntrAnswered, 'stop request dropped');
+  finally
+    Observer.FAgentLoop.Free;
+    Observer.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestStopAtApproval();
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCStoppingApproval;
+begin
+  Backend := TNCScriptedBackend.Create(['<runcode>echo ran</runcode>']);
+  Approval := TNCStoppingApproval.Create(nil, false);
+  Approval.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    Check((Approval.FAgentLoop.RunTurn('the task') = ntrStopped) and
+      (Length(Approval.FAgentLoop.Messages) = 3), 'stop while the approval is pending');
+  finally
+    Approval.FAgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+// The chat engine has no model: only what surrounds its reply is checked.
+procedure TestBorrowedEngine();
+var
+  Engine: TChatEngine;
+  Backend: TNCLocalBackend;
+  Collector: TNCTextCollector;
+  Messages: TNCMessages;
+  Failure: string;
+begin
+  Backend := nil;
+  Collector := TNCTextCollector.Create();
+  Engine := TChatEngine.Create();
+  try
+    Failure := '';
+    try
+      Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    except
+      on E: ENCBackendError do Failure := E.Message;
+    end;
+    Check(Failure <> '', 'an engine without a model is not borrowed');
+    Engine.Loaded := true;
+    Engine.ChatFormat := cfGemma;
+    Engine.SeqLen := 123;
+    Engine.OnToken := @Collector.Add;
+    Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    SetLength(Messages, 2);
+    Messages[0] := NCMessage(nrUser, 'one');
+    Messages[1] := NCMessage(nrUser, 'two');
+    Failure := '';
+    try
+      Backend.Generate(Messages, [csRunCodeClose], nil);
+    except
+      on E: ENCBackendError do Failure := E.Message;
+    end;
+    FreeAndNil(Backend);
+    Check((Failure <> '') and (Engine.SeqLen = 123) and
+      (TMethod(Engine.OnToken).Data = Pointer(Collector)) and
+      not Assigned(Engine.OnPrefillStep) and not Assigned(Engine.OnDecodeStep),
+      'a borrowed engine is given back as it was');
+  finally
+    Backend.Free;
+    Engine.Free;
+    Collector.Free;
+  end;
 end;
 
 function FileText(const FileName: string): string;
@@ -788,7 +1007,7 @@ var
   end;
 
 begin
-  Check(ResolveWriteTarget('a/./b/../c') = IncludeTrailingPathDelimiter(
+  Check(ResolveWriteTarget('a/./b/../c', GetCurrentDir()) = IncludeTrailingPathDelimiter(
     GetCurrentDir()) + 'a' + PathDelim + 'c', 'relative path');
   AgentLoop := RunScriptedTurn([AppendTag('new/a.txt', '2'#10) +
     SaveTag('new/a.txt', '1'#10) + '<runcode>echo 3 >> "' + Folder +
@@ -865,14 +1084,109 @@ begin
 
   {$IFDEF UNIX}
   RunShellCommands('cd "' + Folder + '"; ln -s new link; ln -s loop loop', 10, 1000);
-  Check(ResolveWriteTarget(Folder + 'link/a.txt') = Folder + 'new/a.txt',
+  Check(ResolveWriteTarget('link/a.txt', Folder) = Folder + 'new/a.txt',
     'write target behind a symbolic link');
-  Check(ResolveWriteTarget(Folder + 'loop') = Folder + 'loop', 'link to itself');
+  Check(ResolveWriteTarget(Folder + 'loop', '/') = Folder + 'loop', 'link to itself');
   {$ENDIF}
 end;
 
 type
   TNCFolderTest = procedure(const Folder: string);
+
+{$IFDEF UNIX}
+// The events of a turn in Folder, which is not the current directory.
+procedure TestWorkingDirectoryAndEvents(const Folder: string);
+const
+  csFirstReply = 'Hi.<savetofile filename="a.txt">x</savetofile>' +
+    '<runcode>pwd; cat a.txt; exit 3</runcode>';
+  csSecondReply = '<savetofile filename="a.txt/b">x</savetofile>' +
+    '<appendtofile filename="c">y</appendtofile>';
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  Observer: TNCTurnObserver;
+  CurrentDirectory, FolderName, Expected: string;
+begin
+  CurrentDirectory := GetCurrentDir();
+  FolderName := ExcludeTrailingPathDelimiter(Folder);
+  Backend := TNCScriptedBackend.Create([csFirstReply, csSecondReply,
+    '<final_answer>ok</final_answer>']);
+  Approval := TNCApproval.Create(nil, false);
+  Observer := TNCTurnObserver.Create();
+  Observer.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, 'extra', nil);
+  try
+    Approval.AutoApprove := true;
+    Check(Observer.FAgentLoop.WorkingDirectory = CurrentDirectory,
+      'default working directory');
+    Observer.FAgentLoop.OnEvent := @Observer.TakeEvent;
+    Observer.FAgentLoop.WorkingDirectory := FolderName;
+    Check(AnsiEndsStr(' ' + FolderName + '.'#10#10'extra',
+      Observer.FAgentLoop.Messages[0].Content), 'the prompt names the directory');
+    Observer.FAgentLoop.RunTurn('the task');
+    Expected := '|reply 1:' + csFirstReply + '|savetofile:a.txt:' + Folder +
+      'a.txt:0:1|commands:pwd; cat a.txt; exit 3|output:' + FolderName + #10'x:3' +
+      '|reply 2:' + csSecondReply + '|savetofile:a.txt/b:' + Folder + 'a.txt/b:' +
+      IntToStr(Ord(nwrFailed)) + ':0|appendtofile:c::' +
+      IntToStr(Ord(nwrNotAttempted)) + ':0' +
+      '|reply 3:<final_answer>ok</final_answer>|answer:ok|end:0';
+    Check(Observer.FEvents = Expected, 'events of a turn: ' + Observer.FEvents);
+    Check((FileText(Folder + 'a.txt') = 'x') and (GetCurrentDir() = CurrentDirectory),
+      'the current directory stays');
+    Check(RunShellCommands('echo ran', 10, 1000, Folder + 'none').ExitCode = 127,
+      'missing working directory');
+  finally
+    Observer.FAgentLoop.Free;
+    Observer.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestStopDuringCommand();
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+begin
+  Backend := TNCScriptedBackend.Create([
+    '<runcode>echo a; (sleep 6.5432; true); echo b</runcode>',
+    '<final_answer>ok</final_answer>']);
+  Approval := TNCApproval.Create(nil, false);
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    Approval.AutoApprove := true;
+    CheckDelayedStop(AgentLoop, 'stop during a command');
+    Check(RunShellCommands('ps ax | grep "[s]leep 6.5432"', 10, 1000).Output = '',
+      'stop kills the children of the shell');
+    Check((AgentLoop.RunTurn('next') = ntrAnswered) and
+      (Length(AgentLoop.Messages) = 5) and (AgentLoop.Messages[3].Content =
+      'Execution logs:'#10'a'#10'The commands were stopped by the user.'#10 +
+      csTurnStoppedMessage + #10#10'next'), 'the next task reports the stopped command');
+  finally
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestChildProcess();
+var
+  Handle: cint;
+  PreviousHandler: SignalHandler;
+  Output: string;
+begin
+  Handle := FpOpen('/dev/null', O_RDONLY);
+  PreviousHandler := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+  try
+    Output := RunShellCommands('test -e /dev/fd/' + IntToStr(Handle) +
+      ' && echo open; yes | head -n 1; echo ${PIPESTATUS[0]}', 10, 1000).Output;
+  finally
+    FpSignal(SIGPIPE, PreviousHandler);
+    FpClose(Handle);
+  end;
+  Check(Output = 'y'#10'141'#10, 'child process: closed files, SIGPIPE: ' + Output);
+end;
+{$ENDIF}
 
 procedure TestInTemporaryFolder(FolderTest: TNCFolderTest);
 var
@@ -880,7 +1194,7 @@ var
 begin
   Folder := GetTempFileName('', 'ncselftest');
   DeleteFile(Folder);
-  Folder := ResolveWriteTarget(Folder) + PathDelim;
+  Folder := ResolveWriteTarget(Folder, GetCurrentDir()) + PathDelim;
   Check(ForceDirectories(Folder), 'temporary folder');
   try
     FolderTest(Folder);
@@ -1304,14 +1618,16 @@ end;
 
 { TNCLoopbackServer }
 
-constructor TNCLoopbackServer.Create();
+constructor TNCLoopbackServer.Create(IsSilent: boolean);
 var
   Address: TInetSockAddr;
   AddressLength: TSockLen;
 begin
   inherited Create({CreateSuspended=}true);
   FServer := TInetServer.Create('127.0.0.1', 0);
-  FServer.MaxConnections := 2;
+  FIsSilent := IsSilent;
+  if IsSilent then FServer.MaxConnections := 1
+  else FServer.MaxConnections := 2;
   FServer.AcceptIdleTimeOut := 50;
   FServer.OnIdle := @StopWhenTerminated;
   FServer.OnConnect := @Serve;
@@ -1362,6 +1678,11 @@ begin
     until (BodyStart > 4) and (Length(Received) - BodyStart + 1 >= BodyLength);
     FRequest := Received;
     Inc(FRequestCount);
+    if FIsSilent then
+    begin
+      FIsClosedByClient := Client.Read(Buffer, SizeOf(Buffer)) = 0;
+      exit;
+    end;
     if FRequestCount = 1 then
       Answer := 'HTTP/1.1 503 Busy'#13#10'Retry-After: 0'#13#10 +
         'Content-Length: 0'#13#10#13#10
@@ -1409,6 +1730,48 @@ begin
       on E: ENCBackendError do Check(false, 'loopback: ' + E.Message);
     end;
   finally
+    Backend.Free;
+    Server.Free;
+  end;
+end;
+
+procedure TestStopDuringTransfer();
+var
+  Transport: TNCRecordedTransport;
+  Server: TNCLoopbackServer;
+  Options: TNCProviderOptions;
+  Backend: TNCHttpBackend;
+  Approval: TNCApproval;
+  Observer: TNCTurnObserver;
+begin
+  Server := nil;
+  Options := TestOptions(npOpenAI);
+  Transport := TNCRecordedTransport.Create(['200||' + OpenAIText('one') +
+    OpenAIText('two') + OpenAIEnd('stop')], 7);
+  Backend := CreateProviderBackend(Options, Transport);
+  Approval := TNCApproval.Create(nil, false);
+  Observer := TNCTurnObserver.Create();
+  Observer.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '',
+    @Observer.TakeText);
+  try
+    Observer.FStopText := 'one';
+    Check((Observer.FAgentLoop.RunTurn('the task') = ntrStopped) and
+      Transport.FHasEndedEarly and (Transport.FPostCount = 1) and
+      (Pos('two', Observer.FShown) = 0), 'stop during a transfer');
+    FreeAndNil(Observer.FAgentLoop);
+    FreeAndNil(Backend);
+    Server := TNCLoopbackServer.Create({IsSilent=}true);
+    Options.Endpoint := 'http://127.0.0.1:' + IntToStr(Server.FPort) + '/v1';
+    Backend := CreateProviderBackend(Options);
+    Observer.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+    CheckDelayedStop(Observer.FAgentLoop, 'stop while the server sends nothing');
+    Server.WaitFor();
+    Check(Server.FIsClosedByClient and (Server.FRequestCount = 1),
+      'stop closes the connection, no retry');
+  finally
+    Observer.FAgentLoop.Free;
+    Observer.Free;
+    Approval.Free;
     Backend.Free;
     Server.Free;
   end;
@@ -1501,6 +1864,14 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
+  TestStopDuringReply();
+  TestStopAtApproval();
+  TestBorrowedEngine();
+  {$IFDEF UNIX}
+  TestStopDuringCommand();
+  TestChildProcess();
+  TestInTemporaryFolder(@TestWorkingDirectoryAndEvents);
+  {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
   TestEventSplitter();
   TestMessageBytes();
@@ -1509,6 +1880,7 @@ begin
   TestProviderErrors();
   TestProviderOptions();
   TestLoopbackTransfer();
+  TestStopDuringTransfer();
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestUntrustedCertificate);
   {$ENDIF}

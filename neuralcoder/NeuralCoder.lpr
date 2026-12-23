@@ -39,7 +39,7 @@ uses
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   Classes, SysUtils,
-  neuralchatengine, ncbackend, ncprompt, ncapproval, ncagent, nclocalbackend,
+  neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
   nchttpbackend, ncproviders, ncselftest;
 
 type
@@ -294,7 +294,7 @@ begin
       @Terminal.PrintNotice);
     Approval.AutoApprove := AutoApprove;
     AgentLoop := TNCAgentLoop.Create(Backend, Approval,
-      NCSystemPrompt(ChatOptions.SystemPrompt), @Terminal.PrintModelText);
+      ChatOptions.SystemPrompt, @Terminal.PrintModelText);
     AgentLoop.MaxSteps := AgentOptions.MaxSteps;
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
     TurnResult := AgentLoop.RunTurn(Task);

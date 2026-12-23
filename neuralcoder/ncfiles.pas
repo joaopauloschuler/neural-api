@@ -27,7 +27,8 @@ Coded by Claude (AI).
 interface
 
 // The absolute path that a write to FileName reaches, symbolic links resolved.
-function ResolveWriteTarget(const FileName: string): string;
+// A relative FileName starts at WorkingDirectory, which is absolute.
+function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 // Replaces the file or appends to it, creating missing directories. Returns the
 // size of the file; raises an exception with the reason when it fails.
 function WriteTextFile(const WriteTarget, Content: string;
@@ -39,7 +40,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   Classes, SysUtils;
 
-function ResolveWriteTarget(const FileName: string): string;
+function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 {$IFDEF UNIX}
 const
   csMaxLinks = 40; // as Linux; a link beyond it stays, and the write fails
@@ -48,7 +49,7 @@ var
   LinkCount, SeparatorPos: integer;
 begin
   Pending := FileName + '/';
-  if Pending[1] <> '/' then Pending := GetCurrentDir() + '/' + Pending;
+  if Pending[1] <> '/' then Pending := WorkingDirectory + '/' + Pending;
   Result := '';
   LinkCount := 0;
   while Pending <> '' do
@@ -77,7 +78,11 @@ begin
 end;
 {$ELSE}
 begin
-  Result := ExpandFileName(FileName);
+  if ExtractFileDrive(FileName) <> '' then Result := FileName
+  else if (FileName <> '') and (FileName[1] in AllowDirectorySeparators) then
+    Result := ExtractFileDrive(WorkingDirectory) + FileName
+  else Result := IncludeTrailingPathDelimiter(WorkingDirectory) + FileName;
+  Result := ExpandFileName(Result);
 end;
 {$ENDIF}
 

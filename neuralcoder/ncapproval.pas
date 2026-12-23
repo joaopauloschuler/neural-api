@@ -67,7 +67,7 @@ type
     // TagType is the tag name without brackets ('runcode'). WriteTarget is the
     // resolved path of a tag that writes a file; '' shows no target line.
     function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean;
+      const WriteTarget: string = ''): boolean; virtual;
     property AutoApprove: boolean read FAutoApprove write FAutoApprove;
   end;
 

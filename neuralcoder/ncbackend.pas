@@ -45,7 +45,8 @@ type
                      // backend cannot tell from an ordinary end)
     nsrStopString,   // the reply reached one of the stop strings
     nsrTokenLimit,   // the reply was cut at the output token limit
-    nsrContextFull   // the conversation does not fit the context length
+    nsrContextFull,  // the conversation does not fit the context length
+    nsrStopped       // StopCheck ended the reply; Text is what came before
   );
 
   TNCReply = record
@@ -55,15 +56,24 @@ type
 
   TNCTextEvent = procedure(const S: string) of object;
 
+  // True when the work in progress has to end; may be called from any thread.
+  TNCStopCheck = function(): boolean of object;
+
   // A language model that answers a conversation.
   // Coded by Claude (AI).
   TNCBackend = class(TObject)
+  private
+    FStopCheck: TNCStopCheck;
   public
+    // For Generate, which asks it often and ends the reply early once true.
+    function StopRequested(): boolean;
     // One assistant reply. OnText (may be nil) receives the text as it is
     // generated; raises ENCBackendError when no reply can be produced.
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; virtual; abstract;
+    // The agent loop sets it for each Generate call; nil never stops.
+    property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
   end;
 
   // Forwards streamed text up to and including the first stop string that
@@ -106,6 +116,13 @@ function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 begin
   Result.Role := Role;
   Result.Content := Content;
+end;
+
+{ TNCBackend }
+
+function TNCBackend.StopRequested(): boolean;
+begin
+  Result := Assigned(FStopCheck) and FStopCheck();
 end;
 
 { TNCStopScanner }

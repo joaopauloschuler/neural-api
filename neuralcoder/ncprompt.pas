@@ -70,14 +70,13 @@ const
     '# The commands did not produce any output. Remember that you need to' +
     ' print results to be able to see results.';
 
-// The system prompt for the current directory; ExtraInstructions (may be
-// empty) are appended to it.
-function NCSystemPrompt(const ExtraInstructions: string): string;
+  // Goes in front of the task that follows a stopped turn.
+  csTurnStoppedMessage = 'The user stopped the work on the previous task here.';
+
+// ExtraInstructions (may be empty) are appended to the system prompt.
+function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string): string;
 
 implementation
-
-uses
-  SysUtils;
 
 const
   csSystemPromptBody =
@@ -183,7 +182,7 @@ const
     'IMPORTANT: <final_answer> must contain the complete result on its own. Do not' + LineEnding +
     'expect users to read anything else.' + LineEnding;
 
-function NCSystemPrompt(const ExtraInstructions: string): string;
+function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string): string;
 begin
   Result := csSystemPromptBody + LineEnding +
     {$IFDEF UNIX}
@@ -191,7 +190,7 @@ begin
     {$ELSE}
     'The commands run in PowerShell on Windows.' + LineEnding +
     {$ENDIF}
-    'The working directory (current folder) is ' + GetCurrentDir() + '.';
+    'The working directory (current folder) is ' + WorkingDirectory + '.';
   if ExtraInstructions <> '' then
     Result := Result + LineEnding + LineEnding + ExtraInstructions;
 end;

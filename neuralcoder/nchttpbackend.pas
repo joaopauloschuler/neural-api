@@ -76,6 +76,7 @@ type
   // Coded by Claude (AI).
   TNCHttpTransport = class(TObject)
   private
+    FStopCheck: TNCStopCheck;
     procedure ProvideSocketHandler(Sender: TObject; const UseSSL: boolean;
       out Handler: TSocketHandler);
   public
@@ -83,6 +84,8 @@ type
     function Post(const URL: string; Headers: TStrings; const Body: string;
       OnBody: TNCBodyEvent): TNCHttpAnswer; virtual;
     procedure Wait(Milliseconds: integer); virtual;
+    // Ends Post and Wait early once true, also while the server sends nothing.
+    property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
   end;
 
   TNCProvider = (npLocal, npOpenAI, npAnthropic);
@@ -113,6 +116,7 @@ type
     procedure TakeData(const Data: string);
     // One transfer; its reply is complete when the status is a success.
     function Exchange(const Body: string): TNCHttpAnswer;
+    // Returns without a complete reply once StopRequested.
     procedure ExchangeWithRetries(const Body: string);
   protected
     FOptions: TNCProviderOptions;
@@ -158,11 +162,17 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  StrUtils, ctypes, dynlibs, fphttpclient, opensslsockets, openssl, jsonparser;
+  StrUtils, ctypes, dynlibs, sockets, fphttpclient, opensslsockets, openssl, jsonparser;
 
 const
   csMaskedKey = '[key]';
   csMaxErrorBodyBytes = 65536;
+  csStopPollMs = 100;
+  {$IFDEF WINDOWS}
+  csReadTimeoutError = 10060; // WSAETIMEDOUT
+  {$ELSE}
+  csReadTimeoutError = ESysEAGAIN;
+  {$ENDIF}
   csReplacementCharacter = #$EF#$BF#$BD;
 
 type
@@ -179,11 +189,21 @@ type
     function Write(const Buffer; Count: Longint): Longint; override;
   end;
 
+  // Reads in short waits, so that StopCheck ends a read without any byte.
+  // Coded by Claude (AI).
+  TNCPlainSocketHandler = class(TSocketHandler)
+  private
+    FStopCheck: TNCStopCheck;
+  public
+    function Recv(const Buffer; Count: Integer): Integer; override;
+  end;
+
   // A TLS connection only to a server with a certificate that OpenSSL trusts and
   // that names the host (by default TOpenSSLSocketHandler checks neither).
   // Coded by Claude (AI).
   TNCVerifiedSocketHandler = class(TOpenSSLSocketHandler)
   private
+    FStopCheck: TNCStopCheck;
     function HostName(): string;
     // Trusts the default certificates of OpenSSL and sets the host to check.
     function RequireTrustedHost(): boolean;
@@ -192,6 +212,8 @@ type
   public
     constructor Create(); override;
     function Connect(): boolean; override;
+    // As TNCPlainSocketHandler.Recv.
+    function Recv(const Buffer; Count: Integer): Integer; override;
   end;
 
 // Bytes of the UTF-8 character at Position, 0 when there is no valid one (the
@@ -368,6 +390,45 @@ begin
   Result := Count;
 end;
 
+// The time limit of one read; the limit of the writes stays csIdleTimeoutMs.
+procedure SetShortReads(Socket: TSocketStream);
+var
+  {$IFDEF WINDOWS}
+  Limit: cardinal;
+  {$ELSE}
+  Limit: TTimeVal;
+  {$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  Limit := csStopPollMs;
+  {$ELSE}
+  Limit.tv_sec := 0;
+  Limit.tv_usec := csStopPollMs * 1000;
+  {$ENDIF}
+  fpSetSockOpt(Socket.Handle, SOL_SOCKET, SO_RCVTIMEO, @Limit, SizeOf(Limit));
+end;
+
+// After a read that got no byte in time: whether to read again.
+function MayReadAgain(StopCheck: TNCStopCheck; StartTime: QWord): boolean;
+begin
+  if Assigned(StopCheck) and StopCheck() then raise ENCTransferEnd.Create('');
+  Result := GetTickCount64() - StartTime < csIdleTimeoutMs;
+end;
+
+{ TNCPlainSocketHandler }
+
+function TNCPlainSocketHandler.Recv(const Buffer; Count: Integer): Integer;
+var
+  StartTime: QWord;
+begin
+  SetShortReads(Socket);
+  StartTime := GetTickCount64();
+  repeat
+    Result := inherited Recv(Buffer, Count);
+  until (Result >= 0) or (FLastError <> csReadTimeoutError) or
+    not MayReadAgain(FStopCheck, StartTime);
+end;
+
 { TNCVerifiedSocketHandler }
 
 constructor TNCVerifiedSocketHandler.Create();
@@ -424,13 +485,38 @@ begin
     ' is not accepted: ' + Reason);
 end;
 
+function TNCVerifiedSocketHandler.Recv(const Buffer; Count: Integer): Integer;
+var
+  StartTime: QWord;
+  ErrorCode: integer;
+begin
+  SetShortReads(Socket);
+  StartTime := GetTickCount64();
+  // Not the inherited method: it reports a read time limit as the end of the stream.
+  repeat
+    Result := SSL.Read(@Buffer, Count);
+    if Result > 0 then exit;
+    ErrorCode := SSL.GetError(Result);
+    if ErrorCode = SSL_ERROR_ZERO_RETURN then exit(0);
+  until not (ErrorCode in [SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE]) or
+    not MayReadAgain(FStopCheck, StartTime);
+end;
+
 { TNCHttpTransport }
 
 procedure TNCHttpTransport.ProvideSocketHandler(Sender: TObject;
   const UseSSL: boolean; out Handler: TSocketHandler);
 begin
-  if UseSSL then Handler := TNCVerifiedSocketHandler.Create()
-  else Handler := nil; // the ordinary one
+  if UseSSL then
+  begin
+    Handler := TNCVerifiedSocketHandler.Create();
+    TNCVerifiedSocketHandler(Handler).FStopCheck := FStopCheck;
+  end
+  else
+  begin
+    Handler := TNCPlainSocketHandler.Create();
+    TNCPlainSocketHandler(Handler).FStopCheck := FStopCheck;
+  end;
 end;
 
 function TNCHttpTransport.Post(const URL: string; Headers: TStrings;
@@ -482,8 +568,12 @@ begin
 end;
 
 procedure TNCHttpTransport.Wait(Milliseconds: integer);
+var
+  Deadline: QWord;
 begin
-  Sleep(Milliseconds);
+  Deadline := GetTickCount64() + QWord(Milliseconds);
+  while (GetTickCount64() < Deadline) and
+    not (Assigned(FStopCheck) and FStopCheck()) do Sleep(csStopPollMs);
 end;
 
 { TNCHttpBackend }
@@ -576,7 +666,7 @@ begin
   if IsSuccess(StatusCode) then
   begin
     FSplitter.Add(Bytes);
-    Result := not IsReplyComplete();
+    Result := not IsReplyComplete() and not StopRequested();
   end
   else
   begin
@@ -640,7 +730,8 @@ var
 
 begin
   RetryCount := 0;
-  repeat
+  while not StopRequested() do
+  begin
     Answer.RetryAfter := '';
     try
       Answer := Exchange(Body);
@@ -654,6 +745,7 @@ begin
         CanRetry := FScanner.Text = '';
       end;
     end;
+    if StopRequested() then exit;
     WaitMs := csFirstRetryWaitMs shl RetryCount;
     if TryStrToInt(Trim(Answer.RetryAfter), RetryAfterSeconds) and
       (RetryAfterSeconds >= 0) then
@@ -673,7 +765,7 @@ begin
         [csProviderNames[FOptions.Provider], WaitMs div 1000]));
     FTransport.Wait(WaitMs);
     Inc(RetryCount);
-  until false;
+  end;
 end;
 
 function TNCHttpBackend.Generate(const Messages: TNCMessages;
@@ -692,6 +784,7 @@ begin
     Request.Free;
   end;
   SetCodePage(Body, DefaultSystemCodePage, false);
+  FTransport.StopCheck := StopCheck;
   FScanner := TNCStopScanner.Create(StopStrings, OnText);
   try
     try
@@ -709,6 +802,7 @@ begin
     end;
     Result.Text := FScanner.Text;
     if FScanner.Stopped then Result.StopReason := nsrStopString
+    else if StopRequested() then Result.StopReason := nsrStopped
     else Result.StopReason := FStopReason;
   finally
     FreeAndNil(FScanner);

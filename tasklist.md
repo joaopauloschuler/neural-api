@@ -5755,19 +5755,6 @@ reviewer.
       store of Windows, so every server is refused unless `SSL_CERT_FILE` names
       a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
       root certificates of that store (`crypt32`) to the OpenSSL context.
-- [ ] NC12 — Seams in `neuralcoder/` for a second front end (the web UI,
-      NC13). `TNCLocalBackend`: a constructor that borrows a loaded
-      `TChatEngine` (does not free it, restores `OnToken`).
-      `TNCApproval.Approved` becomes virtual. `TNCAgentLoop`: an optional
-      `OnEvent` with an event kind (reply text, command block, file outcome,
-      command output, final answer) beside `OnText`; a stop check and the
-      result `ntrStopped`; consecutive user messages are merged, since a task
-      that follows a step limit or a stop follows a user message and some
-      chat templates raise on that. `RunShellCommands`: a working directory
-      parameter, a stop check in its polling loop, and a child process that
-      closes inherited files and restores SIGPIPE. `NCSystemPrompt` and
-      `ResolveWriteTarget` take the working directory as a parameter. The
-      terminal program behaves as before.
 - [ ] NC4 — Interactive REPL: `/help`, `/exit`, `/clear`, `/cd`, `/pwd`,
       `/model`, `/auto-approve`, `/undo-steps`, `/show-stats`,
       `/show-config` (key masked), `/session-save`, `/session-load`;
@@ -5813,8 +5800,9 @@ reviewer.
       messaging is off), the message folders, the poll interval and the
       member limit. Needs NC5.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
-      reusing the neuralcoder units through the seams of NC12 (no second
-      loop). One session in server memory; a turn runs in its own thread and
+      reusing the neuralcoder units (no second loop):
+      `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,
+      `TNCLocalBackend.CreateBorrowed`. One session in server memory; a turn runs in its own thread and
       each model reply is one compute job (`TWebUIChatEngineJob`), so the job
       lane is free while an approval is pending or a command runs. The model
       is Chat's selected checkpoint; one already loaded for Chat is reused.
@@ -5828,7 +5816,7 @@ reviewer.
       or the system prompt, and `NEURALCODER_AUTO_APPROVE` is ignored.
       `API.md` and `SECURITY.md` describe it. The web UI selftest drives the
       routes with a scripted backend: approve, reject, stale approval id,
-      stop, the refusals. Needs NC12.
+      stop, the refusals.
 - [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
       `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
       working folder (read-only), New task. Transcript: the reply text, one
