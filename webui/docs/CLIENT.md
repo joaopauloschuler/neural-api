@@ -870,7 +870,9 @@ its project if the user has no pending score text.
 **Pending edits.** `app.js` groups rapid changes per control with
 `delayEdit`. `serial` queues commits and history moves. `draftVersion`
 flushes delayed controls and typed score text and waits for the queue
-before a check, save or download reads the draft. Back to Library also
+before a check, save or download reads the draft. The Inspector keeps edited
+step text per project, track and section until its last save ends or the
+painting stops; after that the server's score wins. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,
