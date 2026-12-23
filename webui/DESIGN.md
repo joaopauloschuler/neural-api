@@ -256,7 +256,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | File | Tools |
 | --- | --- |
 | Image | "Enlarge", "Cut Out" and, while a model on the server edits images, "Edit in Image" |
-| MP4, M4V or MOV | "Enlarge video", "Cut Out video" |
+| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
 | Sound or WebM | "Transcribe" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes

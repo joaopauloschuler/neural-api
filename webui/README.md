@@ -140,8 +140,8 @@ Ctrl+C ends it at once.
 
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home. Or choose, drop or paste a file there, then pick a
-   tool for it: its screen opens with the file and waits for you to start. A
-   video is sent to the server when that screen opens.
+   tool for it: its screen opens with the file and waits for you to start. Enlarge
+   video and Cut Out video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the

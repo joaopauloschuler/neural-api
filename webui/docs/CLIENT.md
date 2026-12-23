@@ -199,8 +199,8 @@ also moves the ages on. A row is kept by its address
 
 `client/js/home-file.js` runs the file area. Its table `KINDS` tells pictures,
 videos and sounds apart by MIME type, or by extension when the browser gives no
-type. The tool buttons are in `index.html`: `data-file-kind` names the kind and
-`data-file-target` the address of the screen. That screen registers itself in
+type. The tool buttons are in `index.html`: `data-file-kind` names the kinds the
+tool takes and `data-file-target` the address of the screen. That screen registers itself in
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
 when it does), `choose(file)` runs once the screen shows, and the optional
 `isOffered()` hides the button (Image, without a model that edits).

@@ -10,11 +10,11 @@
   var byId = webui.byId;
 
   // Tested on the file's MIME type, on ".<extension>" when the browser gives no type.
-  // Transcribe also reads WebM, which the Video modes do not take.
+  // A WebM (or Ogg) video counts as a sound: only Transcribe reads it, the Video modes do not.
   var KINDS = [
     { name: 'picture', pattern: /^image\/|^\.(png|jpe?g|webp|gif|bmp|avif)$/i },
     { name: 'video', pattern: /^video\/(mp4|quicktime|x-m4v)$|^\.(mp4|m4v|mov)$/i },
-    { name: 'sound', pattern: /^audio\/|^video\/webm$|^\.(wav|mp3|aac|m4a|opus|flac|ogg|webm)$/i }
+    { name: 'sound', pattern: /^audio\/|^video\/(webm|ogg)$|^\.(wav|mp3|aac|m4a|opus|flac|ogg|webm)$/i }
   ];
   var ANY_TYPE = /^/;
 
@@ -34,6 +34,11 @@
     return kind ? kind.name : '';
   }
 
+  // A name with control or text-direction characters is not shown.
+  function nameOf(file) {
+    return webui.fileChoice.displayName(file.name) || 'Your file';
+  }
+
   function showStatus(text) {
     webui.setTextIfChanged(byId('home-file-status'), text);
   }
@@ -41,11 +46,11 @@
   function render() {
     var kind = chosenFile ? kindOf(chosenFile) : '';
     area.setAttribute('data-state', chosenFile ? 'chosen' : 'empty');
-    webui.setTextIfChanged(byId('home-file-name'), chosenFile ? chosenFile.name : '');
+    webui.setTextIfChanged(byId('home-file-name'), chosenFile ? nameOf(chosenFile) : '');
     toolButtons.forEach(function (button) {
       var target = webui.fileTargets[button.getAttribute('data-file-target')];
       var task = button.getAttribute('data-task');
-      button.hidden = button.getAttribute('data-file-kind') !== kind ||
+      button.hidden = button.getAttribute('data-file-kind').split(' ').indexOf(kind) < 0 ||
         Boolean(target.isOffered && !target.isOffered());
       if (task) {
         button.querySelector('.home-file-hint').hidden = !webui.checkpoints.reply ||
@@ -60,7 +65,7 @@
     render();
     showStatus(statusText);
     if (file) {
-      webui.announce(file.name + ': choose what to do with it.');
+      webui.announce(nameOf(file) + ': choose what to do with it.');
       toolButtons.filter(function (button) {
         return !button.hidden;
       })[0].focus();
