@@ -7,6 +7,7 @@
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
+import { refuse } from "./timeline.js";
 
 const $ = (id) => document.getElementById(id);
 const MARK = { ok: "✓", note: "•", fix: "!" };
@@ -349,7 +350,9 @@ async function apply(id, button) {
   const doc = shown;
   button.disabled = true;
   button.title = "Updating the draft";
-  const r = await ctx.commitWith(() => api.applyCheck(doc.version, doc.key, id));
+  const r = await ctx.commitWith((version) => (version === doc.version
+    ? api.applyCheck(version, doc.key, id)
+    : refuse("The draft changed. Check it again.")));
   if (!r.ok && shown === doc) $("check-advice").replaceChildren(adviceHtml(shown));
 }
 

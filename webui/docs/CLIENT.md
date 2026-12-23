@@ -869,14 +869,17 @@ its project if the user has no pending score text.
 | `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
 | `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
 | `notes.js` | Pins and edits listening notes. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
-| `variations.js` | Follows a batch of four candidates using `GET variations`. Play passes `variation` to the render request. Keep and Open use `POST variations/keep` to make the candidate current. |
+| `variations.js` | Follows a batch of four candidates using `GET variations`. Play passes `variation` to the render request. Keep and Open first save waiting edits, then use `POST variations/keep` in the edit queue to make the candidate current. They are refused while an edit or score text cannot be saved. |
 
 **Pending edits.** `app.js` groups rapid changes per control with
 `delayEdit`. `serial` queues commits and history moves. `draftVersion`
 flushes delayed controls and typed score text and waits for the queue
-before a check, save or download reads the draft. The Inspector keeps edited
-step text per project, track and section until its last save ends or the
-painting stops; after that the server's score wins. Back to Library also
+before a check, save or download reads the draft. `commitWith` saves waiting
+score text before the edit. It refuses the edit, and keeps the typed text,
+when that text cannot be saved. `commit` also refuses an edit that addresses
+a section by index when the saved text changed the sections. The Inspector
+keeps edited step text per project, track and section until its last save
+ends or the painting stops; after that the server's score wins. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,

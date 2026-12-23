@@ -130,7 +130,8 @@ export function retryScoreText() {
   ed.checkTimer = setTimeout(() => check($("yaml-input").value), CONTACT_MS);
 }
 
-// An explicit request for the draft can arrive before either timer. POST text validates too.
+// An edit or a request for the draft can arrive before either timer. POST text validates too.
+// Resolves to the save's answer.
 export function flushScoreText() {
   if (!ctx.state.typing || ed.draft) return;
   if (ed.saving) return ed.saving;
@@ -143,9 +144,10 @@ function keep(text, seq) {
   ed.sends++;
   ed.saving = ctx.commitText(text, unanswered).then((r) => {
     ed.sends--;
-    if (seq !== ed.seq || r.stale) return;
-    if (r.status === 0) return waitForContact(text);
-    if (!r.ok) {
+    if (seq !== ed.seq || r.stale) return r;
+    if (r.status === 0) {
+      waitForContact(text);
+    } else if (!r.ok) {
       draw(text, badLines(r.problems || []));
       showProblems(r.problems || [], true);
       setDraft(true);
@@ -154,6 +156,7 @@ function keep(text, seq) {
       setState("");
       ctx.status("");
     }
+    return r;
   });
   return ed.saving;
 }

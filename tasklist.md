@@ -1967,14 +1967,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 - [ ] Synth Studio, Variations (`webui/client/studio/variations.js`): while a
       batch renders, `poll` replaces every card, so a click on a card button
-      can be lost and the keyboard focus falls to the page body. `keep` skips
-      the edit queue, so a pending edit can land on top of the kept variation.
+      can be lost and the keyboard focus falls to the page body.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
-- [ ] Synth Studio, Score file: a control edit made while typed score text
-      waits to be saved is replaced by that text (it stays in History). A
-      `text` request that times out, and that the server handles after the
-      page has reopened the project, leaves a duplicate version.
+- [ ] Synth Studio, Score file: a `text` request that times out, and that the
+      server handles after the page has reopened the project, leaves a
+      duplicate version.
 - [ ] Synth Studio, listening notes (`webui/client/studio/notes.js`): Delete
       has no question and no Undo; Esc and × discard unsaved words; Enter
       during Japanese or Chinese text composition saves a half-written note;

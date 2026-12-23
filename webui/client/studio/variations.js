@@ -214,19 +214,39 @@ function play(item) {
   ctx.refreshAudio({ play: true });
 }
 
+// Save the edits still waiting, then keep the candidate in the page's one queue (app.js `serial`).
 async function keep(item) {
+  const id = batch.id;
+  const session = batchSession;
+  if (document.body.dataset.draft) {
+    ctx.status("the score file has typed text with problems: fix or revert it first", "error");
+    return;
+  }
   try {
-    const doc = await api.keepVariation(batch.id, item.letter);
-    if (doc.stale) return;
+    await ctx.draftVersion();
+  } catch (err) {
+    if (session === ctx.state.session?.id) ctx.status(err.message, "error");
+    return;
+  }
+  const kept = await ctx.serial(() => keepNow(session, id, item));
+  if (kept && batch?.id === id && batchSession === session) await poll(id);
+}
+
+async function keepNow(session, id, item) {
+  if (session !== ctx.state.session?.id) return false;
+  try {
+    const doc = await api.keepVariation(id, item.letter);
+    if (doc.stale) return false;
     const before = ctx.state.score?.text ?? null;
     ctx.state.variation = null;
     ctx.state.variationLabel = null;
     ctx.state.ab.on = false;
     ctx.show(doc, before);
     ctx.status(`Kept variation ${item.letter}`);
-    await poll(batch.id);
+    return true;
   } catch (err) {
     ctx.status(err.message, "error");
+    return false;
   }
 }
 
