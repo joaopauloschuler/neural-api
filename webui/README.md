@@ -55,7 +55,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper; the
   language is detected or chosen, and the text can be copied, saved, or put in
   Speak or a new chat. Subtitles can be saved as SRT or VTT, or shown as lines with
-  their times; pressing a line plays the sound from there. A chosen
+  their times; pressing a line plays the sound from there. The texts or subtitles
+  of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Up to 20 pictures

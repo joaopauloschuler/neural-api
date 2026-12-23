@@ -1290,6 +1290,15 @@ at its turn. Each request has the fields of a part and `recording` with a new id
 or refused section does not stop the others, and the end names it; Stop keeps the
 finished texts.
 
+"Save whole recording" (`saveWhole`) reads the list of texts at the press, so it needs
+nothing from the run, and all files before it saves. `client/js/transcript-join.js`
+(`webui.transcriptJoin`, loaded before `transcribe.js`) joins them: `entriesOf` groups by
+`settings.recording.id` and orders by `part`; missing parts become one entry without an output, from
+the end of the section before to the start of the next one or to `recording.seconds`.
+`joinSubtitles` adds `part_start_seconds` to the times lines in whole milliseconds,
+ends each cue at the latest with its section, and numbers SRT cues anew. An empty
+`info.preview` means a section without speech, which adds nothing.
+
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
 never as HTML. `parseCues` adds the output's `settings.part_start_seconds`, so the lines show and

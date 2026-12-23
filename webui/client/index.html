@@ -1889,6 +1889,7 @@
                 <p class="result-detail" id="transcribe-result-detail"></p>
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <p class="result-note" id="transcribe-result-part-note" hidden>Times in the saved subtitles count from the start of the part.</p>
+                <p class="result-note" id="transcribe-whole-note" hidden></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
@@ -1902,11 +1903,20 @@
                       <li><a class="dropdown-item" id="transcribe-save-vtt" href="#" download="transcript.vtt">VTT (web pages)</a></li>
                     </ul>
                   </div>
+                  <div class="dropdown" id="transcribe-whole" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-whole" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save whole recording</button>
+                    <ul class="dropdown-menu" aria-labelledby="transcribe-save-whole">
+                      <li><button type="button" class="dropdown-item" data-whole-format="txt">Text</button></li>
+                      <li><button type="button" class="dropdown-item" data-whole-format="srt">SRT (most players)</button></li>
+                      <li><button type="button" class="dropdown-item" data-whole-format="vtt">VTT (web pages)</button></li>
+                    </ul>
+                  </div>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="transcribe-copy-reason"></div>
                 <div class="form-error mp3-error" id="transcribe-times-error" role="alert"></div>
+                <div class="form-error mp3-error" id="transcribe-whole-error" role="alert"></div>
               </div>
             </div>
 
@@ -4015,6 +4025,7 @@
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
+<script src="js/transcript-join.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>

@@ -2109,8 +2109,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
       full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
       short as 1 ms, and text without spaces can wrap before a closing quote.
-- [ ] Transcribe, a recording sent in sections: "Save whole" is missing (one
-      text, SRT or VTT of all sections; `settings.recording` groups them).
 - [ ] Transcribe: a failed or stopped section cannot be sent again into its
       recording; the user must transcribe that part by itself.
 - [ ] Transcribe, "Show times" on a phone: the player is above the text, so
