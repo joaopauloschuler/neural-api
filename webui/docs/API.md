@@ -4442,7 +4442,8 @@ A model with vision can show itself picture files with the tool
 prompt leaves it out. The server finds the tools in its own folder, so build
 `nctree`, `ncedit` and `ncshow` beside it.
 
-A command block with a NUL byte gets no `approval`: its `output` follows
+A command block that cannot run as shown (a NUL byte, a byte that is not UTF-8,
+or more bytes than Linux takes) gets no `approval`: its `output` follows
 `commands` at once with exit code 127 and the reason.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks

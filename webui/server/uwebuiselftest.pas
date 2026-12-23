@@ -5659,6 +5659,7 @@ function RunWebUISelfTest(): integer;
     Script: TCoderScriptBackend;
     Feature: TWebUICoderFeature;
     Snapshot: TJSONObject;        // the last GET /api/coder
+    SnapshotText: string;         // as sent: the JSON scanner of fpc drops a NUL
     FixtureDir, TempRoot, WorkFolder, OldCacheDir, Text: string;
     FilePos: integer;
     OldSession, OldApprovalId: Int64;
@@ -5705,7 +5706,9 @@ function RunWebUISelfTest(): integer;
         Messages[0].Pictures[0].Height := 30;
         Backend.Generate(Messages, [], nil);
         Check(IsRightOnDisk and Backend.TakesPictures() and (TextTokens > 0) and
-          (Backend.InputTokens > TextTokens + 2), Format('coder: the files tell' +
+          // More would be the sentence that a refused picture leaves.
+          (Backend.InputTokens > TextTokens + 2) and
+          (Backend.InputTokens < TextTokens + 10), Format('coder: the files tell' +
           ' whether a model takes pictures before it is loaded; the tiny vision' +
           ' model gets the picture (%d tokens, %d without it)',
           [Backend.InputTokens, TextTokens]));
@@ -5717,7 +5720,8 @@ function RunWebUISelfTest(): integer;
     procedure Look();
     begin
       FreeAndNil(Snapshot);
-      Snapshot := ParseJSONObject(Server.Call('GET', csGetPath, ''));
+      SnapshotText := Server.Call('GET', csGetPath, '');
+      Snapshot := ParseJSONObject(SnapshotText);
     end;
 
     function WaitForCoder(const State: string; TimeoutMs: integer = 10000): boolean;
@@ -5967,6 +5971,15 @@ function RunWebUISelfTest(): integer;
         (Pos('- ncshow:', Script.SystemPrompt) = 0),
         'coder: a model without pictures has no ncshow and no place for pictures');
 
+      IsSeen := RunScript(['<runcode>echo "a'#0'"</runcode>',
+        '<runcode>echo "'#$FF'"</runcode>', csAnswerReply], 'idle');
+      Text := 'task reply commands output reply commands output reply answer ended ';
+      Check(IsSeen and (Copy(EventKinds(), Length(EventKinds()) - Length(Text) + 1,
+        MaxInt) = Text) and (LastEvent('output').Get('exit_code', 0) = 127) and
+        (Pos('"text" : "echo \"a\u0000\""', SnapshotText) > 0), 'coder: commands' +
+        ' with a NUL byte or a byte that is not UTF-8 are not asked for, and the' +
+        ' page gets the NUL byte: ' + EventKinds());
+
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
         (LastEvent('ended').Get('error', '') = 'the script has no reply left'),
@@ -6013,8 +6026,9 @@ function RunWebUISelfTest(): integer;
       Text := Text + EventKinds();
       Server.Call('POST', csStopPath, '');
       IsSeen := IsSeen and WaitForCoder('idle', 30000);
-      // Not the text: this model may write a NUL byte, which fpjson drops.
+      // As sent: this model may write a reply event of NUL bytes only.
       Check(IsSeen and (Pos('reply ', EventKinds()) > 0) and
+        (Pos('"text" : ""', SnapshotText) = 0) and
         (LastEvent('ended').Get('result', '') = 'stopped') and
         (Pos('"id" : "tiny-chat"', Server.Call('GET', '/api/system', '')) > 0),
         Format('coder: the model of the slot replies in a compute job and Stop' +
