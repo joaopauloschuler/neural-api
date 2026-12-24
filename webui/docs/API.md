@@ -1152,10 +1152,11 @@ English, then press Speak again." (`EKokoroNoWords`).
 The item has `srt_url` and `vtt_url`, the text of the clip with its times, in
 the format of "Subtitles" under [Transcribe](#transcribe). The times come from
 the voice model: a word ends with its last sound, before the time of a full
-stop. The model may count up to half a second of the pause to that sound. Words the pronunciation step could not read have a place but no
-length; words cut from an overlong part are left out. Both URLs are absent when
-making the subtitles failed (the clip stays; phase `The subtitles could not be
-made`) and for a clip made by a version without subtitles.
+stop. The model may count up to half a second of the pause to that sound. Words
+the pronunciation step could not read have a place but no length; words cut from
+an overlong part are left out. Both URLs are absent when making the subtitles
+failed (the clip stays; phase `The subtitles could not be made`) and for a clip
+made by a version without subtitles.
 
 Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
 `{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
