@@ -2456,7 +2456,7 @@
                   <p class="empty-hint" id="classify-result-empty">The classes the model finds most likely appear here.</p>
                   <figure class="classify-result" id="classify-result-figure" hidden>
                     <div class="classify-answer">
-                      <img class="classify-picture" id="classify-result-image" alt="">
+                      <div class="classify-picture" id="classify-result-picture"><img id="classify-result-image" alt=""><canvas id="classify-map" aria-hidden="true" hidden></canvas></div>
                       <div class="classify-answer-text">
                         <p class="classify-best" id="classify-best"></p>
                         <p class="result-note mb-1" id="classify-known-class" hidden></p>
@@ -2464,6 +2464,31 @@
                         <ol class="classify-classes" id="classify-classes" aria-label="Most likely classes"></ol>
                         <p class="result-note mb-1" id="classify-class-count"></p>
                         <p class="result-note mb-1" id="classify-weak-note" hidden></p>
+                        <div class="classify-explanation" id="classify-explanation">
+                          <div id="classify-explain-choice" hidden>
+                            <label class="form-label small mb-1" for="classify-explain-class">Class to explain</label>
+                            <select class="form-select form-select-sm" id="classify-explain-class"></select>
+                          </div>
+                          <div id="classify-explain-running" hidden>
+                            <div class="progress-caption"><span id="classify-explain-progress-text"></span></div>
+                            <div class="progress" role="progressbar" id="classify-explain-progress" aria-label="Map progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+                            <button type="button" class="btn btn-sm btn-outline-secondary mt-2" id="classify-explain-stop">Stop</button>
+                          </div>
+                          <div class="alert alert-danger mb-0" id="classify-explain-error" role="alert" hidden></div>
+                          <p class="mb-0" id="classify-explain-stopped" hidden>Stopped. No map was made.</p>
+                          <div id="classify-map-parts" hidden>
+                            <div id="classify-map-opacity-box">
+                              <label class="form-label slider-label small mb-0" for="classify-map-opacity"><span>Map opacity</span><output id="classify-map-opacity-value" for="classify-map-opacity">60%</output></label>
+                              <input type="range" class="form-range" id="classify-map-opacity" min="0" max="100" step="5" value="60" autocomplete="off">
+                            </div>
+                            <p class="result-note mb-2" id="classify-map-note"></p>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="classify-map-hide">Hide the map</button>
+                          </div>
+                          <div>
+                            <button type="button" class="btn btn-sm btn-outline-primary" id="classify-explain" aria-describedby="classify-explain-reason">Why this answer?</button>
+                            <div class="disabled-reason text-start" id="classify-explain-reason"></div>
+                          </div>
+                        </div>
                       </div>
                     </div>
                     <figcaption>
@@ -4166,6 +4191,7 @@
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-details.js"></script>
 <script src="js/classify-batch.js"></script>
+<script src="js/classify-explanation.js"></script>
 <script src="js/classifiers-classify.js"></script>
 <script src="js/dataset-check.js"></script>
 <script src="js/dataset-pictures.js"></script>
