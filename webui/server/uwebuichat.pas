@@ -224,7 +224,10 @@ function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
 // request, else the prompt; '' when there is none.
 function ChatRequestTopic(RequestObject: TJSONObject): string;
 // The csWebUIAttachmentKindNames the checkpoint in ModelDir reads, by the
-// engine's own test of its files (ReadChatAttachmentConfig).
+// engine's own test of its files (ReadChatAttachmentConfig). Problem: why a
+// checkpoint with a picture or sound part reads none ('' when it has none).
+function ChatAttachmentKindsOnDisk(const ModelDir: string;
+  out Problem: string): TStringArray;
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 // {"start", "end"}: the marks of a thinking block the chat format of the model
 // in ModelDir may write inside a reply (Gemma 4); null for other formats.
@@ -361,8 +364,15 @@ end;
 
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 var
-  Config: TChatAttachmentConfig;
   Problem: string;
+begin
+  Result := ChatAttachmentKindsOnDisk(ModelDir, Problem);
+end;
+
+function ChatAttachmentKindsOnDisk(const ModelDir: string;
+  out Problem: string): TStringArray;
+var
+  Config: TChatAttachmentConfig;
 begin
   Result := nil;
   if not ReadChatAttachmentConfig(ModelDir, ReadModelType(
@@ -969,7 +979,7 @@ procedure TWebUIChatFeature.HandleDefaults(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Entry: TWebUICheckpointEntry;
-  ModelId: string;
+  ModelId, Problem: string;
   Reply: TJSONObject;
   Kinds: TStringArray;
 begin
@@ -988,8 +998,9 @@ begin
     Entry.SnapshotDir(0)));
   Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
     Entry.SnapshotDir(0)));
-  Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
+  Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0), Problem);
   Reply.Add('attachments', StringArrayJSON(Kinds));
+  Reply.Add('attachments_incomplete', (Length(Kinds) = 0) and (Problem <> ''));
   if Length(Kinds) > 0 then
     Reply.Add('attachment_limits', TJSONObject.Create([
       'attachments_max', csWebUIChatMaxAttachments,

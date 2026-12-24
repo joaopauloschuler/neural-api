@@ -1447,7 +1447,7 @@ begin
   // Before the upload is taken: the model on disk can read images.
   if not HasImageEditFiles(Entry, Entry.SnapshotDir(0), Reason) then
     Exit(WebUIRefuse(409, 'model_files_incomplete', Format('The files of %s' +
-      ' are incomplete, so it cannot edit images (%s). Download it again on' +
+      ' are incomplete, so it cannot edit images (%s). Get its missing file on' +
       ' the Models screen, then press Edit again.', [Entry.Name, Reason]),
       Status, ErrorCode, ErrorText));
   FindWebUIImageFamily(Entry.Family, Family);

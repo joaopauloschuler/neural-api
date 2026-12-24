@@ -376,6 +376,11 @@
             <p class="swap-note" id="chat-swap-note" hidden></p>
             <ul class="chat-attachments" id="chat-attachments" aria-label="Pictures and sounds to send" hidden></ul>
             <div class="form-error" id="chat-attach-error" role="alert"></div>
+            <div class="chat-missing" id="chat-missing" hidden>
+              <span id="chat-missing-text" role="status"></span>
+              <button type="button" class="btn btn-sm btn-primary" id="chat-missing-get"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span id="chat-missing-get-label"></span></button>
+              <button type="button" class="icon-button" id="chat-missing-close" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+            </div>
             <div class="chat-composer-row">
               <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" aria-describedby="chat-attach-reason" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a picture or sound</span>
@@ -2644,6 +2649,7 @@
     <p class="checkpoint-variant-state" data-field="state-text"></p>
     <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
     <p class="checkpoint-licence" data-field="licence" hidden></p>
+    <p class="checkpoint-variant-missing" data-field="missing" data-show-when="on-disk loaded" hidden></p>
     <div class="checkpoint-variant-download" data-show-when="downloading">
       <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
       <div class="progress-caption"><span data-field="bytes"></span><span data-field="eta"></span></div>
@@ -2656,6 +2662,7 @@
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download</button>
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="partial"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Continue download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
+      <button type="button" class="btn btn-primary" data-action="get-missing" data-show-when="on-disk loaded" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="get-missing-label"></span></button>
       <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
       <button type="button" class="btn btn-link btn-sm text-danger" data-action="delete" data-show-when="partial">Delete files</button>
     </div>

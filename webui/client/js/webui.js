@@ -26,6 +26,14 @@
       limit.toLocaleString('en-US') + '. ' + (advice || 'Shorten it.');
   }
 
+  // The exact size of a small file, "390 bytes" or "12 KB"; from half a megabyte on as formatBytes.
+  function formatFileBytes(bytes) {
+    if (bytes >= MB / 2) {
+      return formatBytes(bytes);
+    }
+    return bytes < 1000 ? bytes + (bytes === 1 ? ' byte' : ' bytes') : Math.round(bytes / 1024) + ' KB';
+  }
+
   // Sizes as DESIGN.md asks: MB below 1 GB, GB with one decimal below 10 GB.
   function formatBytes(bytes) {
     if (bytes === null || bytes === undefined || bytes < 0) {
@@ -42,6 +50,9 @@
 
   // "1.4 of 16 GB" when both are in GB, else "350 MB of 16 GB".
   function formatBytesOf(doneBytes, totalBytes) {
+    if (totalBytes > 0 && totalBytes < MB / 2) {
+      return formatFileBytes(doneBytes) + ' of ' + formatFileBytes(totalBytes);
+    }
     if (doneBytes >= 0.1 * GB && totalBytes >= GB) {
       return (doneBytes / GB).toFixed(1) + ' of ' + formatBytes(totalBytes);
     }
@@ -186,6 +197,7 @@
   webui.numberBoxReason = numberBoxReason;
   webui.defaultedSlider = defaultedSlider;
   webui.formatBytes = formatBytes;
+  webui.formatFileBytes = formatFileBytes;
   webui.GB = GB;
   webui.tooLongReason = tooLongReason;
   webui.formatBytesOf = formatBytesOf;

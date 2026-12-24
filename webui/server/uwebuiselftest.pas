@@ -156,6 +156,10 @@ type
     InspectGate, DownloadGate: TEvent;
     // Where hubtest/unreachable redirects: a port nothing listens on.
     ClosedURL: string;
+    // Answers of one group, before all others: "<path>=<body>" with the HTTP
+    // status in Objects; SetAnswer while the server runs.
+    Answers: TStringList;
+    procedure SetAnswer(const Path: string; Code: integer; const Body: string);
     constructor Create(APort: word);
     destructor Destroy; override;
     procedure Stop();
@@ -869,6 +873,7 @@ begin
   FreeOnTerminate := false;
   FLock := TCriticalSection.Create;
   FServedPaths := TStringList.Create;
+  Answers := TStringList.Create;
   FBatchReady := TEvent.Create(nil, true, false, '');
   SlowGate := TEvent.Create(nil, true, false, '');
   InspectGate := TEvent.Create(nil, true, false, '');
@@ -886,6 +891,7 @@ destructor TFakeHubThread.Destroy;
 begin
   FServer.Free;
   FServedPaths.Free;
+  Answers.Free;
   FBatchReady.Free;
   SlowGate.Free;
   InspectGate.Free;
@@ -914,23 +920,50 @@ begin
   WaitFor;
 end;
 
+procedure TFakeHubThread.SetAnswer(const Path: string; Code: integer;
+  const Body: string);
+begin
+  FLock.Enter;
+  try
+    if Answers.IndexOfName(Path) >= 0 then
+      Answers.Delete(Answers.IndexOfName(Path));
+    Answers.AddObject(Path + '=' + Body, TObject(PtrInt(Code)));
+  finally
+    FLock.Leave;
+  end;
+end;
+
 procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
 var
   Body, Path, Revision, ErrorCode, Location: string;
-  Code, BatchSize: integer;
+  Code, BatchSize, AnswerPos: integer;
 begin
+  Path := ARequest.URI;
+  if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
+  Code := 0;
   FLock.Enter;
   try
     FServedPaths.Add(ARequest.URI);
+    AnswerPos := Answers.IndexOfName(Path);
+    if AnswerPos >= 0 then
+    begin
+      Code := PtrInt(Answers.Objects[AnswerPos]);
+      Body := Answers.ValueFromIndex[AnswerPos];
+    end;
   finally
     FLock.Leave;
   end;
+  if Code <> 0 then
+  begin
+    AResponse.Code := Code;
+    AResponse.FreeContentStream := true;
+    AResponse.ContentStream := TStringStream.Create(Body);
+    exit;
+  end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
-  Path := ARequest.URI;
-  if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
   if Path = '/api/models/hubtest/slow' then InspectGate.WaitFor(10000);
   if Path = '/hubtest/Chat-One/resolve/main/model.safetensors' then
     DownloadGate.WaitFor(10000);
@@ -5704,6 +5737,348 @@ function RunWebUISelfTest(): integer;
       JobSystem.Jobs.CancelAll();
       ServerThread.Server.Free;
       ServerThread.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // A model on disk without an optional file: what the API says, the download
+  // of that file alone, the attachment kinds and the reload after it, a failed
+  // download, and an added model whose file list an earlier version made.
+  procedure MissingFilesChecks(const ClientDir: string);
+  const
+    csShippedRepo = 'test/tiny-eyes';
+    csAddedRepo = 'hubtest/Eyes';
+    csPicture = 'preprocessor_config.json';
+    csAbsent = 'generation_config.json';
+    csAddedId = 'added.hubtest.eyes';
+    csAddedInfoPath = '/api/models/hubtest/Eyes';
+  var
+    Opt: TWebUIOptions;
+    Catalogue, Restarted: TWebUICheckpointCatalogue;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    CheckpointFeature: TWebUICheckpointFeature;
+    Uploads: TWebUIUploadStore;
+    ServerThread: TServerThread;
+    FakeHub: TFakeHubThread;
+    FixtureDir, TempRoot, OldCacheDir, DataDir, BaseURL, HubURL, Body, Headers,
+      Settings, UploadId, VersionBefore, Phases, ShippedURL, AddedURL,
+      ErrorText: string;
+    Code, Port, HubPort, JobId: integer;
+    ModelBytes: int64;
+    Reply: TJSONObject;
+    StartTick: QWord;
+    IsSeen: boolean;
+
+    function Call(const Method, Path, Request: string): integer;
+    begin
+      FreeAndNil(Reply);
+      Body := HttpCall(Method, BaseURL + Path, Request, Code, Headers);
+      Reply := ParseJSONObject(Body);
+      Result := Code;
+    end;
+
+    // Entry Id of GET /api/checkpoint-states (owned by Reply), or nil.
+    function StateOf(const Id: string): TJSONObject;
+    var
+      Entries: TJSONArray;
+      EntryPos: integer;
+    begin
+      Result := nil;
+      Call('GET', '/api/checkpoint-states', '');
+      if (Reply = nil) or not (Reply.Find('checkpoints') is TJSONArray) then exit;
+      Entries := Reply.Arrays['checkpoints'];
+      for EntryPos := 0 to Entries.Count - 1 do
+        if Entries.Objects[EntryPos].Get('id', '') = Id then
+          Exit(Entries.Objects[EntryPos]);
+    end;
+
+    // The state object of Id without spaces, '' when it is not listed.
+    function StateText(const Id: string): string;
+    var
+      State: TJSONObject;
+    begin
+      State := StateOf(Id);
+      if State = nil then Exit('');
+      Result := StringReplace(State.AsJSON, ' ', '', [rfReplaceAll]);
+    end;
+
+    // Waits for job Id to end; Reply holds it, its state is the result.
+    function JobEnd(Id: integer): string;
+    begin
+      Result := '';
+      StartTick := GetTickCount64();
+      repeat
+        Call('GET', '/api/jobs/' + IntToStr(Id), '');
+        if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+          Result := Reply.Objects['job'].Get('state', '');
+        if (Result = 'done') or (Result = 'failed') then exit;
+        Sleep(20);
+      until GetTickCount64() - StartTick > 10000;
+    end;
+
+    function JobIdOf(): integer;
+    begin
+      Result := 0;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        Result := Reply.Objects['job'].Get('id', 0);
+    end;
+
+    function Defaults(const Id: string): string;
+    begin
+      Call('GET', '/api/chat/defaults/' + Id, '');
+      Result := StringReplace(Body, ' ', '', [rfReplaceAll]);
+    end;
+
+    // The files the fake Hub was asked for below RepoURL but the two optional ones.
+    function OtherGets(const RepoURL: string): integer;
+    var
+      PathPos: integer;
+    begin
+      Result := 0;
+      FakeHub.FLock.Enter;
+      try
+        for PathPos := 0 to FakeHub.FServedPaths.Count - 1 do
+          if (Pos(RepoURL, FakeHub.FServedPaths[PathPos]) = 1) and
+            (FakeHub.FServedPaths[PathPos] <> RepoURL + csPicture) and
+            (FakeHub.FServedPaths[PathPos] <> RepoURL + csAbsent) then Inc(Result);
+      finally
+        FakeHub.FLock.Leave;
+      end;
+    end;
+
+    function Ask(const Id, Parts: string): integer;
+    begin
+      Result := Call('POST', '/v1/chat/completions', '{"model": "' + Id +
+        '", "max_tokens": 2, "messages": [{"role": "user", "content": [' +
+        Parts + '{"type": "text", "text": "What is this?"}]}]}');
+    end;
+
+  begin
+    Reply := nil;
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-missing-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    DataDir := TempRoot + '/data';
+    InstallTinyVisionModel(FixtureDir, csShippedRepo);
+    InstallTinyVisionModel(FixtureDir, csAddedRepo);
+    Settings := FileBytes(HubLocalPath(csShippedRepo, csPicture));
+    DeleteFile(HubLocalPath(csShippedRepo, csPicture));
+    DeleteFile(HubLocalPath(csAddedRepo, csPicture));
+    ModelBytes := FolderByteCount(ExtractFileDir(HubLocalPath(csShippedRepo,
+      'config.json')));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
+      '{"id": "tiny-eyes", "name": "Tiny Eyes", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": true, "size_bytes": ' +
+      IntToStr(ModelBytes + Length(Settings)) + ', "attachments": ["image"],' +
+      ' "sources": [{"repo": "' + csShippedRepo + '", "model_repo": true,' +
+      ' "files": ["tokenizer.json"], "optional_files": ["' + csPicture + '", "' +
+      csAbsent + '"]}]},' + csNoChatEntries + ']}', 'missing-test.json');
+    // As a version that did not ask for the picture settings saved it.
+    WriteTextFile(DataDir + '/' + csWebUIAddedModelsFile, '{"version": 1,' +
+      ' "models": [{"id": "' + csAddedId + '", "name": "My Eyes", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "size_bytes": ' +
+      IntToStr(ModelBytes) + ', "licence": "l", "sources": [{"repo": "' +
+      csAddedRepo + '", "revision": "main", "model_repo": true, "files":' +
+      ' ["tokenizer.json"], "optional_files": []}], "maker": "hubtest",' +
+      ' "added_by_user": true, "added_ms": 1}]}');
+    Catalogue.LoadAddedModels(DataDir + '/' + csWebUIAddedModelsFile);
+    Port := FindFreeLoopbackPort();
+    HubPort := FindFreeLoopbackPort();
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    HubURL := Format('http://127.0.0.1:%d', [HubPort]);
+    ShippedURL := '/' + csShippedRepo + '/resolve/main/';
+    AddedURL := '/' + csAddedRepo + '/resolve/main/';
+    FakeHub := TFakeHubThread.Create(HubPort);
+    FakeHub.SetAnswer(ShippedURL + csPicture, 503, 'busy');
+    FakeHub.SetAnswer(ShippedURL + csAbsent, 404, 'not found');
+    FakeHub.SetAnswer(csAddedInfoPath, 500, 'internal error');
+    FakeHub.SetAnswer(AddedURL + csPicture, 200, Settings);
+    FakeHub.Start;
+    ParseArgs(['--cpu', '--ctx', '2048'], ClientDir, Opt);
+    Opt.Port := Port;
+    Opt.DataDir := DataDir;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Uploads := TWebUIUploadStore.Create(DataDir + '/' + csWebUIUploadsFolder);
+    CheckpointFeature := TWebUICheckpointFeature.Create(Catalogue, HubURL);
+    Handler.AddFeature(CheckpointFeature);
+    Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature, HubURL));
+    Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+    Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    ServerThread.Start;
+    try
+      StartTick := GetTickCount64();
+      repeat
+        Call('GET', '/api/system', '');
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+
+      Body := StateText('tiny-eyes');
+      Check((Pos('"state":"on_disk"', Body) > 0) and (Pos('"missing_files":["' +
+        csPicture + '","' + csAbsent + '"],"missing_bytes":' +
+        IntToStr(Length(Settings)), Body) > 0) and
+        (Pos('file_list_outdated', Body) = 0),
+        'missing files: a model on disk names its missing optional files and' +
+        ' their bytes: ' + Body);
+      Body := StateText(csAddedId);
+      Check((Pos('"state":"on_disk"', Body) > 0) and
+        (Pos('missing_files', Body) = 0) and
+        (Pos('"file_list_outdated":true', Body) > 0),
+        'missing files: an added model of an earlier version has' +
+        ' file_list_outdated: ' + Body);
+      Body := Defaults('tiny-eyes');
+      Check((Pos('"attachments":[]', Body) > 0) and
+        (Pos('"attachments_incomplete":true', Body) > 0),
+        'missing files: the chat defaults say that the picture part is' +
+        ' incomplete: ' + Body);
+      Ask('tiny-eyes', '');
+      IsSeen := Code = 200;
+      Body := StateText('tiny-eyes');
+      Check(IsSeen and (Pos('"state":"loaded"', Body) > 0) and
+        (OtherGets('/') = 0), 'missing files: the model answers without them' +
+        ' and nothing was asked of the Hub: ' + Body);
+
+      // A failed download leaves the model as it was.
+      Call('POST', '/api/checkpoints/tiny-eyes/download', '');
+      IsSeen := (Code = 200) and (JobEnd(JobIdOf()) = 'failed');
+      ErrorText := Reply.Objects['job'].Get('error', '');
+      Body := StateText('tiny-eyes');
+      Check(IsSeen and (Pos('then try again.', ErrorText) > 0) and
+        (Pos('Continue download', ErrorText) = 0) and
+        (Pos('"state":"loaded"', Body) > 0) and
+        (Pos('"missing_files":["' + csPicture, Body) > 0) and
+        (Pos('"download_error":""', Body) = 0),
+        'missing files: a failed download says so, the model stays usable and' +
+        ' the files stay missing: ' + ErrorText);
+
+      FakeHub.SetAnswer(ShippedURL + csPicture, 200, Settings);
+      Call('POST', '/api/checkpoints/tiny-eyes/download', '');
+      IsSeen := (Code = 200) and (JobEnd(JobIdOf()) = 'done');
+      Check(IsSeen and (Reply.Objects['job'].Get('title', '') =
+        'Download the missing files of Tiny Eyes') and
+        (Reply.Objects['job'].Get('bytes_done', int64(-1)) = Length(Settings)) and
+        (Reply.Objects['job'].Get('bytes_total', int64(-1)) = Length(Settings)) and
+        (OtherGets(ShippedURL) = 0) and
+        (FakeHub.ServedCount(ShippedURL + csPicture) = 2) and
+        (FakeHub.ServedCount(ShippedURL + csAbsent) = 1) and
+        (FileBytes(HubLocalPath(csShippedRepo, csPicture)) = Settings),
+        Format('missing files: the download fetches only them (%d bytes) and' +
+        ' none of the files on disk: %s', [Length(Settings), Body]));
+      Body := StateText('tiny-eyes');
+      Check((Body <> '') and (Pos('missing_', Body) = 0) and
+        (Pos('"download_error":""', Body) > 0), 'missing files: nothing is' +
+        ' missing after it; a file the repository does not have is not offered' +
+        ' again: ' + Body);
+      Body := Defaults('tiny-eyes');
+      Check((Pos('"attachments":["image"]', Body) > 0) and
+        (Pos('"attachments_incomplete":false', Body) > 0),
+        'missing files: the model takes pictures now: ' + Body);
+      // The model in memory was loaded without its picture part.
+      Reply.Free;
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', BaseURL +
+        csWebUIUploadsPath, SamplePng(60, 30, false),
+        ['Content-Type: application/octet-stream'], Code, Headers));
+      UploadId := Reply.Objects['upload'].Get('id', '');
+      Ask('tiny-eyes', '{"type": "image_upload", "upload": "' + UploadId + '"}, ');
+      IsSeen := Code = 200;
+      ErrorText := Body;
+      Call('GET', '/api/jobs', '');
+      Phases := Reply.Arrays['jobs'].Objects[0].Arrays['phases'].AsJSON;
+      Check(IsSeen and (Pos('Unloaded Tiny Eyes', Phases) > 0) and
+        (Pos('Loaded Tiny Eyes', Phases) > 0) and
+        (Reply.Arrays['jobs'].Objects[0].Objects['result'].Get(
+        'attachments_encoded', 0) = 1), 'missing files: the next message loads' +
+        ' the model in memory again and it reads the picture: ' + Phases + ' ' +
+        ErrorText);
+      Ask('tiny-eyes', '');
+      Call('GET', '/api/jobs', '');
+      Phases := Reply.Arrays['jobs'].Objects[0].Arrays['phases'].AsJSON;
+      Check(Pos('Unloaded', Phases) = 0, 'missing files: once only: ' + Phases);
+
+      // The added model: a Hub failure, then the refresh.
+      VersionBefore := Catalogue.Version;
+      Call('POST', '/api/added-models/' + csAddedId + '/refresh', '{}');
+      Check((Code = 502) and (Pos('"hub_error"', Body) > 0) and
+        (Catalogue.Version = VersionBefore) and
+        Catalogue.FindById(csAddedId).IsFileListOutdated(),
+        'missing files: a failed check of an added model changes nothing: ' + Body);
+      FakeHub.SetAnswer(csAddedInfoPath, 200, FakeHubInfo(csAddedRepo, '',
+        ['config.json=' + IntToStr(Length(FileBytes(HubLocalPath(csAddedRepo,
+        'config.json')))), 'model.safetensors=' + IntToStr(Length(FileBytes(
+        HubLocalPath(csAddedRepo, 'model.safetensors')))), 'tokenizer.json=' +
+        IntToStr(Length(FileBytes(HubLocalPath(csAddedRepo, 'tokenizer.json')))),
+        csPicture + '=' + IntToStr(Length(Settings))]));
+      Call('POST', '/api/added-models/' + csAddedId + '/refresh', '{}');
+      JobId := JobIdOf();
+      IsSeen := (Code = 200) and (JobId > 0) and
+        (Reply.Get('catalogue_version', '') <> VersionBefore) and
+        (Reply.Objects['checkpoint'].Get('id', '') = csAddedId) and
+        (Reply.Objects['checkpoint'].Get('name', '') = 'My Eyes');
+      IsSeen := IsSeen and (JobEnd(JobId) = 'done') and
+        (Reply.Objects['job'].Get('bytes_done', int64(-1)) = Length(Settings)) and
+        (Reply.Objects['job'].Get('bytes_total', int64(-1)) = Length(Settings));
+      // config.json is read by the check itself.
+      Check(IsSeen and (OtherGets(AddedURL) =
+        FakeHub.ServedCount(AddedURL + 'config.json')) and
+        (FakeHub.ServedCount(AddedURL + csPicture) = 1) and
+        (FileBytes(HubLocalPath(csAddedRepo, csPicture)) = Settings),
+        'missing files: a refresh reads an added model''s file list again and' +
+        ' fetches only the new file: ' + Body);
+      Body := StateText(csAddedId);
+      IsSeen := (Pos('"state":"on_disk"', Body) > 0) and
+        (Pos('missing_', Body) = 0) and (Pos('outdated', Body) = 0);
+      Check(IsSeen and (Pos('"attachments":["image"]', Defaults(csAddedId)) > 0),
+        'missing files: the added model is whole and takes pictures: ' + Body);
+      VersionBefore := Catalogue.Version;
+      Call('POST', '/api/added-models/' + csAddedId + '/refresh', '{}');
+      Check((Code = 200) and (Reply.Find('job') is TJSONNull) and
+        (Catalogue.Version = VersionBefore), 'missing files: a refresh that' +
+        ' finds nothing new starts no download: ' + Body);
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadAddedModels(DataDir + '/' + csWebUIAddedModelsFile);
+        Check((Restarted.FindById(csAddedId) <> nil) and
+          not Restarted.FindById(csAddedId).IsFileListOutdated() and
+          (Length(Restarted.FindById(csAddedId).MissingFiles()) = 0),
+          'missing files: the new file list is there after a restart');
+      finally
+        Restarted.Free;
+      end;
+      Call('POST', '/api/added-models/tiny-eyes/refresh', '{}');
+      IsSeen := (Code = 409) and (Pos('"not_added_by_user"', Body) > 0);
+      Call('POST', '/api/added-models/nope/refresh', '{}');
+      Check(IsSeen and (Code = 404), 'missing files: a refresh of a shipped' +
+        ' model is 409, of an unknown one 404');
+
+      Call('POST', '/api/unload', '');
+      JobEnd(JobIdOf());
+      Call('DELETE', '/api/checkpoints/tiny-eyes', '');
+      Check((Code = 200) and not DirectoryExists(ExtractFileDir(HubLocalPath(
+        csShippedRepo, 'config.json'))), 'missing files: Delete leaves no mark' +
+        ' of an absent file behind: ' + Body);
+    finally
+      FreeAndNil(Reply);
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      FakeHub.Stop();
+      FakeHub.Free;
       Handler.Free;
       JobSystem.Free;
       Uploads.Free;
@@ -16532,6 +16907,7 @@ begin
     if ClientDir <> '' then AddedModelsChecks(ClientDir);
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
+    if ClientDir <> '' then MissingFilesChecks(ClientDir);
     if ClientDir <> '' then CoderChecks(ClientDir);
     OutputStoreChecks();
     GenerateJobChecks();

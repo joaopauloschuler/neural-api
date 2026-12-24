@@ -676,6 +676,32 @@
     });
   }
 
+  function getMissing(id) {
+    store.setNote(id, '');
+    return store.getMissing(id).then(function (job) {
+      if (job) {
+        webui.jobs.follow(job.id);
+        webui.announce(job.title + ' started.');
+      } else {
+        store.setNote(id, 'No file is missing.');
+      }
+    });
+  }
+
+  // The sentence above the button that gets the missing files; '' when there is nothing to get.
+  function missingText(entry) {
+    var count = entry.missing_files.length;
+    if (!store.canGetMissing(entry)) {
+      return '';
+    }
+    if (count === 0) {
+      return 'You added this model with an earlier version of this program, which asked for fewer files. Check whether it has more now.';
+    }
+    var size = entry.missing_bytes ? ' (' + webui.formatFileBytes(entry.missing_bytes) + ')' : '';
+    return count === 1 ? 'One file of this model is not on the server' + size + '. It works, but may not do everything it can.'
+      : count + ' files of this model are not on the server' + size + '. It works, but may not do everything it can.';
+  }
+
   function onAction(button, action) {
     pressedButton = button;
     parts.runAction(button, action);
@@ -694,6 +720,11 @@
     item.querySelector('[data-action="cancel-download"]').addEventListener('click', function (event) {
       onAction(event.currentTarget, function () {
         return store.cancelDownload(id);
+      });
+    });
+    item.querySelector('[data-action="get-missing"]').addEventListener('click', function (event) {
+      onAction(event.currentTarget, function () {
+        return getMissing(id);
       });
     });
     item.querySelectorAll('[data-action="delete"]').forEach(function (deleteButton) {
@@ -754,6 +785,15 @@
       error: isUnusable ? store.unusableText(entry) : entry.state === 'downloading' ? '' : store.errorText(entry),
       note: store.notes[entry.id] || ''
     });
+    var missing = missingText(entry);
+    var missingElement = webui.field(item, 'missing');
+    webui.setTextIfChanged(missingElement, missing);
+    missingElement.hidden = missing === '';
+    item.querySelector('[data-action="get-missing"]').hidden = missing === '';
+    webui.setTextIfChanged(webui.field(item, 'get-missing-label'), entry.missing_files.length === 0 ? 'Check for missing files'
+      : entry.missing_files.length === 1 ? 'Get the missing file' : 'Get the missing files');
+    // The note names Continue download, which a model that is on disk does not have.
+    item.querySelector('.download-note').hidden = entry.disk_state === 'on_disk';
     webui.field(item, 'recommended').hidden = !entry.recommended;
     var licence = licenceText(entry);
     var licenceElement = webui.field(item, 'licence');

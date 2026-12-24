@@ -111,7 +111,8 @@ type
     LicenceTag: string;           // lower case; '' when none is stated
     IsGated: boolean;
     Files: TWebUIHubFileArray;    // what a download fetches
-    OptionalFiles: TStringArray;  // the optional files the repository has
+    // csWebUIChatOptionalFiles: those the repository has, and the others.
+    OptionalFiles, AbsentFiles: TStringArray;
     SizeBytes: int64;             // of Files whose size is known
   end;
 
@@ -141,6 +142,11 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleAdd(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // POST /api/added-models/<id>: the rename, or <id>/refresh.
+    procedure HandleChange(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleRefresh(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const Id: string);
     procedure HandleRename(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleRemove(ARequest: TFPHTTPConnectionRequest;
@@ -187,7 +193,7 @@ function HubInspectionJSON(const Inspection: TWebUIHubInspection;
 implementation
 
 uses
-  Math, uriparser, neuralhfhub, neuralpretrained, neuralchathttp,
+  Math, StrUtils, uriparser, neuralhfhub, neuralpretrained, neuralchathttp,
   uwebuijobs, uwebuioutputs;
 
 const
@@ -208,11 +214,8 @@ const
   // The pipeline tags of a model that may chat ('' = none given).
   csChatPipelineTags: array[0..3] of string = ('text-generation',
     'text2text-generation', 'conversational', 'image-text-to-text');
-  // Read by the chat engine when present (chat format, stop tokens, and the
-  // picture settings a Qwen3.5 vision tower needs, in either file).
-  csChatOptionalFiles: array[0..4] of string = ('tokenizer_config.json',
-    'chat_template.jinja', 'generation_config.json',
-    'preprocessor_config.json', 'processor_config.json');
+  // POST /api/added-models/<id> + this reads its file list again.
+  csRefreshPathSuffix = '/refresh';
   csAddFields: array[0..3] of string = ('model', 'name', 'licence_accepted',
     'download');
   csHubPrefixes: array[0..5] of string = ('https://huggingface.co/',
@@ -666,18 +669,14 @@ function AddedModelItem(const Inspection: TWebUIHubInspection;
   const Name: string): TJSONObject;
 var
   Source: TJSONObject;
-  Optional: TJSONArray;
-  FilePos: integer;
 begin
-  Optional := TJSONArray.Create;
-  for FilePos := 0 to High(Inspection.OptionalFiles) do
-    Optional.Add(Inspection.OptionalFiles[FilePos]);
   Source := TJSONObject.Create([
     'repo', Inspection.RepoId,
     'revision', Inspection.Revision,
     'model_repo', true,
     'files', TJSONArray.Create([HubTokenizerJsonFileName])]);
-  Source.Add('optional_files', Optional);
+  Source.Add('optional_files', StringArrayJSON(Inspection.OptionalFiles));
+  Source.Add('absent_files', StringArrayJSON(Inspection.AbsentFiles));
   Result := TJSONObject.Create([
     'name', Trim(Name),
     'task', csWebUITaskNames[0],
@@ -712,7 +711,7 @@ procedure TWebUIAddedModelsFeature.RegisterRoutes();
 begin
   Handler.AddRoute('POST', '/api/hub/inspect', @HandleInspect);
   Handler.AddRoute('POST', '/api/added-models', @HandleAdd);
-  Handler.AddRoute('POST', '/api/added-models/', @HandleRename);
+  Handler.AddRoute('POST', '/api/added-models/', @HandleChange);
   Handler.AddRoute('DELETE', '/api/added-models/', @HandleRemove);
 end;
 
@@ -1033,14 +1032,16 @@ begin
       end;
     end;
     AddFile(HubTokenizerJsonFileName);
-    for ItemPos := 0 to High(csChatOptionalFiles) do
-      if SiblingPos(csChatOptionalFiles[ItemPos]) >= 0 then
+    for ItemPos := 0 to High(csWebUIChatOptionalFiles) do
+      if SiblingPos(csWebUIChatOptionalFiles[ItemPos]) >= 0 then
       begin
-        SetLength(Inspection.OptionalFiles, Length(Inspection.OptionalFiles) + 1);
-        Inspection.OptionalFiles[High(Inspection.OptionalFiles)] :=
-          csChatOptionalFiles[ItemPos];
-        AddFile(csChatOptionalFiles[ItemPos]);
-      end;
+        Inspection.OptionalFiles := Concat(Inspection.OptionalFiles,
+          [csWebUIChatOptionalFiles[ItemPos]]);
+        AddFile(csWebUIChatOptionalFiles[ItemPos]);
+      end
+      else
+        Inspection.AbsentFiles := Concat(Inspection.AbsentFiles,
+          [csWebUIChatOptionalFiles[ItemPos]]);
     SetLength(Inspection.Files, FileCount);
     if Inspection.SizeBytes > csWebUIMaxCatalogueBytes then
       Exit(Refuse(502, 'hub_error', Format('Hugging Face gives the files of %s' +
@@ -1256,6 +1257,63 @@ begin
       'not_added_by_user');
     Result := nil;
   end;
+end;
+
+procedure TWebUIAddedModelsFeature.HandleChange(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+begin
+  if EndsStr(csRefreshPathSuffix, PathRest) then
+    HandleRefresh(ARequest, AResponse, Copy(PathRest, 1, Length(PathRest) -
+      Length(csRefreshPathSuffix)))
+  else HandleRename(ARequest, AResponse, PathRest);
+end;
+
+procedure TWebUIAddedModelsFeature.HandleRefresh(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const Id: string);
+var
+  RequestObject, Reply: TJSONObject;
+  Entry: TWebUICheckpointEntry;
+  Inspection: TWebUIHubInspection;
+  BytesOnDisk: int64;
+  Status, JobId: integer;
+  ErrorCode, ErrorText: string;
+begin
+  Entry := FindAddedEntryOr409(Id, 'checked again', AResponse);
+  if Entry = nil then exit;
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    if not CheckRequestFields(RequestObject, [], AResponse) then exit;
+  finally
+    RequestObject.Free;
+  end;
+  if (Entry.ModelFolder <> '') or Entry.IsTrainedByUser() then
+  begin
+    SendError(AResponse, 409, Format('%s does not come from Hugging Face, so' +
+      ' there is no file list to check.', [Entry.Name]), 'no_repository');
+    exit;
+  end;
+  if not InspectOrSendError('https://huggingface.co/' + Entry.Sources[0].RepoId +
+    '/tree/' + Entry.Sources[0].Revision, AResponse, Inspection) then exit;
+  if not FCheckpoints.RefreshAddedEntry(Id, Inspection.OptionalFiles,
+    Inspection.AbsentFiles, Max(1, Inspection.SizeBytes), Entry, Status,
+    ErrorCode, ErrorText) then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  // A model that is not whole keeps its Download or Continue download.
+  JobId := 0;
+  FCheckpoints.Catalogue.RefreshEntryDiskStates(Entry);
+  if (FCheckpoints.Catalogue.StoredDiskState(Entry, BytesOnDisk) = wdsOnDisk) and
+    (Length(FCheckpoints.Catalogue.StoredMissingFiles(Entry)) > 0) then
+    JobId := FCheckpoints.StartDownload(Entry);
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(),
+    'catalogue_version', FCheckpoints.Catalogue.Version]);
+  if JobId > 0 then
+    Reply.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(JobId))
+  else Reply.Add('job', TJSONNull.Create);
+  Reply.Add('checkpoint', FCheckpoints.DetailJSON(Entry));
+  SendJSON(AResponse, 200, Reply);
 end;
 
 procedure TWebUIAddedModelsFeature.HandleRename(ARequest: TFPHTTPConnectionRequest;

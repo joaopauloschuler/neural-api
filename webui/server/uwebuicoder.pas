@@ -366,14 +366,15 @@ var
   ErrorText: string;
 begin
   FJobTitle := WebUIJobTitle('Coder', Task);
+  // The system prompt is written before the first reply loads the model. Read
+  // for every task: a file the model lacked may be there now.
+  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
+    IsStringInList(csWebUIAttachmentKindNames[wukImage],
+    ChatAttachmentKindsOnDisk(Local.SourceDirs[0]));
   if FModelId = ModelId then exit;
   FModelId := ModelId;
   FContextLength := 0;
   FTokensPerByte := 0;
-  // The system prompt is written before the first reply loads the model.
-  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
-    IsStringInList(csWebUIAttachmentKindNames[wukImage],
-    ChatAttachmentKindsOnDisk(Local.SourceDirs[0]));
 end;
 
 function TWebUICoderBackend.TakesPictures(): boolean;
