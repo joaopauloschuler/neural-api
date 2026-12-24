@@ -1126,13 +1126,13 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js` and `blur.js` configure it:
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
 Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize and Blur Background):
-`webui.createPictureSeveral(config)` returns `{takeFiles, isOpen, reason, render, clear, firstBody,
+`webui.createPictureSeveral(config)` returns `{takeFiles, isOpen, reason, render, refuseOutput, firstBody,
 batchBodies}`. `takeFiles` leaves one file to the picture choice and opens the list
 `#<prefix>-several` for 2 to 20. Each file is opened once for its size and closed again; `render`
 decides the refusals from the limits known at that time. `firstBody(fields)` uploads the first
 usable picture for `requestBody`; `batchBodies` gives the entries of the named run (see
 [Task screens](#task-screens-clientjstaskscreenjs)) only for that body, so "Enlarge
-again" stays one job. A picture is read again at its turn (`blobWithinLimits`) and leaves the list
+again" stays one job and leaves the list as it is. A picture is read again at its turn (`blobWithinLimits`) and leaves the list
 when its job is accepted; when that job is stopped it returns to its place, unless other pictures
 were chosen meanwhile. An upload refused with `busy` (another tab sends) is tried again up to 5
 times; after that the picture can still be started again.
@@ -1164,7 +1164,8 @@ been read it keeps the result and decides at the next store change. While the
 target's model is on disk it sends `{"output": {kind, id}}` with `sendBody` (a
 result above the limits shows the pixel sentence in the error area, or is
 announced while a job runs); otherwise it puts the result in the drop area
-(`chooseOutput`) and announces that the model must be downloaded first.
+(`chooseOutput`) and announces that the model must be downloaded first, or, while
+a list of several pictures is open, keeps the list and says so (`refuseOutput`).
 Each wired button carries `data-picture-target`; `.refreshActions()` (on
 every store change, on new limits and on each result shown) disables a large
 view's button with the target's `unusable` sentence or pixel sentence
@@ -1706,7 +1707,7 @@ that ends while another model is open gets no comparison.
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Why this answer? | `client/js/classify-explanation.js` (loaded before `classifiers-classify.js`) gives `webui.classifyExplanation.show(output)`, which `renderAnswer` calls, and `.drop()`, which `open` with another model and `close` call. `explain(category)` posts `/api/classify-explanation` unless `maps` holds the finished map of this output and class or a job already makes it. `maps` keeps every finished map seen in `webui.jobs` until the page reloads. Choosing another class leaves the earlier job running. A reply that comes after another choice changes nothing shown; one that comes after Stop cancels its job. `drawMap` writes one pixel per map cell, the value as alpha; CSS scales the canvas over the picture box, whose shape is `--picture-ratio`. The canvas is `aria-hidden` and `webui.announce` reads the note. |
-| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
+| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, onModel, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. A row that is not Done is left (`isLeft`) and keeps its `file`; a row with `url` is fetched again. `start` runs the rows left: `prepareRows` sets them to waiting. `firstModel` is the model of the table’s first run; `renderSubmit` writes the button’s label and disables it for another model or without contact, at each opening of the view (`onModel`), each change of contact and in `start`. The first run empties the kept job ids; `keepJob` appends to them while they are of the same `started_ms`. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Training details, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
@@ -1752,14 +1753,15 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
 | Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Blur Background, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
+| Optional: `onRestored(item, restoredItem)` | Called when `restore` has put `item` back as the new `restoredItem`, to copy what a screen keeps on the item (Image: the marking) |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
 It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
 fail(serial, text), clear(), takeShown(file), render(), reason(), sourceBody(), chosen(),
-restore(item), isUploading()}`. The chosen item is `{file, output, result, name,
+restore(item, serial), isUploading()}`. The chosen item is `{file, output, result, name,
 isReading, problem}` plus the fields `take` adds. `restore(item)` puts back an
-item of `chosen()` (null: none); it reads a file again. `takeShown(file)` takes a file
+item of `chosen()` (null: none) and returns the new item; it reads a file again. `takeShown(file)` takes a file
 from [Home](#home) as if the visible Choose button had chosen it. `reason()` is "Wait until … has been
 read." while it is read, then the item's `problem` (a failed read or `fail`),
 then `problemText`; `''` when it fits or nothing is chosen. `reserve(name)`
@@ -1796,7 +1798,7 @@ Enlarge, Cut Out, Colorize, Blur Background and Image edit, on the file choice a
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
-the preview `<prefix>-choice-image` besides its ids:
+the preview `<prefix>-choice-image` and the line `<prefix>-choice-notice` besides its ids:
 
 | `config` key | Holds |
 | --- | --- |
@@ -1805,7 +1807,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Colorize, Blur Background, Image edit); called when the user crops or undoes a crop |
-| Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)` | One more refusal ('' when none); the others are passed on to the file choice |
+| Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
 It returns the file choice's object. A file is read
@@ -1842,7 +1844,9 @@ under the same name, as `#<prefix>-choice-shrink` does (`replaceFile`), so the c
 check it and a newer choice stays. `cropOfFile`, a `WeakMap`, holds the uncropped
 file and the area by the cropped `File`, also after "Use it at…": Crop opens the
 uncropped picture with that area, `#<prefix>-choice-uncrop` ("Undo crop")
-chooses it again. The size line adds "cropped from 4000 × 3000". After both
+chooses it again. When the browser cannot write the PNG, `replaceFile` restores the item with a `notice`,
+which `#<prefix>-choice-notice` shows until another item is chosen; the records by `File` still hold.
+The size line adds "cropped from 4000 × 3000". After both
 actions the focus moves on as after "Choose another image".
 
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve

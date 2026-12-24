@@ -295,8 +295,9 @@
       }
       var problem = sourceTooLargeText(output);
       var modelState = webui.checkpoints.availability(config.task).state;
-      if (modelState !== 'ready') {
-        several.clear();
+      if (modelState !== 'ready' && isSeveral()) {
+        several.refuseOutput();
+      } else if (modelState !== 'ready') {
         choice.chooseOutput(sourceKind, output, name);
         webui.announce('The image is in the drop area. ' + (modelState === 'downloading'
           ? 'Press ' + words.submitLabel + ' when the download finishes.'
@@ -307,7 +308,7 @@
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
       } else {
-        several.clear();
+        // A list of pictures chosen but not started stays.
         taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));
       }
     }

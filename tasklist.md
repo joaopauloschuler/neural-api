@@ -1995,9 +1995,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Image Enlarge and Cut Out: "Enlarge again", or sending a result from
-      another screen, empties the list of pictures chosen but not started
-      (`takeOutput`, `webui/client/js/picture-screen.js`).
 - [ ] Browser Back leaves an open question (`confirmAction`,
       `webui/client/js/webui.js`) over the next screen; the focus is lost after
       the answer.
@@ -2015,11 +2012,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
       under that other result (`setKept`, `webui/client/js/taskscreen.js`).
-- [ ] Classify several pictures (`webui/client/js/classify-batch.js`): after
-      Stop, or one failed job request, the pictures left cannot be continued;
-      the user must choose the files again. Pressed while the model's details
-      are being asked again, it says "Reload the page", though waiting is
-      enough.
 - [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
       video again, "Cancel sending" stays hidden.
 - [ ] A part of a video that starts after its sound has ended is reported as
@@ -2080,9 +2072,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       violation after the first `upscale:` checks: an allocation that fails
       there is not reported as such. It completes under the limit as
       `( ulimit -v 3145728; ulimit -s 1024; MALLOC_ARENA_MAX=1 bin/x86_64-linux/bin/WebUIServer --selftest )`.
-- [ ] Image choice: when the browser cannot write the PNG of a very large crop
-      or "Use it at…", the refusal replaces the chosen picture, which must be
-      chosen again (`replaceFile`, `webui/client/js/image-choice.js`).
 - [ ] Training or checking with a dataset in state `broken` answers "Finish
       sending its pictures", which the user cannot do
       (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).

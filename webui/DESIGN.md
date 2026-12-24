@@ -1109,8 +1109,9 @@ The Home tile and the navigation link say "Enlarge".
 | Element | Shows / sends |
 | --- | --- |
 | `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one. Choose up to 20 to enlarge them one after another." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`, `multiple`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
-| `#enlarge-several`, `#enlarge-several-heading`, `#enlarge-several-clear`, `#enlarge-several-list` | 2 to 20 images chosen at once; the drop area then shows its empty state. "11 images", "Clear list" and one row per file: its name ("Image 3" without a usable one) and "Reading the image…", then "640 × 480 → 1280 × 960", or the refusal sentence in the danger colour. "11 images chosen. 2 cannot be used." is announced. One image, or a result sent here, clears the list |
-| `#enlarge-several-refusal` | `role="alert"`: "Choose up to 20 images at once. You chose 34." (the earlier choice stays); "Wait until the images have been sent, or press Stop."; "Wait until the image has been sent." |
+| `#enlarge-several`, `#enlarge-several-heading`, `#enlarge-several-clear`, `#enlarge-several-list` | 2 to 20 images chosen at once; the drop area then shows its empty state. "11 images", "Clear list" and one row per file: its name ("Image 3" without a usable one) and "Reading the image…", then "640 × 480 → 1280 × 960", or the refusal sentence in the danger colour. "11 images chosen. 2 cannot be used." is announced. One image clears the list. A result sent here leaves it: the job of the result starts beside it, or without the model `#enlarge-several-refusal` says why the result was not added |
+| `#enlarge-several-refusal` | `role="alert"`: "Choose up to 20 images at once. You chose 34." (the earlier choice stays); "Wait until the images have been sent, or press Stop."; "Wait until the image has been sent."; "This image was not added, because 5 images are already chosen. Clear the list first." |
+| `#enlarge-choice-notice` | `role="alert"`, under the size line, on every screen with a picture choice (`#<prefix>-choice-notice`): "The browser could not write the changed picture, so the picture stays as it was." after a crop or "Use it at…" that failed; the picture is chosen as before. It goes at the next choice or change of the picture |
 | `#enlarge-send-status` | `role="status"`: "Preparing the image…" while the page converts it to PNG, "Sending the image…" during `POST /api/uploads`; empty otherwise |
 | `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop"; with a list "Enlarge 9 images", the ones that can be used. Reasons: "Choose an image first."; with a list "Wait until the images have been read." or "None of these images can be used. Choose other images."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
 | `#enlarge-progress`, `#enlarge-loading-name`, `#enlarge-phase-log`, `#enlarge-phase-details` | Loading, as the other task screens |
@@ -2006,7 +2007,10 @@ and on other screens. While it runs the panel shows “7 of 30”, what the pict
 waits for and Stop, and takes no other picture. A picture that cannot be opened
 or classified fails alone. Lost contact, a restarted program or a model that is
 missing or does not load ends the run with one sentence, and the pictures left
-read Stopped. The browser asks before the page closes during a run; a reload
+read Stopped. “This page lost contact with the program, so the other pictures
+were not classified. When the program answers again, classify the pictures
+left.” or “The program was restarted, so the other pictures were not classified
+yet. You can classify the pictures left.” The browser asks before the page closes during a run; a reload
 ends it.
 
 A Done row, also during the run, has a thumbnail, the button “Show <name> and
@@ -2021,7 +2025,16 @@ last. Another address, or another choice of pictures, closes the dialog.
 
 At the end, also after Stop, the panel shows and announces “Classified 29 of 30
 pictures.” and the best classes, largest first (“dog: 17 · cat: 12 · 1 not
-classified”); the focus goes from Stop to “Choose other pictures”. “Save as CSV”
+classified”). With pictures left, that is every row that is not Done, the button
+reads “Classify the 22 pictures left” or “Classify the picture left” and takes
+the focus Stop had; without any, “Choose other pictures” takes it. A press
+classifies only those rows, and the count goes on (“8 of 30”). The table is of
+one model: with another one the button is disabled with “The other pictures were
+classified with Shapes. Choose that model again to classify the rest, or choose
+the pictures again.” (`#classify-batch-submit-reason`). Without contact it is
+disabled with “The program does not answer now. Wait until this page has contact
+with it again.” When the model’s details are late: “The details of this model are
+being read again. Try again in a moment.” “Save as CSV”
 saves the table as `classified-pictures.csv` with the columns No., File, Status,
 Best class, Probability (the model’s number, not “over 99%”), Close call, Model
 and Error, and announces “CSV file saved.” One picture chosen or dropped then,
@@ -2045,8 +2058,8 @@ dataset class first: “Most frequent mix-ups: cat taken for dog (3), fox taken
 for dog (2)” (`#classify-batch-mix-ups`). “Disagreements only”
 (`#classify-batch-disagreements`, `aria-pressed`), above the table, hides every
 other row, also the failed, stopped and uncomparable ones, and says “7 of 50
-pictures shown”. The CSV file still holds every picture. A new table starts with
-the button off.
+pictures shown”. The CSV file still holds every picture. A new table, and each
+run, starts with the button off.
 
 The dialog of a thumbnail adds “Dataset class: cat”, with “Disagrees” or “The
 model does not have this class” after it. With “Disagreements only” on, it

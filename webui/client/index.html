@@ -1257,6 +1257,7 @@
                     <span class="result-caption" id="image-choice-name"></span>
                     <span class="result-detail" id="image-choice-size"></span>
                   </figcaption>
+                  <p class="file-choice-status text-danger-emphasis" id="image-choice-notice" role="alert"></p>
                   <div class="file-choice-actions">
                     <button type="button" class="text-button" id="image-choice-shrink" aria-describedby="image-choose-reason" hidden></button>
                     <button type="button" class="text-button" id="image-choice-crop" aria-describedby="image-choose-reason" hidden>Crop</button>
@@ -1485,6 +1486,7 @@
                   <span class="result-caption" id="enlarge-choice-name"></span>
                   <span class="result-detail" id="enlarge-choice-size"></span>
                 </figcaption>
+                <p class="file-choice-status text-danger-emphasis" id="enlarge-choice-notice" role="alert"></p>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="enlarge-choice-crop" aria-describedby="enlarge-choose-reason" hidden>Crop</button>
                   <button type="button" class="text-button" id="enlarge-choice-uncrop" aria-describedby="enlarge-choose-reason" hidden>Undo crop</button>
@@ -1706,6 +1708,7 @@
                   <span class="result-caption" id="cutout-choice-name"></span>
                   <span class="result-detail" id="cutout-choice-size"></span>
                 </figcaption>
+                <p class="file-choice-status text-danger-emphasis" id="cutout-choice-notice" role="alert"></p>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="cutout-choice-shrink" aria-describedby="cutout-choose-reason" hidden></button>
                   <button type="button" class="text-button" id="cutout-choice-crop" aria-describedby="cutout-choose-reason" hidden>Crop</button>
@@ -1940,6 +1943,7 @@
                   <span class="result-caption" id="colorize-choice-name"></span>
                   <span class="result-detail" id="colorize-choice-size"></span>
                 </figcaption>
+                <p class="file-choice-status text-danger-emphasis" id="colorize-choice-notice" role="alert"></p>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="colorize-choice-shrink" aria-describedby="colorize-choose-reason" hidden></button>
                   <button type="button" class="text-button" id="colorize-choice-crop" aria-describedby="colorize-choose-reason" hidden>Crop</button>
@@ -2067,6 +2071,7 @@
                   <span class="result-caption" id="blur-choice-name"></span>
                   <span class="result-detail" id="blur-choice-size"></span>
                 </figcaption>
+                <p class="file-choice-status text-danger-emphasis" id="blur-choice-notice" role="alert"></p>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="blur-choice-shrink" aria-describedby="blur-choose-reason" hidden></button>
                   <button type="button" class="text-button" id="blur-choice-crop" aria-describedby="blur-choose-reason" hidden>Crop</button>
@@ -2717,12 +2722,13 @@
               <p class="classify-batch-counts" id="classify-batch-mix-ups" hidden></p>
               <p class="classify-batch-counts" id="classify-batch-counts" hidden></p>
               <div class="classify-batch-actions">
-                <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
+                <button type="button" class="btn btn-primary" id="classify-batch-submit" aria-describedby="classify-batch-submit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
                 <button type="button" class="btn btn-danger" id="classify-batch-stop" hidden><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
                 <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
                 <button type="button" class="btn btn-outline-secondary" id="classify-batch-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as CSV</button>
                 <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
               </div>
+              <div class="disabled-reason text-start" id="classify-batch-submit-reason"></div>
               <div class="classify-batch-actions" id="classify-batch-filter" hidden>
                 <button type="button" class="text-button keep-toggle" id="classify-batch-disagreements" aria-pressed="false" aria-controls="classify-batch-rows">Disagreements only</button>
                 <span class="result-note m-0" id="classify-batch-shown" role="status"></span>
@@ -2751,6 +2757,7 @@
                       <span class="result-caption" id="classify-choice-name"></span>
                       <span class="result-detail" id="classify-choice-size"></span>
                     </figcaption>
+                    <p class="file-choice-status text-danger-emphasis" id="classify-choice-notice" role="alert"></p>
                     <div class="file-choice-actions">
                       <button type="button" class="text-button" id="classify-choice-shrink" aria-describedby="classify-choose-reason" hidden></button>
                       <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>

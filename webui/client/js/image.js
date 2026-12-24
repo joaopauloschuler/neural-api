@@ -565,6 +565,13 @@
     onCropped: function () {
       taskScreen.forgetReuse();
     },
+    // Undo of Reuse settings, or a crop that failed: the same picture is a new item.
+    onRestored: function (item, restoredItem) {
+      if (item.marking) {
+        restoredItem.marking = item.marking;
+        showMode();
+      }
+    },
     onChange: function () {
       // An image pasted over the open dialog.
       if (markingItem && choice.chosen() !== markingItem) {
@@ -1294,16 +1301,7 @@
     batchPartName: 'Image',
     settingsFromOutput: settingsFromOutput,
     hideReuseNote: hideReuseNote,
-    // Undo of Reuse settings chooses the earlier picture again, as a new item, with its marking.
-    pictureChoice: Object.assign({}, choice, {
-      restore: function (item) {
-        choice.restore(item);
-        if (item && item.marking) {
-          choice.chosen().marking = item.marking;
-          showMode();
-        }
-      }
-    }),
+    pictureChoice: choice,
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',
     phaseRules: phaseRules,

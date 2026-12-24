@@ -21,6 +21,8 @@
   var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
   var PNG_FAILURE_TEXT = 'This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.';
 
+  var CHANGE_FAILURE_TEXT = 'The browser could not write the changed picture, so the picture stays as it was.';
+
   // ------------------------------------------------------------ words
 
   function sizeText(width, height) {
@@ -268,7 +270,7 @@
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
-  // and <prefix>-choice-image, the preview; with canMakeSmaller also <prefix>-choice-shrink,
+  // and <prefix>-choice-image, the preview, and <prefix>-choice-notice; with canMakeSmaller also <prefix>-choice-shrink,
   // with canCrop also <prefix>-choice-crop and <prefix>-choice-uncrop.
   function createImageChoice(config) {
     var choiceImage = byId(config.prefix + '-choice-image');
@@ -280,6 +282,8 @@
     // {original: {file, width, height, previewUrl}, area: {left, top, width, height}} by the File cropped from it.
     var cropOfFile = new window.WeakMap();
     var croppingItem = null;      // the item shown in the crop dialog
+    var noticeLine = byId(config.prefix + '-choice-notice');
+    var shownNotice = '';
 
     function resultSizeText(width, height) {
       var result = config.resultSize(width, height);
@@ -316,8 +320,17 @@
       }
     }
 
+    // An item's "notice", once its picture is read; the next choice or change is another item, without one.
+    function renderNotice(item) {
+      var notice = item && !item.isReading && !item.problem && item.notice || '';
+      if (notice !== shownNotice) {
+        shownNotice = notice;
+        webui.setAlertText(noticeLine, notice);
+      }
+    }
+
     // Decodes sourceFile again and chooses the PNG of makePng(bitmap), a promise, in place of item;
-    // onMade(file) gets the new file first.
+    // onMade(file) gets the new file first. When the PNG cannot be made, item comes back with a notice.
     function replaceFile(item, sourceFile, makePng, onMade) {
       // The pressed button hides; choose() moves the focus on from here.
       byId(config.prefix + '-choose-other').focus();
@@ -334,7 +347,10 @@
           fileChoice.choose(newFile, serial);
         }).catch(function (error) {
           window.console.error('Picture choice: the picture could not be made smaller or cropped', error);
-          fileChoice.fail(serial, PNG_FAILURE_TEXT);
+          var restoredItem = fileChoice.restore(item, serial);
+          if (restoredItem) {
+            restoredItem.notice = CHANGE_FAILURE_TEXT;
+          }
         });
       }, function () {
         fileChoice.fail(serial, unreadableText(item.name));
@@ -439,6 +455,7 @@
       focusAfterChoice: config.focusAfterChoice,
       uploadPath: '/api/uploads',
       secondUpload: config.secondUpload,
+      onRestored: config.onRestored,
       pasteType: /^image\//,
       words: {
         waitRead: 'Wait until the image has been read.',
@@ -498,6 +515,7 @@
         if (item) {
           choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
         }
+        renderNotice(item);
         if (shrinkButton) {
           renderShrinkButton(item);
         }

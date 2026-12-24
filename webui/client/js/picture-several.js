@@ -100,6 +100,12 @@
       setRows([]);
     }
 
+    // Why a result sent here does not join the open list.
+    function refuseOutput() {
+      showRefusal('This image was not added, because ' + imagesText(rows.length) + (rows.length === 1 ? ' is' : ' are') +
+        ' already chosen. Clear the list first.');
+    }
+
     function reason() {
       if (rows.some(function (row) { return row.isReading; })) {
         return 'Wait until the images have been read.';
@@ -299,7 +305,7 @@
       },
       reason: reason,
       render: render,
-      clear: clear,
+      refuseOutput: refuseOutput,
       firstBody: firstBody,
       batchBodies: batchBodies
     };
