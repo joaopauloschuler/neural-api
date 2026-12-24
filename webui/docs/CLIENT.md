@@ -582,7 +582,8 @@ past it.
 Finishing a job keeps A and selects the new clip as B. During comparison,
 `refreshRecent` requests up to 200 rows and displays enough to include
 both clips. It ignores superseded responses and combines overlapping
-refresh and Show more requests. If one clip disappears, the player
+refresh and Show more requests. It draws the shown result again when its `url`
+changed, as a correction of a transcript does. If one clip disappears, the player
 keeps the other and exits comparison.
 
 `webui.taskScreen.audioClipRow(output, {excerpt, detail, duration})`,
@@ -1409,9 +1410,19 @@ play the place in the chosen sound. A reply for an output no longer shown is dro
 `onStarted` and `onDone` note which chosen sound a finished text came from
 (`itemsByOutput`, for sections by `settings.recording.id`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
+`shownText` and `shownTimes` belong to a file's URL, which changes with each correction.
 Pressing a line calls `playFrom`, also when the player is paused; the slider only
 moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
 the line's time and `#transcribe-times-error` says so.
+
+`client/js/transcript-edit.js` (`webui.createTranscriptEdit`, loaded before `transcribe.js`)
+is the dialog "Correct text" over
+[`/api/transcribe/<id>/lines`](API.md#get-apitranscribeidlines-post-apitranscribeidlines).
+It keeps its own output, so a job that ends meanwhile can change the screen. `transcribe.js` gives it
+the player and `refreshRecent`, which after a save brings the new files to the screen; the dialog closes after that.
+After `transcript_changed` or an error of `webui.isUploadRetryable`, `failureText` reads the lines again: when they are
+the sent ones, the save counts as done; with the old `revision` it can be sent again; otherwise Save stays disabled. The
+typed text stays in every case.
 
 The player plays the decoded samples with Web Audio, because the CSP allows no
 `blob:` media. Its `AudioContext` is made at the first Play and suspended while

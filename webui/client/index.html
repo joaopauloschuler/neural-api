@@ -2135,6 +2135,7 @@
                 <p class="result-note" id="transcribe-whole-note" hidden></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-correct" hidden><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Correct text</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
@@ -3278,6 +3279,35 @@
   </div>
 </div>
 
+<!-- ============================== Correct text dialog ============================== -->
+<!-- transcript-edit.js -->
+<div class="modal" id="transcript-edit-dialog" tabindex="-1" aria-labelledby="transcript-edit-title" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form class="modal-content" id="transcript-edit-form" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="transcript-edit-title">Correct text</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="form-text mt-0">The text and the subtitles are corrected together; the times stay. A line left empty is removed.</p>
+        <fieldset id="transcript-edit-fields" aria-labelledby="transcript-edit-title">
+          <ul class="transcript-edit-lines" id="transcript-edit-lines"></ul>
+        </fieldset>
+      </div>
+      <div class="modal-footer">
+        <div class="transcript-edit-state">
+          <div id="transcript-edit-status" role="status"></div>
+          <div class="form-error" id="transcript-edit-error" role="alert"></div>
+          <div class="disabled-reason" id="transcript-edit-reason"></div>
+        </div>
+        <button type="button" class="btn btn-outline-secondary me-auto" id="transcript-edit-restore" hidden>Restore original</button>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="transcript-edit-save" aria-describedby="transcript-edit-reason">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- ============================== Confirm dialog ============================== -->
 <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
@@ -3851,6 +3881,14 @@
     </button>
     <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+  </li>
+</template>
+
+<template id="tpl-transcript-line">
+  <li class="transcript-edit-line">
+    <button type="button" class="icon-button" data-action="play" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg></button>
+    <span class="transcript-cue-time" data-field="time"></span>
+    <textarea class="form-control" data-field="text" rows="2" maxlength="500" autocomplete="off"></textarea>
   </li>
 </template>
 
@@ -4493,6 +4531,7 @@
 <script src="js/cutout.js"></script>
 <script src="js/colorize.js"></script>
 <script src="js/transcript-join.js"></script>
+<script src="js/transcript-edit.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>

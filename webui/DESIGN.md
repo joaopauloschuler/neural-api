@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/transcribe.js`, `client/js/transcript-join.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/transcribe.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out and Colorize (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
@@ -106,6 +106,7 @@ The item id goes in the attribute named in the table.
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
+| `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
 | `tpl-dataset-row` | `#classifiers-dataset-list` | `data-dataset-id`, `data-dataset-state` (`ready`, `receiving`, `broken`) |
@@ -1213,6 +1214,7 @@ says "Text" with a microphone icon.
 | `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language; for a translation "Portuguese, detected, translated to English · ..."); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0; `#transcribe-result-part-note` "Times in the saved subtitles count from the start of the part." for a part with subtitles |
 | `#transcribe-times` | "Show times" / "Show text" (`#transcribe-times-label`): the result area holds the subtitles, one line per cue (`.transcript-cue`: "0:12" and its text; "Reading the times…" meanwhile; for a part the times are those of the whole recording), or the text; the choice stays for the next results. While the sound this page sent for the text is still chosen and no recording runs, each line is a button "Play from 0:12" that plays the sound from its time, also when the player was paused; Pause is in `#transcribe-player`. Otherwise, also after a reload or when the same file is chosen again, the lines are plain. `hidden` for a text without subtitles, which shows its text |
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
+| `#transcribe-correct` | "Correct text": opens the dialog below. `hidden` for a text without subtitles |
 | `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
 | `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[Not transcribed: 20:00 to 29:41]" in the text and a gap in the subtitles |
 | `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. Not transcribed: 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " Not transcribed: 20:00 to 29:41." when sections are missing |
@@ -1234,6 +1236,16 @@ announced. Formats: the
 page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
 FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 16-bit WAV only.
+
+**Correct text** (`#transcript-edit-dialog`, the whole window on a phone): "The text and the subtitles
+are corrected together; the times stay. A line left empty is removed." One row per line: "Play from
+0:12" / "Pause" (only while "Show times" would offer it), the time and the text, at most 500 characters.
+Enter adds no line break. Save waits with "Change a line first."; "The corrections were saved." is
+announced, the dialog closes and the screen shows the new text. "Restore original", only for a
+corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Escape and a change of the
+screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
+reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was
+corrected somewhere else meanwhile, Save stays disabled and the sentence says to copy what to keep and open the dialog again.
 
 ## Cut Out (`#screen-cutout`)
 

@@ -82,6 +82,7 @@
     var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
     var maxKeptByUser = 0;
     var currentId = null;         // the output in the result area
+    var currentUrl = null;        // its url as shown
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
     var pair = null;              // {A, B}: the earlier clip and the result to compare it with
     var pendingTime = 0;          // seconds to seek once the new WAV has metadata
@@ -921,6 +922,7 @@
         webui.setAlertText(resultKeepError, '');
       }
       currentId = output ? output.id : null;
+      currentUrl = output ? output.url : null;
       renderKeepButton(keepButton, findOutput(currentId));
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
@@ -1642,6 +1644,8 @@
           showLinkedResult();
         } else if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
+        } else if (findOutput(currentId).url !== currentUrl) {
+          showResult(findOutput(currentId), false); // a corrected transcript has new files
         }
         if (isLinkedMissing && !wasLinkedMissing) {
           scrollToLinked();

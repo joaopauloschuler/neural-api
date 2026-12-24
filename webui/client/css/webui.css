@@ -2832,6 +2832,35 @@ button.transcript-cue .transcript-cue-time {
   color: var(--bs-link-color);
 }
 
+.transcript-edit-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript-edit-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.transcript-edit-line textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content; /* else the two lines of its rows attribute */
+  resize: none;
+}
+
+/* A line of its own above the buttons. */
+.transcript-edit-state {
+  flex: 1 0 100%;
+}
+
+.transcript-edit-state .disabled-reason {
+  margin-top: 0;
+}
+
 .transcript-text + .result-detail {
   margin-top: 0.5rem;
 }
