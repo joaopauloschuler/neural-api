@@ -1436,11 +1436,15 @@
                   <button type="button" class="btn btn-outline-secondary" id="image-enlarge" aria-describedby="image-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-cutout" aria-describedby="image-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-edit" aria-describedby="image-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-chat" title="Put this picture in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-classify" aria-describedby="image-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="image-enlarge-reason"></div>
                 <div class="disabled-reason" id="image-cutout-reason"></div>
                 <div class="disabled-reason" id="image-edit-reason"></div>
+                <div class="disabled-reason" id="image-classify-reason"></div>
+                <div class="form-error" id="image-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1555,11 +1559,15 @@
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-again" aria-describedby="enlarge-again-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge again</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-cutout" aria-describedby="enlarge-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-edit" aria-describedby="enlarge-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-chat" title="Put this picture in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-classify" aria-describedby="enlarge-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="enlarge-again-reason"></div>
                 <div class="disabled-reason" id="enlarge-cutout-reason"></div>
                 <div class="disabled-reason" id="enlarge-edit-reason"></div>
+                <div class="disabled-reason" id="enlarge-classify-reason"></div>
+                <div class="form-error" id="enlarge-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1770,7 +1778,7 @@
                   </div>
                   <input type="file" id="cutout-background-file" accept="image/*" hidden>
                   <div class="form-error" id="cutout-background-error" role="alert"></div>
-                  <p class="form-text mb-0" id="cutout-background-note">Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge and Edit. A picture for the background is not sent to the server.</p>
+                  <p class="form-text mb-0" id="cutout-background-note">Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.</p>
                 </fieldset>
                 <figcaption>
                   <span class="result-caption" id="cutout-result-name"></span>
@@ -1781,11 +1789,15 @@
                   <button type="button" class="btn btn-outline-secondary" id="cutout-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-enlarge" aria-describedby="cutout-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-edit" aria-describedby="cutout-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-chat" title="Put this picture in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-classify" aria-describedby="cutout-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="form-error" id="cutout-save-error" role="alert"></div>
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
+                <div class="disabled-reason" id="cutout-classify-reason"></div>
+                <div class="form-error" id="cutout-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2003,11 +2015,15 @@
                   <button type="button" class="btn btn-outline-secondary" id="colorize-enlarge" aria-describedby="colorize-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-cutout" aria-describedby="colorize-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-edit" aria-describedby="colorize-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="colorize-chat" title="Put this picture in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="colorize-classify" aria-describedby="colorize-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="colorize-enlarge-reason"></div>
                 <div class="disabled-reason" id="colorize-cutout-reason"></div>
                 <div class="disabled-reason" id="colorize-edit-reason"></div>
+                <div class="disabled-reason" id="colorize-classify-reason"></div>
+                <div class="form-error" id="colorize-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2145,11 +2161,15 @@
                   <button type="button" class="btn btn-outline-secondary" id="blur-enlarge" aria-describedby="blur-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-cutout" aria-describedby="blur-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-edit" aria-describedby="blur-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="blur-chat" title="Put this picture in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="blur-classify" aria-describedby="blur-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="blur-enlarge-reason"></div>
                 <div class="disabled-reason" id="blur-cutout-reason"></div>
                 <div class="disabled-reason" id="blur-edit-reason"></div>
+                <div class="disabled-reason" id="blur-classify-reason"></div>
+                <div class="form-error" id="blur-classify-error" role="alert"></div>
               </figure>
             </div>
 

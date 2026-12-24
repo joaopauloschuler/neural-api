@@ -4,7 +4,8 @@
  * Background (blur.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
  * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge, Cut Out, Colorize or Blur Background to one of these screens.
+ * that send a result of Image, Image Enlarge, Cut Out, Colorize or Blur Background to one of these screens,
+ * to Chat or to Classify.
  * See docs/CLIENT.md "Picture screens".
  */
 (function () {
@@ -21,6 +22,7 @@
     colorize: 'From Colorize', blur: 'From Blur Background' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
+  var NO_CLASSIFIER_TEXT = 'Train a classifier first on the Train Image Classifiers screen.';
   var screensByKind = {};
   // Action button -> {outputOf(), isCard}: the result it sends.
   var actionTargets = new WeakMap();
@@ -76,7 +78,37 @@
     showActionBlock(button);
   }
 
-  // The large view's #<prefix>-enlarge and #<prefix>-cutout (#<prefix>-again for its own kind, when present).
+  // "Ask in Chat" and "Classify" put the result in their screen and start nothing.
+  function wireChatAction(button, outputOf, nameOf) {
+    button.addEventListener('click', function () {
+      var output = outputOf();
+      if (output) {
+        webui.chatScreen.startWithPicture(output.url, nameOf(output));
+      }
+    });
+  }
+
+  function wireClassifyAction(button, errorElement, sourceKind, outputOf, nameOf) {
+    function showBlock() {
+      webui.setDisabledReason(button, 'picture-action', webui.checkpoints.reply &&
+        !webui.checkpoints.onDisk('classify').length ? NO_CLASSIFIER_TEXT : null);
+    }
+    button.addEventListener('click', function () {
+      var output = outputOf();
+      if (output) {
+        webui.setAlertText(errorElement, webui.classifyView.takeOutput(sourceKind, output, nameOf(output)));
+      }
+    });
+    // The refusal may be over when the user comes back to the result.
+    document.addEventListener('webui:route', function () {
+      webui.setAlertText(errorElement, '');
+    });
+    webui.checkpoints.subscribe(showBlock);
+    showBlock();
+  }
+
+  // The large view's #<prefix>-enlarge and #<prefix>-cutout (#<prefix>-again for its own kind),
+  // #<prefix>-chat and #<prefix>-classify, each when present.
   function wireResultActions(prefix, sourceKind, outputOf, nameOf) {
     PICTURE_ACTIONS.forEach(function (pictureAction) {
       var button = byId(prefix + '-' + actionName(pictureAction, sourceKind));
@@ -84,6 +116,14 @@
         wireAction(button, pictureAction.kind, sourceKind, outputOf, nameOf, false);
       }
     });
+    var chatButton = byId(prefix + '-chat');
+    if (chatButton) {
+      wireChatAction(chatButton, outputOf, nameOf);
+    }
+    var classifyButton = byId(prefix + '-classify');
+    if (classifyButton) {
+      wireClassifyAction(classifyButton, byId(prefix + '-classify-error'), sourceKind, outputOf, nameOf);
+    }
   }
 
   // A card's data-action="enlarge", "cutout" and "again" buttons that are present.

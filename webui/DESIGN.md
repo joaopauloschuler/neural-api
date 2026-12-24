@@ -27,7 +27,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/transcribe.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize and Blur Background (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
@@ -130,7 +130,8 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
 `#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
-`#blur-enlarge-reason` and `#blur-cutout-reason`, the
+`#blur-enlarge-reason` and `#blur-cutout-reason`, their Classify buttons
+`#<prefix>-classify-reason`, the
 "Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
 `#cutout-edit-reason`, `#colorize-edit-reason` and `#blur-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
@@ -1272,7 +1273,7 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-error` | "The background was not removed." and the server's sentence, `image_shape_not_supported` included ("This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first.") |
 | `#cutout-result-empty` | "Your cut-out appears here." |
 | `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result") or the chosen background; the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
-| `#cutout-backgrounds` | "Background" under the compare slider: the radio buttons "See-through" (chosen first, a checkerboard swatch), Green, Blue, White, Black and Grey with swatches; only "See-through" until the model's limits arrive. After them the text button `#cutout-background-choose` "Picture…" (hidden `#cutout-background-file`) opens the file window; a readable picture becomes the last radio button, with its file name and itself as the swatch, and is chosen ("Background: beach.jpg." is announced), and the button reads "Another picture…", which replaces it. The picture fills the frame, cropped at its centre. An unreadable file leaves the choice as it is and shows "This browser cannot open "beach.png" as an image. Choose a PNG or JPEG image." (`#cutout-background-error`, until the next choice). Under them 'Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge and Edit. A picture for the background is not sent to the server.' A choice changes the view and "Actual size" at once and holds for later results until the page is reloaded |
+| `#cutout-backgrounds` | "Background" under the compare slider: the radio buttons "See-through" (chosen first, a checkerboard swatch), Green, Blue, White, Black and Grey with swatches; only "See-through" until the model's limits arrive. After them the text button `#cutout-background-choose` "Picture…" (hidden `#cutout-background-file`) opens the file window; a readable picture becomes the last radio button, with its file name and itself as the swatch, and is chosen ("Background: beach.jpg." is announced), and the button reads "Another picture…", which replaces it. The picture fills the frame, cropped at its centre. An unreadable file leaves the choice as it is and shows "This browser cannot open "beach.png" as an image. Choose a PNG or JPEG image." (`#cutout-background-error`, until the next choice). Under them 'Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.' A choice changes the view and "Actual size" at once and holds for later results until the page is reloaded |
 | `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
 | `#cutout-download`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"; over a background "<name>-cutout-white.png", else "cutout-<id>-white.png"; over a picture "-picture" for "-white"), "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-save-error` | "The image could not be saved with this background. Choose See-through, then press Save image again." It goes with the next press, choice or result |
@@ -1359,7 +1360,8 @@ No result of another screen has a Blur button.
 Image, Image Enlarge, Cut Out, Colorize and Blur Background results carry the actions in one order:
 Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
 (on a card the text button; the other actions are icon buttons); a cut-out
-has Enlarge and Edit only. Enlarge and Cut out send `{"output": {"kind",
+has Enlarge and Edit only. After them the large view, not the cards, has "Ask in
+Chat" and "Classify" (below). Enlarge and Cut out send `{"output": {"kind",
 "id"}}` to their screen and switch to it:
 
 - The target's model is on disk: the job starts at once and shows there (the
@@ -1380,6 +1382,22 @@ and a card's button is hidden, when the result cannot go: the target's model is
 part of the program and its file is missing or damaged (Image Enlarge's
 `unusable` sentence), or the result is above the target's limits (the pixel
 sentence). Image's Edit buttons follow the same rule (see "Image edit").
+
+"Ask in Chat" (`#<prefix>-chat`) and "Classify" (`#<prefix>-classify`; the prefixes are
+`image`, `enlarge`, `cutout`, `colorize` and `blur`) put the picture in their screen and
+start nothing: the user presses Send or Classify there. On Blur Background they send the
+blurred result, also while "Change blur" shows the original.
+
+- "Ask in Chat" opens a new chat with the picture as a card above the message box. Files
+  not yet sent in the open chat bring the question of `#transcribe-chat` first. A picture
+  that Chat cannot take gets the sentence of a chosen file in `#chat-attach-error`; without a
+  chat model: "No chat model is on the server. Download Gemma 4 E2B on the Models screen
+  to ask about a picture or a sound."; when it cannot be fetched: "This picture could not
+  be read."
+- "Classify" opens the Classify view with the picture in its drop area and the model used
+  last. Without a trained classifier it is disabled: "Train a classifier first on the Train
+  Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
+  works through several, the page stays and `#<prefix>-classify-error` says so.
 
 "Actual size", after "Save image" in the large view, opens the full-screen
 dialog `#picture-view-dialog`, titled "Image · 1280 × 960". It starts at
