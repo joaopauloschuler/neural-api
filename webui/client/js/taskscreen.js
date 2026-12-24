@@ -389,21 +389,43 @@
     // The batch of a submit whose first job was accepted; sessionStorage keeps it over a reload.
     function startBatch(bodies, firstJob) {
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
-        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? bodies.map(function (entry) {
-          return entry.name;
-        }) : null, entryPositions: [0], sentCount: 1, failures: [],
+        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? entryNames(bodies) : null,
+        entryPositions: [0], sentCount: 1, failures: [],
         isPosting: true, isStopping: false, hasFocus: false };
       runJobIds[firstJob.id] = true;
     }
 
-    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped()}: bodies made at their turn.
+    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped(), followers()}: bodies made
+    // at their turn; followers (optional) gives more entries once the entry's own job was accepted.
     function isNamedRun(bodies) {
       return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
     }
 
-    function noteEntryAccepted(entry, jobId) {
+    function entryNames(entries) {
+      return entries.map(function (entry) {
+        return entry.name;
+      });
+    }
+
+    // The entry's followers go right behind it, so the positions of the entries sent so far stay.
+    function noteEntryAccepted(entries, entryPos, jobId) {
+      var entry = entries[entryPos];
       entriesByJob[jobId] = entry;
       entry.onEnd(null);
+      var followers = entry.followers ? entry.followers() : [];
+      followers.forEach(function (follower) {
+        follower.isFollower = true;
+      });
+      entries.splice.apply(entries, [entryPos + 1, 0].concat(followers));
+    }
+
+    // Followers that were never sent, though the entry before them was: as if their jobs had been stopped.
+    function returnUnsentFollowers(entries, sentCount) {
+      entries.slice(sentCount).forEach(function (entry) {
+        if (entry.isFollower) {
+          entry.onStopped();
+        }
+      });
     }
 
     // The job was stopped, or lost with the program: its entry can be started again.
@@ -558,7 +580,9 @@
           ownBatch.entryPositions.push(bodyPos);
           ownBatch.sentCount += 1;
           if (ownBatch.names) {
-            noteEntryAccepted(bodies[bodyPos], reply.job.id);
+            noteEntryAccepted(bodies, bodyPos, reply.job.id);
+            ownBatch.names = entryNames(bodies);
+            ownBatch.wantedCount = bodies.length;
           }
           saveBatch();
           if (!tracked) {
@@ -570,6 +594,8 @@
           isContactLost = error.isConnectionError;
           noteBatchError(error.message, error.code);
         }
+      } finally {
+        returnUnsentFollowers(bodies, ownBatch.sentCount);
       }
       if (isPosting()) {
         ownBatch.isPosting = false;
@@ -715,10 +741,12 @@
     }
 
     // The files of a named run that were still to be sent are gone with the page.
-    function noteUnsentEntries(unsentCount) {
+    function noteUnsentEntries(unsentNames) {
+      var unsentCount = unsentNames.length;
       var noun = config.batchPartName.toLowerCase();
       if (unsentCount > 0) {
-        noteBatchError(config.unsentText ? config.unsentText(unsentCount) : 'The page was reloaded before the other ' + (unsentCount === 1
+        noteBatchError(config.unsentText ? config.unsentText(unsentCount, unsentNames)
+          : 'The page was reloaded before the other ' + (unsentCount === 1
           ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
       }
     }
@@ -744,7 +772,7 @@
       if (batch.isPosting) {
         batch.isPosting = false;
         if (batch.names) {
-          noteUnsentEntries(batch.wantedCount - batch.sentCount);
+          noteUnsentEntries(batch.names.slice(batch.sentCount));
         } else {
           batch.wantedCount = batch.jobs.length;
         }
@@ -814,7 +842,7 @@
         // The user went on from the linked result.
         leaveLink();
         if (isNamedRun(bodies)) {
-          noteEntryAccepted(bodies[0], reply.job.id);
+          noteEntryAccepted(bodies, 0, reply.job.id);
         }
         if (bodies.length > 1) {
           startBatch(bodies, reply.job);

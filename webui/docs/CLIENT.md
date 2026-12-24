@@ -418,9 +418,9 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transc
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped(), followers()}` instead (a named run; `followers` is optional) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
-| Optional: `unsentText(unsentCount)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
+| Optional: `unsentText(unsentCount, unsentNames)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
@@ -474,6 +474,12 @@ the count in the progress text and the name of a failed job; `batchEndError` wor
 failures. While no job is left to follow, `showBatchSending` shows "Image 4 of 11 ·
 Sending the image". The record is stored from the first job on. The page asks before it closes
 while the run still sends; after a reload the entries not sent are lost, and the end says so.
+
+A named run can grow: right after `onEnd(null)` the component asks the entry's `followers()`
+once for more entries (one file that needs several jobs), puts them right behind it and raises
+`batch.names` and `batch.wantedCount`, so "Image 3 of 8" becomes "Image 3 of 11".
+`followers()` must not throw. A follower that was not sent, because the run was stopped or a
+refusal ended the sending, gets `onStopped()` too.
 
 A result named by the address (`#image/<id>`): the component reads the address
 at creation, on `webui:route` and on a press of an Activity link to the address
@@ -1131,9 +1137,24 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js` and `blur.js` configure it:
 | Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
+Several files (`client/js/file-several.js`, `webui.createFileSeveral(config)`): the list
+`#<prefix>-several` and its run for any kind of file.
+
+| Config of `createFileSeveral` | Meaning |
+| --- | --- |
+| `prefix`, `noun`, `nouns` | The screen's id prefix; the words for one and for several files ("image", "images") |
+| `words` | `submitLabel` and optional `severalLabel`, the button's label before "3 images" |
+| `busyText()`, `onOpen()`, `onChange()` | Why no file can be taken now, or `''`; the list opens, so the single choice gives way; the list changed |
+| `readRow(row)` | A promise: reads `row.file` after the choice and puts what it learns on `row`. An error's message becomes the row's refusal |
+| `problemText(row)`, `detailText(row)` | The refusal of a row that was read, or `''`, and its text otherwise; asked at each `render`, so a change of the limits counts |
+| `makeBody(row, fields)` | A promise of the request body: reads and uploads the file at its turn. `row.sentName` is `''` when the server would refuse the file's name |
+| Optional: `followers(row, fields)` | More jobs of the same file, `{name, makeBody()}` each, asked once after its first job was accepted |
+
+It returns `{takeFiles, isOpen, reason, render, refuseOutput, firstBody, batchBodies}`.
+When a job of a file is stopped, the file returns to its place in the list, once in a run.
+
 Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize and Blur Background):
-`webui.createPictureSeveral(config)` returns `{takeFiles, isOpen, reason, render, refuseOutput, firstBody,
-batchBodies}`. `takeFiles` leaves one file to the picture choice and opens the list
+`webui.createPictureSeveral(config)` is `createFileSeveral` for pictures. `takeFiles` leaves one file to the picture choice and opens the list
 `#<prefix>-several` for 2 to 20. Each file is opened once for its size and closed again; `render`
 decides the refusals from the limits known at that time. `firstBody(fields)` uploads the first
 usable picture for `requestBody`; `batchBodies` gives the entries of the named run (see
