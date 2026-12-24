@@ -220,11 +220,12 @@
     button.addEventListener('click', save);
     return {
       show: show,
-      // Another background was chosen: the label may change, and a failure with the earlier one is over.
+      // Another background was chosen: the label may change, and the failures with the earlier one are over.
       backgroundChanged: function () {
+        failureTexts = {};
+        webui.setAlertText(errorElement, '');
         if (shownOutput) {
           renderButton();
-          forgetFailure(shownOutput);
         }
       }
     };
