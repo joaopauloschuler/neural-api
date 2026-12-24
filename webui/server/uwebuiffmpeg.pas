@@ -201,7 +201,6 @@ type
     // One MP3 encode at a time: a second request for the same file waits and
     // then finds it made.
     FMp3Lock: TCriticalSection;
-    function IsStopping(): boolean;
     procedure HandleMp3(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
@@ -1050,11 +1049,6 @@ end;
 procedure TWebUIFfmpegFeature.AddSystemFields(Reply: TJSONObject);
 begin
   Reply.Add('ffmpeg', FFfmpeg.StatusJSON());
-end;
-
-function TWebUIFfmpegFeature.IsStopping(): boolean;
-begin
-  Result := (Handler <> nil) and Handler.StopRequested();
 end;
 
 function TWebUIFfmpegFeature.MakeMp3(const Kind, Id: string;

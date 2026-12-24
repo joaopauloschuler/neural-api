@@ -150,6 +150,9 @@ type
   // A group of routes added by one unit (debug jobs, checkpoints, chat, ...).
   // TWebUIHTTPHandler.AddFeature owns it and calls RegisterRoutes once.
   TWebUIFeature = class(TObject)
+  protected
+    // True once the program began to stop; false without a Handler.
+    function IsStopping(): boolean;
   public
     Handler: TWebUIHTTPHandler;
     procedure RegisterRoutes(); virtual; abstract;
@@ -450,6 +453,11 @@ begin
 end;
 
 { TWebUIFeature }
+
+function TWebUIFeature.IsStopping(): boolean;
+begin
+  Result := (Handler <> nil) and Handler.StopRequested();
+end;
 
 procedure TWebUIFeature.AddSystemFields(Reply: TJSONObject);
 begin

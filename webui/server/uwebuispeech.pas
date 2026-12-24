@@ -77,7 +77,6 @@ type
   TWebUISpeechFeature = class(TWebUIGenerateFeature)
   private
     FJoinLock: TCriticalSection;   // one join at a time
-    function IsStopping(): boolean;
     procedure HandleJoin(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   protected
@@ -373,7 +372,7 @@ type
     FNumChannels: word;
     FSampleRate: longword;
     function PauseFrameCount(): longword;
-    function TotalFrameCount(): longword;
+    function TotalFrameCount(): int64;
   public
     constructor Create(AStore: TWebUIOutputStore);
     destructor Destroy; override;
@@ -540,11 +539,11 @@ begin
   Result := int64(FSampleRate) * csWebUISpeechJoinPauseMs div 1000;
 end;
 
-function TSpeechSeries.TotalFrameCount(): longword;
+function TSpeechSeries.TotalFrameCount(): int64;
 var
   PartPos: integer;
 begin
-  Result := High(FParts) * PauseFrameCount();
+  Result := int64(High(FParts)) * PauseFrameCount();
   for PartPos := 0 to High(FParts) do Inc(Result, FParts[PartPos].FrameCount);
 end;
 
@@ -574,6 +573,9 @@ var
   end;
 
 begin
+  // WriteWav16Header checks the bytes of a 32-bit frame count.
+  if TotalFrameCount() > High(longword) then
+    raise Exception.Create('the clips are too long for one WAV file');
   SetLength(Buffer, 64 * 1024);
   Joined := TFileStream.Create(FileName, fmCreate);
   try
@@ -667,11 +669,6 @@ begin
   Handler.AddRoute('POST', '/api/speech/join', @HandleJoin);
 end;
 
-function TWebUISpeechFeature.IsStopping(): boolean;
-begin
-  Result := (Handler <> nil) and Handler.StopRequested();
-end;
-
 function TWebUISpeechFeature.JoinSeries(const SeriesId: string;
   out Item: TJSONObject; out IsMade: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
@@ -757,11 +754,15 @@ begin
       Result := Series.OpenWaves(Status, ErrorCode, ErrorText) and MakeJoined();
     except
       on E: Exception do
+      begin
+        WriteLn('[speech join failed] series ', SeriesId, ': ', E.ClassName, ': ',
+          E.Message);
         Result := WebUIRefuse(500, 'join_failed', Format('The clips could not' +
-          ' be made into one file (%s). Check the free disk space and the' +
-          ' rights of the folder %s, then try again.', [E.Message,
-          ExcludeTrailingPathDelimiter(FStore.KindDir('speech'))]), Status,
-          ErrorCode, ErrorText);
+          ' be made into one file. Check the free disk space and the rights of' +
+          ' the folder %s, then try again. If that does not help, speak the' +
+          ' text again.', [ExcludeTrailingPathDelimiter(FStore.KindDir('speech'))]),
+          Status, ErrorCode, ErrorText);
+      end;
     end;
   finally
     FJoinLock.Leave;

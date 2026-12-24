@@ -7695,8 +7695,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       PartIds[2] := PublishPart('series-d', 2, 2, 24000, PartSamples(2, 10));
       WriteTextFile(SpeechDir + PartIds[2] + '.wav', 'no sound');
       Outcomes := Join('series-d');
-      Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = ''),
-        'speech series: a damaged clip fails the join: ' + ErrorText);
+      Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = '') and
+        (Pos('Wav16', ErrorText) = 0),
+        'speech series: a damaged clip fails the join with a plain sentence: ' + ErrorText);
     finally
       Joined.Free;
       Feature.Free;

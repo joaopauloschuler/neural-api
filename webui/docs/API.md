@@ -1073,7 +1073,7 @@ all parts, and `truncated` is true when it is true for one part.
 | 404 `series_unknown` | The server has no clip of the series |
 | 409 `series_incomplete` | "Clips 2 and 4 of 5 are not on the server. Speak the text again to get all clips." |
 | 409 `series_mismatch` | The clips differ in `part_count`, sample rate or channels |
-| 500 `join_failed` | A clip could not be read or the new one not written; no file is left |
+| 500 `join_failed` | A clip could not be read or the new one not written; no file is left. The program prints the technical reason |
 | 503 `stopping` | The program is stopping |
 
 ### `POST /api/music`
