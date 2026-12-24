@@ -9,7 +9,7 @@ This is active noise control: every frog is a loudspeaker, and the error is what
   from the frogs to one microphone are the weights of a convolution over time.
 - **The network**: two linear `TNNetConv1DLinear` layers, 24 songs to 12 channels and back to 24. In: the songs as they are planned. Out: what every
   frog adds. No activation function, because sounds simply add up.
-- **The training**: random croaks and microphones at random places of the head, a ball of 14 cm. Nobody shows it a solution. The sound at the microphones is
+- **The training**: random croaks and microphones at random places of the head, a ball 14 cm wide. Nobody shows it a solution. The sound at the microphones is
   the error; it goes back through the air by hand, one `MulAdd` for each `DotProduct` of the way there, and enters the network with
   `BackpropagateFromOutputError`. What the microphones hear differently counts three times (`DETAIL`); counted once,
   the same training ends at -28 dB instead of -35 dB.
