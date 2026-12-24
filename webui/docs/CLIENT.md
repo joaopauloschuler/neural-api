@@ -728,7 +728,9 @@ paged: the server's sentence goes to `#speak-join-error`. `showJoined` shows the
 new clip after `refreshRecent()`. When the server made the file earlier and it
 is not among the listed rows, `showJoined` opens it by its address
 (`#speak/<id>`). It only announces the end when a clip of another text shows or a
-job runs. A joined clip has `settings.joined` (`joinedText`).
+job runs. A failure is also announced when `#speak-join-error` is out of view. After a
+lost connection or a timeout (60 s) the button works again; a second press gets the
+file if the server made it meanwhile. A joined clip has `settings.joined` (`joinedText`).
 
 ## Image
 

@@ -384,12 +384,17 @@
     webui.setAlertText(joinError, text, code);
   }
 
+  // Whether a new clip is asked for or made; the result panel is then hidden or about to be.
+  function isMakingClips() {
+    return taskScreen.isBusy() || taskScreen.isSending();
+  }
+
   // Shows and plays the joined clip, unless the user went on to another text or a new clip.
   function showJoined(output, seriesId) {
     var shown = taskScreen.currentOutput();
     webui.announce('The file is ready.');
     // The new file can push the shown clip off the server; the list then shows the new one.
-    if (taskScreen.isBusy() || !shown || (seriesIdOf(shown) !== seriesId && shown.id !== output.id)) {
+    if (isMakingClips() || !shown || (seriesIdOf(shown) !== seriesId && shown.id !== output.id)) {
       return;
     }
     var hasFreeFocus = document.activeElement === document.body || document.activeElement === joinButton;
@@ -417,16 +422,19 @@
         showJoined(reply.output, seriesId);
       });
     }, function (error) {
-      if (seriesIdOf(taskScreen.currentOutput()) === seriesId) {
+      var isShown = seriesIdOf(taskScreen.currentOutput()) === seriesId;
+      if (isShown) {
         showJoinError(seriesId, error.message, error.code);
-      } else {
+      }
+      if (!isShown || !isScreenShown || isMakingClips()) { // the error line is not in view
         webui.announce('The file was not made. ' + error.message);
       }
     }).finally(function () {
       delete joiningIds[seriesId];
-      renderJoin(taskScreen.currentOutput());
+      var shown = taskScreen.currentOutput();
+      renderJoin(shown);
       // The button lost the focus while it was disabled.
-      if (document.activeElement === document.body && !joinButton.hidden && isScreenShown) {
+      if (document.activeElement === document.body && seriesIdOf(shown) === seriesId && isScreenShown) {
         joinButton.focus({ preventScroll: true });
       }
     });
