@@ -91,6 +91,8 @@ const
   csRecord = 'import.json';
   csChunkBytes = 8 * 1024 * 1024;
   csInvalidImport = 'dataset_import_invalid';
+  // Above the largest tokenizer.json of the supported models (Gemma: 32 MB).
+  csMaxModelJSONMiB = 64;
 
 procedure Require(Condition: boolean; const Reason: string);
 begin
@@ -458,7 +460,7 @@ var
   Files: TJSONArray;
   Config: TJSONData;
   Entry, Existing: TWebUICheckpointEntry;
-  Layout, FileName, Prefix, Destination, ConfigText: string;
+  Layout, FileName, Prefix, Destination, ConfigText, IndexText: string;
   Shards: neuralhfhub.TStringArray;
   Bytes: int64;
   FilePos: integer;
@@ -470,14 +472,16 @@ var
     Require(not IsSymbolicLink(Result) and (HubLocalFileSize(Result) > 0),
       'Missing, empty or linked model file: ' + RelativeName);
   end;
-  function Metadata(const RelativeName: string): string;
+  function Metadata(const RelativeName: string; MaxMiB: integer = 16): string;
   var
     Path: string;
   begin
     Path := ModelFilePath(RelativeName);
-    Require(HubLocalFileSize(Path) <= 16 * 1024 * 1024, 'Model metadata exceeds 16 MiB.');
+    Require(HubLocalFileSize(Path) <= int64(MaxMiB) * 1024 * 1024,
+      Format('%s exceeds %d MiB.', [RelativeName, MaxMiB]));
     Result := ReadFileBytes(Path);
-    Require(IsJSONNestingWithin(Result), 'Model metadata nests too deeply.');
+    Require(IsJSONNestingWithin(Result), Format(csJSONNestsTooDeepText + '.',
+      [RelativeName, csMaxJSONDepth]));
   end;
 begin
   Prefix := IncludeTrailingPathDelimiter(Folder);
@@ -507,8 +511,9 @@ begin
   Require(Layout <> '', 'Choose a folder with SafeTensors or PyTorch weights.');
   if HubIsShardIndexName(Layout) then
   begin
+    IndexText := Metadata(Layout);
     try
-      Shards := HubIndexShardPaths(Layout, Metadata(Layout));
+      Shards := HubIndexShardPaths(Layout, IndexText);
     except
       Require(false, 'Cannot read the model weight index.');
     end;
@@ -528,7 +533,8 @@ begin
         FileName := Info.Name;
         if not IsModelFile(FileName) then continue;
         Require((Info.Attr and (faDirectory or faSymLink)) = 0, 'Choose ordinary model files.');
-        ModelFilePath(FileName);
+        if ExtractFileExt(FileName) = '.json' then Metadata(FileName, csMaxModelJSONMiB)
+        else ModelFilePath(FileName);
         Require((Files.Count < 4096) and (Info.Size <= csWebUIMaxCatalogueBytes - Bytes),
           'The model exceeds the file or size limit.');
         Files.Add(FileName);

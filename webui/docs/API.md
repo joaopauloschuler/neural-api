@@ -458,7 +458,10 @@ Errors (`error.code`, the HTTP status, the sentence):
 Register a chat model folder with `{"name":"Local model","path":"/absolute/path"}`.
 WebUI reads the server folder in place. Keep its files unchanged. WebUI checks
 the model type in config.json, requires tokenizer.json and SafeTensors or
-PyTorch weights, and checks indexed shards. Loading checks the actual tensor
+PyTorch weights, and checks indexed shards. A `.json` file that nests lists
+and objects deeper than 64 levels or exceeds 64 MiB (16 MiB for `config.json`
+and the weight index) is 400 `model_import_invalid`; `message` names the
+file. Loading checks the actual tensor
 and tokenizer contents. Select a folder without symbolic links.
 
 To upload from a browser, send `{"name":"Local model","files":[{"name":"config.json","size":123},...]}`.
@@ -614,6 +617,10 @@ otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 `csWebUIChatMaxSoundSeconds`, and the upload limits of `POST /api/uploads`
 from `UploadedImageLimitsJSON` and `csWebUIMaxUploadBytes`); the page checks a
 file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`.
+Files that cannot be read, such as a damaged `tokenizer_config.json`, are 422
+`model_files_unreadable`: "<model> cannot be used: <reason>. Choose another
+model." An unreadable `generation_config.json` or `config.json` counts as one
+without values.
 
 ### `POST /api/chat/stop`
 

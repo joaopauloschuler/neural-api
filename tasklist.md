@@ -2540,15 +2540,6 @@ Open points left by removed tasks:
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
-- [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses
-      recursively, so a deeply nested file overflows the stack. Places:
-      `neural/neuralhfhub.pas` 375 (shard index), `neural/neuralsafetensors.pas`
-      621 (index) and 714 (safetensors header), the config readers in
-      `neural/neuralpretrained.pas`, `neural/neuralchatengine.pas` 1730, 1763
-      and 1798, `neural/neuralhftokenizer.pas` 1516 (`HFParseJSONRaw`),
-      `neural/neuralchat.pas` 559. The web UI checks its own request bodies and
-      the Hub replies first with `IsJSONNestingWithin` (`uwebuihttp`), but the
-      files of a downloaded model reach these parsers unchecked.
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).

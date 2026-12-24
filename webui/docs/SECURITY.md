@@ -16,6 +16,7 @@ are relative to the `webui/` folder.
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
 - [Hugging Face datasets](#hugging-face-datasets)
+- [Model files](#model-files)
 - [Trained classifiers](#trained-classifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
@@ -394,6 +395,20 @@ answers, can make the server do:
   the download's to delete; its next `AddPicture` is refused and the task
   fails), and a server stopped meanwhile leaves it receiving, which the next
   start deletes (as under "Datasets").
+
+## Model files
+
+A downloaded or imported model is data from someone else.
+
+- **JSON nesting.** fpjson parses recursively without a limit, so deep nesting
+  could overflow the stack and end the program. `RaiseIfJSONNestsTooDeep`
+  (`neural/neuralvolume.pas`) refuses text that nests deeper than 64 levels
+  before the parse, with an error that names the file. The readers in
+  `neural/` call it at each load, so it also covers downloads and files that
+  changed after the import. A folder import checks every `.json` file before
+  it lists the model.
+- **SafeTensors headers.** The reader refuses a header above 100,000,000
+  bytes and a tensor shape with more elements than the data section can hold.
 
 ## Trained classifiers
 

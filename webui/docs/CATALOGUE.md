@@ -426,7 +426,7 @@ pages together; a third is 429 `hub_busy`. A check makes at most three
 requests, each with 10 s to connect and 15 s per read, and reads at most 16 MB
 of model information and 4 MB of `config.json` or an index. fpjson parses
 recursively without a depth limit, so before each parse
-`IsJSONNestingWithin` (`uwebuihttp`, also used for every request body) scans
+`IsJSONNestingWithin` (`neural/neuralvolume.pas`, also used for every request body) scans
 the text once and refuses arrays and objects nested deeper than 64
 (`hub_error`; a request body: 400). At most 50000 siblings
 (`csHubMaxSiblings`, else `hub_error`) and 4096 shards of an index

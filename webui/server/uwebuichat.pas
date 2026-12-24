@@ -1371,25 +1371,35 @@ begin
   end;
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
-  Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('context_tokens', ChatContextTokens(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
-    Entry.SnapshotDir(0)));
-  Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
-  Reply.Add('attachments', StringArrayJSON(Kinds));
-  if Length(Kinds) > 0 then
-    Reply.Add('attachment_limits', TJSONObject.Create([
-      'attachments_max', csWebUIChatMaxAttachments,
-      'sound_seconds_max', csWebUIChatMaxSoundSeconds,
-      'picture', UploadedImageLimitsJSON(),
-      'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadBytes])]))
-  else Reply.Add('attachment_limits', TJSONNull.Create());
+  try
+    Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
+      Entry.SnapshotDir(0)));
+    Reply.Add('context_tokens', ChatContextTokens(LaunchOptions(),
+      Entry.SnapshotDir(0)));
+    Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
+      Entry.SnapshotDir(0)));
+    Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(LaunchOptions(),
+      Entry.SnapshotDir(0)));
+    Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
+      Entry.SnapshotDir(0)));
+    Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
+    Reply.Add('attachments', StringArrayJSON(Kinds));
+    if Length(Kinds) > 0 then
+      Reply.Add('attachment_limits', TJSONObject.Create([
+        'attachments_max', csWebUIChatMaxAttachments,
+        'sound_seconds_max', csWebUIChatMaxSoundSeconds,
+        'picture', UploadedImageLimitsJSON(),
+        'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadBytes])]))
+    else Reply.Add('attachment_limits', TJSONNull.Create());
+  except
+    on E: Exception do
+    begin
+      Reply.Free;
+      SendError(AResponse, 422, Format('%s cannot be used: %s. Choose another' +
+        ' model.', [Entry.Name, E.Message]), 'model_files_unreadable');
+      exit;
+    end;
+  end;
   SendJSON(AResponse, 200, Reply);
 end;
 

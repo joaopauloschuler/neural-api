@@ -5007,6 +5007,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'tiny_qwen3_5_w32_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
+    csNestedFiles: array[0..5] of string = ('tokenizer_config.json',
+      'generation_config.json', 'tokenizer.json', 'config.json',
+      'model.safetensors.index.json', 'model.safetensors');
+    csNestedLevels = 200000;
     csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
     csRequireTinyChat = '"model": "tiny-chat", "require_loaded": true,';
     csNotLoadedCode = '"code" : "chat_model_not_loaded"';
@@ -5602,6 +5606,63 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // Puts deeply nested JSON into FileName of tiny-chat-2, asks for its chat
+    // defaults and its load, then restores the file.
+    procedure CheckNestedModelFile(const FileName: string);
+    var
+      ModelFile, NestedText, DefaultsBody: string;
+      HeaderBytes: int64;
+      DefaultsCode, NestedJobId: integer;
+    begin
+      ModelFile := HubLocalPath('test/tiny-chat-2', FileName);
+      if FileExists(ModelFile) then RenameFile(ModelFile, ModelFile + '.kept');
+      NestedText := '{"a": ' + StringOfChar('[', csNestedLevels);
+      if FileName = 'model.safetensors' then
+      begin
+        HeaderBytes := Length(NestedText);
+        SetLength(NestedText, HeaderBytes + 8);
+        Move(NestedText[1], NestedText[9], HeaderBytes);
+        Move(HeaderBytes, NestedText[1], 8);
+      end;
+      WriteTextFile(ModelFile, NestedText);
+      try
+        DefaultsBody := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-chat-2',
+          '', DefaultsCode, Headers);
+        if FileName = 'tokenizer_config.json' then
+          Check((DefaultsCode = 422) and
+            (Pos('"model_files_unreadable"', DefaultsBody) > 0) and
+            (Pos('Tiny Chat Two cannot be used: ', DefaultsBody) > 0) and
+            (Pos(FileName + ' nests lists and objects deeper than 64 levels, so' +
+            ' it cannot be read. Choose another model.', DefaultsBody) > 0),
+            'chat: the defaults of a model with a deeply nested ' + FileName +
+            ' are 422: ' + DefaultsBody)
+        else
+          Check(DefaultsCode = 200, 'chat: a deeply nested ' + FileName +
+            ' leaves the defaults readable: ' + DefaultsBody);
+        // A generation_config.json that cannot be read counts as absent.
+        if FileName <> 'generation_config.json' then
+        begin
+          Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat-2"}'));
+          NestedJobId := -1;
+          if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+            NestedJobId := Reply.Objects['job'].Get('id', -1);
+          FreeAndNil(Reply);
+          StateText := '';
+          if (NestedJobId > 0) and WaitJobState(NestedJobId, 'failed', 30000) then
+            StateText := JobObject.Get('error', '');
+          Check(Pos(FileName + ' nests lists and objects deeper than', StateText) > 0,
+            'chat: a deeply nested ' + FileName + ' fails the load by its name: ' +
+            StateText);
+        end;
+        HttpCall('GET', BaseURL + '/api/system', '', Code, Headers);
+        Check(Code = 200, 'chat: the server runs on after a deeply nested ' + FileName);
+      finally
+        DeleteFile(ModelFile);
+        if FileExists(ModelFile + '.kept') then
+          RenameFile(ModelFile + '.kept', ModelFile);
+      end;
+    end;
+
   begin
     Reply := nil;
     JobObject := nil;
@@ -5782,6 +5843,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 32768, also when the model gives none');
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
+      for FilePos := 0 to High(csNestedFiles) do
+        CheckNestedModelFile(csNestedFiles[FilePos]);
 
       // Attachments: the catalogue field, the files' answer, the refusals.
       Check((Pos('field "attachments" belongs to a "chat" entry.',
@@ -16150,8 +16213,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     csTextFiles = '[{"name":"a.txt","size":6},{"name":"b.txt","size":4}]';
     csConfig = '{"model_type":"llama"}';
     csBadConfig = '{"model_type":"other"}';
+    csNestedFiles: array[0..4] of string = ('tokenizer_config.json',
+      'tokenizer.json', 'generation_config.json', 'config.json',
+      'model.safetensors.index.json');
   var
-    TempRoot, Id, SecondId, Answer, PartialFile, FinishedFolder: string;
+    TempRoot, Id, SecondId, Answer, PartialFile, FinishedFolder, ModelFolder,
+      NestedText: string;
+    FilePos: integer;
     Store: TWebUIDatasetStore;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
@@ -16315,6 +16383,30 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Answer = '400 model_import_invalid,404 upload_unknown') and
         not DirectoryExists(TempRoot + PathDelim + 'model-uploads' + PathDelim +
         'upload.partial'), 'folder uploads: a refused model ends its upload: ' + Answer);
+      ModelFolder := TempRoot + PathDelim + 'nested-model' + PathDelim;
+      // Every second text opens with '"', which hides the brackets from a
+      // check that knows only strings in double quotes.
+      for FilePos := 0 to High(csNestedFiles) do
+      begin
+        NestedText := StringOfChar('[', 200000);
+        if FilePos mod 2 = 1 then NestedText := '['#39'"'#39', ' + NestedText;
+        ForceDirectories(ModelFolder);
+        SaveBytes(ModelFolder + 'config.json', csConfig);
+        SaveBytes(ModelFolder + 'tokenizer.json', '{}');
+        SaveBytes(ModelFolder + 'model.safetensors', '12345678');
+        SaveBytes(ModelFolder + csNestedFiles[FilePos], NestedText);
+        Answer := Server.Call('POST', csModels, '{"name":"Nested","path":"' +
+          ExcludeTrailingPathDelimiter(ModelFolder) + '"}');
+        Check((Summary(Answer) = '400 model_import_invalid') and
+          (Pos('"' + csNestedFiles[FilePos] + ' nests lists and objects deeper' +
+          ' than 64 levels, so it cannot be read."', Answer) > 0),
+          'folder uploads: a deeply nested ' + csNestedFiles[FilePos] +
+          ' is refused by its name: ' + Answer);
+        Server.Call('GET', '/api/system', '');
+        Check(Server.Code = 200, 'folder uploads: the server runs on after ' +
+          csNestedFiles[FilePos]);
+        RemoveFolderTree(ExcludeTrailingPathDelimiter(ModelFolder));
+      end;
     finally
       Server.Free;
       Store.Free;
