@@ -257,7 +257,7 @@ body stays the same.
    "licence_kind": "non-commercial", "recommended": false,
    "added_by_user": false, "bundled": false, "trained_by_user": false,
    "repo": "Qwen/Qwen2.5-3B-Instruct",
-   "can_edit": false, "takes_video": false}]}
+   "can_edit": false, "takes_video": false, "takes_words": false}]}
 ```
 
 `catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
@@ -281,7 +281,9 @@ the catalogue's `can_edit` (false when absent): true for an image model that
 changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
 /api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
-and Robust Video Matting, not BiRefNet.
+and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
+(`IsWebUIWordsEntry`) is true for a model of `POST /api/cutout` that needs
+`words`: CLIPSeg.
 
 ### `GET /api/checkpoint-states`
 
@@ -345,7 +347,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
-`rvm` and `birefnet`) carry the picture limits and `backgrounds`, and `rvm`
+`rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
 Background entries (family `depth_anything_v2`) and Find Objects entries (family `rt_detr`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
@@ -2314,7 +2316,8 @@ deleted. The `result.output` of the job does not follow. Refusals:
 ### `POST /api/cutout`
 
 Cut Out: removes the background of a picture (`server/uwebuicutout.pas`), on
-the graphics card or the CPU as `use_graphics_card` says. The model's family
+the graphics card or the CPU as `use_graphics_card` says (CLIPSeg always on the
+CPU). The model's family
 decides how:
 
 - `rvm`, Robust Video Matting (RVM): trained on people; other subjects may
@@ -2322,27 +2325,36 @@ decides how:
 - `birefnet`, BiRefNet: the main subject, also an animal or a thing. It needs
   more memory and time ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)),
   and takes pictures only.
+- `clipseg`, CLIPSeg: what the request's `words` name, with softer edges, in
+  pictures only. For something that is not in the picture it can select
+  something similar.
 
-Body, one source, exactly as Image Enlarge:
+Body, one source as Image Enlarge, and `words` for CLIPSeg:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
 {"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"upload": "...", "model": "clipseg-rd64-refined", "words": "the red car"}  // words: CLIPSeg only
 ```
 
-`model` absent or null: the recommended `cutout` entry. No other setting.
+`model` absent or null: the recommended `cutout` entry. `words`: English,
+at most 200 characters (`csWebUICutoutMaxWordsChars`), stored without the
+spaces around them in `settings.words`. No other setting.
 Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
 · <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
 Out · cut-out image" for an output source). Refusals (`error.code`), in this
 order: the model (`invalid_model`, `unknown_model`, `wrong_model`,
-`model_not_downloaded`, with "cut out model"), then the source as Image
+`model_not_downloaded`, with "cut out model"), then `words` (below), then the source as Image
 Enlarge (`name_invalid`, `source_missing`, `source_invalid`,
 `source_unknown`, `upload_unknown`, `image_too_large`), then:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `image_shape_not_supported` | RVM only (BiRefNet takes every shape): a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
+| 400 | `words_missing` | A CLIPSeg model without `words`, or with nothing but spaces: "Type what to cut out." |
+| 400 | `words_invalid` | `words` is not a text, or has more than 200 characters |
+| 400 | `words_not_supported` | `words` with another model |
+| 400 | `image_shape_not_supported` | RVM only (the others take every shape): a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
 
 `limits` of `GET /api/checkpoints/<id>`: `{"side_max": 4096, "pixels_max":
 4194304, "upload_bytes_max": 33554432}` (the upload store's picture limits,
@@ -2359,7 +2371,7 @@ parsing it again), and `Saving the image`. With the graphics card asked,
 first `Preparing the model for this size` instead, when the first net shows
 whether the OpenCL program took it. BiRefNet's net has one size, so `Reading
 the model` builds it, `Running on ...` always comes with the load, and
-`Preparing the model for this size` never comes. Progress: one pass of the net, so `detail`
+`Preparing the model for this size` never comes; the same holds for CLIPSeg. Progress: one pass of the net, so `detail`
 "Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
 until it ends; `generating_started_ms` is set when the pass starts. Stop is
 checked before the image is read, before the net is built and before the
@@ -2381,6 +2393,15 @@ back to the picture's size; `BiRefNetComposeRGBA` stores the mask as the alpha
 of the picture's own colours. An input alpha multiplies the mask. The colours
 of soft edges stay mixed with the old background (RVM estimates foreground
 colours instead), so a thin rim of it can show over another colour.
+
+How CLIPSeg computes (as `examples/CLIPSegPrompt`): `TWebUIWordsMatter` resizes
+the picture to 352 × 352 (`preprocessor_config.json`), whatever its aspect,
+and `RunCLIPSeg` gives the probability per pixel that it shows what the words
+name. Resized to the picture's size, a probability up to 0.3 becomes alpha 0,
+one from 0.5 alpha 255, with a straight line between
+(`csWebUIWordsTransparentUpTo`, `csWebUIWordsOpaqueFrom`). The colours are the
+picture's own; an input alpha multiplies the mask. A typed `<|endoftext|>` is
+plain text. The three nets and the tokenizer stay in memory between requests.
 
 Memory between requests with BiRefNet (`TWebUIBiRefNetMatter`): the net's
 weights, the working buffers of its convolutions and the outputs that cannot
@@ -2419,7 +2440,10 @@ records. The server keeps up to 200 and deletes the oldest not marked Keep.
 A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
 read; "The server ran out of memory while cutting out the image. Choose a
-smaller image." (BiRefNet: "Choose a smaller model."); another failure of the pass "The image could not be cut out
+smaller image." (BiRefNet and CLIPSeg: "Choose a smaller model."); with CLIPSeg 'Nothing in this
+image matches "the red car". Try other words.' when no visible pixel gets at least half
+the full alpha (nothing is stored), and "There are too many words for this model. Name what
+to cut out in fewer words." above the model's 77 tokens; another failure of the pass "The image could not be cut out
 (<reason>). Choose another image and try again."; a damaged or other model
 file, also when it fails while the net is built for a new size, "<name> could
 not be loaded (<reason>). ..." as the other features.
@@ -2473,7 +2497,7 @@ the user chooses. Body:
 absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
 `video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
 `ffmpeg_missing`; the model refusals of `POST /api/cutout`, with
-`wrong_model` also for a BiRefNet model ("BiRefNet lite can cut out images, not
+`wrong_model` also for a BiRefNet or CLIPSeg model ("BiRefNet lite can cut out images, not
 videos. Choose Robust Video Matting MobileNetV3."; without `model` the first
 Cut Out model with `takes_video` serves, the recommended one before others); 429
 `video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count

@@ -1758,6 +1758,11 @@
               <select class="form-select" id="cutout-checkpoint-select" data-show-when="many">
               </select>
             </div>
+            <div class="mb-3" id="cutout-words-field" hidden>
+              <label class="form-label" for="cutout-words">What to cut out</label>
+              <input type="text" class="form-control" id="cutout-words" maxlength="200" autocomplete="off" aria-describedby="cutout-words-hint cutout-submit-reason">
+              <div class="form-text" id="cutout-words-hint">In English, for example: the red car</div>
+            </div>
             <div class="alert alert-warning memory-warning" id="cutout-memory-warning" hidden></div>
             <p class="swap-note" id="cutout-swap-note" hidden></p>
             <p class="file-choice-status" id="cutout-send-status" role="status"></p>

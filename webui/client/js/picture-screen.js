@@ -264,6 +264,11 @@
       return config.requestFields ? config.requestFields(hasPicture) : {};
     }
 
+    // What the screen's own fields still need (Cut Out's words), or ''.
+    function formProblem() {
+      return config.formProblem ? config.formProblem() : '';
+    }
+
     // Why no picture can be taken now, or ''.
     function busyText() {
       return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
@@ -319,9 +324,9 @@
 
     function validate() {
       if (isSeveral()) {
-        return several.reason();
+        return several.reason() || formProblem();
       }
-      return choice.chosen() ? choice.reason() : words.chooseFirst || 'Choose an image first.';
+      return choice.chosen() ? choice.reason() || formProblem() : words.chooseFirst || 'Choose an image first.';
     }
 
     function sourceName(output) {
@@ -344,7 +349,7 @@
     }
 
     // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
-    // config.showsModelName: "640 × 480 · BiRefNet lite · took 45 s".
+    // config.detailWords and showsModelName: '640 × 480 · "the red car" · CLIPSeg · took 12 s'.
     function detailText(output) {
       var info = output.info || {};
       var parts = [];
@@ -352,6 +357,9 @@
         // Classify keeps the original picture and shows the network input beside the model.
         parts.push(ownPictureAction && info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
           sizeText(info.width, info.height) : sizeText(info.width, info.height));
+      }
+      if (config.detailWords && config.detailWords(output)) {
+        parts.push('"' + config.detailWords(output) + '"');
       }
       if (config.showsModelName && output.checkpoint && output.checkpoint.name) {
         parts.push(output.checkpoint.name);
@@ -376,7 +384,7 @@
     }
 
     // A result sent here: the job starts while the model is on disk; otherwise the
-    // result waits in the drop area beside the model's download. Each refusal is said.
+    // result waits in the drop area beside the model's download, or for a field to fill. Each refusal is said.
     function takeOutput(sourceKind, output, name) {
       if (taskScreen.isSending() || choice.isUploading()) {
         webui.announce('Wait until the image has been sent.');
@@ -407,6 +415,11 @@
         webui.announce(problem);
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
+      } else if (formProblem() && isSeveral()) {
+        several.refuseOutput();
+      } else if (formProblem()) {
+        choice.chooseOutput(sourceKind, output, name);
+        webui.announce('The image is in the drop area. ' + formProblem());
       } else {
         // A list of pictures chosen but not started stays.
         taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));

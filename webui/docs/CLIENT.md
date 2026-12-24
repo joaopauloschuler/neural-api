@@ -1157,6 +1157,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js` and `detect.js` conf
 | --- | --- |
 | `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` |
 | Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
+| Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
 | Optional: `readForm()`, `writeForm(values)` | Passed to the task screen: the values kept in the browser |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Find Objects, Classify; not Image Enlarge) |
@@ -1166,6 +1167,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js` and `detect.js` conf
 | Optional, for a result that is not a picture of the screen's own (Classify) | `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
 | Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
+| Optional: `detailWords(output)` | The words the result was made with, quoted in the result line (Cut Out) |
 | Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
@@ -1341,7 +1343,9 @@ picture screen (above) for `task` and output `kind` `cutout` and
 checkpoint panel `#cutout-checkpoint-panel` offers it while none is on disk
 (`cutout` is in `CHOICE_TASKS` of `checkpoints.js`, so the Picture mode has the
 model choice, the memory warning and the swap note). `modelNote` words
-`#cutout-people-note` from the entry's `takes_video` and `ram_bytes`. The result is an RGBA
+`#cutout-people-note` from the entry's `takes_video`, `takes_words` and `ram_bytes`. With
+`takes_words` the field `#cutout-words` shows and `requestFields` sends it as `words`,
+for each picture of a list too; with another model the typed words stay, unsent. The result is an RGBA
 PNG of the input's size. Every compare view (`.compare`), card picture
 (`.image-card-open`) and chosen-picture preview (`.image-choice-figure img`)
 lies on a CSS checkerboard (a `conic-gradient` of `--bs-secondary-bg` over

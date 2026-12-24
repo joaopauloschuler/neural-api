@@ -652,7 +652,7 @@ checks; `video_jobs_busy` counts both kinds together, and a start that
 passed the count holds a reservation, under one lock, until its job is
 submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
 take the last place). They take only entries that pass `IsWebUIVideoEntry`
-(`takes_video` of the catalogue reply), so a BiRefNet model is refused with
+(`takes_video` of the catalogue reply), so a BiRefNet or CLIPSeg model is refused with
 the name of the model to choose. `TWebUIVideoUpscaleJob`
 takes the checkpoint class and session of Image Enlarge through
 `CreateUpscaleSession`, so the loaded model is shared with the picture mode,
@@ -813,7 +813,7 @@ item's, so a failure before that leaves the old set. It never changes the origin
 which a restore names again.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
-/api/cutout` for the entries of task `cutout` (families `rvm` and `birefnet`), shaped as Image
+/api/cutout` for the entries of task `cutout` (families `rvm`, `birefnet` and `clipseg`), shaped as Image
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
 the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
@@ -821,7 +821,7 @@ the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background and Fi
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
-`uwebuiuploads`. The two families differ only in a `TWebUIMatter` subclass
+`uwebuiuploads`. The families differ in a `TWebUIMatter` subclass
 (`NeedsBuild`, `Build`, `ResetState`, `CutOut`, `ReleaseOutputs`, `AddInfo`),
 which `CreateMatterSession` makes. The picture and the video job share the
 loaded-checkpoint slot, so both name the one class `TWebUICutoutCheckpoint`,
@@ -830,7 +830,10 @@ whose session is a `TWebUIMatter`: a checkpoint class per family would make
 512 × 512, with `pShareHostOutputs`: the builder then frees the training
 buffers and the outputs of the layers built so far after the backbone, the
 squeeze block and each decoder level, which lowers the peak of the load; its
-`CutOut` keeps the picture's own colours (`BiRefNetComposeRGBA`).
+`CutOut` keeps the picture's own colours (`BiRefNetComposeRGBA`), and so does
+that of `TWebUIWordsMatter` (CLIPSeg), which the job tells the request's `words`
+(checked in `CheckOwnFields`) through `SetWords`. It never uses OpenCL:
+`RunCLIPSeg` reads outputs from inside the nets in RAM.
 `TWebUICutoutJob` loads an `rvm` entry into a `TWebUIRVMMatter`,
 kept in the slot between requests: the load opens the checkpoint and reads
 its config (`InferRVMConfigFromTensors`); since an RVM net is built for one
@@ -858,6 +861,8 @@ picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
 With `tests/fixtures/tiny_birefnet.safetensors` it compares the PNGs of a
 transparent and of a 1000 × 2 picture with `BiRefNetRemoveBackground` on a net
 without shared outputs, and runs RVM, BiRefNet and RVM again in the one slot.
+With `tests/fixtures/tiny_clipseg.safetensors` it checks the `words` refusals, the
+PNGs against `RunCLIPSeg`, too many words, and a net that finds nothing.
 Its video part (48 × 32, 5 frames with sound) checks `ComposeOverBackground`,
 the colour refusals, the refusal of BiRefNet, the result's facts read back by ffprobe, the decoded
 frames of the MP4 and the WebM's alpha against `TRVMMatting.Step` with the

@@ -216,6 +216,7 @@ the program at start with a sentence that names the allowed ones:
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
 | `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
+| `cutout` | `clipseg` | `server/uwebuicutout.pas` (`TWebUIWordsMatter`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of a CLIPSeg repository, read by `BuildCLIPSegFromSafeTensors`. Pictures only; the request names what to cut out (`takes_words`) |
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
@@ -280,6 +281,12 @@ the commit `2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc`; its `model.safetensors`
 has 177,634,392 bytes and the SHA-256
 `4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815`.
 
+`clipseg-rd64-refined` (Cut Out) comes from `CIDAS/clipseg-rd64-refined`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`999e0328d9e10b484360c477313983f9afdd7050`; its `model.safetensors` has
+603,049,496 bytes and the SHA-256
+`d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
 entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
@@ -339,6 +346,7 @@ for memory. Where the two image numbers come from:
 | `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
 | `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
+| `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

@@ -15963,7 +15963,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/cutout with the pico RVM and BiRefNet fixtures: catalogue,
+  // POST /api/cutout with the pico RVM, BiRefNet and CLIPSeg fixtures: catalogue,
   // limits, refusals, records and pixels (kept net, rebuild, refiner), one
   // family after the other, Enlarge, Stop, uploads; with ffmpeg, POST
   // /api/cutout/video on a 5-frame clip.
@@ -15978,6 +15978,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "task": "cutout", "family": "birefnet", "description": "d",' +
       ' "recommended": false, "size_bytes": 3, "sources": [{"repo":' +
       ' "test/pico-birefnet", "files": ["model.safetensors"]}]}';
+    csCLIPSegEntry = '{"id": "%0:s", "name": "Pico CLIPSeg", "task":' +
+      ' "cutout", "family": "clipseg", "description": "d", "recommended":' +
+      ' false, "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
+      ' ["model.safetensors", "config.json", "vocab.json", "merges.txt",' +
+      ' "preprocessor_config.json"]}]}';
   var
     DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
@@ -16113,8 +16118,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.png');
     end;
 
-    // The "takes_video" of the entry Id in GET /api/catalogue; '' when absent.
-    function TakesVideoText(const Id: string): string;
+    // The field Name of the entry Id in GET /api/catalogue; '' when absent.
+    function CatalogueFieldText(const Id, Name: string): string;
     var
       Reply: TJSONObject;
       Items: TJSONArray;
@@ -16126,9 +16131,212 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Items := Reply.Arrays['checkpoints'];
       for EntryPos := 0 to Items.Count - 1 do
         if (Items.Objects[EntryPos].Get('id', '') = Id) and
-          (Items.Objects[EntryPos].Find('takes_video') <> nil) then
-          Result := Items.Objects[EntryPos].Find('takes_video').AsJSON;
+          (Items.Objects[EntryPos].Find(Name) <> nil) then
+          Result := Items.Objects[EntryPos].Find(Name).AsJSON;
       Reply.Free;
+    end;
+
+    function TakesVideoText(const Id: string): string;
+    begin
+      Result := CatalogueFieldText(Id, 'takes_video');
+    end;
+
+    // Stores the pico CLIPSeg as the snapshot of Repo: 16 x 16 input, words of
+    // the letters a to n; LogitBias replaces the bias of the net's last layer.
+    procedure PlaceCLIPSeg(const Repo: string; LogitBias: single);
+    const
+      csBiasTensor = 'decoder.transposed_convolution.bias';
+    var
+      Folder, Bytes, Vocabulary: string;
+      Header: TJSONObject;
+      HeaderSize: int64;
+      Letter: char;
+    begin
+      Folder := ExtractFilePath(HubLocalPath(Repo, 'model.safetensors'));
+      ForceDirectories(Folder);
+      Bytes := FileBytes(ExtractFilePath(FixtureFile) +
+        'tiny_clipseg.safetensors');
+      Move(Bytes[1], HeaderSize, SizeOf(HeaderSize));
+      Header := ParseJSONObject(Copy(Bytes, 9, HeaderSize));
+      try
+        Move(LogitBias, Bytes[9 + HeaderSize + Header.Objects[csBiasTensor]
+          .Arrays['data_offsets'].Int64s[0]], SizeOf(LogitBias));
+      finally
+        Header.Free;
+      end;
+      SaveBytes(Folder + 'model.safetensors', Bytes);
+      CopyFixture(ExtractFilePath(FixtureFile) + 'tiny_clipseg_config.json',
+        Folder + 'config.json');
+      Vocabulary := '';
+      for Letter := 'a' to 'n' do
+        Vocabulary := Vocabulary + Format('"%s": %d, "%0:s</w>": %2:d, ',
+          [Letter, Ord(Letter) - Ord('a'), Ord(Letter) - Ord('a') + 14]);
+      WriteTextFile(Folder + 'vocab.json', '{' + Vocabulary +
+        '"<|startoftext|>": 28, "<|endoftext|>": 29}');
+      WriteTextFile(Folder + 'merges.txt', '#version: 0.2');
+      WriteTextFile(Folder + 'preprocessor_config.json',
+        '{"feature_extractor_type": "ViTImageProcessor", "do_resize": true,' +
+        ' "size": {"height": 16, "width": 16}, "resample": 2,' +
+        ' "do_normalize": true, "image_mean": [0.485, 0.456, 0.406],' +
+        ' "image_std": [0.229, 0.224, 0.225]}');
+    end;
+
+    // Max |served - expected| of a CLIPSeg output for the words "a b": the
+    // input's RGB, RunCLIPSeg's probability from 0.3 to 0.5 times the input's
+    // alpha; 99 when unreadable. AlphaMax and AlphaMin are of the served PNG.
+    function CLIPSegMaxDiff(Item: TJSONObject; out AlphaMin,
+      AlphaMax: double): double;
+    const
+      csTokenIds: array[0..3] of integer = (28, 14, 15, 29);
+    var
+      VisionNet, TextNet, DecoderNet: TNNet;
+      Config: TCLIPSegConfig;
+      Folder: string;
+      Pixels, TokenIds, Logits: TNNetVolume;
+      Width, Height, PixelPos, ChannelPos: integer;
+    begin
+      Result := 99;
+      AlphaMin := 255;
+      AlphaMax := 0;
+      if (Item = nil) or not LoadServed(Item.Get('input_url', '')) or
+        (Served.Depth <> 4) then exit;
+      Width := Served.SizeX;
+      Height := Served.SizeY;
+      Expected.Copy(Served);
+      Frame.ReSize(Width, Height, 3);
+      for PixelPos := 0 to Width * Height - 1 do
+        for ChannelPos := 0 to 2 do
+          Frame.FData[PixelPos * 3 + ChannelPos] :=
+            Served.FData[PixelPos * 4 + ChannelPos];
+      Folder := ExtractFilePath(HubLocalPath('test/pico-clipseg',
+        'model.safetensors'));
+      Pixels := TNNetVolume.Create;
+      TokenIds := TNNetVolume.Create(4, 1, 1);
+      Logits := TNNetVolume.Create;
+      BuildCLIPSegFromSafeTensors(Folder + 'model.safetensors', VisionNet,
+        TextNet, DecoderNet, Config, 4, {pTrainable=}false, '', 16);
+      try
+        for PixelPos := 0 to 3 do
+          TokenIds.FData[PixelPos] := csTokenIds[PixelPos];
+        ClipPreprocessImage(Frame, Pixels, ReadClipImageProcessorConfig(Folder +
+          'preprocessor_config.json'));
+        RunCLIPSeg(VisionNet, TextNet, DecoderNet, Config, Pixels, TokenIds,
+          Logits);
+        for PixelPos := 0 to Logits.Size - 1 do
+          Logits.FData[PixelPos] := 1 / (1 + Exp(-Logits.FData[PixelPos]));
+        ResizeImagePIL(Logits, Frame, Width, Height, irfBilinear);
+      finally
+        VisionNet.Free;
+        TextNet.Free;
+        DecoderNet.Free;
+        Logits.Free;
+        TokenIds.Free;
+        Pixels.Free;
+      end;
+      for PixelPos := 0 to Width * Height - 1 do
+        Expected.FData[PixelPos * 4 + 3] := Expected.FData[PixelPos * 4 + 3] *
+          EnsureRange((Frame.FData[PixelPos] - 0.3) / 0.2, 0, 1);
+      if not LoadServed(Item.Get('url', '')) or (Served.Size <>
+        Expected.Size) then exit;
+      Result := 0;
+      for PixelPos := 0 to Served.Size - 1 do
+      begin
+        Result := Max(Result, Abs(Served.FData[PixelPos] -
+          EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
+        if PixelPos mod 4 = 3 then
+        begin
+          AlphaMin := Min(AlphaMin, Served.FData[PixelPos]);
+          AlphaMax := Max(AlphaMax, Served.FData[PixelPos]);
+        end;
+      end;
+    end;
+
+    // The pico CLIPSeg: "takes_words", the "words" refusals, pixels, no match,
+    // too many words and a typed end token.
+    procedure CLIPSegChecks();
+    var
+      KeptFiles: string;
+      AlphaMin, AlphaMax: double;
+
+      function RunWords(const Model, Words, State: string; Width,
+        Height: integer; WithAlpha: boolean): boolean;
+      begin
+        UploadId := Server.PostUpload(SamplePng(Width, Height, WithAlpha));
+        Result := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+          '", "name": "cat.png", "model": "' + Model + '", "words": "' + Words +
+          '"}', State) and UploadGone(UploadId);
+      end;
+
+      function WordsRefusal(const Model, WordsJSON: string): string;
+      begin
+        Result := Server.Refusal(csWebUICutoutPath, '{"upload": "' + UploadId +
+          '", "model": "' + Model + '"' + WordsJSON + '}');
+      end;
+
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-clipseg', '');
+      Check((Pos('"backgrounds" : [', Body) > 0) and (Pos('"video"', Body) = 0)
+        and (CatalogueFieldText('pico-clipseg', 'takes_words') = 'true') and
+        (CatalogueFieldText('pico-rvm', 'takes_words') = 'false') and
+        (CatalogueFieldText('pico-birefnet', 'takes_words') = 'false') and
+        (TakesVideoText('pico-clipseg') = 'false'), 'cutout: only CLIPSeg has' +
+        ' "takes_words"; it has backgrounds and takes no videos');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := WordsRefusal('pico-clipseg', '') + '|' +
+        WordsRefusal('pico-clipseg', ', "words": null') + '|' +
+        WordsRefusal('pico-clipseg', ', "words": " "') + '|' +
+        WordsRefusal('pico-clipseg', ', "words": 3') + '|' +
+        WordsRefusal('pico-clipseg', ', "words": "' + StringOfChar('a', 201) +
+        '"') + '|' + WordsRefusal('pico-rvm', ', "words": "a b"') + '|' +
+        WordsRefusal('pico-birefnet', ', "words": "a b"');
+      Check((ErrorText = '400 words_missing|400 words_missing|400' +
+        ' words_missing|400 words_invalid|400 words_invalid|400' +
+        ' words_not_supported|400 words_not_supported') and
+        not UploadGone(UploadId), 'cutout: "words" is needed by CLIPSeg, has at' +
+        ' most 200 characters and is refused by RVM and BiRefNet; the upload' +
+        ' stays: ' + ErrorText);
+
+      IsDone := RunWords('pico-clipseg', ' a b ', 'done', 44, 36, true);
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := CLIPSegMaxDiff(Output, AlphaMin, AlphaMax);
+      Check(IsDone and (MaxDiff <= 1) and (AlphaMin < AlphaMax) and
+        (Output.Objects['settings'].Get('words', '') = 'a b') and
+        (Output.Objects['info'].Get('width', 0) = 44) and
+        (Output.Objects['info'].Get('height', 0) = 36) and
+        Output.Objects['info'].Get('input_has_alpha', false) and
+        (Pos('"Running on CPU"', Phases) > 0), Format('cutout: CLIPSeg''s PNG' +
+        ' has the picture''s size and colours, RunCLIPSeg''s probability from' +
+        ' 0.3 to 0.5 as alpha (%g to %g) times the input''s, and' +
+        ' "settings.words" trimmed (max |diff| %g): %s', [AlphaMin, AlphaMax,
+        MaxDiff, Phases]));
+
+      IsDone := RunWords('pico-clipseg', 'a b', 'done', 1000, 2, false);
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := CLIPSegMaxDiff(Output, AlphaMin, AlphaMax);
+      Check(IsDone and (MaxDiff <= 1) and (Pos('Reading the model', Phases) = 0),
+        Format('cutout: CLIPSeg takes a 1000 x 2 picture on the kept nets (max' +
+        ' |diff| %g): %s', [MaxDiff, Phases]));
+
+      IsDone := RunWords('pico-clipseg', 'a<|endoftext|>b', 'failed', 8, 8,
+        false);
+      ErrorText := Phases;
+      KeptFiles := FilesIn(CutoutDir, '');
+      IsDone := IsDone and RunWords('pico-clipseg', 'abcdefghijk', 'failed', 8,
+        8, false);
+      Check(IsDone and (Pos('There are too many words for this model.', Phases) >
+        0) and (Pos('There are too many words', ErrorText) > 0) and
+        (FilesIn(CutoutDir, '') = KeptFiles), 'cutout: more tokens than the' +
+        ' model reads are refused, not cut; a typed end token is plain text' +
+        ' (more tokens than the pico model''s 12): ' + ErrorText);
+
+      IsDone := RunWords('blind-clipseg', 'a b', 'failed', 44, 36, false);
+      Check(IsDone and (Pos('Nothing in this image matches "a b". Try other' +
+        ' words.', StringReplace(Phases, '\"', '"', [rfReplaceAll])) > 0) and
+        (FilesIn(CutoutDir, '') = KeptFiles), 'cutout: a net that finds' +
+        ' nothing ends with its sentence and stores no output: ' + Phases);
     end;
 
     // The pico BiRefNet: limits, a transparent and a narrow picture, and the
@@ -16565,6 +16773,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Entry.Sources[0].Revision) = 40),
         'cutout: webui/catalogue lists BiRefNet lite, not recommended (family' +
         ' birefnet, MIT licence line, a pinned revision)');
+      Entry := DefaultCatalogue.FindById('clipseg-rd64-refined');
+      Check((Entry <> nil) and (Entry.Family = csWebUICLIPSegFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 604639189) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'CIDAS/clipseg-rd64-refined') and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = 'model.safetensors' +
+        ' config.json vocab.json merges.txt preprocessor_config.json'),
+        'cutout: webui/catalogue lists CLIPSeg, not recommended (family' +
+        ' clipseg, the five files the loader reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -16584,10 +16802,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
     BiRefNetFile := ExtractFilePath(FixtureFile) + 'tiny_birefnet.safetensors';
     if not (FileExists(FixtureFile) and FileExists(BiRefNetFile) and
-      FileExists(BundledFile)) then
+      FileExists(BundledFile) and FileExists(ExtractFilePath(FixtureFile) +
+      'tiny_clipseg.safetensors')) then
     begin
-      Check(false, 'cutout: the pico fixtures ' + FixtureFile + ' and ' +
-        BiRefNetFile + ', and ' + BundledFile + ' exist');
+      Check(false, 'cutout: the pico fixtures ' + FixtureFile + ', ' +
+        BiRefNetFile + ' and tiny_clipseg.safetensors, and ' + BundledFile +
+        ' exist');
       exit;
     end;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
@@ -16604,6 +16824,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'model.safetensors')));
     CopyFixture(BiRefNetFile, HubLocalPath('test/pico-birefnet',
       'model.safetensors'));
+    PlaceCLIPSeg('test/pico-clipseg', 0);
+    PlaceCLIPSeg('test/blind-clipseg', -20);
     RealModelEntry := '';
     if FileExists(RealModelFile) then
     begin
@@ -16642,7 +16864,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
       csPicoRevision]) + ', ' +
       Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
-      csPicoRevision]) + ', ' + csBiRefNetEntry + RealModelEntry + ']}',
+      csPicoRevision]) + ', ' + csBiRefNetEntry + ', ' +
+      Format(csCLIPSegEntry, ['pico-clipseg']) + ', ' + Format(csCLIPSegEntry,
+      ['blind-clipseg']) + RealModelEntry + ']}',
       [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16804,6 +17028,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(CutoutDir, '.tmp') = ''),
         'cutout: Stop ends the job cancelled, no temporary file, the upload gone');
+
+      CLIPSegChecks();
+
       if Prober.UnavailableText() <> '' then
         Skip('cutout video: a 5-frame clip cut out over blue, its pixels, the' +
           ' WebM, refusals and Stop', 'no ffmpeg with ffprobe, libx264 and aac' +

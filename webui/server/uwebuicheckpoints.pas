@@ -104,6 +104,7 @@ const
   // The catalogue "families" of the Cut Out feature (uwebuicutout).
   csWebUIRVMFamily = 'rvm';
   csWebUIBiRefNetFamily = 'birefnet';
+  csWebUICLIPSegFamily = 'clipseg';
   // The catalogue "family" of the Colorize feature (uwebuicolorize).
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
@@ -673,6 +674,9 @@ function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry the video features (uwebuivideo) load: Image Enlarge's
 // models and Robust Video Matting; "takes_video" of the catalogue reply.
 function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for a Cut Out entry that cuts out what the request's "words" name;
+// "takes_words" of the catalogue reply.
+function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
   out Info: TWebUIImageFamilyInfo): boolean;
@@ -1038,7 +1042,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..12, 0..2] of string = (
+  csWebUITaskFamilies: array[0..13, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1046,6 +1050,7 @@ const
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
     ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''),
     ('cutout', csWebUIBiRefNetFamily, ''),
+    ('cutout', csWebUICLIPSegFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
     ('detect', csWebUIRtDetrFamily, ''),
@@ -1203,6 +1208,11 @@ begin
   Result := (Entry <> nil) and
     ((Entry.Family = csWebUICAISuperResolutionFamily) or
     (Entry.Family = csWebUIRVMFamily));
+end;
+
+function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and (Entry.Family = csWebUICLIPSegFamily);
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
@@ -2150,6 +2160,7 @@ begin
   end;
   Result.Add('can_edit', CanEdit);
   Result.Add('takes_video', IsWebUIVideoEntry(Self));
+  Result.Add('takes_words', IsWebUIWordsEntry(Self));
   Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
 
