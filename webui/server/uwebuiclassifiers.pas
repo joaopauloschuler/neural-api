@@ -922,8 +922,9 @@ var
     end;
     DeleteFile(Path + PathDelim + csFitFileBase + '.nn');
     DeleteFile(Path + PathDelim + csFitFileBase + '.csv');
-    DeleteFile(ModelFile + '.tmp');
+    // The record's first: alone, a next start would take it for this network's.
     DeleteFile(RecordFile + '.tmp');
+    DeleteFile(ModelFile + '.tmp');
     if not RenameFolderToNew(Path, FinalFolder) then
       raise EWebUIFileReadError.CreateFmt('it could not be renamed to %s.',
         [FinalFolder]);

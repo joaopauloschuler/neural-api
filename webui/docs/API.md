@@ -3809,9 +3809,11 @@ At start, after it read `added-models.json`, the server
 | Either without a network (`classifier.nn` missing or empty) | Deletes it |
 
 It leaves every `<folder>/`, and every `<folder>.partial/` with a network,
-alone while `added-models.json` may name a model that is not listed (`MayHideAddedModels`: the file could not be read and is
-still in its place, or an item of it was refused). When the list cannot be
-saved, the unlisted folders stay where they are. It never replaces an existing
+alone while `added-models.json` may name a model that is not listed
+(`MayHideAddedModels`: the file could not be read and is still in its place, or
+an item of it was refused). When the list cannot be saved, the start leaves the
+remaining folders alone; a `.partial` folder it already renamed to `<folder>/`
+keeps that name, and the next start lists it. It never replaces an existing
 `.kept` folder. The start prints one line per listed, kept or left folder, and
 how many it deleted. A file it cannot look at counts as present.
 

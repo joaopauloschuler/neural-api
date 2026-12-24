@@ -452,8 +452,8 @@ The routes are in [`API.md`](API.md#classifier-training).
   It lists a `.partial` folder only after `ReadTrainedClassifierFacts` and
   `LoadTrainedClassifierNetwork` accept its files.
   While `added-models.json` may name a model that is not listed, it leaves
-  every `<time id>` folder, and every `.partial` folder with a network, alone. It never touches a folder of any other name
-  or a link.
+  every `<time id>` folder, and every `.partial` folder with a network, alone.
+  It never touches a folder of any other name or a link.
 - **Continuing a trained model** (C12): `start_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
   classifier of this program (`IsTrainedByUser`, family
