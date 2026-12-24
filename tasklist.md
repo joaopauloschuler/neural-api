@@ -1908,6 +1908,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       Qwen-Image repository shards `vae/`, the load fails. Unconfirmed for the
       real `Qwen/Qwen-Image-2.1` layout.
 
+- [ ] SAM: the real `facebook/sam-vit-base` file has no tensor
+      `prompt_encoder.shared_embedding.positional_embedding`, only its twin
+      `shared_image_embedding.positional_embedding`, so every prompt raises an
+      error. The pico fixture has both. Fix: fall back to the twin
+      (`RunSAMMaskDecoderEx`, `neural/neuralpretrained.pas`).
+
 ### Performance and memory (need a run with real checkpoints)
 
 - [ ] `TMusicGenSession` re-reads the T5 encoder and the MusicGen decoder from
@@ -2150,9 +2156,33 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
+- [ ] Coder: an approved save replaces the user's file without a backup
+      (`TNCAgentLoop.WriteFile`, `neuralcoder/ncagent.pas`). Proposal: "Undo
+      this save", which restores the old bytes only while the file still holds
+      what Coder wrote.
+- [ ] Transcribe has no silence check and no repetition check
+      (`TWebUITranscribeJob.Generate`, `uwebuitranscribe.pas`): Whisper can
+      write invented phrases for parts without speech. Proposal: OpenAI's rule
+      (no-speech probability above 0.6 and mean log probability below -1), and
+      a note that counts the parts left out.
+- [ ] Train: about a quarter of the training pictures always turn grey
+      (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
+      differ by colour. The form has no switch for it
+      (`uwebuiclassifiers.pas`, `webui/client/js/classifiers-train.js`).
+- [ ] Find Objects with RetinaFace lists only the 100 surest faces, so
+      "Hide selected" leaves the others of a large crowd visible
+      (`csWebUIDetectMaxObjects`, `uwebuidetect.pas`).
+- [ ] Find Objects: on a large picture with small objects, the drawn labels
+      cover the neighbouring objects.
 
 ### Features to add in `webui/`
 
+- [ ] Proposal: "Check all held-out pictures" shows the pictures that the
+      classifier got wrong (`TWebUIClassifierCheckJob.CountAnswers`,
+      `webui/client/js/dataset-check.js`).
+- [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
+      part", with SAM (`TSAMPredictor`; needs the SAM fix above).
+- [ ] Proposal: search the pictures in Results by what they show, with CLIP.
 - [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
@@ -2523,15 +2553,13 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
 - [ ] Cut Out (RVM MobileNetV3, `POST /api/cutout`) has had no real run on a
       picture of a person: its one run had the striped picture above as
       source.
-- [ ] `neural/neuraltorchbin.pas` trusts sizes read from the file before it
-      allocates: the entry count in `ParseZipDirectory` (about 544), the
-      size in `ReadZipEntry` (about 672), the memo index in `MemoPut` (about
-      782), the tensor shape products and `QWord(StorageNumel) * ElemSize`
-      (about 1323 to 1369) are not checked for negative values or overflow,
-      and `RVMDim` (`neural/neuralpretrained.pas`, about 124663) truncates an
+- [ ] `neural/neuraltorchbin.pas` trusts sizes of a zip checkpoint before it
+      allocates: the entry count in `ParseZipDirectory` and the size in
+      `ReadZipEntry`. `RVMDim` (`neural/neuralpretrained.pas`) truncates an
       Int64. A crafted checkpoint can force allocations of many GB. The web
-      UI's pinned revisions fix the bytes it downloads (found by reading,
-      2026-12-15).
+      UI's pinned revisions fix the bytes it downloads.
+- [ ] `TNNetTorchBinReader` refuses a legacy `torch.save` file written with
+      `pickle_protocol` 3 or higher, and its message names the tar format.
 - [ ] Folder upload: when a proxy delivers the first POST after the page's cancel,
       the server opens the upload that was cancelled. It stays until the next
       upload offers to discard it (`CancelUnfinished` could remember the last
@@ -3283,8 +3311,9 @@ Open points left by removed tasks:
             added tokens) covers only ASCII, Latin-1 and Latin Extended-A; HF
             lowercases all of Unicode (Greek, Cyrillic, ... differ). The
             added-token match needs the lowercase to keep the byte length.
-      - [ ] Old A1111 .pt embeddings saved before torch 1.6 (legacy non-zip
-            pickle) are rejected by TNNetTorchBinReader.
+      - [ ] Old A1111 .pt embeddings saved before torch 1.6: TNNetTorchBinReader
+            opens the legacy container; check that the embedding loader accepts
+            such a file.
       - [ ] Prompt control in TStableDiffusionPipeline follow-ups (long prompts:
             MaxPromptChunkCount / `--max-prompt-chunks`; A1111 weighting:
             ParseSDPromptWeights / `--no-prompt-weighting`; pico parity vs a
