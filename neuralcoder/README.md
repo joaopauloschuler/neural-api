@@ -121,7 +121,8 @@ name belongs to one agent per folder.
 
 - `ncmsg send --to AGENT|all [TEXT]`: sends a message; without `TEXT`, from stdin
 - `ncmsg new [--peek]`: prints the messages not read yet
-- `ncmsg wait [--timeout S] [--peek]`: waits for one; exit code 3 on a timeout
+- `ncmsg wait [--timeout S] [--peek]`: waits for one, 90 seconds by default;
+  exit code 3 on a timeout
 - `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh; it
   answers with a message that starts with `Reset done:`
 - `ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...

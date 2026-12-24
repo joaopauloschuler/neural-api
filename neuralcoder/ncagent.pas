@@ -32,7 +32,6 @@ uses
 
 const
   csDefaultMaxSteps = 50;
-  csDefaultCommandTimeoutSeconds = 120;
   csDefaultMaxOutputChars = 20000;
   csMaxSameReplies = 3; // in a row and without a tag; then the turn ends
 
@@ -128,6 +127,7 @@ type
     FNextReductionStep: integer; // StepCount from which ReduceIfNeeded acts again
     procedure UpdateSystemPrompt();
     procedure SetWorkingDirectory(const Directory: string);
+    procedure SetCommandTimeoutSeconds(Seconds: integer);
     procedure SetTools(const Tools: TNCTools);
     procedure SetMessageSettings(const Settings: TNCMessageSettings);
     procedure MarkStep();
@@ -252,8 +252,9 @@ type
     property TurnInputTokens: Int64 read FTurnInputTokens;
     property TurnOutputTokens: Int64 read FTurnOutputTokens;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
+    // The system prompt names it. Set it between turns.
     property CommandTimeoutSeconds: integer read FCommandTimeoutSeconds
-      write FCommandTimeoutSeconds;
+      write SetCommandTimeoutSeconds;
     property MaxOutputChars: integer read FMaxOutputChars write FMaxOutputChars;
   end;
 
@@ -294,18 +295,25 @@ begin
   FMaxOutputChars := csDefaultMaxOutputChars;
   FExtraInstructions := ExtraInstructions;
   FWorkingDirectory := GetCurrentDir();
-  AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory));
+  AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
+    FCommandTimeoutSeconds));
 end;
 
 procedure TNCAgentLoop.UpdateSystemPrompt();
 begin
   FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
-    FProgramNotes, MessageNotes(FMessageSettings));
+    FCommandTimeoutSeconds, FProgramNotes, MessageNotes(FMessageSettings));
 end;
 
 procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);
 begin
   FWorkingDirectory := ExpandFileName(Directory);
+  UpdateSystemPrompt();
+end;
+
+procedure TNCAgentLoop.SetCommandTimeoutSeconds(Seconds: integer);
+begin
+  FCommandTimeoutSeconds := Seconds;
   UpdateSystemPrompt();
 end;
 

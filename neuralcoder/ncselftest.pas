@@ -1434,6 +1434,11 @@ begin
       'default working directory');
     Observer.FAgentLoop.OnEvent := @Observer.TakeEvent;
     Observer.FAgentLoop.WorkingDirectory := FolderName;
+    Check(Pos('The time limit of each block is 120 seconds.'#10,
+      Observer.FAgentLoop.Messages[0].Content) > 0, 'the prompt names the time limit');
+    Observer.FAgentLoop.CommandTimeoutSeconds := 45;
+    Check(Pos('The time limit of each block is 45 seconds.'#10,
+      Observer.FAgentLoop.Messages[0].Content) > 0, 'the prompt names a new time limit');
     Check(AnsiEndsStr(' ' + FolderName + '.'#10#10'extra',
       Observer.FAgentLoop.Messages[0].Content), 'the prompt names the directory');
     Observer.FAgentLoop.RunTurn('the task');

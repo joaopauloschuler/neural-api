@@ -111,7 +111,8 @@ function MessageNotes(const Settings: TNCMessageSettings): string;
 // ExtraInstructions, Programs (a result of ProgramNotes) and Messages (one of
 // MessageNotes) may be empty.
 function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
-  const Programs: string = ''; const Messages: string = ''): string;
+  TimeoutSeconds: integer; const Programs: string = '';
+  const Messages: string = ''): string;
 
 implementation
 
@@ -479,7 +480,7 @@ begin
 end;
 
 function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
-  const Programs: string; const Messages: string): string;
+  TimeoutSeconds: integer; const Programs: string; const Messages: string): string;
 begin
   Result := csSystemPromptBody + LineEnding;
   if Programs <> '' then Result := Result + Programs + LineEnding;
@@ -490,6 +491,7 @@ begin
     {$ELSE}
     'The commands run in PowerShell on Windows.' + LineEnding +
     {$ENDIF}
+    'The time limit of each block is ' + IntToStr(TimeoutSeconds) + ' seconds.' + LineEnding +
     'The working directory (current folder) is ' + WorkingDirectory + '.';
   if ExtraInstructions <> '' then
     Result := Result + LineEnding + LineEnding + ExtraInstructions;

@@ -31,6 +31,7 @@ uses
   Classes, SysUtils, ncbackend;
 
 const
+  csDefaultCommandTimeoutSeconds = 120;
   // Directories with tool programs of the user, separated as in PATH.
   csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
   csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
