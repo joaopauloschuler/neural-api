@@ -4970,9 +4970,11 @@
 
   // True while closing the page loses text or ends a reply: only this page holds the text.
   function hasUnsavedWork() {
+    // Loading drops a draft whose conversation is not stored.
     var hasUnsavedDraft = data.conversations.some(function (conversation) {
       var draft = drafts[conversation.id];
-      return Boolean(draft) && webui.storage.get(DRAFT_KEY_PREFIX + conversation.id) !== draft;
+      return Boolean(draft) && (webui.storage.get(DRAFT_KEY_PREFIX + conversation.id) !== draft ||
+        webui.storage.get(conversationKey(conversation.id)) === null);
     });
     // Another tab deleted the open conversation, and the message box kept its text.
     var hasUnownedText = !openConversation() && input.value.trim() !== '';
