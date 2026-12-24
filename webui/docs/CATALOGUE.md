@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -69,12 +69,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize and blur
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur and detect
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize and blur are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur and detect are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -83,7 +83,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize and blur: none, or one when they have entries). A version 1 file
+cutout, colorize, blur and detect: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -218,6 +218,7 @@ the program at start with a sentence that names the allowed ones:
 | `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
+| `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)

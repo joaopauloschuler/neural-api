@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -16633,6 +16633,277 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/detect with the pico RT-DETR fixture: limits, refusals, boxes and
+  // "detections", alpha, a high min_confidence, a marked source, Stop, uploads.
+  procedure DetectChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csRtDetrEntry = '{"id": "%0:s", "name": "%1:s", "task": "detect",' +
+      ' "family": "rt_detr", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "model.safetensors"]}]}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, DetectDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    IsDone: boolean;
+
+    // Stores a fixture and the pico config.json as the snapshot of Repo.
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIRtDetrConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_rtdetr_config.json'));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIRtDetrWeightsFile, csRevision));
+    end;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    // '' when Item's picture and "detections" are those of a new net without
+    // shared outputs on the stored input, else the first difference.
+    function ReferenceDifference(Item: TJSONObject; MinScore: TNeuralFloat;
+      out ObjectCount: integer): string;
+    var
+      NN: TNNet;
+      Config: TRtDetrConfig;
+      Served, Color, Alpha, NetInput: TNNetVolume;
+      Wanted: TDetrDetectionArray;
+      Got: TJSONArray;
+      GotObject: TJSONObject;
+      ClassLabel: string;
+      ObjectPos, ValuePos, Left, Top, Right, Bottom: integer;
+    begin
+      ObjectCount := 0;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      NetInput := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        NN := BuildRtDetrFromSafeTensors(FixturesDir + 'tiny_rtdetr.safetensors',
+          Config, {pTrainable=}false, FixturesDir + 'tiny_rtdetr_config.json',
+          csWebUIDetectNetSide, csWebUIDetectNetSide);
+        ResizeImagePIL(Color, NetInput, csWebUIDetectNetSide,
+          csWebUIDetectNetSide, irfBilinear, true);
+        NetInput.Mul(1 / 255);
+        NN.Compute(NetInput);
+        Wanted := DecodeRtDetrDetections(NN.GetLastLayer().Output,
+          Config.NumLabels, MinScore, csWebUIDetectMaxObjects);
+        ObjectCount := Length(Wanted);
+        Got := Item.Objects['info'].Arrays['detections'];
+        if Got.Count <> ObjectCount then
+          Exit(Format('%d objects, expected %d', [Got.Count, ObjectCount]));
+        for ObjectPos := ObjectCount - 1 downto 0 do
+          with Wanted[ObjectPos] do
+          begin
+            Left := EnsureRange(Round((Cx - 0.5 * W) * Color.SizeX), 0, Color.SizeX - 1);
+            Right := EnsureRange(Round((Cx + 0.5 * W) * Color.SizeX), Left + 1, Color.SizeX);
+            Top := EnsureRange(Round((Cy - 0.5 * H) * Color.SizeY), 0, Color.SizeY - 1);
+            Bottom := EnsureRange(Round((Cy + 0.5 * H) * Color.SizeY), Top + 1, Color.SizeY);
+            ClassLabel := Config.ClassNames[ClassId];
+            GotObject := Got.Objects[ObjectPos];
+            if (GotObject.Get('label', '') <> ClassLabel) or
+              (Abs(GotObject.Get('score', 0.0) - Score) > 1.0e-4) or
+              (GotObject.Get('x', -1) <> Left) or (GotObject.Get('y', -1) <> Top) or
+              (GotObject.Get('width', 0) <> Right - Left) or
+              (GotObject.Get('height', 0) <> Bottom - Top) then
+              Exit(Format('object %d is %s, expected %s %g (%d, %d)-(%d, %d)',
+                [ObjectPos, GotObject.AsJSON, ClassLabel, Score, Left, Top,
+                Right, Bottom]));
+            DrawLabelledBox(Color, Left, Top, Right - 1, Bottom - 1,
+              Format('%s %d%%', [ClassLabel, Round(Score * 100)]), ClassId,
+              Max(1, Min(Color.SizeX, Color.SizeY) div 240));
+          end;
+        if not Server.LoadPicture(Item.Get('url', ''), Served) then
+          Exit('no picture');
+        SplitColorAndAlpha(Served, NetInput, Alpha);
+        if (NetInput.Size <> Color.Size) or (Alpha.GetMin() < 255) then
+          Exit('another size, or not opaque');
+        for ValuePos := 0 to Color.Size - 1 do
+          if Abs(NetInput.FData[ValuePos] - Color.FData[ValuePos]) > 1 then
+            Exit(Format('value %d is %g, expected %g', [ValuePos,
+              NetInput.FData[ValuePos], Color.FData[ValuePos]]));
+        Result := '';
+      finally
+        NN.Free;
+        NetInput.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Finds objects in a new W x H upload and checks its record and pixels.
+    procedure CheckPicture(W, H: integer; WithAlpha: boolean);
+    var
+      Difference: string;
+      ObjectCount: integer;
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "name": "street.png"}', 'done');
+      Difference := 'not done';
+      ObjectCount := 0;
+      if IsDone then Difference := ReferenceDifference(Output,
+        csWebUIDetectDefaultConfidence / 100, ObjectCount);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        not Output.Objects['info'].Get('has_alpha', true) and
+        (Difference = '') and (ObjectCount > 0) and UploadGone(UploadId),
+        Format('detect: a %d x %d picture (alpha: %s) has the %d objects and' +
+        ' boxes of a net without shared outputs, laid over white %s: %s', [W, H,
+        BoolToStr(WithAlpha, 'yes', 'no'), ObjectCount, Difference, Phases]));
+    end;
+
+  begin
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-detect-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-rtdetr', 'tiny_rtdetr.safetensors');
+    // The weights of another model.
+    PlaceModel('test/wrong-rtdetr', 'tiny_detr.safetensors');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'detect-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csRtDetrEntry, ['pico-rtdetr', 'Pico RT-DETR', 'true']) +
+      ', ' + Format(csRtDetrEntry, ['wrong-rtdetr', 'Wrong RT-DETR', 'false']) +
+      ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'detect-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      DetectDir := Server.Store.KindDir('detect');
+      Server.Start('detect');
+      Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-rtdetr', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'detect: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIDetectPath, '{}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"output": {"kind": "detect",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 0}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 100}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 50.5}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": "50"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "upscale-main"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "missing-rtdetr"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|404' +
+        ' source_unknown|400 min_confidence_invalid|400' +
+        ' min_confidence_invalid|400 min_confidence_invalid|400' +
+        ' min_confidence_invalid|400 wrong_model|409 model_not_downloaded') and
+        not UploadGone(UploadId), 'detect: the refusals; the upload stays: ' +
+        ErrorText);
+
+      CheckPicture(300, 260, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['settings'].AsJSON = '{ "min_confidence" : 50,' +
+        ' "source" : { "kind" : "upload", "name" : "street.png" } }') and
+        (Output.Get('url', '') = '/files/detect/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/detect/' + FirstId +
+        '.input.png') and (Pos('"Loaded Pico RT-DETR"', Phases) > 0) and
+        (Pos('"Finding objects"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Find Objects · street.png', Phases) > 0) and
+        (FilesIn(DetectDir, '.tmp') = ''),
+        'detect: an upload gives its record, input_url, phases and title: ' +
+        Phases);
+      // 480 rows and up are drawn with 2 pixel lines.
+      CheckPicture(600, 480, false);
+      CheckPicture(9, 1, false);
+
+      IsDone := RunJob(csWebUIDetectPath, '{"output": {"kind": "detect",' +
+        ' "id": "' + FirstId + '"}, "min_confidence": 99}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count = 0) and
+        (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
+        (Pos('Find Objects · image with marked objects', Phases) > 0),
+        'detect: a picture without an object the model is 99% sure of is a' +
+        ' result with no detections: ' + Phases);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 600) and
+        (Pos('Enlarge · image with marked objects', Phases) > 0),
+        'detect: Image Enlarge takes a picture with marked objects: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-rtdetr"}', 'failed');
+      Check(IsDone and (Pos('Wrong RT-DETR could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') = ''),
+        'detect: the file of another model fails the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') =
+        ''), 'detect: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
   // strength, flat depths, transparent pixels, the automatic focus.
   procedure BlurByDepthChecks();
@@ -22287,6 +22558,7 @@ begin
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

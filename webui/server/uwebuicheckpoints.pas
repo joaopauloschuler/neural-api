@@ -48,11 +48,12 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..9] of string = ('chat', 'speech', 'music', 'image',
-    'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'classify');
+  csWebUITaskNames: array[0..10] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect',
+    'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true, true, true, true, true);
+    false, false, false, true, true, true, true, true, true, true);
   // The task and catalogue "family" of the image classifiers the user trains
   // (uwebuiclassifiers).
   csWebUIClassifyTask = 'classify';
@@ -107,6 +108,8 @@ const
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
   csWebUIDepthAnythingV2Family = 'depth_anything_v2';
+  // The catalogue "family" of the Find Objects feature (uwebuidetect).
+  csWebUIRtDetrFamily = 'rt_detr';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -1035,7 +1038,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..11, 0..2] of string = (
+  csWebUITaskFamilies: array[0..12, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1045,6 +1048,7 @@ const
     ('cutout', csWebUIBiRefNetFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
+    ('detect', csWebUIRtDetrFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
