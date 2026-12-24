@@ -3734,27 +3734,36 @@ epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
 of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
-(`<folder>` a time id) and, when it keeps a network, writes the files below,
-renames the folder to `<data>/classifiers/<folder>/` and only then adds the
-item to `added-models.json`. When that fails the job ends `failed` and renames
-the folder to `<folder>.kept/`; the error names it (or, when the rename fails
-too, the folder to copy before a restart). The server never lists, reads or
-deletes a `.kept` folder. At start,
-after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
-`<folder>.partial/` (a program killed while training) is deleted, and so is a
-`<folder>/` that no `added-models.json` item lists (an item removed by hand,
-or a program killed between the rename and the listing): only a folder named
-as the training names it (a time id, `IsWebUITimeId`), not a link or behind
-one (the delete's check, `IsSafeCheckpointPath`), and only when
-`added-models.json` was read whole and listed every item
-(`IsEveryAddedModelListed`: an unreadable file or a refused item leaves every
-folder alone). The start prints how many of each it deleted.
+(`<folder>` a time id) and writes `categories.json` there first. When it keeps
+a network, it writes `training.json`, renames the folder to
+`<data>/classifiers/<folder>/` and only then adds the item to
+`added-models.json`. When that fails the job ends `failed` and renames the
+folder to `<folder>.kept/`; the error names the folder that holds the network.
+The server never lists, reads or deletes a `.kept` folder.
+
+At start, after it read `added-models.json`, the server
+(`RestoreClassifierFolders`) handles the folders named by a time id
+(`IsWebUITimeId`) that are not links:
+
+| Folder | What the start does |
+| --- | --- |
+| `<folder>/` that no item lists, with a network and a usable record | Lists it again with its id. The name is the one given to the training (a later rename is lost), else the dataset's |
+| `<folder>/` that no item lists, with a network but without a usable record or class names | Renames it to `<folder>.kept/` |
+| `<folder>.partial/` with a network | Renames it to `<folder>.kept/` |
+| Either without a network (`classifier.nn` missing or empty) | Deletes it |
+
+It leaves every `<folder>/` alone while `added-models.json` may name a model
+that is not listed (`MayHideAddedModels`: the file could not be read and is
+still in its place, or an item of it was refused). When the list cannot be
+saved, the unlisted folders stay where they are. It never replaces an existing
+`.kept` folder. The start prints one line per listed or kept folder, and how
+many it deleted.
 
 | File | Holds |
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:

@@ -1030,7 +1030,7 @@ Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
 `classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
 `TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
 saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
-end. The job then writes `categories.json` and `training.json`,
+end. The job writes `categories.json` before it trains and `training.json` after,
 renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
 and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
@@ -1044,13 +1044,14 @@ reads a folder back, `ReadTrainedClassifierFacts` its names and record
 `uwebuiclassify` registers `TrainedClassifierProblem` through
 `RegisterWebUITrainedEntryProblem`, `DiskState` asks it once `classifier.nn`
 has its size, and `LocalFileUnusableText` gives its sentence
-(`TrainedEntryProblemText`). At start `RemoveUnusedClassifierFolders` deletes
-the `.partial` folders and the trained folders `added-models.json` does not
-list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
+(`TrainedEntryProblemText`). At start `RestoreClassifierFolders` lists the
+trained folders `added-models.json` lacks (`TrainedClassifierItem` builds the
+item, as for `Publish`), renames a network it cannot list to `<folder>.kept`
+and deletes only folders without a network. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
-after one epoch, after the last and inside the first, rename, remove, and a
-restart.
+after one epoch, after the last and inside the first, rename, remove, and
+starts with a missing, damaged, partly refused and unsavable list.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record

@@ -20587,8 +20587,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Epochs: TJSONArray;
     Loaded: TNNet;
     CategoryNames: SysUtils.TStringArray;
-    JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
-      UnlistedCount: integer;
+    JobId, CategoryPos, PicturePos, X, Y, Status, RemovedCount,
+      UnreadableCount: integer;
     FreedBytes: int64;
     IsSeenProgress, IsSeen, IsRefusedWhileRunning: boolean;
     StartTick: QWord;
@@ -21333,6 +21333,133 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         RemoveFolderTree(Store.PartFolder(ShadesId, wdpTraining) + '000');
       CheckListedEarly('000001.png', 'a deleted training picture');
       Server.Handler.Options.TestStepDelayMs := 25;
+    end;
+
+    // Starts on copies of the listed trained folders whose added-models.json is
+    // missing, damaged, holds a refused item or cannot be saved.
+    procedure RestoreChecks();
+    var
+      RestoreDir, Folders, AddedFile, SomeFolder, Expected, Lines, Before,
+        Loaded: string;
+      Started: TWebUICheckpointCatalogue;
+      Entry: TWebUICheckpointEntry;
+      TrainingRecord: TJSONObject;
+
+      // "id|name|description|bytes" of each trained entry of List.
+      function TrainedText(List: TWebUICheckpointCatalogue): string;
+      begin
+        Result := '';
+        for Entry in List.Entries() do
+          if Entry.IsTrainedByUser() then
+            Result := Result + Format('%s|%s|%s|%d;', [Entry.Id, Entry.Name,
+              Entry.Description, Entry.SizeBytes]);
+      end;
+
+      // Loaded: what added-models.json alone lists.
+      procedure Start();
+      begin
+        FreeAndNil(Started);
+        Started := TWebUICheckpointCatalogue.Create;
+        Started.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Started.LoadAddedModels(AddedFile);
+        Loaded := TrainedText(Started);
+        Lines := RestoreClassifierFolders(RestoreDir, Started, RemovedCount);
+      end;
+
+    begin
+      RestoreDir := TempRoot + PathDelim + 'restore' + PathDelim;
+      Folders := RestoreDir + csWebUIClassifiersFolder + PathDelim;
+      AddedFile := RestoreDir + csWebUIAddedModelsFile;
+      SomeFolder := '';
+      for Entry in Catalogue.Entries() do
+        if Entry.IsTrainedByUser() then
+        begin
+          SomeFolder := Entry.SnapshotDir(0);
+          CopyFixtureTree(SomeFolder, Folders +
+            Entry.Sources[0].TrainedFolderName);
+        end;
+      Expected := TrainedText(Catalogue);
+      Before := FolderNames(Folders);
+      Started := nil;
+      try
+        Start();
+        Check((Pos(',', Before) > 0) and (Loaded = '') and
+          (TrainedText(Started) = Expected) and (RemovedCount = 0) and
+          (FolderNames(Folders) = Before), 'classifiers: a start without ' +
+          csWebUIAddedModelsFile + ' lists the trained classifiers with the' +
+          ' same ids, names and sizes: ' + Lines);
+        Start();
+        Check((Loaded = Expected) and (Lines = ''),
+          'classifiers: the next start reads them from the saved file: ' + Loaded);
+
+        WriteTextFile(AddedFile, '{"version": 1, "mod');
+        Start();
+        Check((Loaded = '') and (TrainedText(Started) = Expected) and
+          FileExists(AddedFile + '.unreadable'), 'classifiers: a start with a' +
+          ' damaged file keeps it as .unreadable and lists them: ' + Lines);
+        Start();
+        Check((Loaded = Expected) and (Lines = '') and (FolderNames(Folders) =
+          Before), 'classifiers: a second start after it changes nothing');
+
+        ForceDirectories(Folders + '20200101-000000-001');
+        Before := FolderNames(Folders);
+        WriteTextFile(AddedFile, '{"version": 1, "models": [{"id": "added.x"}]}');
+        Start();
+        Check(Started.MayHideAddedModels() and (TrainedText(Started) = '') and
+          (Lines = '') and (RemovedCount = 0) and (FolderNames(Folders) =
+          Before), 'classifiers: a refused item leaves every unlisted folder' +
+          ' alone: ' + Lines);
+
+        DeleteFile(AddedFile);
+        ForceDirectories(AddedFile + '.tmp');
+        Start();
+        Check((TrainedText(Started) = '') and (RemovedCount = 1) and
+          (Before = '20200101-000000-001,' + FolderNames(Folders)) and
+          (Pos('could not be saved', Lines) > 0) and
+          (Pos('Classifiers:', Lines) = RPos('Classifiers:', Lines)),
+          'classifiers: when the list cannot be saved the trained folders' +
+          ' stay, with one line: ' + Lines);
+        RemoveDir(AddedFile + '.tmp');
+
+        Start();
+        ForceDirectories(Folders + 'mine');
+        ForceDirectories(Folders + '20200101-000000-001.partial');
+        WriteTextFile(Folders + '20200101-000000-002' + PathDelim +
+          csWebUIClassifierRecordFile, '{}');
+        SaveBytes(Folders + '20200101-000000-003.partial' + PathDelim +
+          csWebUIClassifierModelFile, '');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-004');
+        WriteTextFile(Folders + '20200101-000000-004' + PathDelim +
+          csWebUIClassifierRecordFile, '{"epochs_done": 1');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-005.partial');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-006.partial');
+        ForceDirectories(Folders + '20200101-000000-006.kept');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-007');
+        TrainingRecord := TJSONObject(uwebuioutputs.ReadJSONFile(Folders +
+          '20200101-000000-007' + PathDelim + csWebUIClassifierRecordFile));
+        TrainingRecord.Delete('name');
+        WriteTextFile(Folders + '20200101-000000-007' + PathDelim +
+          csWebUIClassifierRecordFile, TrainingRecord.FormatJSON());
+        Start();
+        Entry := Started.FindById('added.trained-20200101-000000-007');
+        Check((Entry <> nil) and (Entry.Name =
+          TrainingRecord.Objects['dataset'].Get('name', '')),
+          'classifiers: a record without a name gives the dataset''s name');
+        TrainingRecord.Free;
+        Before := FolderNames(Folders);
+        Check((RemovedCount = 3) and (Pos('20200101-000000-004.kept,' +
+          '20200101-000000-005.kept,20200101-000000-006.kept,' +
+          '20200101-000000-006.partial,20200101-000000-007,', Before) = 1) and
+          DirectoryExists(Folders + 'mine') and
+          FileExists(Folders + '20200101-000000-004.kept' + PathDelim +
+          csWebUIClassifierModelFile) and
+          (FolderNames(Folders + '20200101-000000-006.kept') = '') and
+          (Pos('005.kept', Lines) > 0), 'classifiers: a start keeps each' +
+          ' network it cannot list and deletes only folders without one: ' +
+          Before + ' / ' + Lines);
+      finally
+        Started.Free;
+      end;
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -22591,7 +22718,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     try
       Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
       Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
-      Store.LoadAll(PartialCount);
+      Store.LoadAll(UnreadableCount);
       // Two classes told apart by colour: red and blue squares on noise.
       Dataset := Store.CreateDataset('Colours', ['red', 'blue'],
         csWebUIDatasetSourceFolder, '');
@@ -22922,8 +23049,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Catalogue.FindById(EntryId) = nil), 'classifiers: remove unlists the' +
         ' classifier and deletes its folder: ' + ErrorText);
 
-      // A restart lists the kept classifier and deletes a partial folder and
-      // an unlisted trained one, not a folder of another name.
+      RestoreChecks();
+      // A restart lists the kept classifier and deletes the folders without a
+      // network, not a folder of another name.
       ForceDirectories(ClassifiersDir + '20200101-000000-000' +
         csWebUIPartialClassifierExtension);
       ForceDirectories(ClassifiersDir + '20200101-000000-001');
@@ -22933,16 +23061,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
         Answer := Restarted.LoadAddedModels(TempRoot + PathDelim +
           csWebUIAddedModelsFile);
-        RemoveUnusedClassifierFolders(DataDir, Restarted, PartialCount,
-          UnlistedCount);
-        Check((PartialCount = 1) and (UnlistedCount = 1) and
+        Answer := Answer + RestoreClassifierFolders(DataDir, Restarted,
+          RemovedCount);
+        Check((RemovedCount = 2) and
           DirectoryExists(ClassifiersDir + 'mine') and
           (Restarted.Count() = Catalogue.Count()) and
           (Restarted.Entries()[Restarted.Count() - 1].IsTrainedByUser()) and
           DirectoryExists(ClassifiersDir + Restarted.Entries()[
           Restarted.Count() - 1].Sources[0].TrainedFolderName),
           'classifiers: a restart lists the trained classifier again and' +
-          ' deletes a partial training folder and an unlisted trained one: ' +
+          ' deletes a partial and an unlisted folder without a network: ' +
           FolderNames(ClassifiersDir) + ' / ' + Answer);
         IsSeen := KeptFolders <> '';
         for KeptName in KeptFolders.TrimRight(',').Split([',']) do

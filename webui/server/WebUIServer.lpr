@@ -135,10 +135,10 @@ var
   VideoProber: TWebUIVideoProber;
   // Open until the program ends, which releases the lock.
   DataFolderLock: THandle;
-  OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote: string;
+  OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote,
+    ClassifiersNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
-    UnreadableDatasetCount, PartialClassifierCount,
-    UnlistedClassifierCount: integer;
+    UnreadableDatasetCount, RemovedClassifierCount: integer;
 begin
   IgnoreBrokenPipes();
   Args := TStringList.Create;
@@ -219,11 +219,10 @@ begin
   SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
   SynthSessionStore := TWebUISynthSessionStore.Create(
     IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUISynthSessionsFolder);
-  // A .partial folder is left by a program killed while training (a clean stop
-  // acts as Stop: the best network of the ended epochs is kept and listed);
-  // after LoadAddedModels: an unlisted trained folder goes too.
-  RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
-    PartialClassifierCount, UnlistedClassifierCount);
+  // After LoadAddedModels: lists the trained classifiers that file lacks. A
+  // .partial folder is left by a program killed while training.
+  ClassifiersNote := RestoreClassifierFolders(Opt.DataDir, Catalogue,
+    RemovedClassifierCount);
   // Found once; when missing only what needs it is off.
   Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
   VideoProber := TWebUIVideoProber.Create(Ffmpeg);
@@ -321,17 +320,14 @@ begin
       WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
         DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
         ' not listed');
-    if PartialClassifierCount > 0 then
-      WriteLn('Classifiers:       removed ', PartialClassifierCount,
-        ' unfinished training(s) of an earlier run');
-    if UnlistedClassifierCount > 0 then
-      WriteLn('Classifiers:       removed ', UnlistedClassifierCount,
-        ' trained classifier folder(s) that ', csWebUIAddedModelsFile,
-        ' does not list');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
     Write(AddedModelsNote);
+    Write(ClassifiersNote);
+    if RemovedClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', RemovedClassifierCount,
+        ' unfinished training(s) without a saved network');
     WriteLn(Ffmpeg.StartLine());
     if Opt.CoderFolder <> '' then
       WriteLn('Coding agent:      ', Opt.CoderFolder, ' (it asks in the browser' +

@@ -542,5 +542,13 @@ when even the rename fails, changes answer `added_models_not_saved`. A file
 that cannot be read (rights, another program holding it) or is larger than
 32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
 the models it holds are not listed and every change answers
-`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+`added_models_not_saved` with the reason, so the file is never overwritten.
+
+At start the server lists the trained classifiers again that a missing or
+renamed file no longer names ([`API.md`](API.md#classifier-training), "On
+disk"), so an item removed by hand comes back: remove a classifier on the
+Models screen. Models from Hugging Face or a folder do not come back; their
+files stay on disk.
+
+When a later catalogue ships a repository the user
 added, both entries are listed and share the files; the user may remove theirs.

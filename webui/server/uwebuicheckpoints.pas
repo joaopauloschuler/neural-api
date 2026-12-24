@@ -364,7 +364,6 @@ type
     FAddedSaveProblem: string;
     FAddedObjects: TJSONArray;    // the listed added entries as saved
     FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
-    FIsEveryAddedModelListed: boolean;
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
     // One RescanAll at a time; also serializes the changes of the lists.
@@ -426,8 +425,9 @@ type
     // Lists the models of FileName (<data>/added-models.json) after the
     // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
-    // True when LoadAddedModels found no file, or read it and listed every item.
-    property IsEveryAddedModelListed: boolean read FIsEveryAddedModelListed;
+    // True when added-models.json may name a model that is not listed: the file
+    // was left unread at its place, or an item of it is left out.
+    function MayHideAddedModels(): boolean;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
     function Entries(): TWebUICheckpointEntryArray;
@@ -4009,7 +4009,6 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
-    FIsEveryAddedModelListed := not FileExists(FileName);
     if FileExists(FileName) then
     begin
       ReadProblem := '';
@@ -4145,7 +4144,6 @@ begin
         end;
         Lines.Add(Format('Models you added: %d, listed from %s.',
           [Added.Count, FileName]));
-        FIsEveryAddedModelListed := FKeptAddedItems.Count = 0;
       end;
     end;
     PublishUserEntries(Added, nil, NewObjects);
@@ -4159,6 +4157,16 @@ begin
     LoadedIds.Free;
     LoadedRepos.Free;
     Lines.Free;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.MayHideAddedModels(): boolean;
+begin
+  FScanLock.Enter;
+  try
+    Result := (FAddedSaveProblem <> '') or (FKeptAddedItems.Count > 0);
+  finally
+    FScanLock.Leave;
   end;
 end;
 
