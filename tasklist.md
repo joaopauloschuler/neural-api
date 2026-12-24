@@ -2526,6 +2526,10 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       Int64. A crafted checkpoint can force allocations of many GB. The web
       UI's pinned revisions fix the bytes it downloads (found by reading,
       2026-12-15).
+- [ ] Folder upload: when a proxy delivers the first POST after the page's cancel,
+      the server opens the upload that was cancelled. It stays until the next
+      upload offers to discard it (`CancelUnfinished` could remember the last
+      cancelled id, `webui/server/uwebuidatasetimports.pas`).
 - [ ] A model load that gets no memory from the system can end with "Access
       violation" and the advice to delete the model and download it again, in
       place of the out-of-memory sentence (seen with DDColor under a 3 GB cap).
