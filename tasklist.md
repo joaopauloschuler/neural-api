@@ -5765,18 +5765,6 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC21 — Small loop and report changes (measured with a strong API
-      model). (a) A reply without tags that follows an executed step: the
-      reminder offers a short confirmation that the previous text was the
-      answer, and the loop then uses that text, so the answer is not written
-      twice; the example sentence "I finished working." leaves the reminder.
-      (b) One-shot mode ends with a usage line: input and output tokens.
-      (c) A write reports "Created 'x' (N lines)" or "Replaced 'x': it had N
-      lines and has M now", in the approval too. (d) The system prompt states
-      the command time limit in seconds, and the default of `ncmsg wait` is
-      below it. (e) When a block pipes a build or test into another program,
-      the report adds one line saying the exit code is the last program's;
-      no `pipefail`.
 - [ ] NC22 — Command output cut that keeps the failures: lines of the
       left-out middle that look like errors are shown with their line
       numbers; the whole output goes to a private file named in the cut
