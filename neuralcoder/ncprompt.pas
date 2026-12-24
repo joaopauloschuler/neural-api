@@ -497,9 +497,12 @@ begin
   end;
   Result := Result + 'Nothing of the response was written or run. To write a text that' +
     ' holds </savetofile>, </appendtofile>, </replaceinfile>, </old> or </new>, write' +
-    ' <@/ for the </ of these tags, and put them right with a command' +
-    {$IFDEF UNIX}' such as sed -i ''s|<@/|</|g'' FILE' + {$ENDIF}
-    '. An old text has to do without them.';
+    ' <@/ for the </ of these tags, or another mark when the file has a <@/ of its own,' +
+    ' and put them right with a command' + {$IFDEF UNIX}' such as sed -i ' +
+    // The sed of the BSDs and of macOS takes the suffix of a backup as an argument.
+    {$IFNDEF LINUX}''''' ' + {$ENDIF}'''s|<@/|</|g'' FILE' + {$ENDIF}
+    '. An <old> text cannot hold them: take other lines of the file, or change it with' +
+    ' a command.';
 end;
 
 function InstructionNotes(const FileName, Content: string): string;
