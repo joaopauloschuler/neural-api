@@ -5765,10 +5765,6 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC22 — Command output cut that keeps the failures: lines of the
-      left-out middle that look like errors are shown with their line
-      numbers; the whole output goes to a private file named in the cut
-      marker, removed at exit; the limit follows the context length.
 - [ ] NC23 — Edit tag `<replaceinfile filename="F">` with `<old>` and
       `<new>`: applied only when the old text matches exactly once; the
       approval shows the removed and added lines; the report shows the
