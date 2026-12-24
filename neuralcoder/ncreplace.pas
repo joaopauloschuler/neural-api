@@ -60,8 +60,9 @@ function PlanReplacement(const Content: string;
 // Whether two lines would become one only because OldText starts or ends with a line
 // break and NewText does not.
 function JoinsLines(const OldText, NewText: string): boolean;
-// Writes a new file beside Target, gives it the permissions of Target and renames
-// it to Target. Target stays as it is when a step fails.
+// Writes a new file beside Target, gives it the owner and permissions of Target and
+// renames it to Target. Where that cannot be, or Target has other hard links, Target
+// itself is written. It keeps its content when a step fails.
 procedure ReplaceFile(const Target, Content: string);
 // The changed lines with one character before each: '-' removed, '+' added, ' ' for
 // up to two lines before and behind them. A line with '\' is a note.
@@ -434,11 +435,44 @@ begin
     (EndsWithBreak and not AnsiEndsStr(#10, NewText));
 end;
 
+{$IFDEF UNIX}
+// Writes Content into the file itself, so that its links and owner stay. When that
+// fails, such as on a full disk, the file gets its old content back.
+procedure RewriteFile(const Target, Content: string);
+var
+  OldContent: string;
+  Stream: TFileStream;
+
+  procedure WriteWhole(const S: string);
+  begin
+    Stream.Position := 0;
+    if S <> '' then Stream.WriteBuffer(S[1], Length(S));
+    Stream.Size := Length(S);
+  end;
+
+begin
+  OldContent := ReadTextFile(Target);
+  Stream := TFileStream.Create(Target, fmOpenWrite or fmShareDenyNone);
+  try
+    try
+      WriteWhole(Content);
+    except
+      // This writes only where the file had its bytes, which needs no space.
+      WriteWhole(OldContent);
+      raise;
+    end;
+  finally
+    Stream.Free;
+  end;
+end;
+{$ENDIF}
+
 procedure ReplaceFile(const Target, Content: string);
 var
   Temporary: string;
   Handle: THandle;
   Stream: THandleStream;
+  IsReplaced: boolean;
   {$IFDEF UNIX}
   Info: TStat;
   {$ENDIF}
@@ -455,13 +489,21 @@ begin
   if FpStat(Target, Info) <> 0 then FailWith('read', Target);
   // A rename would also replace a file that must not be written.
   if FpAccess(Target, W_OK) <> 0 then FailWith('write', Target);
-  Handle := FpOpen(Temporary, O_WRONLY or O_CREAT or O_EXCL, &600);
+  Handle := feInvalidHandle;
+  if Info.st_nlink = 1 then
+    Handle := FpOpen(Temporary, O_WRONLY or O_CREAT or O_EXCL, &600);
+  if Handle = feInvalidHandle then
+  begin
+    RewriteFile(Target, Content);
+    exit;
+  end;
   {$ELSE}
   if FileIsReadOnly(Target) then
     raise EEditError.CreateFmt('cannot write %s: it is read-only', [Target]);
   Handle := FileCreate(Temporary);
-  {$ENDIF}
   if Handle = feInvalidHandle then FailWith('create', Temporary);
+  {$ENDIF}
+  IsReplaced := false;
   try
     Stream := THandleStream.Create(Handle);
     try
@@ -471,25 +513,22 @@ begin
       FileClose(Handle);
     end;
     {$IFDEF UNIX}
-    // Only root may give a file away; the mode comes last, as chown clears bits.
-    if FpChown(Temporary, Info.st_uid, Info.st_gid) <> 0 then
-    begin
-      // The file gets a new owner, for whom a setuid bit was not meant.
-      FpChown(Temporary, TUid(-1), Info.st_gid);
-      Info.st_mode := Info.st_mode and &777;
-    end;
-    if FpChmod(Temporary, Info.st_mode and &7777) <> 0 then
-      FailWith('set the permissions of', Temporary);
-    if FpRename(Temporary, Target) <> 0 then FailWith('replace', Target);
+    // The mode comes last, as chown clears bits.
+    IsReplaced := (FpChown(Temporary, Info.st_uid, Info.st_gid) = 0) and
+      (FpChmod(Temporary, Info.st_mode and &7777) = 0) and
+      (FpRename(Temporary, Target) = 0);
     {$ELSE}
-    if not MoveFileExW(PWideChar(UnicodeString(Temporary)),
-      PWideChar(UnicodeString(Target)), MOVEFILE_REPLACE_EXISTING) then
-      FailWith('replace', Target);
+    IsReplaced := MoveFileExW(PWideChar(UnicodeString(Temporary)),
+      PWideChar(UnicodeString(Target)), MOVEFILE_REPLACE_EXISTING);
+    if not IsReplaced then FailWith('replace', Target);
     {$ENDIF}
-  except
-    SysUtils.DeleteFile(Temporary);
-    raise;
+  finally
+    if not IsReplaced then SysUtils.DeleteFile(Temporary);
   end;
+  {$IFDEF UNIX}
+  // Only root may give a file away, and a mount point cannot be renamed over.
+  if not IsReplaced then RewriteFile(Target, Content);
+  {$ENDIF}
 end;
 
 // Made of the two contents, so it shows what is written whatever the request was.

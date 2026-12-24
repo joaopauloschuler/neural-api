@@ -57,6 +57,10 @@ deletes. The tag refuses a file with a NUL byte or more than 64 MB, and texts th
 join two lines only because a line break is missing in the new one. A text that holds
 `</old>`, `</new>` or `</replaceinfile>` itself needs a command instead.
 
+The new content goes to a temporary file in the same folder, which then takes the place of
+the old one, so a full disk leaves the old file. A file with several hard links, of another
+user or in a folder that cannot be written is changed in place, as `<savetofile>` does.
+
 When a reply without a tag follows a step, the model may confirm with
 `<previous_reply_is_final_answer/>` that this reply was the answer, instead of writing
 it again. The confirmation counts only as the whole next reply.

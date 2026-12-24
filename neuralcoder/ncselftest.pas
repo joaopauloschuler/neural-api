@@ -1904,6 +1904,11 @@ begin
   CheckChange('a'#10, ReplaceTag('a', 'x', '', 'link'), 'x'#10,
     'Replaced line 1 of ''link'' with 1 line: it had 1 line and has 1 now.');
   Check(FpReadLink(Folder + 'link') = 'a.txt', 'a symbolic link stays one');
+  FpLink(Folder + 'a.txt', PChar(Folder + 'hard'));
+  Run('long'#10'text'#10, ReplaceTag('long'#10, ''));
+  Check((FileText(Folder + 'hard') = 'text'#10) and (FileText(Folder + 'a.txt') = 'text'#10),
+    'a hard link stays one: ' + Report);
+  SysUtils.DeleteFile(Folder + 'hard');
   {$ENDIF}
 
   // In the order of the reply, but behind <savetofile>.
