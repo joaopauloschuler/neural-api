@@ -192,6 +192,9 @@ const
   csMaskedKey = '[key]';
   csPictureAdvice = ' (the request holds pictures: /undo-steps removes the picture;' +
     ' --pictures off stops sending them)';
+  csCacheField = 'cache_control';
+  csCacheAdvice = ' (start with --prompt-cache off when the server does not take ' +
+    csCacheField + ')';
   csMaxErrorBodyBytes = 65536;
   csStopPollMs = 100;
   {$IFDEF WINDOWS}
@@ -839,7 +842,9 @@ begin
         if FOptions.Key <> '' then
           ErrorMessage := StringReplace(ErrorMessage, FOptions.Key, csMaskedKey,
             [rfReplaceAll]);
-        if FIsRefused and (PictureCount(Messages) > 0) then
+        if FIsRefused and (Pos(csCacheField, FErrorBody) > 0) then
+          ErrorMessage := ErrorMessage + csCacheAdvice
+        else if FIsRefused and (PictureCount(Messages) > 0) then
           ErrorMessage := ErrorMessage + csPictureAdvice;
         raise ENCBackendError.Create(ErrorMessage);
       end;

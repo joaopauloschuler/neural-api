@@ -170,8 +170,8 @@ begin
     if not HasOwnEndpoint then Options.Endpoint := csAnthropicEndpoint;
     if Options.Model = '' then Options.Model := csAnthropicModel;
     if Options.Effort = '' then Options.Effort := csAnthropicEffort;
-    if Options.PromptCache = '' then Options.PromptCache := csPromptCacheOn;
-    if not AnsiMatchStr(Options.PromptCache, csPromptCacheNames) then
+    if (Options.PromptCache <> '') and
+      not AnsiMatchStr(Options.PromptCache, csPromptCacheNames) then
       exit('--prompt-cache takes on, 1h or off');
     if Options.HasTemperature then
       exit('the Anthropic API has no temperature: --temperature cannot be used');
@@ -182,6 +182,10 @@ begin
     exit('--endpoint has to start with http:// or https://');
   while AnsiEndsStr('/', Options.Endpoint) do
     SetLength(Options.Endpoint, Length(Options.Endpoint) - 1);
+  // Other servers may refuse fields they do not know.
+  if (Options.Provider = npAnthropic) and (Options.PromptCache = '') then
+    Options.PromptCache := IfThen(SameText(Options.Endpoint, csAnthropicEndpoint),
+      csPromptCacheOn, csPromptCacheOff);
   if (Options.Key = '') and
     not ((Options.Provider = npOpenAI) and HasOwnEndpoint) then
     exit('--provider ' + csProviderNames[Options.Provider] +

@@ -208,8 +208,9 @@ begin
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
   WriteLn('  --prompt-cache on|1h|off  anthropic: the server keeps the conversation for');
-  WriteLn('                        5 minutes (on, the default) or an hour after each');
-  WriteLn('                        request, so that the next one costs less');
+  WriteLn('                        5 minutes (on) or an hour after each request, so');
+  WriteLn('                        that the next one costs less (default: on, with');
+  WriteLn('                        another --endpoint off)');
   WriteLn('  --pictures on|off     send the pictures that ', csShowToolName, ' shows to the model');
   WriteLn('                        (default: anthropic and local vision checkpoints on,');
   WriteLn('                        openai off)');

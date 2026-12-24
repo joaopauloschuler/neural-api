@@ -37,15 +37,18 @@ starts. `--help` lists all options.
 Each step sends the whole conversation again. For `--provider anthropic`, NeuralCoder asks
 the server to cache it, so that a step pays the full price only for what is new.
 
-- `--prompt-cache on` (default): the cache lasts 5 minutes from the last request. Writing
-  to it costs 1.25 times the input price, reading a tenth or less.
+- `--prompt-cache on`: the default for the API of Anthropic itself. The cache
+  lasts 5 minutes from the last request. Writing to it costs 1.25 times the input price,
+  reading a tenth or less.
 - `--prompt-cache 1h`: it lasts an hour, and writing costs twice the input price. For
   sessions with long pauses between the tasks.
-- `--prompt-cache off`: for a server that refuses the `cache_control` fields.
+- `--prompt-cache off`: the default with another `--endpoint`, because such a server may
+  refuse the `cache_control` fields. Give `on` or `1h` when it takes them.
 
 A short conversation is not cached: the shortest one is 512 to 4096 tokens, by model. After
-`/cd`, `/model`, a reduction of the context or a change of the pictures, the next
-request writes at least a part of the conversation to the cache again.
+`/cd`, `/model`, a reduction of the context, the removal of old output files or a change
+of the pictures, the next request writes at least a part of the conversation to the cache
+again.
 
 ```
 Steps: 4 | In: 2,100 | Cached: 18,300 | Cache write: 1,900 | Out: 810 | Total: 23,110

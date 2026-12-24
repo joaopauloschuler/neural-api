@@ -2665,6 +2665,13 @@ begin
     'local: --context-length is refused');
   Options := TestOptions(npAnthropic);
   Check(Options.PromptCache = csPromptCacheOn, 'anthropic: the prompt cache is on');
+  Check((Problem(npAnthropic, '', csAnthropicEndpoint + '/', 'k') = '') and
+    (Options.PromptCache = csPromptCacheOn), 'the default endpoint, given');
+  Check((Problem(npAnthropic, '', 'http://a', 'k') = '') and
+    (Options.PromptCache = csPromptCacheOff), 'another endpoint: no prompt cache');
+  Options.PromptCache := csPromptCacheHour;
+  Check((CompleteProviderOptions(Options) = '') and
+    (Options.PromptCache = csPromptCacheHour), 'another endpoint: --prompt-cache 1h');
   Options.PromptCache := '5m';
   Check(Pos('--prompt-cache takes', CompleteProviderOptions(Options)) = 1,
     'unknown --prompt-cache');
@@ -4112,6 +4119,7 @@ var
   Messages: TNCMessages;
   Options: TNCProviderOptions;
   Request: TJSONData;
+  Shown: string;
 
   function AnthropicAnswer(const Text: string): string;
   begin
@@ -4150,6 +4158,10 @@ begin
   Request.Free;
   Check(HasAdvice('400||{}') and not HasAdvice('401||{}'),
     'advice when the server refuses a picture');
+  Shown := RunProvider(Options, Messages, ['400||{"error":{"message":' +
+    '"cache_control: Extra inputs are not permitted"}}']).Error;
+  Check((Pos('--prompt-cache off', Shown) > 0) and (Pos('--pictures', Shown) = 0),
+    'advice when the server refuses the cache field: ' + Shown);
 
   Options := TestOptions(npOpenAI);
   with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
