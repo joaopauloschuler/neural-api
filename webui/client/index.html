@@ -712,19 +712,28 @@
               <p class="empty-hint" id="speak-result-empty" data-show-in="ready failed">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
                 <p class="result-caption result-user-name" id="speak-result-name" hidden></p>
-                <p class="result-caption" id="speak-result-text" tabindex="0" role="region" aria-label="Text of the clip"></p>
+                <div class="result-caption" id="speak-result-text" tabindex="0" role="region" aria-label="Text of the clip"></div>
                 <p class="result-detail mb-2" id="speak-result-detail"></p>
                 <p class="result-note" id="speak-result-note" hidden>Some words could not be spoken and were skipped.</p>
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <button type="button" class="btn btn-outline-secondary" id="speak-save-mp3" aria-describedby="speak-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="speak-times-label">Show times</span></button>
+                  <div class="dropdown" id="speak-subtitles" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="speak-save-subtitles" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save subtitles</button>
+                    <ul class="dropdown-menu" aria-labelledby="speak-save-subtitles">
+                      <li><a class="dropdown-item" id="speak-save-srt" href="#" download="speech.srt">SRT (most players)</a></li>
+                      <li><a class="dropdown-item" id="speak-save-vtt" href="#" download="speech.vtt">VTT (web pages)</a></li>
+                    </ul>
+                  </div>
                   <button type="button" class="btn btn-outline-secondary" id="speak-join" hidden>Make one file</button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Use these settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason mp3-reason" id="speak-mp3-reason"></div>
                 <div class="form-error mp3-error" id="speak-mp3-error" role="alert"></div>
+                <div class="form-error mp3-error" id="speak-times-error" role="alert"></div>
                 <div class="form-error" id="speak-join-error" role="alert"></div>
               </div>
             </div>
@@ -5094,6 +5103,7 @@
 <script src="js/file-several.js"></script>
 <script src="js/picture-several.js"></script>
 <script src="js/picture-screen.js"></script>
+<script src="js/subtitle-cues.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
 <script src="js/synth-sound.js"></script>

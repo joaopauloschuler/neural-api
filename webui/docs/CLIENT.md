@@ -43,6 +43,7 @@ folder.
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Transcript texts (`client/js/transcript-texts.js`)](#transcript-texts-clientjstranscript-textsjs)
+- [Subtitle cues (`client/js/subtitle-cues.js`)](#subtitle-cues-clientjssubtitle-cuesjs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
@@ -784,6 +785,15 @@ is not among the listed rows, `showJoined` opens it by its address
 job runs. A failure is also announced when `#speak-join-error` is out of view. After a
 lost connection or a timeout (60 s) the button works again; a second press gets the
 file if the server made it meanwhile. A joined clip has `settings.joined` (`joinedText`).
+
+"Show times" (`showTimes`) reads the clip's `vtt_url` with the functions of
+[Subtitle cues](#subtitle-cues-clientjssubtitle-cuesjs). `shownTimes` (`{url, cues}`) says
+what `#speak-result-text` holds, null for the text, so a clip drawn again keeps its lines; a
+reply for a clip no longer shown is dropped. The lines are always buttons, because
+`#speak-player` holds the clip's own sound. `markSpokenLine` runs on the player's
+`timeupdate` and `seeked` events and marks the last cue that has begun. `scrollToLine`
+sets `scrollTop` of the text box, so the page itself never scrolls, and leaves it
+alone while a line matches `:focus-visible` (a line pressed with the mouse does not).
 
 ## Image
 
@@ -1586,7 +1596,7 @@ ends each cue at the latest with its section, and numbers SRT cues anew. An empt
 
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
-never as HTML. `parseCues` adds the output's `settings.part_start_seconds`, so the lines show and
+never as HTML. `parseCues` ([Subtitle cues](#subtitle-cues-clientjssubtitle-cuesjs)) adds the output's `settings.part_start_seconds`, so the lines show and
 play the place in the chosen sound. A reply for an output no longer shown is dropped. `requestBody`,
 `onStarted` and `onDone` note which chosen sound a finished text came from
 (`itemsByOutput`, for sections by `settings.recording.id`); the lines are buttons only while that same choice stands and the
@@ -2115,6 +2125,16 @@ old text is never found.
 | `hintText(outputs)` | The sentence about the reading, a failure or the texts left out ([`DESIGN.md`](../DESIGN.md) `#results-hint`), or `''` |
 | `lowerText(output)` | The lower-case text, `''` while unknown; `outputSearchText` adds it to `info.preview` |
 | `excerpt(output, words, visibleText)` | The text around the first word that the transcript has and `visibleText` lacks, or `''`. A lower-case text can be longer than the original (İ), so `originalPos` translates its positions. Goes in as text, never as HTML |
+
+## Subtitle cues (`client/js/subtitle-cues.js`)
+
+Loaded before `speak.js` and `transcribe.js`. `webui.subtitleCues` serves both:
+
+| Name | Does |
+| --- | --- |
+| `parseCues(vtt, offsetSeconds)` | The cues `{startSeconds, text}` of a VTT file as the server writes it, `offsetSeconds` later than in the file; throws when there are none |
+| `cueLine(cue, onPlay)` | The `.transcript-cue` line of a cue: a button that calls `onPlay(cue)`, or a plain line without `onPlay`. The text goes in as text, never as HTML |
+| `setSaveLinks(screen, output, baseName)` | Points `#<screen>-save-srt` and `#<screen>-save-vtt` at the output's `srt_url` and `vtt_url`, saved as `<baseName>.srt` and `<baseName>.vtt` |
 
 ## Sound file (`client/js/sound-file.js`)
 

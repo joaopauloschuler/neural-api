@@ -34,7 +34,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once; **Make
-  one file** joins them.
+  one file** joins them. **Show times** shows the lines of a clip with their
+  times and marks the line being spoken; pressing a line plays from there.
+  Subtitles can be saved as SRT or VTT.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
   seconds from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
