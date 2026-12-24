@@ -399,14 +399,20 @@ is `[]`): the Chat screen is then as above.
   read pictures now. It is loaded again with your next message, so that reply
   starts later." when the model is in memory. A failure shows the server's
   sentence with "Try again". A conversation that already has pictures opens the
-  same box with "Get it". Send stays off while the box holds a picture: "The
-  picture is not added. Close the box above to send without it." When no file is
-  known to be missing: "Qwen3.5 4B cannot read pictures with its files on the
-  server. Hugging Face may have a file now that it did not have before." with
-  "Check again and add the picture". When that finds nothing the button goes:
-  "Qwen3.5 4B cannot read pictures with its files on the server, and Hugging
-  Face has no other file for it now. If a file is damaged, delete the model on
-  the Models screen and download it again."
+  same box with "Get it", and the line under Send says "Qwen3.5 4B needs one
+  more file to read the pictures of this chat. Use the box above."; Regenerate
+  says so above the box, with "Use the box below.", until that no longer holds.
+  Send stays off while the box holds a picture, whether the question is typed
+  before or after the picture is added: "The picture is not added. Close the box
+  above to send without it." When no file is known to be missing: "Qwen3.5 4B
+  cannot read pictures with its files on the server. Hugging Face may have a
+  file now that it did not have before." with "Check again and add the picture";
+  the line under Send then says, for a conversation that has pictures, "Qwen3.5
+  4B cannot read the pictures of this chat with its files on the server. Use the
+  box above, or choose a model that can read them." When the check finds nothing
+  the button goes: "Qwen3.5 4B cannot read pictures with its files on the
+  server, and Hugging Face has no other file for it now. If a file is damaged,
+  delete the model on the Models screen and download it again."
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -417,7 +423,8 @@ is `[]`): the Chat screen is then as above.
   its message."; the 10-files sentence above when the conversation and the
   cards together would carry more than `attachments_max`; "<Model> cannot read
   pictures. Choose a model that can read them, or start a new chat." when the
-  conversation or a card holds a kind the chosen model does not read. The
+  conversation or a card holds a kind the chosen model does not read and the box
+  above is not open for it; the sentence about a picture that is not added. The
   message still needs text: with cards and an empty box the reason is "Type a
   question about the picture." ("the sound", "the pictures and sounds").
   Regenerate and "Send again" of an edited message obey the same reasons
