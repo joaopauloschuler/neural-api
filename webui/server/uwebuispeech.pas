@@ -28,17 +28,19 @@ Coded by Claude (AI).
 // TWebUIGenerateJob of kind "speech") loads the catalogue entry of family
 // "kokoro" into a TKokoroSession when needed (its stage A on the graphics
 // card when the engine settings say so) and speaks the text into a WAV
-// of the output store. The voices of an entry are in GET /api/checkpoints/<id>.
-// The join runs on the HTTP thread: it copies the samples of stored WAVs.
+// of the output store, with subtitles beside it (.srt and .vtt) from the
+// times of its tokens. The voices of an entry are in GET /api/checkpoints/<id>.
+// The join runs on the HTTP thread: it copies the samples of stored WAVs and
+// shifts the times of their subtitles.
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
+  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralpretrained,
   neuralkokorosession, neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp,
-  uwebuicheckpoints, uwebuioutputs;
+  uwebuicheckpoints, uwebuioutputs, uwebuitranscribe;
 
 const
   // The clips of one series, the texts of one press of Speak.
@@ -103,11 +105,14 @@ function CheckSpeechRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// The spoken words of Report for GroupSubtitleCues. A word ends where its last
+// sound does, so the time of a full stop is no part of it.
+function SpeechWords(const Report: TKokoroTextReport): TWebUITimedTexts;
 
 implementation
 
 uses
-  neuralaudio, neuralpretrained;
+  neuralaudio, neuralg2p, neuralhftokenizer;
 
 // The optional "series" of a request: Series is a new object, nil when absent;
 // false with series_invalid.
@@ -276,13 +281,92 @@ begin
   CheckCancelled();
 end;
 
+// True for a token read as a word, or with a letter or digit when the G2P could
+// not read it; false for punctuation.
+function IsWordToken(const Token: TNeuralG2PToken): boolean;
+var
+  Position: integer;
+begin
+  Result := true;
+  Position := 1;
+  if Token.IsKnown then
+  begin
+    while Position <= Length(Token.Phonemes) do
+      if IsLetterCP(NextCodePoint(Token.Phonemes, Position)) then exit;
+  end
+  else
+    for Position := 1 to Length(Token.Text) do
+      if Token.Text[Position] in ['A'..'Z', 'a'..'z', '0'..'9', #128..#255] then exit;
+  Result := false;
+end;
+
+function SpeechWords(const Report: TKokoroTextReport): TWebUITimedTexts;
+var
+  Piece: TWebUITimedText;     // the tokens since the last white space
+  IsPieceWord, IsLastWord: boolean;   // Piece, the last of Result: more than punctuation
+
+  procedure EndPiece();
+  begin
+    if Piece.Text = '' then exit;
+    if Result = nil then Result := [Piece]
+    else if IsPieceWord and IsLastWord then
+    begin
+      Piece.Text := ' ' + Piece.Text;
+      Insert(Piece, Result, Length(Result));
+    end
+    else
+    begin
+      // Punctuation alone joins the word before it, at the start the one after it.
+      Result[High(Result)].Text += ' ' + Piece.Text;
+      if IsPieceWord then
+      begin
+        Result[High(Result)].StartSeconds := Piece.StartSeconds;
+        Result[High(Result)].EndSeconds := Piece.EndSeconds;
+      end;
+    end;
+    IsLastWord := IsLastWord or IsPieceWord;
+    Piece.Text := '';
+    IsPieceWord := false;
+  end;
+
+var
+  ChunkPos, TokenPos: integer;
+  Times: TKokoroTokenTimeArray;
+  Token: TNeuralG2PToken;
+begin
+  Result := nil;
+  Piece := Default(TWebUITimedText);
+  IsPieceWord := false;
+  IsLastWord := false;
+  for ChunkPos := 0 to High(Report) do
+  begin
+    Times := KokoroTokenTimes(Report[ChunkPos]);
+    for TokenPos := 0 to High(Times) do
+    begin
+      if Times[TokenPos].IsBeyondCut then break;
+      Token := Report[ChunkPos].G2PChunk.Tokens[TokenPos];
+      if IsWordToken(Token) or (Piece.Text = '') then
+      begin
+        if not IsPieceWord then
+          Piece.StartSeconds := Times[TokenPos].FirstSample / KokoroSampleRate;
+        Piece.EndSeconds := Times[TokenPos].EndSample / KokoroSampleRate;
+        IsPieceWord := IsWordToken(Token);
+      end;
+      Piece.Text += Token.Text;
+      if Token.Whitespace <> '' then EndPiece();
+    end;
+    EndPiece();
+  end;
+end;
+
 // The G2P outcomes of Report: a part cut to the chunk limit, the phoneme
 // symbols outside the vocab, and words the G2P could not read.
 procedure AddTextOutcomes(const Report: TKokoroTextReport; Info: TJSONObject);
 var
-  ChunkPos, TokenPos, CharPos, UnknownWordCount: integer;
-  IsTruncated, HasWordChar: boolean;
-  SkippedSymbols, TokenText: string;
+  ChunkPos, UnknownWordCount: integer;
+  IsTruncated: boolean;
+  SkippedSymbols: string;
+  Token: TNeuralG2PToken;
 begin
   IsTruncated := false;
   SkippedSymbols := '';
@@ -291,16 +375,8 @@ begin
   begin
     IsTruncated := IsTruncated or Report[ChunkPos].G2PChunk.IsTruncated;
     SkippedSymbols := SkippedSymbols + Report[ChunkPos].SkippedSymbols;
-    for TokenPos := 0 to High(Report[ChunkPos].G2PChunk.Tokens) do
-    begin
-      if Report[ChunkPos].G2PChunk.Tokens[TokenPos].IsKnown then continue;
-      TokenText := Report[ChunkPos].G2PChunk.Tokens[TokenPos].Text;
-      HasWordChar := false;
-      for CharPos := 1 to Length(TokenText) do
-        HasWordChar := HasWordChar or (TokenText[CharPos] in
-          ['A'..'Z', 'a'..'z', '0'..'9', #128..#255]);
-      if HasWordChar then Inc(UnknownWordCount);
-    end;
+    for Token in Report[ChunkPos].G2PChunk.Tokens do
+      if not Token.IsKnown and IsWordToken(Token) then Inc(UnknownWordCount);
   end;
   Info.Add('truncated', IsTruncated);
   Info.Add('skipped_symbols', SkippedSymbols);
@@ -313,6 +389,24 @@ var
   Session: TKokoroSession;
   Line: TKokoroLineResult;
   VoiceId, VoiceName, Accent, Gender: string;
+
+  // Subtitles are an extra: their failure keeps the clip.
+  procedure WriteSubtitles();
+  begin
+    try
+      SaveSubtitleFiles(CompanionTempName('srt'), CompanionTempName('vtt'),
+        GroupSubtitleCues(SpeechWords(Line.Report)));
+      AddCompanion('srt', 'srt');
+      AddCompanion('vtt', 'vtt');
+    except
+      on E: Exception do
+      begin
+        WriteLn('[subtitles failed] job ', Self.Id, ': ', E.ClassName, ': ', E.Message);
+        AddPhase('The subtitles could not be made');
+      end;
+    end;
+  end;
+
 begin
   Session := (Loaded as TWebUISpeechCheckpoint).Session;
   VoiceId := Settings.Get('voice', Entry.DefaultVoice);
@@ -341,6 +435,7 @@ begin
   Info.Add('part_count', Length(Line.Report));
   Info.Add('voice_name', VoiceName);
   AddTextOutcomes(Line.Report, Info);
+  WriteSubtitles();
 end;
 
 function TWebUISpeechJob.EngineSettingKinds(): TWebUIEngineSettingSet;
@@ -387,6 +482,9 @@ type
     // Writes the open WAVs with a pause between two as FileName; false when
     // IsStopping said so.
     function WriteJoined(const FileName: string; IsStopping: TWebUIStopCheck): boolean;
+    // The cues of all parts at their times in the joined clip; nil when a part
+    // has no valid .vtt file. Call it after OpenWaves.
+    function JoinedCues(): TWebUITimedTexts;
     // The settings and info of the joined clip (caller frees).
     function JoinedSettings(const SeriesId: string): TJSONObject;
     function JoinedInfo(): TJSONObject;
@@ -593,6 +691,33 @@ begin
   end;
 end;
 
+function TSpeechSeries.JoinedCues(): TWebUITimedTexts;
+var
+  PartPos, CuePos: integer;
+  PartCues: TWebUITimedTexts;
+  FramesBefore: int64;
+  SecondsBefore: double;
+begin
+  Result := nil;
+  FramesBefore := 0;
+  for PartPos := 0 to High(FParts) do
+  begin
+    // The URL is there only for a present file of this item.
+    if (FParts[PartPos].Item.Find('vtt_url') = nil) or
+      not ParseVttText(ReadFileBytes(FStore.KindDir('speech') + ItemObject(
+      FParts[PartPos].Item, 'companions').Get('vtt', '')), PartCues) then Exit(nil);
+    // Whole milliseconds, so a cue keeps its length in the files.
+    SecondsBefore := Round(FramesBefore * 1000 / FSampleRate) / 1000;
+    for CuePos := 0 to High(PartCues) do
+    begin
+      PartCues[CuePos].StartSeconds += SecondsBefore;
+      PartCues[CuePos].EndSeconds += SecondsBefore;
+    end;
+    Insert(PartCues, Result, Length(Result));
+    Inc(FramesBefore, int64(FParts[PartPos].FrameCount) + PauseFrameCount());
+  end;
+end;
+
 function TSpeechSeries.JoinedSettings(const SeriesId: string): TJSONObject;
 var
   PartPos: integer;
@@ -703,7 +828,31 @@ var
   var
     JoinedId, TempName: string;
     Settings, Info: TJSONObject;
+    Companions: TWebUIOutputCompanions;
+
+    // Subtitles are an extra: their failure keeps the joined clip.
+    procedure WriteSubtitles();
+    var
+      Cues: TWebUITimedTexts;
+    begin
+      try
+        Cues := Series.JoinedCues();
+        if Cues = nil then exit;
+        SaveSubtitleFiles(FStore.TempFileName('speech', JoinedId, 'srt'),
+          FStore.TempFileName('speech', JoinedId, 'vtt'), Cues);
+        SetLength(Companions, 2);
+        Companions[0].Name := 'srt';
+        Companions[0].Extension := 'srt';
+        Companions[1].Name := 'vtt';
+        Companions[1].Extension := 'vtt';
+      except
+        on E: Exception do WriteLn('[subtitles failed] series ', SeriesId, ': ',
+          E.ClassName, ': ', E.Message);
+      end;
+    end;
+
   begin
+    Companions := nil;
     JoinedId := FStore.AllocateId('speech');
     Settings := nil;
     Info := nil;
@@ -713,11 +862,12 @@ var
         Exit(RefuseStopping());
       // Publish may delete the oldest parts, which Windows refuses while they are open.
       Series.CloseWaves();
+      WriteSubtitles();
       Settings := Series.JoinedSettings(SeriesId);
       Info := Series.JoinedInfo();
       Item := FStore.Publish('speech', JoinedId, 'wav',
         Series.CheckpointField('id'), Series.CheckpointField('name'), Settings,
-        Info);
+        Info, Companions);
       IsMade := true;
       Result := true;
     finally

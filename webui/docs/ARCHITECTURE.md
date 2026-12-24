@@ -537,10 +537,15 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name. `TWebUISpeechFeature.JoinSeries` serves
+rest after `_` the name. After the WAV, `SpeechWords` turns the report of
+`SpeakTextToWav` into words with the times of `KokoroTokenTimes`, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` (`uwebuitranscribe`) make the `srt`
+and `vtt` companions; an exception there ends only the subtitles.
+`TWebUISpeechFeature.JoinSeries` serves
 `POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
 opens the WAV of every part before it copies, so the cap can delete a part
 meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`JoinedCues` reads the `.vtt` of every part before `Publish` for the same reason.
 `ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
@@ -789,7 +794,7 @@ too), with `ReportStep` after each part. `PartWords` times the words right after
 (`WhisperWordTimestamps`): it gives each token the attention row that
 predicted it, which is the row of the token before. `NarrowToSound` then takes
 the quiet off both ends of a word, so a pause shows as a gap between words. After the text,
-`GroupSubtitleCues`, `SrtText` and `VttText` make the two subtitle files, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` make the two subtitle files, and
 `Generate` declares the `srt` and `vtt` companions only once both are
 written, because `Publish` fails an output whose declared companion is
 missing. Any exception in the subtitle steps ends only the subtitles. The limits of the details reply

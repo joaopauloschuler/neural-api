@@ -44,7 +44,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
@@ -9066,6 +9066,116 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // SpeechWords on made-up reports: 0.1 s per phoneme and space, 1 s per
+  // punctuation phoneme, 0.2 s before the first phoneme of a chunk.
+  procedure SpeechWordsChecks();
+  var
+    Report: TKokoroTextReport;
+
+    // Starts a chunk after those of Report.
+    procedure AddChunk();
+    begin
+      SetLength(Report, Length(Report) + 1);
+      Report[High(Report)] := Default(TKokoroTextChunk);
+      if High(Report) > 0 then
+        Report[High(Report)].FirstSample := Report[High(Report) - 1].FirstSample +
+          Report[High(Report) - 1].SampleCount;
+    end;
+
+    procedure AddToken(const Text, Phonemes, Whitespace: string; IsKnown: boolean = true);
+    var
+      Token: TNeuralG2PToken;
+    begin
+      Token := Default(TNeuralG2PToken);
+      Token.Text := Text;
+      Token.Phonemes := Phonemes;
+      Token.Whitespace := Whitespace;
+      Token.IsKnown := IsKnown;
+      Insert(Token, Report[High(Report)].G2PChunk.Tokens, MaxInt);
+    end;
+
+    // Times the last chunk, its phonemes cut to MaxPhonemes.
+    procedure EndChunk(MaxPhonemes: integer = MaxInt);
+    const
+      csLetterFrames = 4;
+      csPunctuationFrames = 40;
+    var
+      Token: TNeuralG2PToken;
+      Phonemes: string;
+      PhonemePos, FrameCount: integer;
+    begin
+      Phonemes := '';
+      with Report[High(Report)] do
+      begin
+        for Token in G2PChunk.Tokens do
+          Phonemes := Phonemes + Token.Phonemes + IfThen(Token.Whitespace <> '', ' ');
+        Phonemes := Trim(Phonemes);
+        G2PChunk.IsTruncated := Length(Phonemes) > MaxPhonemes;
+        G2PChunk.Phonemes := Copy(Phonemes, 1, MaxPhonemes);
+        LeadFrames := 2 * csLetterFrames;
+        FrameCount := LeadFrames;
+        SetLength(PhonemeFrames, Length(G2PChunk.Phonemes));
+        for PhonemePos := 0 to High(PhonemeFrames) do
+        begin
+          PhonemeFrames[PhonemePos] := csLetterFrames;
+          if G2PChunk.Phonemes[PhonemePos + 1] in ['.', '"'] then
+            PhonemeFrames[PhonemePos] := csPunctuationFrames;
+          Inc(FrameCount, PhonemeFrames[PhonemePos]);
+        end;
+        SampleCount := FrameCount * 600;
+      end;
+    end;
+
+    // The words of Report as "[text]start-end", forgets Report.
+    function WordsText(): string;
+    var
+      Word: TWebUITimedText;
+    begin
+      Result := '';
+      for Word in SpeechWords(Report) do
+        Result := Result + Format('[%s]%.1f-%.1f', [Word.Text, Word.StartSeconds,
+          Word.EndSeconds]);
+      Report := nil;
+    end;
+
+  var
+    Text: string;
+  begin
+    Report := nil;
+    AddChunk();
+    AddToken('"', '"', '');
+    AddToken('Hi', 'hi', '');
+    AddToken('.', '.', '');
+    AddToken('"', '"', ' ');
+    AddToken('-', '', ' ');
+    AddToken('5', 'fiv', '');
+    AddToken('%', 'cent', ' ');
+    AddToken(#$C5#$BC#$C3#$B3, '', ' ', false);
+    AddToken('so', 'so', '');
+    AddToken('.', '.', '');
+    EndChunk();
+    AddChunk();
+    AddToken('Go', 'go', '');
+    AddToken('.', '.', '');
+    EndChunk();
+    Text := WordsText();
+    Check(Text = '["Hi." -]1.2-1.4[ 5%]3.6-4.3[ '#$C5#$BC#$C3#$B3']4.4-4.4' +
+      '[ so.]4.5-4.7[ Go.]5.9-6.1',
+      'speech: words end at their last letter, punctuation joins the word before,' +
+      ' unread words stay, a later chunk starts with a space: ' + Text);
+    AddChunk();
+    AddToken('.', '.', ' ');
+    AddToken('One', 'one', ' ');
+    AddToken('long', 'long', ' ');
+    AddToken('word', 'word', '');
+    EndChunk(7);
+    Text := WordsText();
+    Check(Text = '[. One]1.3-1.6[ long]1.7-1.8',
+      'speech: words after the cut of a chunk are left out; punctuation at the' +
+      ' start joins the word after it: ' + Text);
+    Check(WordsText() = '', 'speech: an empty report has no words');
+  end;
+
   // JoinSeries on a store that keeps 5 clips, over clips of known samples.
   procedure SpeechSeriesChecks();
   var
@@ -9085,13 +9195,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := StringOfChar(Chr(Ord('a') + PartIndex), 2 * FrameCount);
     end;
 
-    // A stored clip of a series; returns its id.
+    // A stored clip of a series, with subtitles when Vtt is not empty; returns its id.
     function PublishPart(const SeriesId: string; PartIndex, PartCount,
-      SampleRate: integer; const Samples: string): string;
+      SampleRate: integer; const Samples: string; const Vtt: string = ''): string;
     var
       Wave: TFileStream;
       Settings, Info: TJSONObject;
+      Companions: TWebUIOutputCompanions;
     begin
+      Companions := nil;
       Result := Store.AllocateId('speech');
       Wave := TFileStream.Create(Store.TempFileName('speech', Result, 'wav'), fmCreate);
       WriteWav16Header(Wave, 1, SampleRate, Length(Samples) div 2);
@@ -9103,7 +9215,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Info := TJSONObject.Create(['part_count', PartIndex, 'voice_name', 'Emma',
         'truncated', PartIndex = 2, 'skipped_symbols', IntToStr(PartIndex),
         'unknown_word_count', PartIndex]);
-      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info).Free;
+      if Vtt <> '' then
+      begin
+        WriteTextFile(Store.TempFileName('speech', Result, 'vtt'), Vtt);
+        SetLength(Companions, 1);
+        Companions[0].Name := 'vtt';
+        Companions[0].Extension := 'vtt';
+      end;
+      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info,
+        Companions).Free;
       Settings.Free;
       Info.Free;
     end;
@@ -9118,6 +9238,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := IntToStr(Status) + ' ' + ErrorCode;
     end;
 
+    // The joined clip of a new series of two clips with these subtitles: its .vtt
+    // file, or 'none' when it has no subtitle file at all.
+    function JoinedVtt(const SeriesId, FirstVtt, SecondVtt: string): string;
+    var
+      Base: string;
+    begin
+      PublishPart(SeriesId, 1, 2, 24000, PartSamples(1, 12011), FirstVtt);
+      PublishPart(SeriesId, 2, 2, 24000, PartSamples(2, 12000), SecondVtt);
+      Result := Join(SeriesId);
+      if Joined = nil then exit;
+      Base := SpeechDir + Joined.Get('id', '');
+      if (Joined.Find('vtt_url') <> nil) and (Joined.Find('srt_url') <> nil) then
+        Result := ReadFileBytes(Base + '.vtt') + ReadFileBytes(Base + '.srt')
+      else if (Joined.Find('companions') = nil) and not FileExists(Base + '.srt') and
+        not FileExists(Base + '.vtt') and (FilesIn(SpeechDir, '.tmp') = '') then
+        Result := 'none';
+    end;
+
+  const
+    csPartVtt = 'WEBVTT'#10#10'00:00:00.100 --> 00:00:00.400'#10'A &amp; b'#10#10;
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-series-%d', [GetProcessID()]);
@@ -9221,6 +9361,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = '') and
         (Pos('Wav16', ErrorText) = 0),
         'speech series: a damaged clip fails the join with a plain sentence: ' + ErrorText);
+
+      Outcomes := JoinedVtt('series-e', csPartVtt, csPartVtt);
+      Check(Outcomes = csPartVtt + '00:00:00.900 --> 00:00:01.200'#10'A &amp; b'#10#10 +
+        '1'#10'00:00:00,100 --> 00:00:00,400'#10'A & b'#10#10 +
+        '2'#10'00:00:00,900 --> 00:00:01,200'#10'A & b'#10#10,
+        'speech series: the joined clip has the subtitles of its parts, moved by' +
+        ' the sound and the pause before them: ' + Outcomes);
+      Outcomes := JoinedVtt('series-f', csPartVtt, '') + ' ' +
+        JoinedVtt('series-g', 'WEBVTT damaged', csPartVtt);
+      WebUISubtitleFailureForTest := true;
+      try
+        Outcomes := Outcomes + ' ' + JoinedVtt('series-h', csPartVtt, csPartVtt);
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Check(Outcomes = 'none none none', 'speech series: a part without valid' +
+        ' subtitles, or a failure to write them, gives a joined clip without: ' + Outcomes);
     finally
       Joined.Free;
       Feature.Free;
@@ -9254,6 +9411,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     IsFixturePresent, IsDone, AreAnswersRight: boolean;
     HighestRunningStep, RunningStepCount: integer;
     WavBytes: int64;
+    Cues: TWebUITimedTexts;
 
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
@@ -9375,6 +9533,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Output.Objects['info'].Get('duration_seconds', 0.0)) < 0.001),
           Format('speech: GET %s serves the WAV (%d bytes) and its duration' +
           ' matches the samples', [Url, WavBytes]));
+        Body := Server.Call('GET', Output.Get('srt_url', ''), '');
+        AreAnswersRight := (Server.Code = 200) and
+          (Pos('Content-Type: application/x-subrip', Server.Headers) > 0) and
+          (Pos('1'#10'00:00:0', Body) = 1);
+        Body := Server.Call('GET', Output.Get('vtt_url', ''), '');
+        AreAnswersRight := AreAnswersRight and (Server.Code = 200) and
+          (Pos('Content-Type: text/vtt; charset=utf-8', Server.Headers) > 0) and
+          ParseVttText(Body, Cues) and
+          (StringReplace(Cues[0].Text, #10, ' ', []) = 'The quick brown fox.') and
+          (Cues[High(Cues)].EndSeconds <= (WavBytes - 44) / 2 / 24000);
+        Check(AreAnswersRight, 'speech: the clip has an SRT and a VTT file with its' +
+          ' text, the last cue inside the sound: ' + Body);
       end;
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox jumps over the lazy' +
@@ -9469,7 +9639,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Call('DELETE', '/api/outputs/video/' + SecondId, '');
       AreAnswersRight := AreAnswersRight and (Server.Code = 404) and
         FileExists(SpeechDir + SecondId + '.wav');
-      Check(AreAnswersRight, 'speech: DELETE removes the clip (its URL is then 404), a' +
+      AreAnswersRight := AreAnswersRight and
+        (FilesIn(SpeechDir, '.srt') = SecondId + '.srt') and
+        (FilesIn(SpeechDir, '.vtt') = SecondId + '.vtt');
+      Check(AreAnswersRight, 'speech: DELETE removes the clip and its subtitles (its URL is then 404), a' +
         ' second DELETE, an unsafe id and an unknown kind are 404');
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "series":' +
@@ -9486,9 +9659,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Server.Code = 200) and (Server.Reply <> nil) and
         Server.Reply.Get('made', false) and (Server.Reply.Get('now_ms', int64(0)) > 0) and
         (Server.Reply.Objects['output'].Objects['settings'].Get('text', '') =
-        'The quick brown fox.'#10'The lazy dog.'),
+        'The quick brown fox.'#10'The lazy dog.') and
+        (Server.Reply.Objects['output'].Get('vtt_url', '') <> '') and
+        (Server.Reply.Objects['output'].Get('srt_url', '') <> ''),
         'speech: "series" is stored with the clip and POST /api/speech/join joins the clips: ' +
         Body);
+
+      WebUISubtitleFailureForTest := true;
+      try
+        JobId := Server.Submit('/api/speech', '{"text": "The lazy dog."}');
+        IsDone := Server.WaitJob(JobId, 'done', 120000);
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and (Output.Find('companions') = nil) and
+        FileExists(SpeechDir + Output.Get('file', '')) and
+        not FileExists(SpeechDir + Output.Get('id', '') + '.srt') and
+        (FilesIn(SpeechDir, '.tmp') = '') and (Pos('"The subtitles could not be made"',
+        Server.JobObject.Arrays['phases'].AsJSON) > 0),
+        'speech: a subtitle failure keeps the clip and leaves no subtitle file');
       Server.Handler.RequestStop();
       Feature.JoinSeries('s-2', Joined, AreAnswersRight, Status, ErrorCode, ErrorText);
       Check((Joined = nil) and (Status = 503) and (ErrorCode = 'stopping'),
@@ -25094,6 +25284,7 @@ begin
     if IsAsked('kept-outputs') then RecordingKeepChecks();
     if IsAsked('kept-outputs') then NamedOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
+    if IsAsked('speech') then SpeechWordsChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('music') then MusicChecks(ClientDir);
