@@ -4578,13 +4578,12 @@ end;
 
 // The int4 x int8 tiled matmul (full and ranged) must agree with
 // DotProductsTiled fed the dequantized weights and the dequantized input,
-// on a shape whose tiles end partial. Coded by Claude (AI).
+// on a shape whose tiles end partial, one input scale per B column. Coded by Claude (AI).
 procedure TTestNeuralVolumeQuant8.TestQuant4TiledDotProductMatchesDequantized;
 const
   NumAs = 7;
   NumBs = 5;
   VectorSize = 160;
-  BScale: TNeuralFloat = 0.03;
 var
   W, WFloat, BFloat, OutRef, OutQ: TNNetVolume;
   Q: TNNetVolumeQuant4;
@@ -4607,10 +4606,12 @@ begin
     for i := 0 to B.Size - 1 do B.FData[i] := ShortInt(((i * 53 + 3) mod 255) - 127);
     B.EnableInt4InputPlanes();
     B.ComputeInt4InputPlanes();
-    for i := 0 to B.Size - 1 do BFloat.FData[i] := B.FData[i] * BScale;
+    for CntB := 0 to NumBs - 1 do B.ScalePtr^[CntB] := 0.01 * (CntB + 1);
+    for i := 0 to B.Size - 1 do
+      BFloat.FData[i] := B.FData[i] * B.ScalePtr^[i div VectorSize];
     OutRef.DotProductsTiled(NumAs, NumBs, VectorSize, WFloat, BFloat, 4, 2);
     OutQ.Fill(-1);
-    OutQ.DotProductsTiledInt4Int8(NumAs, NumBs, VectorSize, Q, B, BScale, 4, 2);
+    OutQ.DotProductsTiledInt4Int8(NumAs, NumBs, VectorSize, Q, B, 4, 2);
     for CntB := 0 to NumBs - 1 do
       for CntA := 0 to NumAs - 1 do
       begin
@@ -4620,7 +4621,7 @@ begin
       end;
     // Ranged: rows 2..4 of B and A 3..6 only; everything else stays -1.
     OutQ.Fill(-1);
-    OutQ.DotProductsTiledInt4Int8(NumAs, 2, 4, VectorSize, Q, B, BScale, 4, 2, 3, 6);
+    OutQ.DotProductsTiledInt4Int8(NumAs, 2, 4, VectorSize, Q, B, 4, 2, 3, 6);
     for CntB := 0 to NumBs - 1 do
       for CntA := 0 to NumAs - 1 do
       begin

@@ -28,13 +28,19 @@ ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](Ch
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
-qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe (see the
-tested-models list below).
+qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (see
+the tested-models list below; for the 30B-A3B mixture-of-experts checkpoints,
+the loader and the real weights of nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+were checked on its first four layers only, against transformers 5.17.0 in
+float32 on the GPU with transformers' clamp of the Mamba-2 time step at
+`time_step_min` removed, as NVIDIA's own model code has no clamp: logits within
+3.6e-4, the same top-1 token at 19 of 19 positions; the full model was not
+run).
 It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,
 granite/granitemoe, glm4, minicpm, bitnet, internlm2, falcon, rwkv,
-falcon_mamba, mamba2, nemotron_h, jamba, bloom and llama4/llama4_text
+falcon_mamba, mamba2, jamba, bloom and llama4/llama4_text
 (Llama 4 text-only — iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is
 out of scope). Point it at a
 HuggingFace-style model directory (`config.json` + `model.safetensors` [or
@@ -48,6 +54,39 @@ git clone https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct q2
 neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
 neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 ```
+
+The safetensors file may be a bitsandbytes 4-bit one (NF4 or FP4, with or
+without double quantization): `TNNetBnb4bitReader` decodes its quantized
+linears to FP32 at load, and a startup notice counts them. ChatTerminal has
+loaded three such checkpoints, each NF4 with double quantization:
+unsloth/SmolLM2-135M-Instruct-bnb-4bit (210 quantized linears),
+unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit (168) and
+unsloth/gemma-2-2b-it-bnb-4bit (182).
+`TestBnb4bitRealCheckpointAgainstBitsandbytes` (set `NEURAL_BNB_DIR` to the
+checkpoint directory and `NEURAL_BNB_REFERENCE` to the file
+`tools/bnb_reference.py` writes) passes on all three. Its reference is
+transformers computing in FP32 on the FP32 bitsandbytes decode (stock
+transformers decodes these checkpoints to bfloat16): decoded rows are
+bit-equal to bitsandbytes' `dequantize_4bit`, the prompt ids and the first
+16 ids of `TChatEngine` with `--greedy --fp32` are equal, and the FP32
+logits of `BuildFromPretrained` differ by less than 0.001 with the same
+argmax at every position. With `--greedy --stats -p "Explain in one short
+paragraph why the sky is blue." --max-new-tokens 24`, each cell gives the
+quality of the answer, then on an NVIDIA L4 with `--gpu` the load time
+(model load plus GPU upload), the decode speed and the peak RSS:
+
+| Checkpoint | `--fp32` | `--int8` | `--int4` |
+|---|---|---|---|
+| unsloth/SmolLM2-135M-Instruct-bnb-4bit | coherent; 3.0 s, 157 tok/s, 2.4 GB | coherent; 1.1 s, 177 tok/s, 0.4 GB | degenerate, also with `--kv-fp32` and from the same weights saved as plain FP32 safetensors; 1.2 s, 192 tok/s, 0.5 GB |
+| unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit | coherent; 10.5 s, 79 tok/s, 8.5 GB | coherent; 2.8 s, 184 tok/s, 1.2 GB | coherent; 3.3 s, 197 tok/s, 1.0 GB |
+| Qwen/Qwen2.5-0.5B-Instruct (for comparison) | coherent; 10.3 s, 79 tok/s, 8.5 GB | coherent; 2.7 s, 184 tok/s, 1.2 GB | coherent; 3.3 s, 205 tok/s, 0.9 GB |
+| unsloth/gemma-2-2b-it-bnb-4bit | coherent on `--cpu`; `--gpu` fails with OpenCL error -4 | coherent; 10.8 s, 56 tok/s, 4.4 GB | coherent; 12.0 s, 79 tok/s, 3.9 GB |
+
+`--cpu` and `--gpu` gave the same text in every coherent cell but Gemma
+`--int4`, where they differ in one space token. The `--int8` and `--int4`
+texts leave the `--fp32` text after a few words, as on the original
+Qwen/Qwen2.5-0.5B-Instruct. ChatServer on the Qwen2.5 bnb 4-bit checkpoint
+answered a `POST /v1/chat/completions`.
 
 The model path may also be a `.gguf` checkpoint file (the llama.cpp
 format), or a directory that holds exactly one `.gguf` and no
@@ -91,11 +130,10 @@ an NVIDIA L4 with the Q4_K_M `.gguf` checkpoint file and `--greedy -p
 ChatTerminal prints no token ids, so the comparison is on the re-encoded
 text). Under `--int4` the `--gpu` text and the `--cpu` text are equal for
 the first 16 tokens and differ from token 17; both texts are readable.
-Read in the code and not tested: on the CPU the int4 layers multiply an
-int8 copy of their input (`TNNetLayerConcatedWeights.EnableInt8Input`),
-and on the GPU `cai_dot_product_int4_splitk` multiplies the FP32 input, so
-the two paths do different arithmetic; the same comparison is not checked
-on a safetensors model directory. "Checked" in these runs means two things
+On the CPU the int4 layers multiply an int8 copy of their input
+(`TNNetLayerConcatedWeights.EnableInt8Input`), and on the GPU
+`cai_dot_product_int4_splitk` multiplies the FP32 input, so the two paths
+do different arithmetic. "Checked" in these runs means two things
 only: the text is readable, and the `--gpu` text
 equals the `--cpu` text. The qwen2 runs above did not compare against
 the safetensors original.
@@ -146,7 +184,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | Qwen/Qwen2.5-{0.5B,1.5B,3B,7B,14B,32B}-Instruct | qwen2 |
 | Qwen/Qwen3-0.6B | qwen3 |
 | Qwen/Qwen3-30B-A3B-Thinking-2507 | qwen3_moe |
-| Qwen/Qwen3.5-0.8B | qwen3_5 |
+| Qwen/Qwen3.5-0.8B (also with an image: `--image`, ChatServer `image_url`; see *Qwen3.5 image input* below) | qwen3_5 |
 | Qwen/Qwen3.5-4B | qwen3_5 |
 | Qwen/Qwen3.6-27B | qwen3_5 |
 | Qwen/Qwen3.8-27B | qwen3_5 |
@@ -155,6 +193,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | HuggingFaceTB/SmolLM2-1.7B-Instruct | llama |
 | microsoft/Phi-3-mini-4k-instruct | phi3 |
 | allenai/OLMoE-1B-7B-0125-Instruct | olmoe |
+| nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 (`--gpu`) | nemotron_h |
 | state-spaces/mamba-130m-hf | mamba |
 | openai-community/gpt2 | gpt2 |
 | ZefanCai/Open-Jev-2B on Qwen/Qwen3.5-2B (`--decision-adapter`, `--int4 --gpu`) | qwen3_5 |
@@ -258,8 +297,8 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--cpu` | force CPU even when built with `-dOpenCL` | — |
 | `--gpu-platform N` | OpenCL platform index | 0 |
 | `--gpu-device N` | OpenCL device index within the platform | 0 |
-| `--experimental-fp16` | **experimental and under construction.** Half-precision activations in the int8 OpenCL matmuls (`cai_dot_product_int8_h` and its split-K twin): the weights stay int8 and the layer still hands the CPU a `Single`, only the column matrix inside OpenCL memory narrows. Logits are not bit-exact. Needs `--gpu` and int8 weights — `--cpu`, `--fp32` or `--int4` ignores it, and a device that rejects the half kernel keeps the FP32 activations | off |
-| `--experimental-int8-input` | **experimental and under construction.** `TNNet.EnableInt8Input` after the weights are quantized: every int8-weight layer keeps an int8 copy of its input with one scale per tensor. Today only `TNNetConvolution` has an int8 x int8 CPU kernel (`ComputeInt8Int8CPU`); the fully connected blocks of an LLM arm the copy but still run int8 x FP32, so on ChatTerminal's models this changes nothing yet. Needs int8 or int4 weights — `--fp32` ignores it. With `--int4` the printed count includes the int4 layers, which arm the copy themselves | off |
+| `--experimental-fp16` | The OpenCL matmuls of the linears and MoE expert banks read their activations as `half` (16-bit floats) instead of FP32; weights, sums and results keep their type. Logits are not bit-exact. Needs `--gpu`; `--cpu` ignores it. A layer whose half kernel the OpenCL device rejects keeps FP32 activations. The speed effect depends on the device: compare `--stats` with and without the flag. On an NVIDIA L4, speed with the flag against without it: decode 0.96x (Qwen2.5-7B `--int8`), 0.98x (Qwen2.5-7B `--int4`), 0.95x (Qwen2.5-3B `--fp32`), 1.00x (OLMoE-1B-7B `--int8`); prefill 0.99x to 1.01x (`--prefill-window 64`). Same top token on Qwen2.5-0.5B: 31 of 32 positions (`--int8`), 30 (`--int4`), 32 (`--fp32`) | off |
+| `--int8-input` | With `--cpu`, the linears and MoE expert banks with int8 weights multiply int8 input codes (one scale per token) instead of FP32 inputs. Logits are not bit-exact. A layer that runs on OpenCL ignores it, and so does `--fp32`. `--int4` on the CPU uses int8 inputs for its linears without the option. On a 6-core / 12-thread AVX2 Xeon, `--cpu --int8` with the option against without it: prefill of a 39-token prompt about 1.4x faster and decode no clear change (Qwen2.5-1.5B); same top token at 30 of 32 positions and largest relative logit change 9.5e-2 (Qwen2.5-0.5B; int8 weights alone against FP32: 9.1e-2). Alias: `--experimental-int8-input` | off |
 | `--no-gpu-shared-kernel` | give every layer its own OpenCL kernel handles and command queue instead of the net-wide shared ones (see below) | shared on |
 | `--stats` | per-turn timing to **stderr**. `input:` prompt tokens, `(reused K, prefix P of C cached)` — K tokens resumed from the live KV cache, a cache checkpoint or a conversation slot, P the length of the token-id prefix the prompt shares with the C ids cached from the previous turn (a small K next to a large P says the divergence fell below every checkpoint; K can exceed P on a pure recurrent net, because a checkpoint of an earlier conversation resumes past the ids shared with the cache, and after a conversation-slot resume, because the slot carries its own K/V), TTFT (prefill + first token) and `prefill X tok/s`; `output:` reply tokens, their time from the end of prefill, and the steady-state decode tok/s; a per-decode-step phase split; and `total input` / `total output` lines accumulated for as long as the process runs (`cached` = prompt tokens the reuse skipped). A `resumed from:` line names where the prompt resumed (`none`, `live cache`, `checkpoint` or `conversation slot`); with `--kv-slots` it also prints the memory the conversation slots hold, in host RAM and in OpenCL memory. On a hybrid/recurrent net a `checkpoints:` line shows the cache-checkpoint store now: capacity, stored, free, the memory the whole store holds, and the stored checkpoints per capture kind (`System`, `FirstHalf`, `AllButLastTwo`, `LastUser`, `PromptEnd`, `ReplyEnd`; a checkpoint that serves several boundaries counts once, under the later kind in that list, so the kinds add up to `stored`); a `checkpoint resumes:` line counts, for as long as the process runs, the turns that resumed from a checkpoint of each kind | off |
 | `--profile` | per-layer-class forward timing to **stderr** after each turn, one `[profile] prefill:` report (one table per net that ran: the windows on the `--prefill-window` twin, the windows on the tail twin, the single steps on the main net, each under a header line with its window count) and one for the decode steps, each followed by a `[sched]` line with the layer-graph scheduler stats (graph width, parallel vs serial passes, peak in-flight) | off |
@@ -270,7 +309,65 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--prefill-tail-window T` | width of a second, width-T twin (`TChatEngine.TailNN`) that feeds what the width-N windows leave over T tokens per forward, so at most T-1 tokens go one at a time: the prompt runs down a ladder of widths N, then T, then 1. On a 7880-token prompt with N=256 the 199-token leftover cost 199 single steps, about a fifth of the time-to-first-token; with T=16 it costs 12 tail windows and 7 single steps. The tail twin borrows the weights like the width-N twin (it holds its own activations and a KV cache for the whole context) and is not built on the full-second-build fallback. T must be below N, the typed or the default window (otherwise the program stops with an error before loading); with no `--prefill-window` typed, T from 2 to 15 runs under the default window of 16. 0 picks 16 when that is below N, else no tail twin (a notice says so when `--prefill-window` was typed); 1 builds none | 0 (auto) |
 | `--serial` | classic in-order serial layer loop, fully single-threaded, instead of the layer-graph parallel forward that also threads large conv/linear layers internally (see below) | parallel on |
 | `--max-threads N` | cap the parallel forward at N worker threads (the pool becomes `Min(N, cpu threads)`, and per-layer chunk counts follow it); ignored with `--serial` | all CPU threads |
+| `--mamba2-full-width-norm` | `mamba2` checkpoints only (any other model type is refused): the gated norm of each Mamba-2 block takes one RMS over the full inner width, as Hugging Face's `mamba2` class does at inference. By default each of the `n_groups` channel spans has its own RMS, as in the `mamba-ssm` package, so with `n_groups` > 1 the default logits differ from the inference logits of Hugging Face's class. Use it for a checkpoint trained with one RMS over the full inner width; `config.json` does not say which norm a checkpoint was trained with | off |
 | `--selftest` | run the program's own offline unit checks and exit (see the program's page) | — |
+| `--image-tokens N` | soft tokens per attached image. Gemma 4 / MedGemma 2: exactly 70, 140, 280, 560 or 1120. Qwen3.5: at most N rows per image — the engine lowers the processor's `max_pixels` to N x (patch_size x merge_size)^2, never above the checkpoint's own; an N below the checkpoint's minimum rows stops the program with an error naming the legal range. Other values for Gemma 4 also stop the program before the model loads | 0 (the checkpoint's own setting) |
+| `--no-vision` | load a Gemma 4 or Qwen3.5 checkpoint with a vision tower text-only: no image attachments | off |
+
+**Image input.** Gemma 4 / MedGemma 2 checkpoints with their towers take
+pictures and `.wav` clips; multimodal Qwen3.5 checkpoints (`qwen3_5` /
+`qwen3_5_moe` with a `vision_config` and a `preprocessor_config.json`) take
+pictures. The Qwen3.5 vision tower runs FP32 on OpenCL with `--gpu`, in the
+text model's OpenCL context, and on the CPU without it; an image whose OpenCL
+forward fails (for example OpenCL memory running out on a large image) is
+encoded again on the CPU, with a notice.
+ChatTerminal attaches files with `--image F` and `/image F`; ChatServer takes
+`image_url` content parts whose URL is a `data:image/...;base64,` URI only (it
+fetches no URL and reads no path). On Qwen3.5 the engine refuses a message
+that spells a reserved vision token (`<|image_pad|>`, `<|video_pad|>`,
+`<|vision_start|>`, `<|vision_end|>`, `<|vision_pad|>`) or whose `<|image|>`
+markers do not match the attached pictures; ChatServer joins the text parts of
+one content array with nothing (the Qwen3.5 chat template does the same; a
+line break for every other checkpoint) and refuses an image in a system
+message.
+
+**Qwen3.5 image input: what is verified.** On Qwen/Qwen3.5-0.8B the engine's
+greedy ids for image prompts equal those of Hugging Face transformers (CPU,
+FP32), and under `--gpu` they equal the CPU's. ChatTerminal (`--image`,
+`/image`) and ChatServer (`image_url` with a `data:` URI) have run on that
+checkpoint on the CPU and under `--gpu`: with a 640x480 photo, `--greedy
+--reasoning-effort off --image-tokens 256` and 32 new tokens, ChatServer's
+reply text equals ChatTerminal's (`--fp32`, CPU and `--gpu`), ChatServer answers
+an `https://` image URL and an image in a system message with a 400 that says
+why, and a second REPL turn without the image resumes from a cache checkpoint
+(247 of 309 prompt tokens reused). Not verified: larger Qwen3.5 checkpoints,
+the `qwen3_5_moe` variant, video, and the web UI. Remote image URLs are
+refused by design (the 400 above).
+
+Measured on Qwen/Qwen3.5-0.8B with ChatTerminal, `--greedy --reasoning-effort
+off`, default weights (int8) unless the row says otherwise. Measurement
+conditions: a Colab VM with an Intel Xeon at 2.20 GHz (12 CPU threads, all used
+by the default parallel forward) and an NVIDIA L4 for `--gpu`. Times are the
+program's own notices and `--stats` lines, three runs each; peak RSS is
+`/usr/bin/time -v`, one run.
+
+| What | CPU | `--gpu` |
+| --- | --- | --- |
+| vision tower load (`[vision tower loaded in ...]`) | 2.8 s, 2.8 s, 2.8 s | 2.8 s, 2.8 s, 2.8 s |
+| 448x448 picture: 196 image rows; tower time as the first image of the process | 8.2 s, 8.7 s, 9.0 s | 5.6 s, 5.6 s, 5.6 s |
+| 1024x768 picture at the checkpoint's limits (`--image-tokens 0`): 768 image rows; tower time as the second image | 25.5 s, 26.1 s, 25.7 s | 5.1 s, 5.1 s, 5.1 s |
+| 640x480 photo with `--image-tokens 256`: 234 image rows; tower time as the only image | 9.4 s (`--fp32`), 9.9 s (int8), 10.2 s (`--int4`), one run each | 5.9 s in each weight mode, one run each |
+| peak RSS, text-only one-shot ("Describe the picture in detail.", 32 new tokens) | 2.43 GB; with `--no-vision` 2.43 GB (the tower loads at the first image only) | not measured |
+| peak RSS, the same one-shot with the 640x480 photo (`--image-tokens 256`) | 6.85 GB | not measured |
+| text-only prefill, 1733-token prompt, multimodal build (M-RoPE, no image) vs `--no-vision` | 68.8, 68.8, 68.8 vs 70.8, 69.4, 69.2 tokens/s | not repeated here (decode 160.1 vs 160.4 tokens/s, measured for commit 0d4f7b65) |
+| text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8 (one-run outlier, not repeated), 41.7, 39.8 tokens/s | |
+| greedy ids of the photo prompt equal to `--fp32` (CPU, 32 new tokens) | int8 32 of 32; `--int4` 24 of 32 (the first 22 equal) | |
+
+Under `--gpu`, 196 rows as the first image take 5.6 s and 768 rows as the
+second 5.1 s, so most of the first image's time is not per-row work; how it
+splits was not measured. The `--int4` reply under `--gpu` differs from the
+CPU `--int4` reply in one word ("shapes against" for "shapes set against");
+the `--fp32` and int8 replies are equal on both.
 
 The model is always built with `pTrainable=false` — neither program trains,
 so the per-layer error buffers and each neuron's optimizer-state volumes

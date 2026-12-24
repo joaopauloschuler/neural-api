@@ -1,0 +1,180 @@
+# NeuralCoder
+
+NeuralCoder is a terminal coding agent in Free Pascal. A language model works on
+a task by writing shell commands; NeuralCoder runs them, sends the output back
+and repeats until the model gives its final answer. There is no function
+calling: a tool is an executable that the commands call. The model is a local
+checkpoint loaded by this library, or a model of an OpenAI-style or Anthropic
+server.
+
+## Build
+
+```
+lazbuild neuralcoder/NeuralCoder.lpi
+lazbuild neuralcoder/nctree.lpi
+lazbuild neuralcoder/ncedit.lpi
+lazbuild neuralcoder/ncmsg.lpi
+lazbuild neuralcoder/ncshow.lpi
+```
+
+The five programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
+beside itself. Each program has a `--selftest`.
+
+## Run
+
+```
+NeuralCoder /path/to/model
+NeuralCoder --provider openai --endpoint http://localhost:8080/v1 --model NAME
+NeuralCoder --provider anthropic
+```
+
+`-p "task"`, or a task piped into stdin, runs one task and ends; otherwise an
+interactive session starts. `--help` lists all options.
+
+## Tags of the model
+
+| Tag | Effect |
+| --- | --- |
+| `<runcode>` | runs shell commands in the working directory |
+| `<savetofile filename="...">` | writes a file |
+| `<appendtofile filename="...">` | appends to a file |
+| `<final_answer>` | ends the turn with the answer |
+
+A turn also ends after `--max-steps` replies, or when the model writes the same reply
+without a tag three times in a row.
+
+## Approval
+
+NeuralCoder shows each command block and each file write and asks before it
+acts. `--auto-approve on` or `/auto-approve on` stops the questions.
+
+## Interactive session
+
+- `!CMD` runs a command; `!!CMD` also gives its output to the next task;
+  `!!!CMD` sends the output to the model at once
+- `/auto-approve [on|off]`, `/cd DIR`, `/pwd`, `/model [NAME]`
+- `/compress`: the model summarises all but the tasks and the recent steps
+- `/clear`, `/undo-steps [N]`, `/session-save FILE`, `/session-load FILE`
+- `/show-config` (also lists the tools), `/show-stats`, `/help`, `/exit`
+- Ctrl-C stops the running task; a `\` at the end of a line continues it
+
+## Context length
+
+Above 75% of the context length, NeuralCoder shortens the outputs and files of
+the old steps, and lets the model summarise these steps when that is not enough.
+The first task, the latest task and the recent steps stay: as many of the last 40
+steps as fit in 37.5% of the context length, and at least the last one, whose
+output is shortened when it alone is larger. The request for a summary asks for no
+reasoning, or for low effort, and limits the reply to 12.5% of the context length.
+When there is no summary and the context is 90% full, a note takes the place of the
+old steps. A local model has the length of
+`--ctx`; for a provider give `--context-length N`. Without it nothing is reduced
+unless you type `/compress`, which then keeps the last 40 steps.
+
+## Tools
+
+- `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory
+  tree with line counts; `-s` adds the signatures of Pascal files
+- `ncedit FILE --old-text TEXT --new-text TEXT [--all]`: replaces one exact text;
+  `--old-file` and `--new-file` name files that hold the texts
+
+To add a tool, put an executable in a directory named in `NEURALCODER_TOOLS`. It
+answers `--describe` with one line (its name and what it does) and `--help` with
+its usage. NeuralCoder runs every executable of these directories with
+`--describe` when it starts, so keep only tools there.
+
+The system prompt also names tmux, xdotool, ImageMagick, tesseract and a
+headless browser when they are installed. It names xdotool and shows how to take a
+screenshot only when NeuralCoder has a display (`DISPLAY` or `WAYLAND_DISPLAY`).
+
+## Pictures
+
+`ncshow FILE... [--max-side N]` shows PNG, JPEG, BMP and GIF files to the model: the
+pictures go with the output of the command block. **This sends the picture to the
+model provider.** Text that a command prints never attaches anything.
+
+- `--pictures on|off`: on by default for anthropic, off for openai, because an
+  OpenAI-style server does not tell whether its model takes pictures. A local
+  Qwen3.5 or Gemma 4 / MedGemma 2 checkpoint with a vision tower takes them unless
+  `--no-vision` or `--pictures off` is given; other local models take none.
+  Without pictures the system prompt leaves `ncshow` out.
+- A picture is scaled down to a longest side of 1568 pixels, or of `--max-side N`,
+  up to 8000. It is sent as PNG of up to 7.5 MB, with transparent parts in white.
+  `ncshow` refuses a file of more than 50 million pixels.
+- A command block shows up to 4 pictures. When the conversation holds more than 8,
+  only the newest 4 stay; a line in the text names the others.
+- `!!ncshow FILE` and `!!!ncshow FILE` show a picture yourself; `/undo-steps` takes a
+  picture out with its step. A session file keeps the text about a picture only.
+
+## Messages between agents
+
+With a name in `NEURALCODER_AGENT_NAME`, the system prompt tells the model how to
+exchange messages with other agents through the tool `ncmsg`. A message is a file
+in a folder that the agents share. The format is the one of bpsa
+(beyond-python-smolagents), so agents of both programs can share a folder. Each
+name belongs to one agent per folder.
+
+- `ncmsg send --to AGENT|all [TEXT]`: sends a message; without `TEXT`, from stdin
+- `ncmsg new [--peek]`: prints the messages not read yet
+- `ncmsg wait [--timeout S] [--peek]`: waits for one; exit code 3 on a timeout
+- `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh; it
+  answers with a message that starts with `Reset done:`
+- `ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...
+  [--max-members M]` (Linux): starts agents and waits until they listen; exit
+  code 2 when only some of them do
+- `ncmsg stop AGENT|all` (Linux): ends NeuralCoder agents that you started
+- `ncmsg list [--all]`, `ncmsg status [--all]`: the agents in the folder that an
+  agent started, and what they are doing
+
+`--name` and `--folder` replace the two variables; with several folders
+`--folder` is needed. `new` and `wait` print up to 9000 bytes of messages, name
+the file of a longer message instead of its text, and leave the rest unread.
+
+### Listeners
+
+`NeuralCoder listen MODEL` (or `--provider ...`) works without a user: the new
+messages are its next task, messages that arrive meanwhile reach the model
+between two steps, and nobody reads its final answers. It needs a name, a message
+folder and auto-approve on. It prints `Listening for messages: agent NAME, ...`
+once it waits; SIGTERM ends it. Two agents that answer each other can go on for
+ever: `NEURALCODER_MAX_SESSION_TOKENS` limits the input and output tokens of each
+listener. It warns at 80%, and ends after the run that reaches the limit, with exit
+code 1. A server that reports no token counts makes the limit ineffective.
+
+The agents of `ncmsg start` are such listeners, named `NAME-1`, `NAME-2` and so on
+after their leader, with their output in `NAME-1.log` in the message folder. **They
+act on every message without asking anybody**: whoever can write to the folder
+gives them tasks. They read only the message folder unless `--group-folder` adds
+one, and start no agents themselves unless `--max-members` allows it. An agent that
+ends stops the agents it started. While several NeuralCoders with one name run, such
+as an agent and one run as a command of it, only the first stops them.
+
+A new agent gets the model, the provider and the engine flags of its leader through
+`NEURALCODER_MEMBER_ARGUMENTS`. Set this variable to call `ncmsg start` from your own
+shell. Each agent with a local model loads its own copy of it.
+
+The commands of NeuralCoder do not get API keys. When the provider needs one,
+`ncmsg start` writes a request into a private folder that exists only while its command
+block runs, and NeuralCoder itself starts the agents: under its own name only, and with
+its own model and settings. A start that is not complete when the block ends is
+cancelled. The key is only in the environment of these processes, never in a file or an
+argument; a process of the same user can read it there through `/proc`, as it can for
+the leader. You can also start agents from a shell that has the key, with `--name` of the
+leader and always the same `--folder`: such starts count and number the agents of that
+folder only.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | keys of the providers; commands do not get them |
+| `NEURALCODER_AUTO_APPROVE` | `on` or `off`, when `--auto-approve` is not given |
+| `NEURALCODER_CONTEXT_LENGTH` | tokens a provider model can hold, when `--context-length` is not given |
+| `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
+| `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
+| `NEURALCODER_MESSAGE_POLL_SECONDS` | how often a listener looks for messages, default 60 |
+| `NEURALCODER_MAX_SESSION_TOKENS` | input and output tokens after which a listener ends; unset or 0 for no limit |
+| `NEURALCODER_MAX_GROUP_MEMBERS` | agents that this one may have running at one time, default 9; 0 for none |
+| `NEURALCODER_MEMBER_ARGUMENTS` | arguments of NeuralCoder for the agents of `ncmsg start`, one per line; NeuralCoder sets it for its commands |
+| `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |
+| `SSL_CERT_FILE` | file of trusted certificates for https servers |

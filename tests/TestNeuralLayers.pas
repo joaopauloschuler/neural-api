@@ -187,6 +187,9 @@ type
     procedure TestConvolutionInt4Int8Strided;
     procedure TestConvolutionInt4Int8Pointwise;
     procedure TestConvolutionInt4Int8FromInt8;
+    // One input scale per row (pointwise) or per input (3x3), both weight kinds
+    procedure TestConvolutionInt8InputPerRowScale;
+    procedure TestConvolutionInt4Int8InputPerRowScale;
     procedure TestConvolutionInt4RefusesUnblockedVectorSize;
     procedure TestConvolutionInt4Int8ChunkedMatchesSerial;
     procedure TestNetQuantizeWeightsInt4CountsConvertedLayers;
@@ -4999,7 +5002,7 @@ procedure AssertInt8Im2ColMatchesFP32(Conv: TNNetConvolutionBase;
 var
   Prepared: TNNetVolume;
   PreparedInt8: TNNetVolumeQuant8;
-  Scale, Tolerance, Dequantized: TNeuralFloat;
+  Scale, Dequantized: TNeuralFloat;
   MaxRawPos, RawPos: integer;
 begin
   Conv.QuantizeInputInt8();
@@ -5010,16 +5013,15 @@ begin
   TAssert.AssertEquals(TestName + ': int8 im2col SizeY', Prepared.SizeY, PreparedInt8.SizeY);
   TAssert.AssertEquals(TestName + ': int8 im2col Depth', Prepared.Depth, PreparedInt8.Depth);
   TAssert.AssertEquals(TestName + ': int8 im2col Size', Prepared.Size, PreparedInt8.Size);
-  Scale := Conv.InputScaleInt8;
-  TAssert.AssertTrue(TestName + ': scale must be positive', Scale > 0);
-  Tolerance := Scale / 2 + 1e-6;
   MaxRawPos := Prepared.Size - 1;
   for RawPos := 0 to MaxRawPos do
   begin
+    Scale := PreparedInt8.ScalePtr^[RawPos div PreparedInt8.Depth];
+    TAssert.AssertTrue(TestName + ': scale must be positive', Scale > 0);
     Dequantized := Scale * PreparedInt8.FData[RawPos];
     TAssert.AssertTrue(TestName + ': im2col element ' + IntToStr(RawPos) + ' expected ' +
       FloatToStr(Prepared.FData[RawPos]) + ' got ' + FloatToStr(Dequantized),
-      Abs(Dequantized - Prepared.FData[RawPos]) <= Tolerance);
+      Abs(Dequantized - Prepared.FData[RawPos]) <= Scale / 2 + 1e-6);
   end;
 end;
 
@@ -5817,6 +5819,141 @@ begin
   end;
 end;
 
+// Conv is pointwise over 4 rows. Row 0 times 1000 leaves rows 1..3 bit-equal to
+// a 1-row net with linked weights; a zero row has scale 1.
+procedure AssertPointwiseInt8InputPerRowScale(NN: TNNet;
+  Conv: TNNetConvolutionLinear; const TestName: string);
+const
+  RowCount = 4;
+var
+  RowNN: TNNet;
+  RowConv: TNNetConvolutionLinear;
+  Input, RowInput: TNNetVolume;
+  Depth, NeuronCount: integer;
+  RowPos, NeuronCnt: integer;
+  LargestScale: TNeuralFloat;
+begin
+  Depth := NN.GetFirstLayer().Output.Depth;
+  NeuronCount := Conv.Neurons.Count;
+  Input := TNNetVolume.Create(RowCount, 1, Depth);
+  RowInput := TNNetVolume.Create(1, 1, Depth);
+  RowNN := TNNet.Create();
+  try
+    RowNN.AddLayer(TNNetInput.Create(1, 1, Depth));
+    RowConv := TNNetConvolutionLinear.Create(NeuronCount, 1, 0, 1);
+    RowNN.AddLayer(RowConv);
+    TAssert.AssertTrue(TestName + ': the 1-row net links',
+      RowConv.LinkWeightsFrom(Conv));
+    RowConv.EnableInt8Input();
+
+    FillInt8ConvInput(Input);
+    TNNetVolume.Mul(Input.DataPtr, 1000, Depth);
+    NN.Compute(Input);
+    TAssert.AssertTrue(TestName + ': the int8-input forward runs',
+      Conv.ShouldComputeQuantInt8InputCPU());
+    LargestScale := 0;
+    for RowPos := 0 to RowCount - 1 do
+      LargestScale := Max(LargestScale, Conv.InputCopyInt8.ScalePtr^[RowPos]);
+    TAssert.AssertEquals(TestName + ': the layer keeps the largest row scale',
+      LargestScale, Conv.InputScaleInt8, 0);
+    for RowPos := 1 to RowCount - 1 do
+    begin
+      TAssert.AssertTrue(TestName + ': row 0 does not set the scale of row ' +
+        IntToStr(RowPos), Conv.InputCopyInt8.ScalePtr^[RowPos] <
+          LargestScale / 100);
+      Move(Input.FData[RowPos * Depth], RowInput.FData[0],
+        Depth * csNeuralFloatSize);
+      RowNN.Compute(RowInput);
+      TAssert.AssertTrue(TestName + ': the 1-row int8-input forward runs',
+        RowConv.ShouldComputeQuantInt8InputCPU());
+      TAssert.AssertTrue(TestName + ': the 1-row output is non-trivial',
+        RowConv.Output.GetMaxAbs() > 1e-3);
+      for NeuronCnt := 0 to NeuronCount - 1 do
+        TAssert.AssertEquals(TestName + ': row ' + IntToStr(RowPos) +
+          ' output ' + IntToStr(NeuronCnt), RowConv.Output.FData[NeuronCnt],
+          Conv.Output.FData[RowPos * NeuronCount + NeuronCnt], 0);
+    end;
+
+    for NeuronCnt := 0 to Depth - 1 do Input.FData[Depth + NeuronCnt] := 0;
+    NN.Compute(Input);
+    TAssert.AssertEquals(TestName + ': a zero row has scale 1', 1,
+      Conv.InputCopyInt8.ScalePtr^[1], 0);
+    Input.Fill(0);
+    Input.FData[0] := 1e-3;
+    NN.Compute(Input);
+    TAssert.AssertEquals(TestName + ': a zero row does not set the largest scale',
+      Conv.InputCopyInt8.ScalePtr^[0], Conv.InputScaleInt8, 0);
+  finally
+    RowNN.Free;
+    RowInput.Free;
+    Input.Free;
+  end;
+end;
+
+// Conv is 3x3 over a 4x4 input: every row of the input copy and of the column
+// matrix holds the one input scale.
+procedure AssertSpatialInt8InputOneScale(NN: TNNet;
+  Conv: TNNetConvolutionLinear; const TestName: string);
+var
+  Input: TNNetVolume;
+  RowPos: integer;
+begin
+  Input := TNNetVolume.Create(4, 4, NN.GetFirstLayer().Output.Depth);
+  try
+    FillInt8ConvInput(Input);
+    TNNetVolume.Mul(Input.DataPtr, 1000, Input.Depth);
+    NN.Compute(Input);
+    TAssert.AssertEquals(TestName + ': the scale of the whole input',
+      Input.GetMaxAbs() / 127, Conv.InputScaleInt8, 1e-4);
+    for RowPos := 0 to Conv.InputCopyInt8.ScaleCount - 1 do
+      TAssert.AssertEquals(TestName + ': input row ' + IntToStr(RowPos),
+        Conv.InputScaleInt8, Conv.InputCopyInt8.ScalePtr^[RowPos], 0);
+    for RowPos := 0 to Conv.InputPreparedInt8.ScaleCount - 1 do
+      TAssert.AssertEquals(TestName + ': column ' + IntToStr(RowPos),
+        Conv.InputScaleInt8, Conv.InputPreparedInt8.ScalePtr^[RowPos], 0);
+  finally
+    Input.Free;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestConvolutionInt8InputPerRowScale;
+var
+  NN: TNNet;
+  Conv: TNNetConvolutionLinear;
+begin
+  NN := BuildInt8Int8ConvNet(4, 1, 40, 5, 1, 0, 1, Conv);
+  try
+    AssertPointwiseInt8InputPerRowScale(NN, Conv, 'Pointwise int8 weights');
+  finally
+    NN.Free;
+  end;
+  NN := BuildInt8Int8ConvNet(4, 4, 3, 5, 3, 1, 1, Conv);
+  try
+    AssertSpatialInt8InputOneScale(NN, Conv, '3x3 int8 weights');
+  finally
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestConvolutionInt4Int8InputPerRowScale;
+var
+  NN: TNNet;
+  Conv: TNNetConvolutionLinear;
+begin
+  NN := BuildInt4Int8ConvNet(4, 1, 64, 5, 1, 0, 1, Conv);
+  try
+    AssertPointwiseInt8InputPerRowScale(NN, Conv, 'Pointwise int4 weights');
+  finally
+    NN.Free;
+  end;
+  NN := BuildInt4Int8ConvNet(4, 4, 32, 5, 3, 1, 1, Conv);
+  try
+    AssertSpatialInt8InputOneScale(NN, Conv, '3x3 int4 weights');
+  finally
+    NN.Free;
+  end;
+end;
+
 // A weight row that is not a multiple of 32 has no Q4_0 layout: the layer must
 // stay FP32 and keep computing exactly as before.
 procedure TTestNeuralLayers.TestConvolutionInt4RefusesUnblockedVectorSize;
@@ -6215,8 +6352,8 @@ begin
   end;
 end;
 
-// TNNet.EnableInt8Input arms the int8 input copy on int8-quantized weight
-// layers only, and TNNet.DisableInt8Input returns every layer to FP32 input.
+// TNNet.EnableInt8Input gives the int8 input copy to int8 layers that
+// SupportsInt8Input only; TNNet.DisableInt8Input returns them to FP32 input.
 procedure TTestNeuralLayers.TestNetEnableInt8InputCountsQuantizedLayers;
 var
   NN: TNNet;
@@ -6255,15 +6392,14 @@ begin
     NN.Compute(Input);
     BeforeOutput.Copy(ConvQuant.Output);
 
-    AssertEquals('Enabled int8-input layer count', 2, NN.EnableInt8Input());
+    AssertEquals('Enabled int8-input layer count', 1, NN.EnableInt8Input());
     AssertTrue('The FP32 convolution has no int8 input copy',
       ConvFP32.InputCopyInt8 = nil);
     AssertEquals('Quantized conv int8 input SizeX', 10, ConvQuant.InputCopyInt8.SizeX);
     AssertEquals('Quantized conv int8 input SizeY', 10, ConvQuant.InputCopyInt8.SizeY);
     AssertEquals('Quantized conv int8 input Depth', 4, ConvQuant.InputCopyInt8.Depth);
-    AssertEquals('FullConnect int8 input SizeX', 8, FullConnect.InputCopyInt8.SizeX);
-    AssertEquals('FullConnect int8 input SizeY', 8, FullConnect.InputCopyInt8.SizeY);
-    AssertEquals('FullConnect int8 input Depth', 5, FullConnect.InputCopyInt8.Depth);
+    AssertTrue('A fully connected layer has no int8-input forward',
+      FullConnect.InputCopyInt8 = nil);
 
     NN.Compute(Input);
     for NeuronCnt := 0 to MaxNeuronPos do
@@ -6283,7 +6419,6 @@ begin
     NN.DisableInt8Input();
     AssertTrue('Quantized conv int8 input is dropped', ConvQuant.InputCopyInt8 = nil);
     AssertTrue('Quantized conv int8 im2col is dropped', ConvQuant.InputPreparedInt8 = nil);
-    AssertTrue('FullConnect int8 input is dropped', FullConnect.InputCopyInt8 = nil);
     NN.Compute(Input);
     for RawPos := 0 to MaxRawPos do
       AssertTrue('Int8-weight output ' + IntToStr(RawPos) + ' is restored',

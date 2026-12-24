@@ -96,7 +96,7 @@ type
     // A kept pipeline generates at A, B (an odd latent grid), A; each image must
     // match a fresh pipeline's and the size changes read no weights file.
     procedure CheckSD15KeptSizeChange(SizeChangeCase: TSD15SizeChangeCase;
-      OnOpenCL: boolean);
+      OnOpenCL: boolean; const Folder: string = 'tiny_sd15');
     // The pipeline of fixture folder Folder (tiny_sd15, tiny_sd2).
     function CreateSDPipeline(const Folder: string): TStableDiffusionPipeline;
     // Pipeline parity checks of fixture folder Folder against its
@@ -105,7 +105,15 @@ type
     procedure CheckSDPipelineTokenIds(Pipeline: TStableDiffusionPipeline;
       const OracleFile: string);
     procedure CheckSDPipelineEmbeds(const Folder, OracleFile: string);
-    procedure CheckSDPipelineParity(const Folder, OracleFile: string);
+    // RunName set: that runs entry of an SDXL oracle (ApplySDXLRunArguments).
+    procedure CheckSDPipelineParity(const Folder, OracleFile: string;
+      const RunName: string = '');
+    // The runs entry Name of an SDXL oracle (tiny_sdxl_pipeline_io.json).
+    function SDXLOracleRun(Root: TJSONData; const Name: string): TJSONObject;
+    // OracleRun's diffusers arguments (negative prompt, clip skip, sizes) set
+    // on Pipeline; Width x Height: the run's image size (16 when absent).
+    procedure ApplySDXLRunArguments(Pipeline: TStableDiffusionPipeline;
+      OracleRun: TJSONObject; out Width, Height: integer);
     procedure CheckSDPipelineSamplers(const Folder, OracleFile,
       SamplersFile: string);
     procedure CheckSDImg2ImgParity(const Folder, OracleFile: string);
@@ -377,6 +385,8 @@ type
     // ids directly).
     function MakeChatModelDir(const Stem: string): string;
     function MakeQwen35ChatModelDir(): string;
+    // tiny_qwen3_5_vl with its own tokenizer and preprocessor_config.json.
+    function MakeQwen35VLChatModelDir(): string;
     procedure RemoveChatModelDir(const Dir: string);
     // TChatEngine.OnNotice sink: every notice line appended to FNotices.
     procedure CaptureNotice(const S: string);
@@ -394,6 +404,10 @@ type
     // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): three greedy
     // turns per window {0, 4 + tail 2, 6, the default}; same ids and logits.
     procedure RunGemma4ChatPrefillWindowParity(const ExtraArgs: array of string);
+    // tiny_qwen3_5_vl, case two_images through ChatReply: windows 4 + tail 2
+    // against token by token under ExtraArgs; same ids and final logits.
+    procedure RunQwen35VLChatPrefillWindowParity(
+      const ExtraArgs: array of string);
     // Two greedy chat turns with --prefill-window 6 --prefill-tail-window 2
     // against the token-by-token prefill; per-stage window counts asserted.
     procedure RunQwen35ChatPrefillLadderParity(const ExtraArgs: array of string);
@@ -540,6 +554,8 @@ type
     // NEVER loosen past it; fix the model instead).
     procedure AssertLogitParityWithFixture(NN: TNNet;
       const LogitsFileName: string; SeqLen, Vocab: integer);
+    procedure AssertSwinV2LogitsMatchFixture(NN: TNNet;
+      const Config: TSwinConfig);
     // BERT parity loop: feeds every "sequences"/"token_types" pair of the
     // reference fixture (JSON {"sequences", "token_types", "hidden",
     // "pooler"}) through NN as a (SeqLen,1,2) volume (ch0=token id,
@@ -709,6 +725,9 @@ type
     procedure TestChatEngineLoadsGGUF;
     procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
+    procedure TestLlamaChatInt8InputTakesInt8Path;
+    procedure TestLlamaChatInt8InputPrefillWindowParity;
+    procedure TestLlamaChatFP16OpenCLParity;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
     procedure TestQwen35ChatProfileSyncReport;
@@ -743,8 +762,17 @@ type
     // element counts that do not fill the last block.
     procedure TestNF4DequantBlockOuterBitExact;
     procedure TestNF4DequantFixtureParity;
-    procedure TestNF4ImporterLinearParity;
-    procedure TestNF4ImporterRejectsDoubleQuant;
+    procedure TestBnb4bitDequantElementRange;
+    procedure TestBnbNestedAbsmaxAgainstBitsandbytes;
+    procedure TestBnb4bitReaderAgainstBitsandbytes;
+    procedure TestBnb4bitReaderRowRanges;
+    procedure TestBnb4bitReaderSurvivesRename;
+    procedure TestBuildFromPretrainedBnb4bitLogitParity;
+    procedure TestBuildGPT2Bnb4bitLogitParity;
+    procedure TestBnb8bitCheckpointRaises;
+    procedure TestLoRAMergeOverBnb4bitBase;
+    procedure TestBnb4bitRealCheckpointAgainstBitsandbytes;
+    procedure TestLoRAMergeRefusesQuantizedGGUFBase;
     procedure TestShardedReaderMatchesSingleFile;
     procedure TestShardedLlamaLogitsBitIdentical;
     procedure TestDistilGPT2LogitParity;
@@ -754,6 +782,8 @@ type
     procedure TestQwen2LogitParity;
     procedure TestQwen3LogitParity;
     procedure TestQwen3MoeLogitParity;
+    procedure TestQwen3MoeFP16OpenCLParity;
+    procedure TestMoEInt8InputLogitDrift;
     procedure TestQwen3MoeMixedLogitParity;
     procedure TestLlama4ConfigParity;
     procedure TestLlama4LogitParity;
@@ -782,10 +812,14 @@ type
     // the CPU twin; every TNNetMamba2 must run on OpenCL.
     procedure TestMamba2FullForwardOpenCLParity;
     procedure TestNemotronHFullForwardOpenCLParity;
+    procedure TestNemotronHGroupedNormFullForwardOpenCLParity;
+    procedure TestMamba2GroupedNormFullForwardOpenCLParity;
     // tiny_mamba2 / tiny_nemotronh stepped one token at a time through
     // TNNetStreamingDecoder must match one full forward (TNNetMamba2 state).
     procedure TestMamba2StreamedDecodeParity;
     procedure TestNemotronHStreamedDecodeParity;
+    procedure TestNemotronHGroupedNormStreamedDecodeParity;
+    procedure TestMamba2GroupedNormStreamedDecodeParity;
     procedure TestMamba2StreamedDecodeOpenCLParity;
     procedure TestNemotronHStreamedDecodeOpenCLParity;
     // tiny_rwkv decoded on OpenCL against the CPU twin: every TNNetTokenShift
@@ -874,11 +908,24 @@ type
     procedure TestRWKVLogitParity;
     procedure TestMambaLogitParity;
     procedure TestFalconMambaLogitParity;
+    procedure TestFalconMambaSaveLoadKeepsLogits;
     procedure TestMamba2LogitParity;
     procedure TestRecurrentGemmaLogitParity;
     procedure TestJambaLogitParity;
+    procedure TestJambaSaveLoadKeepsLogits;
     procedure TestNemotronHLogitParity;
+    procedure TestNemotronHGroupedNormLogitParity;
+    procedure TestNemotronHBackbonePrefixLogitParity;
+    procedure TestNemotronHConfigNonFiniteNumbers;
+    procedure TestMamba2ConfigNonFiniteNumbers;
+    procedure TestMamba2GroupedNormLogitParity;
+    procedure TestMamba2FullWidthNormLogitParity;
+    procedure TestMamba2NormGroupCount;
+    procedure TestChatEngineConfigNonFiniteNumbers;
+    procedure TestNemotronHConfigRecentBlockNames;
+    procedure TestNemotronHConfigAttentionHeadDim;
     procedure TestNemotronHMoELogitParity;
+    procedure TestNemotronHMoEPerExpertLogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
     procedure TestModernBertHiddenStateParity;
@@ -909,10 +956,25 @@ type
     procedure TestEmbeddingRowOverridesOneShot;
     procedure TestGemma4MultimodalOpenCL;
     procedure TestGemma4ChatAttachments;
+    procedure TestQwen35VLChatTextOnlyUnchanged;
+    procedure TestQwen35VLChatRefusals;
+    procedure TestQwen35VLChatReservedTokens;
+    procedure TestQwen35VLChatImageTokenBudget;
+    procedure TestQwen35VLChatImagePromptIds;
+    procedure TestQwen35VLChatPlainTextPictures;
+    procedure TestGemma4ChatPlainTextPictures;
+    procedure TestQwen35VLChatReplyParity;
+    procedure TestQwen35VLChatPrefillWindowInt8Parity;
+    // two_images through ChatReply under --gpu against the CPU engine, token
+    // by token and with windows 4 + tail 2: same ids, final logits within 1e-3.
+    procedure TestQwen35VLChatOpenCLParity;
+    procedure TestQwen35VLChatSecondTurnConsistency;
+    procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
     procedure TestDeepSeekV2LogitParity;
+    procedure TestDeepSeekV2SaveLoadKeepsLogits;
     procedure TestDeepSeekV2YarnMScaleLogitParity;
     procedure TestGPTNeoConfigFromJSONFile;
     procedure TestGPTNeoLogitParity;
@@ -1377,6 +1439,15 @@ type
     procedure TestQwen3VLVisionRope;
     procedure TestQwen3VLVisionTensorSet;
     procedure TestQwen3VLVisionTowerParity;
+    procedure TestQwen35VLConfig;
+    procedure TestQwen35VLVisionTowerParity;
+    // Merged of both fixture images with Net on OpenCL (every layer forced)
+    // equals the CPU tower's within 1e-4; every layer class reached OpenCL.
+    procedure TestQwen35VLVisionTowerOpenCLParity;
+    procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
+    procedure TestQwen35VLLogitParity;
+    procedure TestQwen35VLStreamedDecodeParity;
+    procedure TestQwen3VLPreprocessResizeParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
     procedure TestQwen3VLTextEncoderWithImagesParity;
@@ -1487,6 +1558,7 @@ type
     procedure TestMaxViTLogitParity;
     procedure TestSwinV2ConfigFromJSONFile;
     procedure TestSwinV2ImageClassificationParity;
+    procedure TestSwinV2SaveLoadKeepsLogits;
     procedure TestVGGConfigParity;
     procedure TestVGGLogitParity;
     procedure TestVGGFeatureTaps;
@@ -1508,6 +1580,12 @@ type
     procedure TestSDUNetParity;
     procedure TestSDUNetLinearProjParity;
     procedure TestSDUNetSDXLParity;
+    // tiny_sdxl/unet (tools/make_pico_sdxl_pipeline_fixture.py) through
+    // SDUNetDenoiseSDXL on unet_check of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestSDUNetSDXLDiffusersParity;
+    // BuildClipTextTower's HiddenStateLayers on both tiny_sdxl text encoders
+    // against the tokens section of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestClipTextTowerHiddenStates;
     procedure TestSDUNetPerBlockHeadsParity;
     procedure TestSDUNetClassEmbedOnlyCrossParity;
     // TripoSR backbone: pico build + shapes, post-processor plane independence,
@@ -1610,6 +1688,33 @@ type
     procedure TestStableDiffusionUpscalerParity;
     procedure TestStableDiffusionUpscalerOpenCL;
     procedure TestStableDiffusion2LCMParity;
+    // tiny_sdxl (tools/make_pico_sdxl_pipeline_fixture.py) against
+    // tiny_sdxl_pipeline_io.json: config and refusals, both slots' ids, prompt
+    // embeds and pooled vector (1e-4), clip_skip 1 (1e-4).
+    procedure TestStableDiffusionXLConfig;
+    procedure TestStableDiffusionXLTokens;
+    procedure TestStableDiffusionXLEmbeds;
+    procedure TestStableDiffusionXLClipSkipParity;
+    // SDXL denoising on tiny_sdxl against tiny_sdxl_pipeline_io.json's runs:
+    // step-0 guided noise of every run, latents per step and image of
+    // zero_negative, negative_blurry, size_32x16 and micro_conditioning (1e-4);
+    // the add_embeds of every panorama window; the SDXL refusals.
+    procedure TestStableDiffusionXLGuidedNoise;
+    procedure TestStableDiffusionXLParity;
+    procedure TestStableDiffusionXLSizeConditioning;
+    procedure TestStableDiffusionXLRefusals;
+    // tiny_sdxl kept components, int8 and OpenCL against unkept / FP32 / CPU.
+    procedure TestStableDiffusionXLKeepLoaded;
+    procedure TestStableDiffusionXLInt8;
+    procedure TestStableDiffusionXLOpenCL;
+    // TStableDiffusionImg2Img on tiny_sdxl against tiny_sdxl_img2img_io.json.
+    procedure TestStableDiffusionXLImg2ImgParity;
+    // AddLoRA on tiny_sdxl against tiny_sdxl_lora_io.json (PEFT and kohya files
+    // on the UNet and both text encoders); every key merged, slot keys apart.
+    procedure TestStableDiffusionXLLoRAParity;
+    // Opt-in: a real SDXL base or Turbo folder (NEURAL_SDXL_DIR) against the
+    // output of tools/sdxl_diffusers_reference.py (NEURAL_SDXL_REFERENCE_DIR).
+    procedure TestStableDiffusionXLRealCheckpointAgainstDiffusers;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -2053,7 +2158,7 @@ type
 implementation
 
 uses
-  neuralmesh, TestNeuralMesh;
+  neuralmesh, TestNeuralMesh, neuralnumpy, neuralimagemetrics;
 
 type
   // Single-pass PixArt denoiser wrapper for the LCM smoke (TNNetLCMScheduler.
@@ -8817,6 +8922,8 @@ end;
 // copy of the same model direct-loads nothing and still ends up int4.
 // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestLlamaGGUFQ4_0DirectInt4Load;
+const
+  SingleEpsilon = 1.1920929e-7; // 2^-23
 var
   NNFP32, NNDirect, NNRequant: TNNet;
   Config, ConfigG: TLlamaConfig;
@@ -8826,7 +8933,7 @@ var
   Input, OutFP32, OutDirect, OutRequant: TNNetVolume;
   i, s2, SeqLen, Vocab: integer;
   DirectCount, DirectInt4Layers, RequantInt4Layers, Q8DirectCount: integer;
-  DirectDiff, RequantDiff: double;
+  DirectDiff, RequantDiff, RoundingTolerance: double;
 
   // Sum of |A - B| over the whole logit block.
   function AbsDiffSum(A, B: TNNetVolume): double;
@@ -8892,6 +8999,7 @@ begin
     Input.ReSize(SeqLen, 1, 1);
     DirectDiff := 0;
     RequantDiff := 0;
+    RoundingTolerance := 0;
     for s2 := 0 to 2 do
     begin
       for i := 0 to SeqLen - 1 do
@@ -8901,12 +9009,13 @@ begin
       NNRequant.Compute(Input); NNRequant.GetOutput(OutRequant);
       DirectDiff := DirectDiff + AbsDiffSum(OutDirect, OutFP32);
       RequantDiff := RequantDiff + AbsDiffSum(OutRequant, OutFP32);
+      RoundingTolerance := RoundingTolerance + SingleEpsilon * OutFP32.GetSumAbs();
     end;
-    // The direct route carries the checkpoint codes; the old route
-    // re-quantizes them through int8, so it can only be further away.
+    // Both routes may hold the same codes with block scales one single-precision
+    // step apart: the tolerance is one relative epsilon per logit.
     AssertTrue('direct sum |diff| ' + FloatToStr(DirectDiff) +
       ' must not exceed the requantized sum |diff| ' + FloatToStr(RequantDiff),
-      DirectDiff <= RequantDiff);
+      DirectDiff <= RequantDiff + RoundingTolerance);
     AssertTrue('the int4 forward must still track the FP32 forward: ' +
       FloatToStr(DirectDiff), DirectDiff < 0.5 * OutFP32.Size * 3);
 
@@ -12792,6 +12901,168 @@ begin
   end;
 end;
 
+// The int8 tiny_qwen3_moe and tiny_olmoe nets with TNNet.EnableInt8Input
+// against the same net before the call: every linear and every bank takes it.
+procedure TTestNeuralPretrained.TestMoEInt8InputLogitDrift;
+const
+  SeqLen = 8;
+
+  procedure CheckNet(NN: TNNet; const Config: TLlamaConfig;
+    const What: string);
+  var
+    Input, LogitsFP32Input, LogitsInt8Input: TNNetVolume;
+    LayerPos, TokenPos, LinearCount, BankCount: integer;
+    RelativeDrift: double;
+  begin
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    LogitsFP32Input := TNNetVolume.Create();
+    LogitsInt8Input := TNNetVolume.Create();
+    try
+      LinearCount := 0;
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerPos] is TNNetConvolution then Inc(LinearCount)
+        else if NN.Layers[LayerPos] is TNNetMoEExpertBankBase then
+          Inc(BankCount);
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(LogitsFP32Input);
+      AssertEquals(What + ': linears + banks hold the int8 input copy',
+        LinearCount + BankCount, NN.EnableInt8Input());
+      NN.Compute(Input);
+      NN.GetOutput(LogitsInt8Input);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32Input, LogitsInt8Input) /
+        LogitsFP32Input.GetMaxAbs();
+      WriteLn(Format('  %s int8 input, %d linears + %d banks: max |diff| / ' +
+        'max |logit| = %.3e', [What, LinearCount, BankCount, RelativeDrift]));
+      AssertTrue(What + ': relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 5e-2)', (RelativeDrift > 0) and (RelativeDrift < 5e-2));
+    finally
+      LogitsInt8Input.Free;
+      LogitsFP32Input.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  NN: TNNet;
+  Config: TLlamaConfig;
+begin
+  NN := BuildQwen3MoeFromSafeTensorsEx(FixturePath('tiny_qwen3_moe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_qwen3_moe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_qwen3_moe');
+  finally
+    NN.Free;
+  end;
+  NN := BuildOlmoeFromSafeTensorsEx(FixturePath('tiny_olmoe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_olmoe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_olmoe');
+  finally
+    NN.Free;
+  end;
+end;
+
+// The tiny_qwen3_moe forward on OpenCL with TNNet.OpenCLFP16 against the same
+// forward without it, with FP32 and with int8 weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen3MoeFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  SeqLen = 4;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  procedure ComputeLogits(QuantizeInt8, HalfActivations: boolean;
+    Logits: TNNetVolume);
+  var
+    NN: TNNet;
+    Config: TLlamaConfig;
+    Input: TNNetVolume;
+    What: string;
+    LayerPos, TokenPos, BankCount: integer;
+    IsGateUp: boolean;
+  begin
+    What := Format('int8 %s, half activations %s',
+      [BoolToStr(QuantizeInt8, 'on', 'off'),
+       BoolToStr(HalfActivations, 'on', 'off')]);
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    NN := BuildQwen3MoeFromSafeTensorsEx(
+      FixturePath('tiny_qwen3_moe.safetensors'), Config, SeqLen,
+      {pTrainable=}false, FixturePath('tiny_qwen3_moe_config.json'),
+      QuantizeInt8);
+    try
+      NN.OpenCLFP16 := HalfActivations;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(true);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(Logits);
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+      begin
+        IsGateUp := NN.Layers[LayerPos] is TNNetMoEExpertBankGateUp;
+        if not (IsGateUp or (NN.Layers[LayerPos] is TNNetMoEExpertBankDown)) then
+          continue;
+        Inc(BankCount);
+        AssertEquals(What + ': bank FP16Active', HalfActivations,
+          TNNetLayerConcatedWeights(NN.Layers[LayerPos]).FP16Active);
+        AssertTrue(What + ': bank ran on OpenCL',
+          NN.Layers[LayerPos].ForwardGPUCnt > 0);
+        // The gate|up bank binds the half copy the router linear cast.
+        AssertEquals(What + ': casts of bank ' + IntToStr(LayerPos),
+          Ord(HalfActivations and not IsGateUp),
+          NN.Layers[LayerPos].OpenCLCastFP16LaunchCount());
+      end;
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+    finally
+      NN.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  LogitsFP32, LogitsFP16: TNNetVolume;
+  QuantizeInt8: boolean;
+  RelativeDrift: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  LogitsFP32 := TNNetVolume.Create();
+  LogitsFP16 := TNNetVolume.Create();
+  try
+    for QuantizeInt8 := false to true do
+    begin
+      ComputeLogits(QuantizeInt8, false, LogitsFP32);
+      ComputeLogits(QuantizeInt8, true, LogitsFP16);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32, LogitsFP16) /
+        LogitsFP32.GetMaxAbs();
+      WriteLn(Format('  tiny_qwen3_moe fp16, int8 weights %s: max |diff| / ' +
+        'max |logit| = %.3e', [BoolToStr(QuantizeInt8, 'on', 'off'),
+        RelativeDrift]));
+      AssertTrue('relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 1e-2)', (RelativeDrift > 0) and (RelativeDrift < 1e-2));
+    end;
+  finally
+    LogitsFP16.Free;
+    LogitsFP32.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // Verifies the Qwen3-MoE MIXED dense/MoE stack import path (the follow-up to
 // TestQwen3MoeLogitParity, which only covers the uniform all-MoE stack).
 // tests/fixtures/tiny_qwen3_moe_mixed.* is a pico randomly-initialized
@@ -13202,7 +13473,7 @@ begin
     LStaged := NNStaged.AddLayer(TNNetPointwiseConvLinear.Create(2 * QWidth));
     LoadHeads(LStream, nil);
     Slab := TNNetVolume.Create;
-    StageTensorSlabFlat(Reader, WName, SlabRows, Hidden, Slab);
+    Reader.LoadTensorFlat(WName, Slab);
     AssertEquals('staged slab size', SlabRows * Hidden, Slab.Size);
     LoadHeads(LStaged, Slab);
     MaxNeuronPos := LStream.Neurons.Count - 1;
@@ -14804,6 +15075,24 @@ begin
   {$ENDIF}
 end;
 
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_nemotronh_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
+procedure TTestNeuralPretrained.TestMamba2GroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_mamba2_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
 // The streamed logits at position T must equal row T of the full forward, which
 // holds only if every recurrent layer carries its state between the steps.
 // Coded by Claude (AI).
@@ -14860,6 +15149,16 @@ end;
 procedure TTestNeuralPretrained.TestNemotronHStreamedDecodeParity;
 begin
   RunStreamedDecodeFullParity('tiny_nemotronh', 8);
+end;
+
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_nemotronh_groups', 8);
+end;
+
+procedure TTestNeuralPretrained.TestMamba2GroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_mamba2_groups', 8);
 end;
 
 procedure TTestNeuralPretrained.TestMamba2StreamedDecodeOpenCLParity;
@@ -15623,6 +15922,15 @@ begin
   Result := MakeChatModelDir('qwen3_5');
 end;
 
+function TTestNeuralPretrained.MakeQwen35VLChatModelDir(): string;
+begin
+  Result := MakeChatModelDir('qwen3_5_vl');
+  CopyFileTo(FixturePath('tiny_qwen3_5_vl_tokenizer.json'),
+    Result + 'tokenizer.json');
+  CopyFileTo(FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'),
+    Result + 'preprocessor_config.json');
+end;
+
 procedure TTestNeuralPretrained.CaptureNotice(const S: string);
 begin
   FNotices := FNotices + S + LineEnding;
@@ -15633,6 +15941,7 @@ begin
   DeleteFile(Dir + 'model.safetensors');
   DeleteFile(Dir + 'config.json');
   DeleteFile(Dir + 'tokenizer.json');
+  DeleteFile(Dir + 'preprocessor_config.json');
   RemoveDir(Dir);
 end;
 
@@ -17852,6 +18161,314 @@ begin
   end;
 end;
 
+// --int8-input under --cpu --int8: every linear of tiny_llama runs
+// int8 x int8, the notice counts them, and the logits drift within 5e-2.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputTakesInt8Path;
+const
+  Ctx = '16';
+  PromptLen = 4;
+  TokenCount = 10;
+  PositionCount = 4;
+  Vocab = 11;
+var
+  Dir, ErrorMsg: string;
+  Engine: TChatEngine;
+  Args: TStringList;
+  Opt: TChatOptions;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, LayerPos, LinearCount: integer;
+  ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    Args.AddStrings([Dir, '--greedy', '--max-new-tokens', '4', '--cpu',
+      '--int8', '--int8-input', '--ctx', Ctx]);
+    AssertTrue('chat options parse', ParseArgs(Args, Opt));
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    ErrorMsg := '';
+    if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    LinearCount := 0;
+    for LayerPos := 0 to Engine.NN.CountLayers() - 1 do
+      if Engine.NN.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue('linear ' + IntToStr(LayerPos) + ' runs int8 x int8',
+          TNNetConvolution(Engine.NN.Layers[LayerPos]).
+            ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue('the net has linears', LinearCount > 0);
+    AssertTrue('the notice counts ' + IntToStr(LinearCount) + ' linears: ' +
+      FNotices, Pos('[--int8-input: ' + IntToStr(LinearCount) +
+        ' layers hold int8 codes of their input (one scale per token) and' +
+        ' multiply them by their quantized weights', FNotices) > 0);
+    RunChatLogitAgreement(Dir, ['--cpu', '--int8', '--ctx', Ctx],
+      ['--cpu', '--int8', '--int8-input', '--ctx', Ctx], '',
+      Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  int8 input: %d linears, MaxRelDrift=%.3e ' +
+      'ArgmaxAgree=%d/%d', [LinearCount, MaxRelDrift, ArgmaxAgree,
+      PositionCount]));
+    AssertTrue('int8 input against FP32 input: drift ' +
+      FloatToStr(MaxRelDrift) + ' in (0, 5e-2)',
+      (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
+  finally
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// The int8-input path under --int8 (tiny_llama) and --int4 (tiny_llama_chat,
+// rows of 32): --prefill-window 4 gives the greedy reply ids of width-1 prefill.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputPrefillWindowParity;
+const
+  Ctx = 16;
+  PromptLen = 7;
+  MaxNew = 8;
+  WindowLen = 4;
+var
+  Dir: string;
+
+  // Every linear of Net takes the int8-input path.
+  procedure CheckInt8InputLinears(Net: TNNet; const NetName: string);
+  var
+    LayerPos, LinearCount: integer;
+  begin
+    LinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+      if Net.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+          ' takes the int8-input path', TNNetConvolution(Net.Layers[LayerPos]).
+          ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue(NetName + ' has linears', LinearCount > 0);
+  end;
+
+  procedure RunTurn(const WeightFlags: array of string; PrefillWindow,
+    Vocab: integer; out Turn: TChatTurnRecord);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+    Prompt: TNeuralIntegerArray;
+    TokenPos: integer;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.AddStrings([Dir, '--greedy', '--cpu', '--ctx', IntToStr(Ctx),
+        '--max-new-tokens', IntToStr(MaxNew), '--prefill-window',
+        IntToStr(PrefillWindow)]);
+      Args.AddStrings(WeightFlags);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      ErrorMsg := '';
+      if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      Turn.Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turn.Completion := Engine.LastCompletionTokens;
+      Turn.Cached := Copy(Engine.CachedTokens);
+      CheckInt8InputLinears(Engine.NN, WeightFlags[0] + ' net');
+      if PrefillWindow > 0 then
+        CheckInt8InputLinears(Engine.WindowNN, WeightFlags[0] + ' window net');
+      AssertEquals(WeightFlags[0] + ': prefill windows fed',
+        Ord(PrefillWindow > 0), Engine.LastPrefillWindows);
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckWeightMode(const Stem: string;
+    const WeightFlags: array of string; Vocab: integer);
+  var
+    Reference, Windowed: TChatTurnRecord;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      // No EOS id in the vocabulary: every reply runs to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      RunTurn(WeightFlags, 0, Vocab, Reference);
+      RunTurn(WeightFlags, WindowLen, Vocab, Windowed);
+      AssertEquals(WeightFlags[0] + ': reply tokens', MaxNew,
+        Reference.Completion);
+      AssertSameChatTurn(Reference, Windowed, WeightFlags[0]);
+    finally
+      RemoveChatModelDir(Dir);
+    end;
+  end;
+
+begin
+  CheckWeightMode('llama', ['--int8', '--int8-input'],
+    {Vocab=}11);
+  CheckWeightMode('llama_chat', ['--int4'], {Vocab=}8);
+end;
+
+// --gpu --experimental-fp16 against --gpu under --int8, --fp32 (tiny_llama) and
+// --int4 (tiny_llama_chat, rows of 32), prefill windows 0 and 4.
+procedure TTestNeuralPretrained.TestLlamaChatFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  Ctx = 16;
+  PromptLen = 6;
+  TokenCount = 8;
+  PositionCount = 4;
+  // q, k, v, o, gate+up, down of 2 blocks and the LM head, in both checkpoints.
+  LinearCount = 13;
+  MaxDriftLimit = 1e-2;
+  WindowChoices: array[0..1] of integer = (0, 4);
+var
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  HasOpenCLDevice: boolean;
+
+  // Every linear of Net has an OpenCL kernel, ran on it (the LM head only when
+  // LMHeadRuns), is int4 iff IsInt4, and is counted by CountOpenCLFP16Layers.
+  procedure CheckFP16Linears(Net: TNNet; const NetName: string;
+    LMHeadRuns, IsInt4: boolean);
+  var
+    LayerPos, OpenCLLinearCount: integer;
+    Layer: TNNetLayer;
+  begin
+    OpenCLLinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+    begin
+      Layer := Net.Layers[LayerPos];
+      if (Layer is TNNetPointwiseConvLinear) and Layer.HasOpenCL then
+      begin
+        Inc(OpenCLLinearCount);
+        AssertEquals(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
+          IsInt4, TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
+        if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+    end;
+    AssertEquals(NetName + ': linears with an OpenCL kernel', LinearCount,
+      OpenCLLinearCount);
+    AssertEquals(NetName + ': layers on the half path', OpenCLLinearCount,
+      Net.CountOpenCLFP16Layers());
+  end;
+
+  // Loads WeightFlag with --experimental-fp16; checks the counts and the notice.
+  procedure CheckFP16Load(const WeightFlag: string; WindowLen: integer);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(Dir);
+      Args.Add('--greedy'); Args.Add('--gpu'); Args.Add(WeightFlag);
+      Args.Add('--experimental-fp16');
+      Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
+      Args.Add('--max-new-tokens'); Args.Add('2');
+      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+      HasOpenCLDevice := Assigned(Engine.GpuCL);
+      if not HasOpenCLDevice then exit;
+      AssertEquals(WeightFlag + ': window twin', WindowLen > 0,
+        Assigned(Engine.WindowNN));
+      Engine.GenerateFromIds(Prompt, Engine.Opt);
+      CheckFP16Linears(Engine.NN, WeightFlag + ' net', true,
+        WeightFlag = '--int4');
+      // A prefill window stops before the LM head.
+      if WindowLen > 0 then
+        CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
+          WeightFlag = '--int4');
+      AssertTrue('the notice prints the count: ' + FNotices,
+        Pos('[--experimental-fp16: the OpenCL matmuls of ' +
+        IntToStr(LinearCount) + ' layers read their activations as half;',
+        FNotices) > 0);
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckFP16Agreement(const WeightFlag: string; WindowLen: integer);
+  var
+    CaseName: string;
+    MaxRelDrift: double;
+    ArgmaxAgree, FirstFreeRunDiff: integer;
+  begin
+    CaseName := WeightFlag + ' prefill window ' + IntToStr(WindowLen);
+    RunChatLogitAgreement(Dir,
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen)],
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen), '--experimental-fp16'],
+      '', Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  fp16 %s: MaxRelDrift=%.3e ArgmaxAgree=%d/%d',
+      [CaseName, MaxRelDrift, ArgmaxAgree, PositionCount]));
+    // 0 would mean that both sides ran the same kernels.
+    AssertTrue(CaseName + ': drift ' + FloatToStr(MaxRelDrift) +
+      ' in (0, 1e-2)', (MaxRelDrift > 0) and (MaxRelDrift < MaxDriftLimit));
+    AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
+  end;
+
+  // Load and agreement checks of WeightFlag on the tiny_<Stem> checkpoint for
+  // every prefill window.
+  procedure CheckWeightMode(const Stem, WeightFlag: string; Vocab: integer);
+  var
+    TokenPos, Choice: integer;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      // No EOS id in the vocabulary: both replies run to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      for Choice := 0 to High(WindowChoices) do
+      begin
+        CheckFP16Load(WeightFlag, WindowChoices[Choice]);
+        if not HasOpenCLDevice then exit;
+        CheckFP16Agreement(WeightFlag, WindowChoices[Choice]);
+      end;
+    finally
+      RemoveChatModelDir(Dir);
+    end;
+  end;
+
+begin
+  CheckWeightMode('llama', '--int8', {Vocab=}11);
+  if not HasOpenCLDevice then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    exit;
+  end;
+  CheckWeightMode('llama_chat', '--int4', {Vocab=}8);
+  CheckWeightMode('llama', '--fp32', {Vocab=}11);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // Opt-in: NEURAL_CHAT_CHECK_DIR names a checkpoint folder; the flag sets and
 // limits come from NEURAL_CHAT_CHECK_{REF_FLAGS,FLAGS,MAX_DRIFT,MIN_AGREE}.
 procedure TTestNeuralPretrained.TestChatReducedPrecisionRealCheckpoint;
@@ -19445,10 +20062,10 @@ end;
 // session production wraps it in, the width-256 borrowing twin's
 // NonWeightBytes stay within 2x its layer outputs (the convolution kernels'
 // FOutputRaw and bias rows are the rest); every TNNetGatedDeltaNet keeps one
-// scratch row and two matrix-state rows instead of 256 BPTT rows; the same
+// scratch row and one state row instead of 256 BPTT rows; the same
 // graph built trainable costs more than twice as much; SetTrainable(true)
 // after the build brings the BPTT caches back; and the inference forward
-// (two alternating state rows) matches the trainable forward within 1e-4.
+// (one state row, updated in place) matches the trainable forward within 1e-4.
 // The fixture config caps the context at 16, so a copy with a 4096 cap is
 // written to a temp file. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35BorrowedTwinInferenceMemory;
@@ -19518,7 +20135,7 @@ begin
       begin
         Inc(DeltaCnt);
         if FirstTrainedDelta = nil then FirstTrainedDelta := TrainedLayer;
-        // One scratch row, two state rows and FDecS against 256 BPTT rows.
+        // One scratch row, one state row and FDecS against 256 BPTT rows.
         AssertTrue(Format('DeltaNet at %d: twin %d bytes vs trainable %d',
           [LayerCnt, TwinLayer.NonWeightBytes(), TrainedLayer.NonWeightBytes()]),
           8 * TwinLayer.NonWeightBytes() < TrainedLayer.NonWeightBytes());
@@ -19553,7 +20170,7 @@ begin
     Solo.SetTrainable({pTrainable=}false);
     AssertEquals('SetTrainable(false) releases them again',
       SoloInferenceBytes, Solo.GetLastLayer().NonWeightBytes());
-    // The inference net's two alternating state rows against the trainable
+    // The inference net's one state row against the trainable
     // net's per-step cache; 1e-4 because AVX builds sum the low-memory and the
     // tiled dot products in different orders.
     Inference16 := BuildQwen35FromSafeTensorsEx(
@@ -19644,57 +20261,89 @@ begin
   end;
 end;
 
-// Same under OpenCL (PoCL here): the borrowed twin armed in the owner's
-// context holds the owner's resident int4 codes, runs its projections on the
-// device and matches a twin that uploaded its own copy. Coded by Claude (AI).
+// Same under OpenCL, with FP32 and half activations: the twin holds the
+// owner's resident int4 codes and matches a twin that uploaded its own copy.
 procedure TTestNeuralPretrained.TestLlamaBorrowedTwinInt4OpenCLParity;
 {$IFDEF OpenCL}
 const
   SeqLen = 4;
+  LinearCount = 13; // q, k, v, o, gate+up, down of 2 blocks and the LM head
 var
-  Owner, Reference, Twin: TNNet;
-  Input, OutReference, OutTwin: TNNetVolume;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
-  T, Vocab: integer;
+  OutFP32, OutFP16: TNNetVolume;
+  HalfDrift: TNeuralFloat;
+
+  // Leaves the borrowing twin's logits in OutTwin; HalfActivations sets
+  // TNNet.OpenCLFP16 on the owner and on both width-SeqLen nets.
+  procedure CheckBorrowedTwin(HalfActivations: boolean; OutTwin: TNNetVolume);
+  var
+    Owner, Reference, Twin: TNNet;
+    Input, OutReference: TNNetVolume;
+    What: string;
+    T, Vocab, HalfLayerCount: integer;
+  begin
+    What := 'borrowed int4, half activations ' +
+      BoolToStr(HalfActivations, 'on', 'off');
+    if HalfActivations then HalfLayerCount := LinearCount
+    else HalfLayerCount := 0;
+    Owner := BuildLlamaInt4FixtureTwin(1);
+    Reference := nil; Twin := nil;
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutReference := TNNetVolume.Create();
+    try
+      Reference := BuildLlamaInt4FixtureTwin(SeqLen);
+      Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
+      Owner.OpenCLFP16 := HalfActivations;
+      Reference.OpenCLFP16 := HalfActivations;
+      Twin.OpenCLFP16 := HalfActivations;
+      Owner.EnableOpenCL(PlatformId, DeviceId);
+      Reference.EnableOpenCL(PlatformId, DeviceId);
+      Twin.EnableOpenCLInContextOf(Owner);
+      AssertWeightsLinked(Twin, Owner, What);
+      AssertDeviceWeightsBorrowed(Twin, What);
+      AssertEquals(What + ': the twin sized no weight storage', 0,
+        Twin.WeightElementsSized());
+      AssertEquals(What + ': layers of the twin on the half path',
+        HalfLayerCount, Twin.CountOpenCLFP16Layers());
+      Vocab := Owner.GetLastLayer().Output.Depth;
+      for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
+      Reference.Compute(Input);
+      Reference.GetOutput(OutReference);
+      Twin.Compute(Input);
+      Twin.GetOutput(OutTwin);
+      AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, What);
+      AssertEquals(What + ': twin vs its own-copy twin: bit-identical', 0.0,
+        MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
+    finally
+      OutReference.Free;
+      Input.Free;
+      Twin.Free; // the borrower before its owner
+      Reference.Free;
+      Owner.Free;
+    end;
+  end;
+
 begin
   if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
   begin
     AssertTrue('no OpenCL device: SKIP', true);
     Exit;
   end;
-  Owner := BuildLlamaInt4FixtureTwin(1);
-  Reference := nil; Twin := nil;
-  Input := TNNetVolume.Create(SeqLen, 1, 1);
-  OutReference := TNNetVolume.Create();
-  OutTwin := TNNetVolume.Create();
+  OutFP32 := TNNetVolume.Create();
+  OutFP16 := TNNetVolume.Create();
   try
-    Reference := BuildLlamaInt4FixtureTwin(SeqLen);
-    Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
-    Owner.EnableOpenCL(PlatformId, DeviceId);
-    Reference.EnableOpenCL(PlatformId, DeviceId);
-    Twin.EnableOpenCLInContextOf(Owner);
-    AssertWeightsLinked(Twin, Owner, 'borrowed int4 device');
-    AssertDeviceWeightsBorrowed(Twin, 'borrowed int4 device');
-    AssertEquals('the twin sized no weight storage', 0,
-      Twin.WeightElementsSized());
-    Vocab := Owner.GetLastLayer().Output.Depth;
-    for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
-    Reference.Compute(Input);
-    Reference.GetOutput(OutReference);
-    Twin.Compute(Input);
-    Twin.GetOutput(OutTwin);
-    AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, 'borrowed int4 twin');
-    AssertEquals('borrowed int4 device twin vs its own-copy device twin: ' +
-      'bit-identical', 0.0, MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
-    FreeAndNil(Twin);
+    CheckBorrowedTwin(false, OutFP32);
+    CheckBorrowedTwin(true, OutFP16);
+    // 0 would mean that both twins ran the same kernels.
+    HalfDrift := MaxAbsVolumeDiff(OutFP32, OutFP16);
+    WriteLn(Format('  borrowed int4 twin, half against FP32 activations: ' +
+      'max |diff|=%.3e', [HalfDrift]));
+    AssertTrue('half activations: drift ' + FloatToStr(HalfDrift) +
+      ' in (0, 1e-2)', (HalfDrift > 0) and (HalfDrift < 1e-2));
   finally
-    OutTwin.Free;
-    OutReference.Free;
-    Input.Free;
-    Twin.Free;
-    Reference.Free;
-    Owner.Free;
+    OutFP16.Free;
+    OutFP32.Free;
   end;
 end;
 {$ELSE}
@@ -20544,6 +21193,27 @@ begin
   end;
 end;
 
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestFalconMambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TMambaConfig;
+begin
+  NN := BuildMambaFromSafeTensorsEx(
+    FixturePath('tiny_falcon_mamba.safetensors'), Config, {SeqLen=}8,
+    {pTrainable=}false, FixturePath('tiny_falcon_mamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_falcon_mamba_logits.json'), 8, Config.VocabSize);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
 // Verifies the MAMBA-2 / SSD import target (HF model_type "mamba2",
 // architectures ["Mamba2ForCausalLM"], the state-spaces/mamba2-* /
 // Codestral-Mamba family; falcon-mamba is Mamba-1-based and covered above) -
@@ -20756,6 +21426,27 @@ begin
   end;
 end;
 
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestJambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TJambaConfig;
+begin
+  NN := BuildJambaFromSafeTensorsEx(
+    FixturePath('tiny_jamba.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}false, FixturePath('tiny_jamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_jamba_logits.json'), 7, Config.VocabSize);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
 // Verifies the NEMOTRON-H import target - the suite's SECOND HYBRID decoder
 // (HF model_type "nemotron_h", architectures ["NemotronHForCausalLM"], the
 // nvidia/Nemotron-H-8B-Base / 4B / 47B family) and architecturally DISTINCT
@@ -20836,6 +21527,321 @@ begin
       FixturePath('tiny_nemotronh_logits.json'), 7, 13);
   finally
     NN.Free;
+  end;
+end;
+
+// Nemotron-H with n_groups = 2: each of the two channel spans has its own RMS;
+// one RMS over d_inner misses the logits of make_pico_nemotronh_groups_fixture.py.
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildNemotronHFromSafeTensorsEx(
+    FixturePath('tiny_nemotronh_groups.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}true, FixturePath('tiny_nemotronh_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_groups_logits.json'), 7, Config.VocabSize);
+    AssertEquals('pattern', 'MM', Config.Pattern);
+    AssertEquals('n_groups', 2, Config.NGroups);
+    AssertEquals('d_inner', 16, Config.DInner);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The tiny_nemotronh fixture renamed to the tensor names of the published
+// checkpoints ('backbone.' instead of 'model.') gives the same logits.
+procedure TTestNeuralPretrained.TestNemotronHBackbonePrefixLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  Reader: TNNetSafeTensorsReader;
+  Writer: TNNetSafeTensorsWriter;
+  Tensor: TNNetVolume;
+  PrefixedFile, TensorName: string;
+  TensorPos: integer;
+begin
+  PrefixedFile := GetTempDir(false) + 'cai_nemotronh_backbone.safetensors';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_nemotronh.safetensors'));
+  Writer := TNNetSafeTensorsWriter.Create(PrefixedFile);
+  Tensor := TNNetVolume.Create;
+  try
+    AssertTrue('fixture tensors renamed',
+      Reader.RenameTensorPrefix('model.', 'backbone.') > 0);
+    for TensorPos := 0 to Reader.Count - 1 do
+    begin
+      TensorName := Reader.TensorName(TensorPos);
+      Reader.LoadTensorFlat(TensorName, Tensor);
+      Writer.AddTensorFlat(TensorName, Reader.GetInfo(TensorName).Shape, Tensor);
+    end;
+    Writer.SaveToFile;
+  finally
+    Tensor.Free;
+    Writer.Free;
+    Reader.Free;
+  end;
+  NN := nil;
+  try
+    NN := BuildNemotronHFromSafeTensorsEx(PrefixedFile, Config, {SeqLen=}7,
+      {pTrainable=}false, FixturePath('tiny_nemotronh_config.json'));
+    AssertEquals('prefix', 'backbone.', Config.Prefix);
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+  finally
+    NN.Free;
+    DeleteFile(PrefixedFile);
+  end;
+end;
+
+// A config.json with bare Infinity / -Infinity / NaN loads through both
+// readers of BuildFromPretrained; string values holding those words are kept.
+procedure TTestNeuralPretrained.TestNemotronHConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  AssertEquals('bare numbers become strings, strings are kept',
+    '{"a": [0.0, "Infinity"], "b": "-Infinity", "c": "NaN", ' +
+    '"to Infinity": "x \" -Infinity, NaN", "d": -1}',
+    QuoteNonFiniteJSONNumbers('{"a": [0.0, Infinity], "b": -Infinity, ' +
+    '"c": NaN, "to Infinity": "x \" -Infinity, NaN", "d": -1}'));
+  AssertEquals('an escaped backslash ends no escape, a key is kept',
+    '{"NaN": "a\\", "b": "NaN"}',
+    QuoteNonFiniteJSONNumbers('{"NaN": "a\\", "b": NaN}'));
+  AssertEquals('a number at the end of the text', '"-Infinity"',
+    QuoteNonFiniteJSONNumbers('-Infinity'));
+  AssertEquals('text cut inside a number and an escape', '[-Inf "\',
+    QuoteNonFiniteJSONNumbers('[-Inf "\'));
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{ "time_step_limit": [0.0, Infinity],', []));
+    try
+      NN := BuildFromPretrained(FixturePath('tiny_nemotronh.safetensors'),
+        {SeqLen=}7, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, 13);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// A Mamba-2 config.json with the bare Infinity of the published Codestral
+// config builds the net of the fixture config.
+procedure TTestNeuralPretrained.TestMamba2ConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_mamba2_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{'#10'  "time_step_limit": ['#10'    0.0,'#10'    Infinity'#10'  ],',
+      []));
+    try
+      NN := BuildMamba2FromSafeTensorsEx(FixturePath('tiny_mamba2.safetensors'),
+        Config, {SeqLen=}8, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_mamba2_logits.json'), 8, Config.VocabSize);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// n_groups = 2 by default: each channel span has its own RMS, as in the
+// _logits.json of make_pico_mamba2_groups_fixture.py.
+procedure TTestNeuralPretrained.TestMamba2GroupedNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The same checkpoint with pMamba2FullWidthNorm matches Hugging Face's
+// unpatched mamba2 class.
+procedure TTestNeuralPretrained.TestMamba2FullWidthNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'), {pQuantizeInt8=}false,
+    {pWeightOwner=}nil, {pLoRAAdapterDir=}'', {pOmitLMHead=}false,
+    {pImageInput=}false, {pMamba2FullWidthNorm=}true);
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_full_width_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The norm-group count of every TNNetMamba2 is n_groups by default and 1 with
+// pFullWidthNorm; a d_inner that n_groups does not divide is refused.
+procedure TTestNeuralPretrained.TestMamba2NormGroupCount;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  Raised: boolean;
+
+  procedure AssertNormGroupCount(const Stem: string; FullWidthNorm: boolean;
+    ExpectedCount: integer);
+  var
+    LayerCnt, ScanCnt: integer;
+    ExpectedStructure: string;
+  begin
+    NN := BuildMamba2FromSafeTensorsEx(FixturePath(Stem + '.safetensors'),
+      Config, {pSeqLen=}8, {pTrainable=}false,
+      FixturePath(Stem + '_config.json'), {pQuantizeInt8=}false, FullWidthNorm);
+    try
+      ScanCnt := 0;
+      ExpectedStructure := 'TNNetMamba2:' + IntToStr(Config.NumHeads) + ';' +
+        IntToStr(Config.HeadDim) + ';' + IntToStr(Config.StateSize) + ';' +
+        IntToStr(Config.NGroups) + ';' + IntToStr(ExpectedCount) + ';';
+      for LayerCnt := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerCnt] is TNNetMamba2 then
+        begin
+          Inc(ScanCnt);
+          AssertEquals(Stem + ' structure, full width ' +
+            BoolToStr(FullWidthNorm, true), ExpectedStructure,
+            Copy(NN.Layers[LayerCnt].SaveStructureToString(), 1,
+            Length(ExpectedStructure)));
+        end;
+      AssertEquals(Stem + ' TNNetMamba2 count', 2, ScanCnt);
+    finally
+      NN.Free;
+    end;
+  end;
+
+begin
+  AssertNormGroupCount('tiny_mamba2_groups', false, 2);
+  AssertNormGroupCount('tiny_mamba2_groups', true, 1);
+  AssertNormGroupCount('tiny_mamba2', false, 1);
+  AssertNormGroupCount('tiny_mamba2', true, 1);
+  Config := ReadMamba2ConfigFromJSONFile(
+    FixturePath('tiny_mamba2_groups_config.json'));
+  Config.NGroups := 3;
+  Raised := false;
+  try
+    NN := BuildMamba2FromSafeTensorsWithConfig(
+      FixturePath('tiny_mamba2_groups.safetensors'), Config, {pSeqLen=}8);
+    NN.Free;
+  except
+    on E: EPretrainedImportError do
+      Raised := Pos('must be divisible by n_groups (3)', E.Message) > 0;
+  end;
+  AssertTrue('3 norm groups on 16 channels are refused', Raised);
+end;
+
+// ReadModelType and ReadConfigInt of neuralchatengine read a config.json that
+// holds a bare Infinity.
+procedure TTestNeuralPretrained.TestChatEngineConfigNonFiniteNumbers;
+var
+  ConfigFile: string;
+begin
+  ConfigFile := WriteTempJSON('{"time_step_limit": [0.0, Infinity], ' +
+    '"model_type": "mamba2", "max_position_embeddings": 4096}');
+  try
+    AssertEquals('model_type', 'mamba2', ReadModelType(ConfigFile));
+    AssertEquals('max_position_embeddings', 4096,
+      ReadConfigInt(ConfigFile, 'max_position_embeddings', -1));
+  finally
+    DeleteFile(ConfigFile);
+  end;
+end;
+
+// layers_block_type with the block names of transformers 5.17 builds the net
+// that hybrid_override_pattern "M*-M" builds.
+procedure TTestNeuralPretrained.TestNemotronHConfigRecentBlockNames;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"hybrid_override_pattern": "M*-M"', '"layers_block_type": ' +
+      '["linear_attention", "full_attention", "mlp", "linear_attention"]', []));
+    try
+      NN := BuildNemotronHFromSafeTensorsEx(
+        FixturePath('tiny_nemotronh.safetensors'), Config, {SeqLen=}7,
+        {pTrainable=}false, ConfigFile);
+      AssertEquals('pattern', 'M*-M', Config.Pattern);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// attention_head_dim (Nemotron-H-4B-Base-8K) is the attention head width and
+// wins over head_dim; without both the width is hidden_size / heads.
+procedure TTestNeuralPretrained.TestNemotronHConfigAttentionHeadDim;
+var
+  ConfigText: TStringList;
+
+  procedure CheckHeadDim(const What, HeadDimFields: string; Expected: integer);
+  var
+    ConfigFile: string;
+  begin
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"head_dim": 3,', HeadDimFields, []));
+    try
+      AssertEquals(What, Expected,
+        ReadNemotronHConfigFromJSONFile(ConfigFile).HeadDim);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  end;
+
+begin
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    AssertTrue('fixture head_dim', Pos('"head_dim": 3,', ConfigText.Text) > 0);
+    CheckHeadDim('head_dim alone', '"head_dim": 3,', 3);
+    CheckHeadDim('attention_head_dim alone', '"attention_head_dim": 5,', 5);
+    CheckHeadDim('both', '"head_dim": 3, "attention_head_dim": 5,', 5);
+    CheckHeadDim('null attention_head_dim',
+      '"attention_head_dim": null, "head_dim": 3,', 3);
+    CheckHeadDim('neither', '', 2);
+  finally
+    ConfigText.Free;
   end;
 end;
 
@@ -20929,6 +21935,29 @@ begin
   try
     AssertLogitParityWithFixture(NN,
       FixturePath('tiny_nemotronh_moe_logits.json'), 7, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The weights of tiny_nemotronh_moe in the layout of NVIDIA's published
+// 30B-A3B checkpoints: "backbone." prefix, one experts.N.up_proj.weight /
+// down_proj.weight per expert instead of the stacked slabs, and one mtp.*
+// tensor the importer must skip. Same config, same oracle logits.
+procedure TTestNeuralPretrained.TestNemotronHMoEPerExpertLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildNemotronHFromSafeTensorsEx(
+    FixturePath('tiny_nemotronh_moe_perexpert.safetensors'), Config,
+    {SeqLen=}7, {pTrainable=}false,
+    FixturePath('tiny_nemotronh_moe_config.json'));
+  try
+    AssertEquals('tensor prefix', 'backbone.', Config.Prefix);
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_moe_logits.json'), 7, Config.VocabSize);
   finally
     NN.Free;
   end;
@@ -22341,6 +23370,24 @@ begin
   end;
 end;
 
+type
+  // Gives a copy of Pixels (nil: none) and counts the calls.
+  // Coded by Claude (AI).
+  TCountingImageSource = class(TChatImageSource)
+  public
+    Pixels: TNNetVolume;
+    CreateCount: integer;
+    function CreatePixels(): TNNetVolume; override;
+  end;
+
+function TCountingImageSource.CreatePixels(): TNNetVolume;
+begin
+  Inc(CreateCount);
+  if Pixels = nil then exit(nil);
+  Result := TNNetVolume.Create();
+  Result.Copy(Pixels);
+end;
+
 // TChatEngine with attachments on the tiny_gemma4mm checkpoint: a picture
 // and a sound clip go in as one placeholder id each and come out as the
 // oracle's reply (towers + Gemma4StreamPrefill + greedy steps). The cache is
@@ -22359,7 +23406,7 @@ var
   TextCfg: TGemma4Config;
   Dir: string;
   ImgA, ImgB, WaveA, WaveB: TNNetVolume;
-  Engine, Fresh: TChatEngine;
+  Engine, Fresh, Refed: TChatEngine;
   KeyIds: TNeuralIntegerArray;
   i: integer;
   Raised: boolean;
@@ -22469,6 +23516,66 @@ var
     while E.CachedTokens[Result] >= 0 do Inc(Result);
   end;
 
+  // Refed, which feeds every prompt again, gets ImgA from an image source: the
+  // ids and logits of its Data, the pixels asked for once, bad pixels refused.
+  procedure CheckImageSource();
+  var
+    Source: TCountingImageSource;
+    DataLogits: TNNetVolume;
+    TurnCnt: integer;
+
+    procedure SourceTurn();
+    begin
+      Refed.GenerateFromIdsWithAttachments(Prompt, [ChatImageAttachment(Source),
+        ChatAttachment(cakAudio, WaveA)], Refed.Opt);
+    end;
+
+    procedure CheckRefused(const What: string);
+    var
+      IsRefused: boolean;
+    begin
+      IsRefused := false;
+      try
+        SourceTurn();
+      except
+        on E: ENeuralChatError do IsRefused := true;
+      end;
+      AssertTrue(What + ' refused', IsRefused);
+    end;
+
+  begin
+    DataLogits := TNNetVolume.Create();
+    Source := TCountingImageSource.Create();
+    try
+      Turn(Refed, ImgA, WaveA);
+      DataLogits.Copy(Refed.NN.GetLastLayer().Output);
+      Source.Width := ImgA.SizeX;
+      Source.Height := ImgA.SizeY;
+      Source.ContentHash := ChatContentHash(@ImgA.FData[0],
+        ImgA.Size * SizeOf(TNeuralFloat));
+      CheckRefused('no pixels');
+      Source.Pixels := WaveA;
+      CheckRefused('pixels of another size');
+      Source.Pixels := ImgA;
+      Source.CreateCount := 0;
+      for TurnCnt := 1 to 2 do
+      begin
+        SourceTurn();
+        CheckTurn(Refed, ImgA, WaveA, 'image source');
+        AssertEquals('image source: logits', 0,
+          DataLogits.SumDiff(Refed.NN.GetLastLayer().Output), 0);
+        AssertEquals('image source: re-fed', 0, Refed.LastReusedTokens);
+        AssertEquals('image source: pixels asked for once', 1,
+          Source.CreateCount);
+      end;
+      Source.Width := 0;
+      CheckRefused('no width');
+    finally
+      Source.Free;
+      DataLogits.Free;
+    end;
+  end;
+
 begin
   Cfg := ReadGemma4MultimodalConfigFromJSONFile(
     FixturePath('tiny_gemma4mm_config.json'));
@@ -22492,6 +23599,7 @@ begin
   Dir := MakeChatModelDir('gemma4mm');
   Engine := nil;
   Fresh := nil;
+  Refed := nil;
   try
     FNotices := '';
     Engine := NewChatSlotEngine(Dir, 256, 2,
@@ -22520,7 +23628,7 @@ begin
     CheckTurn(Engine, ImgB, WaveA, 'B+A');
     AssertEquals('another picture diverges at its first row',
       FirstKeyAt(Engine), Engine.LastPrefixTokens);
-    AssertEquals('both encoded after the picture', 2,
+    AssertEquals('the picture encoded, the clip''s soft tokens kept', 1,
       Engine.LastEncodedAttachments);
 
     // clip B with picture B: the picture is in the reused prefix
@@ -22540,6 +23648,30 @@ begin
     // the last-user count moved past both expansions
     AssertEquals('slot point at id 7 of the prompt as given',
       Engine.LastPromptTokens - 2, Engine.LastReusedTokens);
+
+    AssertEquals('the other conversation''s soft tokens dropped', 0,
+      Engine.RetainedAttachmentCount());
+
+    // --no-cache-reuse feeds the whole prompt again: the soft tokens of the
+    // attachments the cached conversation holds come back without a tower run
+    Refed := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
+      IntToStr(MaxNew), '--no-cache-reuse']);
+    Turn(Refed, ImgA, WaveA);
+    AssertEquals('re-fed turn 1 encodes both', 2, Refed.LastEncodedAttachments);
+    AssertEquals('both kept', 2, Refed.RetainedAttachmentCount());
+    Turn(Refed, ImgA, WaveA);
+    CheckTurn(Refed, ImgA, WaveA, 'A+A re-fed');
+    AssertEquals('re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('re-fed: nothing encoded', 0, Refed.LastEncodedAttachments);
+    Turn(Refed, ImgA, WaveB);
+    AssertEquals('re-fed: only the new clip encoded', 1,
+      Refed.LastEncodedAttachments);
+    AssertEquals('the picture and the new clip kept', 2,
+      Refed.RetainedAttachmentCount());
+    Refed.GenerateFromIds([2, 5, 7, 9, 4, 11, 6], Refed.Opt);
+    AssertEquals('a conversation without them keeps none', 0,
+      Refed.RetainedAttachmentCount());
+    CheckImageSource();
 
     // the windowed prefill gives the same ids
     Fresh := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
@@ -22598,6 +23730,7 @@ begin
   finally
     Engine.Free;
     Fresh.Free;
+    Refed.Free;
     RemoveChatModelDir(Dir);
     ImgA.Free; ImgB.Free; WaveA.Free; WaveB.Free;
   end;
@@ -23648,6 +24781,29 @@ begin
   finally
     Output.Free;
     Input.Free;
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the raw routing gate
+// (norm_topk_prob=false): the reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestDeepSeekV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TDeepSeekV2Config;
+begin
+  NN := BuildDeepSeekV2FromSafeTensorsEx(
+    FixturePath('tiny_deepseek_v2.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}false, FixturePath('tiny_deepseek_v2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    AssertFalse('norm_topk_prob', Config.NormTopKProb);
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_deepseek_v2_logits.json'),
+      Config.MaxPositions, Config.VocabSize);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
@@ -38906,7 +40062,7 @@ end;
 // int8 and int4 block weights (and int8 x int8 projections) against the FP32
 // transformer: the step block links the stored int8 table by reference (no
 // table bytes of its own), and the velocity drifts less than the stated share
-// of its largest FP32 value (measured 0.19% int8, 0.45% int8 x int8, 3.1% int4).
+// of its largest FP32 value (measured 0.19% int8, 0.30% int8 x int8, 3.0% int4).
 procedure TTestNeuralPretrained.TestQwenImage21TransformerQuantizedDrift;
 var
   RefRoot: TJSONData;
@@ -45096,6 +46252,396 @@ begin
   end;
 end;
 
+// tiny_qwen3_5_vl_config.json through ReadQwen3VLConfigFromJSONFile: no
+// DeepStack, the vision fields, token ids, mrope_section read but not enabled.
+procedure TTestNeuralPretrained.TestQwen35VLConfig;
+var
+  Config: TQwen3VLConfig;
+  ConfigJson: TStringList;
+  ConfigRoot: TJSONData;
+  RopeObj: TJSONObject;
+  TempFile, ErrorText: string;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  AssertEquals('text model_type', 'qwen3_5', Config.Text.ModelType);
+  AssertEquals('image token', 405, Config.ImageTokenId);
+  AssertEquals('video token', 406, Config.VideoTokenId);
+  AssertEquals('no deepstack', 0, Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('depth', 2, Config.Vision.Depth);
+  AssertEquals('hidden', 16, Config.Vision.Hidden);
+  AssertEquals('heads', 2, Config.Vision.NumHeads);
+  AssertEquals('head dim', 8, Config.Vision.HeadDim);
+  AssertEquals('intermediate', 32, Config.Vision.IntermediateSize);
+  AssertEquals('patch', 16, Config.Vision.PatchSize);
+  AssertEquals('temporal patch', 2, Config.Vision.TemporalPatchSize);
+  AssertEquals('merge', 2, Config.Vision.SpatialMergeSize);
+  AssertEquals('position table', 9, Config.Vision.NumPositionEmbeddings);
+  AssertEquals('out hidden', 16, Config.Vision.OutHidden);
+  AssertTrue('tanh GELU', Config.Vision.HiddenAct = chaGeluTanh);
+  AssertEquals('vision rope theta', 10000, Config.Vision.RopeTheta, 1e-3);
+  AssertEquals('partial rotary', 0.25, Config.Text.PartialRotaryFactor, 1e-7);
+  AssertEquals('mrope T', 2, Config.Text.MRoPESectionT);
+  AssertEquals('mrope H', 1, Config.Text.MRoPESectionH);
+  AssertEquals('mrope W', 1, Config.Text.MRoPESectionW);
+  AssertTrue('mrope interleaved', Config.Text.MRoPEInterleaved);
+  AssertFalse('M-RoPE stays off for text', Config.Text.MRoPEEnabled);
+  // Qwen3-VL keeps its listed DeepStack blocks, and [8, 16, 24] when absent.
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+  AssertEquals('qwen3_vl deepstack count', 2,
+    Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('qwen3_vl deepstack 1', 2, Config.Vision.DeepStackIndexes[1]);
+  ConfigJson := TStringList.Create;
+  ConfigRoot := nil;
+  TempFile := '';
+  try
+    ConfigJson.LoadFromFile(
+      FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    TJSONObject(TJSONObject(ConfigRoot).Find('vision_config')).Delete(
+      'deepstack_visual_indexes');
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    Config := ReadQwen3VLConfigFromJSONFile(TempFile);
+    AssertEquals('qwen3_vl default deepstack count', 3,
+      Length(Config.Vision.DeepStackIndexes));
+    AssertEquals('qwen3_vl default deepstack 2', 24,
+      Config.Vision.DeepStackIndexes[2]);
+    DeleteFile(TempFile);
+    // 2 * sum(mrope_section) must equal the rotary dims (32 * 0.25 = 8).
+    FreeAndNil(ConfigRoot);
+    ConfigJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    RopeObj := TJSONObject(TJSONObject(TJSONObject(ConfigRoot).Find(
+      'text_config')).Find('rope_parameters'));
+    RopeObj.Delete('mrope_section');
+    RopeObj.Add('mrope_section', GetJSON('[2, 1, 2]'));
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    ErrorText := '';
+    try
+      ReadQwen3VLConfigFromJSONFile(TempFile);
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('a section not summing to rotary dims/2 is refused: ' +
+      ErrorText, Pos('mrope_section sums to 5', ErrorText) > 0);
+  finally
+    if TempFile <> '' then DeleteFile(TempFile);
+    ConfigRoot.Free;
+    ConfigJson.Free;
+  end;
+end;
+
+// TQwen3VLVisionTower on tiny_qwen3_5_vl (prefix model.visual.) against the
+// oracle image_rows of every image of every model case.
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerParity;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, ImageNames, ImageRows, Pixels: TJSONArray;
+  CaseObj, ImageObj: TJSONObject;
+  Image, Merged, Expected: TNNetVolume;
+  CasePos, ImagePos, PixelPos, EncodedCount: integer;
+  ImageName: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('model_cases'));
+    EncodedCount := 0;
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      ImageNames := TJSONArray(CaseObj.Find('image_names'));
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      for ImagePos := 0 to ImageNames.Count - 1 do
+      begin
+        ImageName := ImageNames.Strings[ImagePos];
+        // uint8 HWC row-major is the (W,H,3) volume order.
+        ImageObj := TJSONObject(TJSONObject(TJSONObject(RefRoot).Find(
+          'images')).Find(ImageName));
+        Pixels := TJSONArray(ImageObj.Find('pixels'));
+        Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+          ImageObj.Get('channels', 0));
+        AssertEquals(ImageName + ' pixel count', Image.Size, Pixels.Count);
+        for PixelPos := 0 to Pixels.Count - 1 do
+          Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+        Tower.Encode(Image, Merged, []);
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          ImageName + ' image_rows', Expected);
+        AssertEquals(ImageName + ' rows', Expected.SizeX, Merged.SizeX);
+        AssertEquals(ImageName + ' depth', Expected.Depth, Merged.Depth);
+        MaxDiff := MaxAbsVolumeDiff(Merged, Expected);
+        AssertTrue(CaseObj.Get('label', '') + ' ' + ImageName +
+          ': max |diff| = ' + FloatToStr(MaxDiff) + ' must be < 1e-4',
+          MaxDiff < 1e-4);
+        Inc(EncodedCount);
+      end;
+    end;
+    AssertTrue('images A and B encoded', EncodedCount >= 2);
+  finally
+    Reader.Free;
+    Expected.Free;
+    Merged.Free;
+    Image.Free;
+    Tower.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerOpenCLParity;
+{$IFDEF OpenCL}
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  ContextNet: TNNet;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  ImagesObj, ImageObj: TJSONObject;
+  Pixels: TJSONArray;
+  Image, Patches, CPUMerged, OpenCLMerged: TNNetVolume;
+  ImagePos, PixelPos, LayerPos, GridH, GridW: integer;
+  Layer: TNNetLayer;
+  ImageName: string;
+  MaxDiff: double;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  ContextNet := nil;
+  Image := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  CPUMerged := TNNetVolume.Create;
+  OpenCLMerged := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    ImagesObj := TJSONObject(TJSONObject(RefRoot).Find('images'));
+    AssertTrue('two fixture images', ImagesObj.Count >= 2);
+    for ImagePos := 0 to ImagesObj.Count - 1 do
+    begin
+      ImageName := ImagesObj.Names[ImagePos];
+      ImageObj := TJSONObject(ImagesObj.Items[ImagePos]);
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLPreprocessImage(Image, Tower.Processor, Patches, GridH, GridW);
+      Tower.EncodePatches(Patches, GridH, GridW, CPUMerged, []);
+      Tower.EnableOpenCLInContextOf(ContextNet, true);
+      // The pico layers are below every size verdict: force them all.
+      Tower.PrepareNet(GridH, GridW);
+      Tower.Net.ForceOpenCL(true);
+      Tower.Net.EnableOpenCLInContextOf(ContextNet, true);
+      Tower.EncodePatches(Patches, GridH, GridW, OpenCLMerged, []);
+      for LayerPos := 0 to Tower.Net.GetLastLayerIdx() do
+      begin
+        Layer := Tower.Net.Layers[LayerPos];
+        if (Layer is TNNetInput) or (Layer is TNNetReshape) then continue;
+        AssertTrue(ImageName + ': layer ' + IntToStr(LayerPos) + ' ' +
+          Layer.ClassName + ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+      MaxDiff := MaxAbsVolumeDiff(CPUMerged, OpenCLMerged);
+      WriteLn('Qwen3.5-VL tower image ', ImageName, ' (', GridH, 'x', GridW,
+        ' patches): OpenCL vs CPU max |diff| ', MaxDiff);
+      AssertEquals(ImageName + ' rows', CPUMerged.SizeX, OpenCLMerged.SizeX);
+      AssertTrue(ImageName + ': max |diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      Tower.DisableOpenCL();
+    end;
+  finally
+    Reader.Free;
+    OpenCLMerged.Free;
+    CPUMerged.Free;
+    Patches.Free;
+    Image.Free;
+    Tower.Free;
+    ContextNet.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Qwen3VLResizeImageForProcessor against PIL's bicubic bytes and the
+// Qwen2VLImageProcessorPil patches of four resize cases; one EncodeResized.
+procedure TTestNeuralPretrained.TestQwen3VLPreprocessResizeParity;
+const
+  csRelativeTolerance = 1e-4;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, Pixels, ResizedPixels, GridArr, ShapeArr, FirstRow: TJSONArray;
+  CaseObj, ImageObj, ValuesObj: TJSONObject;
+  Image, Resized, Patches, Merged: TNNetVolume;
+  CasePos, PixelPos, GridH, GridW, ValuePos: integer;
+  FramePixels, FrameCount: integer;
+  CaseLabel: string;
+  ByteDiff, MaxByteDiff: TNeuralFloat;
+  ByteMismatchCount: integer;
+  PatchSum, PatchAbsSum: double;
+
+  procedure AssertRelative(const What: string; Expected, Actual: double);
+  begin
+    AssertTrue(CaseLabel + ' ' + What + ': expected ' + FloatToStr(Expected) +
+      ', got ' + FloatToStr(Actual), Abs(Actual - Expected) <=
+      csRelativeTolerance * Max(1.0, Abs(Expected)));
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  // The file holds the limits only as size.shortest_edge / longest_edge.
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  AssertEquals('min pixels from size', 2048, Processor.MinPixels);
+  AssertEquals('max pixels from size', 6144, Processor.MaxPixels);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Reader := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Resized := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('resize_cases'));
+    AssertEquals('resize cases', 4, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      CaseLabel := CaseObj.Get('label', '');
+      // uint8 HWC row-major is the (W,H,C) volume order.
+      ImageObj := TJSONObject(CaseObj.Find('image'));
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      AssertEquals(CaseLabel + ' pixel count', Image.Size, Pixels.Count);
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLResizeImageForProcessor(Image, Processor, Resized);
+      AssertEquals(CaseLabel + ' width', CaseObj.Get('resized_width', 0),
+        Resized.SizeX);
+      AssertEquals(CaseLabel + ' height', CaseObj.Get('resized_height', 0),
+        Resized.SizeY);
+      AssertEquals(CaseLabel + ' channels', 3, Resized.Depth);
+      ResizedPixels := TJSONArray(CaseObj.Find('resized_pixels'));
+      AssertEquals(CaseLabel + ' resized count', Resized.Size,
+        ResizedPixels.Count);
+      MaxByteDiff := 0;
+      ByteMismatchCount := 0;
+      for PixelPos := 0 to ResizedPixels.Count - 1 do
+      begin
+        ByteDiff := Abs(Resized.FData[PixelPos] -
+          ResizedPixels.Integers[PixelPos]);
+        if ByteDiff <> 0 then Inc(ByteMismatchCount);
+        MaxByteDiff := Max(MaxByteDiff, ByteDiff);
+      end;
+      AssertTrue(CaseLabel + ': ' + IntToStr(ByteMismatchCount) +
+        ' resized bytes differ from PIL, max |diff| = ' +
+        FloatToStr(MaxByteDiff), ByteMismatchCount = 0);
+      Qwen3VLPreprocessImage(Resized, Processor, Patches, GridH, GridW);
+      GridArr := TJSONArray(TJSONArray(CaseObj.Find('image_grid_thw')).Items[0]);
+      AssertEquals(CaseLabel + ' grid h', GridArr.Integers[1], GridH);
+      AssertEquals(CaseLabel + ' grid w', GridArr.Integers[2], GridW);
+      ValuesObj := TJSONObject(CaseObj.Find('pixel_values'));
+      ShapeArr := TJSONArray(ValuesObj.Find('shape'));
+      AssertEquals(CaseLabel + ' patch rows', ShapeArr.Integers[0],
+        Patches.SizeX);
+      // HF rows are (C, T, P, P) with the still image repeated over the T
+      // frames; Patches holds one frame, (C, P, P).
+      FramePixels := Processor.PatchSize * Processor.PatchSize;
+      FrameCount := Processor.TemporalPatchSize;
+      AssertEquals(CaseLabel + ' patch depth', ShapeArr.Integers[1],
+        FrameCount * Patches.Depth);
+      PatchSum := 0;
+      PatchAbsSum := 0;
+      for ValuePos := 0 to Patches.Size - 1 do
+      begin
+        PatchSum := PatchSum + Patches.FData[ValuePos];
+        PatchAbsSum := PatchAbsSum + Abs(Patches.FData[ValuePos]);
+      end;
+      AssertRelative('sum', ValuesObj.Get('sum', 0.0), FrameCount * PatchSum);
+      AssertRelative('abs_sum', ValuesObj.Get('abs_sum', 0.0),
+        FrameCount * PatchAbsSum);
+      FirstRow := TJSONArray(ValuesObj.Find('first_row'));
+      AssertEquals(CaseLabel + ' row 0 length', FrameCount * Patches.Depth,
+        FirstRow.Count);
+      for ValuePos := 0 to FirstRow.Count - 1 do
+        AssertRelative('row 0 value ' + IntToStr(ValuePos),
+          FirstRow.Floats[ValuePos], Patches.FData[
+          (ValuePos div (FrameCount * FramePixels)) * FramePixels +
+          ValuePos mod FramePixels]);
+    end;
+    // The tower: the last case (RGBA 52x44 -> 2x4 grid) at its original size.
+    Reader := TNNetSafeTensorsReader.Create(
+      FixturePath('tiny_qwen3_5_vl.safetensors'));
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    Tower.EncodeResized(Image, Merged, []);
+    AssertEquals(CaseLabel + ' merged rows', GridH * GridW div 4, Merged.SizeX);
+  finally
+    Merged.Free;
+    Patches.Free;
+    Resized.Free;
+    Image.Free;
+    Tower.Free;
+    Reader.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
 // The interleaved M-RoPE pair -> axis map against transformers'
 // recomposition_frequencies for four mrope_section values; the contiguous
 // TNNetMRotaryEmbedding map is unchanged; the class survives a save/load.
@@ -45164,15 +46710,16 @@ begin
   end;
 end;
 
-// Reads case CaseObj of tiny_qwen3vl_image_text_io.json: token ids and the
+// Reads an image-text case CaseObj: the token ids (key IdsKey) and the
 // merged grid of every image.
 procedure ReadQwen3VLImageTextCase(CaseObj: TJSONObject; Merge: integer;
-  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray);
+  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  const IdsKey: string = 'token_ids');
 var
   IdsArr, GridArr: TJSONArray;
   TokenPos, ImagePos: integer;
 begin
-  IdsArr := TJSONArray(CaseObj.Find('token_ids'));
+  IdsArr := TJSONArray(CaseObj.Find(IdsKey));
   SetLength(TokenIds, IdsArr.Count);
   for TokenPos := 0 to IdsArr.Count - 1 do
     TokenIds[TokenPos] := IdsArr.Integers[TokenPos];
@@ -45279,6 +46826,1353 @@ begin
     end;
   finally
     Image.Free;
+  end;
+end;
+
+// The model case labelled CaseLabel of tiny_qwen3_5_vl_io.json (Root).
+function FindQwen35VLModelCase(Root: TJSONData;
+  const CaseLabel: string): TJSONObject;
+var
+  Cases: TJSONArray;
+  CasePos: integer;
+begin
+  Cases := TJSONArray(TJSONObject(Root).Find('model_cases'));
+  for CasePos := 0 to Cases.Count - 1 do
+  begin
+    Result := TJSONObject(Cases.Items[CasePos]);
+    if Result.Get('label', '') = CaseLabel then exit;
+  end;
+  raise Exception.Create('tiny_qwen3_5_vl_io.json has no case ' + CaseLabel);
+end;
+
+// The text_only case of tiny_qwen3_5_vl through BuildFromPretrained with and
+// without pImageInput (no positions set): logits bit-equal, same fused layout.
+procedure TTestNeuralPretrained.TestQwen35TextOnlyMRoPEEqualsRoPE;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  Nets: array[boolean] of TNNet;
+  Input, Expected: TNNetVolume;
+  FusedCount, MRoPECount: array[boolean] of integer;
+  ImageInput: boolean;
+  TokenPos, LayerCnt: integer;
+  MaxDiff: double;
+begin
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Nets[false] := nil;
+  Nets[true] := nil;
+  Input := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'text_only');
+    ReadQwen3VLImageTextCase(CaseObj, 2, TokenIds, MergedHeights,
+      MergedWidths, 'input_ids');
+    Input.ReSize(Length(TokenIds), 1, 1);
+    for TokenPos := 0 to High(TokenIds) do
+      Input.FData[TokenPos] := TokenIds[TokenPos];
+    for ImageInput := false to true do
+    begin
+      Nets[ImageInput] := BuildFromPretrained(
+        FixturePath('tiny_qwen3_5_vl.safetensors'), Length(TokenIds),
+        {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+        false, nil, '', false, ImageInput);
+      FusedCount[ImageInput] := 0;
+      MRoPECount[ImageInput] := 0;
+      for LayerCnt := 0 to Nets[ImageInput].GetLastLayerIdx() do
+      begin
+        if Nets[ImageInput].Layers[LayerCnt] is TNNetFusedSDPA then
+          Inc(FusedCount[ImageInput]);
+        if Nets[ImageInput].Layers[LayerCnt] is
+           TNNetInterleavedMRotaryEmbedding then
+          Inc(MRoPECount[ImageInput]);
+      end;
+      Nets[ImageInput].Compute(Input);
+    end;
+    AssertEquals('layer count', Nets[false].CountLayers(),
+      Nets[true].CountLayers());
+    AssertEquals('one fused attention per full layer', 1, FusedCount[false]);
+    AssertEquals('same fused attention count', FusedCount[false],
+      FusedCount[true]);
+    AssertEquals('no M-RoPE without pImageInput', 0, MRoPECount[false]);
+    AssertEquals('hoisted q and k M-RoPE', 2, MRoPECount[true]);
+    MaxDiff := MaxAbsVolumeDiff(Nets[false].GetLastLayer().Output,
+      Nets[true].GetLastLayer().Output);
+    AssertTrue('M-RoPE without positions vs RoPE: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be 0', MaxDiff = 0);
+    LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+    MaxDiff := MaxAbsVolumeDiff(Nets[true].GetLastLayer().Output, Expected);
+    AssertTrue('text_only vs oracle: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Input.Free;
+    Nets[true].Free;
+    Nets[false].Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl built with pImageInput: the oracle image_rows on the
+// <|image_pad|> rows, positions and logits vs transformers (float64).
+procedure TTestNeuralPretrained.TestQwen35VLLogitParity;
+const
+  csCaseLabels: array[0..1] of string = ('one_image', 'two_images');
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  ImageRows, PosArr: TJSONArray;
+  Config: TQwen3VLConfig;
+  NN: TNNet;
+  Images: array of TQwen3VLImageEmbeds;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  PosT, PosH, PosW: TNeuralIntegerArray;
+  Mask: TQwen3VLImagePadMask;
+  Logits, Expected: TNNetVolume;
+  CasePos, ImagePos, TokenPos, LastRow: integer;
+  CaseLabel: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  NN := nil;
+  Images := nil;
+  Logits := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for CasePos := 0 to High(csCaseLabels) do
+    begin
+      CaseLabel := csCaseLabels[CasePos];
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      SetLength(PosT, Length(TokenIds));
+      SetLength(PosH, Length(TokenIds));
+      SetLength(PosW, Length(TokenIds));
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      PosArr := TJSONArray(CaseObj.Find('positions'));
+      for TokenPos := 0 to High(TokenIds) do
+      begin
+        AssertEquals(CaseLabel + ' T position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[0]).Integers[TokenPos], PosT[TokenPos]);
+        AssertEquals(CaseLabel + ' H position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[1]).Integers[TokenPos], PosH[TokenPos]);
+        AssertEquals(CaseLabel + ' W position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[2]).Integers[TokenPos], PosW[TokenPos]);
+      end;
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      SetLength(Images, ImageRows.Count);
+      for ImagePos := 0 to High(Images) do
+      begin
+        Images[ImagePos].Merged := TNNetVolume.Create;
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          CaseLabel + ' image_rows', Images[ImagePos].Merged);
+        Images[ImagePos].GridH :=
+          MergedHeights[ImagePos] * Config.Vision.SpatialMergeSize;
+        Images[ImagePos].GridW :=
+          MergedWidths[ImagePos] * Config.Vision.SpatialMergeSize;
+      end;
+      NN := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+        Length(TokenIds), {pTrainable=}false,
+        FixturePath('tiny_qwen3_5_vl_config.json'), false, nil, '', false,
+        {pImageInput=}true);
+      Qwen3VLEncodeHiddenStatesWithImages(NN, Config, TokenIds, Images,
+        {DropCount=}0, Logits, Mask);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      MaxDiff := MaxAbsVolumeDiff(Logits, Expected);
+      WriteLn('Qwen3.5-VL ', CaseLabel, ' logit max abs diff: ', MaxDiff:0:10);
+      AssertTrue(CaseLabel + ': max |logit diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      LastRow := Length(TokenIds) - 1;
+      AssertEquals(CaseLabel + ' greedy id', TJSONArray(
+        CaseObj.Find('greedy_ids')).Integers[0],
+        Logits.GetClassOnPixel(LastRow, 0));
+      FreeAndNil(NN);
+      FreeQwen3VLImageEmbeds(Images);
+    end;
+  finally
+    FreeQwen3VLImageEmbeds(Images);
+    NN.Free;
+    Expected.Free;
+    Logits.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl on KV-cache sessions: the prompt in windows of 1 and of 4
+// rows with per-row (T, H, W) positions, the oracle image_rows put in by
+// OverrideNextRows, the width-4 state handed to the width-1 session, then
+// greedy steps at row index + rope_delta: greedy ids and the last prompt
+// row's logits vs transformers.
+procedure TTestNeuralPretrained.TestQwen35VLStreamedDecodeParity;
+const
+  WindowLen = 4;
+  MaxCacheRows = 64;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Config: TQwen3VLConfig;
+  Twin1, Twin4: TNNet;
+  Session1, Session4: TNNetStreamingDecoder;
+
+  // Feeds the CaseLabel prompt in windows as wide as Session's net (the rest
+  // one row at a time on Session1), then decodes on Session1.
+  procedure CheckCase(const CaseLabel: string; Session: TNNetStreamingDecoder);
+  var
+    CaseObj: TJSONObject;
+    ImageRowsData: TJSONData;
+    GreedyArr: TJSONArray;
+    ImageRowVolumes: array of TNNetVolume;
+    TokenIds, MergedHeights, MergedWidths, PosT, PosH, PosW: TNeuralIntegerArray;
+    RowSources: array of TNeuralFloatArrPtr;
+    Expected, Window, StepIn: TNNetVolume;
+    Snap: TNNetDecoderSessionSnapshot;
+    PromptLen, Width, FedPos, TokenPos, ImagePos, ImageRow, Vocab: integer;
+    RopeDelta, GreedyPos, NextId: integer;
+    Mode: string;
+
+    // Checks the last prompt row (row Row of Src) and takes its greedy id.
+    procedure CheckLastPromptRow(Src: TNNetVolume; Row: integer);
+    var
+      TokenOut: integer;
+      MaxDiff: double;
+    begin
+      MaxDiff := 0;
+      for TokenOut := 0 to Vocab - 1 do
+        MaxDiff := Max(MaxDiff, Abs(Src.FData[Row * Vocab + TokenOut] -
+          Expected.FData[(PromptLen - 1) * Vocab + TokenOut]));
+      WriteLn('Qwen3.5-VL streamed ', Mode, ' last logits max abs diff: ',
+        MaxDiff:0:10);
+      AssertTrue(Mode + ': last prompt row max |logit diff| = ' +
+        FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+      NextId := Src.GetClassOnPixel(Row, 0);
+    end;
+
+    // One window of S from FedPos: image rows put in, per-row positions.
+    procedure FeedWindow(S: TNNetStreamingDecoder; WindowWidth: integer);
+    var
+      WindowRow, OverrideCount: integer;
+      OverrideRows: array of integer;
+      OverrideSources: array of TNeuralFloatArrPtr;
+    begin
+      Window.ReSize(WindowWidth, 1, 1);
+      SetLength(OverrideRows, WindowWidth);
+      SetLength(OverrideSources, WindowWidth);
+      OverrideCount := 0;
+      for WindowRow := 0 to WindowWidth - 1 do
+      begin
+        Window.FData[WindowRow] := TokenIds[FedPos + WindowRow];
+        if RowSources[FedPos + WindowRow] <> nil then
+        begin
+          OverrideRows[OverrideCount] := WindowRow;
+          OverrideSources[OverrideCount] := RowSources[FedPos + WindowRow];
+          Inc(OverrideCount);
+        end;
+      end;
+      if OverrideCount > 0 then
+      begin
+        SetLength(OverrideRows, OverrideCount);
+        SetLength(OverrideSources, OverrideCount);
+        TNNetEmbedding(S.Net.Layers[1]).OverrideNextRows(OverrideRows,
+          OverrideSources);
+      end;
+      if FedPos + WindowWidth = PromptLen then
+      begin
+        S.StepForward(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+        CheckLastPromptRow(S.Output(), WindowWidth - 1);
+      end
+      else
+        S.StepForwardToHidden(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+      Inc(FedPos, WindowWidth);
+    end;
+
+  begin
+    ImageRowVolumes := nil;
+    Snap := nil;
+    Expected := TNNetVolume.Create;
+    Window := TNNetVolume.Create;
+    StepIn := TNNetVolume.Create(1, 1, 1);
+    try
+      Width := Session.Net.GetFirstLayer().Output.SizeX;
+      Mode := CaseLabel + ' width ' + IntToStr(Width);
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      PromptLen := Length(TokenIds);
+      SetLength(PosT, PromptLen);
+      SetLength(PosH, PromptLen);
+      SetLength(PosW, PromptLen);
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      Vocab := Expected.Depth;
+      RopeDelta := CaseObj.Get('rope_delta', 0);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      ImageRowsData := CaseObj.Find('image_rows');
+      if ImageRowsData is TJSONArray then
+      begin
+        SetLength(ImageRowVolumes, ImageRowsData.Count);
+        for ImagePos := 0 to High(ImageRowVolumes) do
+        begin
+          ImageRowVolumes[ImagePos] := TNNetVolume.Create;
+          LoadOracleTokenTensorObject(ImageRowsData.Items[ImagePos],
+            Mode + ' image_rows', ImageRowVolumes[ImagePos]);
+        end;
+      end;
+      SetLength(RowSources, PromptLen);
+      ImagePos := -1;
+      ImageRow := 0;
+      for TokenPos := 0 to PromptLen - 1 do
+      begin
+        RowSources[TokenPos] := nil;
+        if TokenIds[TokenPos] <> Config.ImageTokenId then continue;
+        if (TokenPos = 0) or (TokenIds[TokenPos - 1] <> Config.ImageTokenId) then
+        begin
+          Inc(ImagePos);
+          ImageRow := 0;
+        end;
+        RowSources[TokenPos] := TNeuralFloatArrPtr(@ImageRowVolumes[ImagePos].
+          FData[ImageRow * ImageRowVolumes[ImagePos].Depth]);
+        Inc(ImageRow);
+      end;
+      FedPos := 0;
+      Session.Reset();
+      while PromptLen - FedPos >= Width do FeedWindow(Session, Width);
+      if Session <> Session1 then
+      begin
+        Snap := Session.Snapshot();
+        Session1.RestoreSnapshot(Snap);
+      end;
+      while FedPos < PromptLen do FeedWindow(Session1, 1);
+      for GreedyPos := 0 to GreedyArr.Count - 1 do
+      begin
+        if GreedyPos > 0 then
+        begin
+          StepIn.FData[0] := NextId;
+          Session1.StepForward(StepIn, PromptLen + GreedyPos - 1 + RopeDelta);
+          NextId := Session1.Output().GetClassOnPixel(0, 0);
+        end;
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], NextId);
+      end;
+    finally
+      for ImagePos := 0 to High(ImageRowVolumes) do
+        ImageRowVolumes[ImagePos].Free;
+      Snap.Free;
+      StepIn.Free;
+      Window.Free;
+      Expected.Free;
+    end;
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Twin1 := nil;
+  Twin4 := nil;
+  Session1 := nil;
+  Session4 := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Twin1 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      1, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, nil, '', false, {pImageInput=}true);
+    Twin4 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      WindowLen, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, {pWeightOwner=}Twin1, '', false, {pImageInput=}true);
+    Session1 := TNNetStreamingDecoder.Create(Twin1, MaxCacheRows);
+    Session4 := TNNetStreamingDecoder.Create(Twin4, MaxCacheRows);
+    CheckCase('two_images', Session1);
+    CheckCase('two_images', Session4);
+    CheckCase('text_only', Session4);
+  finally
+    Session4.Free;
+    Session1.Free;
+    Twin4.Free;
+    Twin1.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Image Name of tiny_qwen3_5_vl_io.json (Root) as a (W,H,3) volume: the
+// fixture's uint8 HWC row-major pixels are the volume order.
+procedure LoadQwen35VLFixtureImage(Root: TJSONData; const Name: string;
+  Image: TNNetVolume);
+var
+  ImageObj: TJSONObject;
+  Pixels: TJSONArray;
+  PixelPos: integer;
+begin
+  ImageObj := TJSONObject(TJSONObject(TJSONObject(Root).Find('images')).Find(
+    Name));
+  Pixels := TJSONArray(ImageObj.Find('pixels'));
+  Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+    ImageObj.Get('channels', 0));
+  for PixelPos := 0 to Pixels.Count - 1 do
+    Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+end;
+
+// TChatEngine on the tiny_qwen3_5_vl checkpoint with vision on and with
+// --no-vision: the vision engine builds M-RoPE nets (twins included) and a
+// text-only greedy reply is the same ids both ways. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatTextOnlyUnchanged;
+var
+  Dir: string;
+  Vision, TextOnly: TChatEngine;
+  Msgs: TChatMessages;
+  TokenPos: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Vision := nil;
+  TextOnly := nil;
+  try
+    FNotices := '';
+    Vision := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--prefill-window', '8',
+      '--prefill-tail-window', '3']);
+    TextOnly := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--prefill-window', '8',
+      '--prefill-tail-window', '3', '--no-vision']);
+    AssertTrue('vision on: attachments', Vision.HasMM);
+    AssertTrue('vision on: <|image_pad|> is the placeholder',
+      Vision.MMMarkersOK);
+    AssertTrue('vision on: M-RoPE net', Qwen3VLEncoderTakesImages(Vision.NN));
+    AssertTrue('vision on: M-RoPE window twin',
+      Qwen3VLEncoderTakesImages(Vision.WindowNN));
+    AssertTrue('vision on: M-RoPE tail twin',
+      Qwen3VLEncoderTakesImages(Vision.TailNN));
+    AssertFalse('--no-vision: attachments off', TextOnly.HasMM);
+    AssertFalse('--no-vision: plain net',
+      Qwen3VLEncoderTakesImages(TextOnly.NN));
+    AssertTrue('--no-vision announced',
+      Pos('[image attachments off: --no-vision]', FNotices) > 0);
+    Msgs := [ChatMessage('user', 'Say hi.')];
+    Vision.ChatReply(Msgs, Vision.Opt);
+    TextOnly.ChatReply(Msgs, TextOnly.Opt);
+    AssertTrue('a reply', Vision.LastCompletionTokens >= 1);
+    AssertEquals('same cached ids', Length(TextOnly.CachedTokens),
+      Length(Vision.CachedTokens));
+    for TokenPos := 0 to High(Vision.CachedTokens) do
+      AssertEquals('id ' + IntToStr(TokenPos), TextOnly.CachedTokens[TokenPos],
+        Vision.CachedTokens[TokenPos]);
+  finally
+    Vision.Free;
+    TextOnly.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// What TChatEngine refuses around Qwen3.5 images, each refusal leaving the
+// engine usable: images under --no-vision, markers and images that do not
+// pair up, audio, images on a text-only qwen3_5 checkpoint; and the vision-off
+// decision (only --no-vision turns vision off). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatRefusals;
+var
+  Dir, TextDir: string;
+  Engine: TChatEngine;
+  Img, Wave: TNNetVolume;
+  PixelPos: integer;
+
+  function Refused(const Content: string;
+    const Attachments: array of TChatAttachment): boolean;
+  begin
+    Result := false;
+    try
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+    except
+      on E: ENeuralChatError do Result := true;
+    end;
+  end;
+
+  procedure CheckUsable(const What: string);
+  begin
+    Engine.ChatReply([ChatMessage('user', 'Say hi.')], Engine.Opt);
+    AssertTrue(What + ': a text reply after the refusal',
+      Engine.LastCompletionTokens >= 1);
+  end;
+
+begin
+  AssertEquals('vision on without --no-vision', '',
+    ChatVisionOffReason(false));
+  AssertTrue('--no-vision', ChatVisionOffReason(true) <> '');
+  Img := TNNetVolume.Create(40, 30, 3);
+  for PixelPos := 0 to Img.Size - 1 do
+    Img.FData[PixelPos] := (PixelPos * 37) mod 256;
+  Wave := TNNetVolume.Create(1600, 1, 1);
+  Wave.Fill(0.1);
+  Dir := MakeQwen35VLChatModelDir();
+  TextDir := MakeQwen35ChatModelDir();
+  Engine := nil;
+  try
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2', '--no-vision']);
+    AssertTrue('--no-vision: an image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+    CheckUsable('--no-vision');
+    FreeAndNil(Engine);
+
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    AssertTrue('two markers, one image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'and' +
+        ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+    AssertTrue('one marker, two images refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img), ChatAttachment(cakImage, Img)]));
+    AssertTrue('an audio attachment refused',
+      Refused(ChatAttachmentMarker(cakAudio) + 'Hi',
+        [ChatAttachment(cakAudio, Wave)]));
+    CheckUsable('vision on');
+    AssertEquals('no override left', 0,
+      TNNetEmbedding(Engine.NN.Layers[1]).PendingRowOverrides());
+    FreeAndNil(Engine);
+
+    FNotices := '';
+    Engine := NewChatSlotEngine(TextDir, 16, 0, []);
+    AssertFalse('text-only qwen3_5: attachments off', Engine.HasMM);
+    AssertEquals('text-only qwen3_5: nothing to report', 0,
+      Pos('attachments off', FNotices));
+    AssertFalse('text-only qwen3_5: plain net',
+      Qwen3VLEncoderTakesImages(Engine.NN));
+    AssertTrue('text-only qwen3_5: an image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RemoveChatModelDir(TextDir);
+    Img.Free;
+    Wave.Free;
+  end;
+end;
+
+// On tiny_qwen3_5_vl the engine refuses a typed reserved vision token (with
+// or without an image), a typed <|image|> with no image and a replayed
+// assistant message that spells one, and answers text afterwards.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReservedTokens;
+const
+  csReservedTexts: array[0..4] of string = ('<|image_pad|>', '<|video_pad|>',
+    '<|vision_start|>', '<|vision_end|>', '<|vision_pad|>');
+var
+  Dir: string;
+  Engine: TChatEngine;
+  Img: TNNetVolume;
+  TextPos: integer;
+
+  function RefusalText(const Msgs: TChatMessages;
+    const Attachments: array of TChatAttachment): string;
+  begin
+    Result := '';
+    try
+      Engine.ChatReply(Msgs, Attachments, Engine.Opt);
+    except
+      on E: ENeuralChatError do Result := E.Message;
+    end;
+  end;
+
+begin
+  Img := TNNetVolume.Create(40, 30, 3);
+  Img.Fill(128);
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  try
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    for TextPos := 0 to High(csReservedTexts) do
+    begin
+      AssertTrue(csReservedTexts[TextPos] + ' typed, no image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user', 'Hi ' +
+        csReservedTexts[TextPos])], [])) > 0);
+      AssertTrue(csReservedTexts[TextPos] + ' typed with an image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user',
+        ChatAttachmentMarker(cakImage) + 'Hi ' + csReservedTexts[TextPos])],
+        [ChatAttachment(cakImage, Img)])) > 0);
+    end;
+    AssertTrue('a typed <|image|> without an image', RefusalText(
+      [ChatMessage('user', ChatAttachmentMarker(cakImage) + 'Hi')], []) <> '');
+    AssertTrue('a replayed assistant message with <|vision_end|>', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'a<|vision_end|>'),
+       ChatMessage('user', 'Say hi.')], []) <> '');
+    AssertEquals('a replayed plain assistant message', '', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'Hello.'),
+       ChatMessage('user', 'Say hi.')], []));
+    AssertTrue('a text reply after the refusals',
+      Engine.LastCompletionTokens >= 1);
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
+  end;
+end;
+
+// --image-tokens N on tiny_qwen3_5_vl (1024 pixels per row, 2..6 rows): N below
+// 2 is refused at load and before any state change; N caps the rows of a
+// 96x64 image (6 rows at 0). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatImageTokenBudget;
+var
+  Dir, ErrorMsg: string;
+  Engine, Refuser: TChatEngine;
+  Img: TNNetVolume;
+  GenOpt, LoadOpt: TChatOptions;
+  Args: TStringList;
+  CachedBefore: TNeuralIntegerArray;
+  TokenPos: integer;
+  WasRefused: boolean;
+
+  function ImageRowsOfReply(const Opt: TChatOptions): integer;
+  var
+    CachedPos: integer;
+  begin
+    Engine.ChatReply([ChatMessage('user', ChatAttachmentMarker(cakImage) +
+      'Hi')], [ChatAttachment(cakImage, Img)], Opt);
+    AssertTrue('a reply', Engine.LastCompletionTokens >= 1);
+    Result := 0;
+    for CachedPos := 0 to High(Engine.CachedTokens) do
+      if Engine.CachedTokens[CachedPos] < 0 then Inc(Result);
+  end;
+
+begin
+  Img := TNNetVolume.Create(96, 64, 3);
+  for TokenPos := 0 to Img.Size - 1 do
+    Img.FData[TokenPos] := (TokenPos * 37) mod 256;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Refuser := nil;
+  Args := TStringList.Create;
+  try
+    Args.AddStrings([Dir, '--format', 'qwen3_5', '--fp32', '--cpu',
+      '--image-tokens', '1']);
+    AssertTrue('--image-tokens 1 parses', ParseArgs(Args, LoadOpt));
+    Refuser := TChatEngine.Create();
+    AssertFalse('--image-tokens 1 refused at load',
+      Refuser.LoadModel(LoadOpt, ErrorMsg));
+    AssertTrue('the refusal names the range 2 to 6: ' + ErrorMsg,
+      Pos('2 to 6', ErrorMsg) > 0);
+
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    AssertTrue('the load notice: the checkpoint''s limits',
+      Pos('2048..6144 pixels', FNotices) > 0);
+    GenOpt := Engine.Opt;
+    AssertEquals('0: the checkpoint''s 6 rows', 6, ImageRowsOfReply(GenOpt));
+    CachedBefore := Copy(Engine.CachedTokens);
+    GenOpt.ImageSoftTokens := 1;
+    WasRefused := false;
+    try
+      ImageRowsOfReply(GenOpt);
+    except
+      on E: ENeuralChatError do WasRefused := true;
+    end;
+    AssertTrue('N = 1 refused', WasRefused);
+    AssertEquals('the refusal left the cache', Length(CachedBefore),
+      Length(Engine.CachedTokens));
+    for TokenPos := 0 to High(CachedBefore) do
+      AssertEquals('cached id ' + IntToStr(TokenPos), CachedBefore[TokenPos],
+        Engine.CachedTokens[TokenPos]);
+    GenOpt.ImageSoftTokens := 3;
+    AssertTrue('N = 3: at most 3 rows', ImageRowsOfReply(GenOpt) <= 3);
+    // smart_resize's max_pixels branch: 32x32, below min_pixels, kept as HF does.
+    GenOpt.ImageSoftTokens := 2;
+    AssertEquals('N = 2: 1 row', 1, ImageRowsOfReply(GenOpt));
+    GenOpt.ImageSoftTokens := 100;
+    AssertEquals('N = 100: the checkpoint''s 6 rows', 6,
+      ImageRowsOfReply(GenOpt));
+  finally
+    Engine.Free;
+    Refuser.Free;
+    Args.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
+  end;
+end;
+
+// An image reply on tiny_qwen3_5_vl runs end to end, and the prompt the engine
+// expands from the '<|image|>' markers is the fixture's input_ids (a negative
+// content key at every <|image_pad|> row). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatImagePromptIds;
+var
+  Dir: string;
+  Engine: TChatEngine;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+
+  procedure CheckCase(const CaseLabel, Content: string);
+  var
+    CaseObj: TJSONObject;
+    InputIds, ImageNames: TJSONArray;
+    Images: array of TNNetVolume;
+    Attachments: array of TChatAttachment;
+    ImagePos, TokenPos, ImagePadId: integer;
+  begin
+    CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+    ImagePadId := TJSONObject(RefRoot).Get('image_token_id', -1);
+    ImageNames := TJSONArray(CaseObj.Find('image_names'));
+    InputIds := TJSONArray(CaseObj.Find('input_ids'));
+    SetLength(Images, ImageNames.Count);
+    SetLength(Attachments, ImageNames.Count);
+    for ImagePos := 0 to High(Images) do Images[ImagePos] := nil;
+    try
+      for ImagePos := 0 to High(Images) do
+      begin
+        Images[ImagePos] := TNNetVolume.Create;
+        LoadQwen35VLFixtureImage(RefRoot, ImageNames.Strings[ImagePos],
+          Images[ImagePos]);
+        Attachments[ImagePos] := ChatAttachment(cakImage, Images[ImagePos]);
+      end;
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments,
+        Engine.Opt);
+      AssertTrue(CaseLabel + ': a reply', Engine.LastCompletionTokens >= 1);
+      AssertEquals(CaseLabel + ': prompt tokens', InputIds.Count,
+        Engine.LastPromptTokens);
+      for TokenPos := 0 to InputIds.Count - 1 do
+        if InputIds.Integers[TokenPos] = ImagePadId then
+          AssertTrue(CaseLabel + ': key at <|image_pad|> ' + IntToStr(TokenPos),
+            Engine.CachedTokens[TokenPos] < 0)
+        else
+          AssertEquals(CaseLabel + ': prompt id ' + IntToStr(TokenPos),
+            InputIds.Integers[TokenPos], Engine.CachedTokens[TokenPos]);
+    finally
+      for ImagePos := 0 to High(Images) do Images[ImagePos].Free;
+    end;
+  end;
+
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '3']);
+    CheckCase('one_image', ChatAttachmentMarker(cakImage) +
+      'What is in the picture?');
+    AssertEquals('one_image: one image encoded', 1,
+      Engine.LastEncodedAttachments);
+    AssertTrue('vision tower loaded', Pos('vision tower loaded', FNotices) > 0);
+    CheckCase('two_images', ChatAttachmentMarker(cakImage) + 'and' +
+      ChatAttachmentMarker(cakImage) + 'Which one is red?');
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+type
+  TChatAttachments = array of TChatAttachment;
+
+// The user message of case CaseObj (its only message) with an image marker per
+// image part, and its images as attachments (Images: owned by the caller).
+procedure LoadQwen35VLCaseMessage(Root: TJSONData; CaseObj: TJSONObject;
+  out Content: string; var Images: array of TNNetVolume;
+  out Attachments: TChatAttachments);
+var
+  ContentData: TJSONData;
+  Part: TJSONObject;
+  PartPos, ImagePos: integer;
+begin
+  ContentData := TJSONObject(TJSONArray(CaseObj.Find('messages')).Items[0]).
+    Find('content');
+  Content := '';
+  SetLength(Attachments, 0);
+  if ContentData.JSONType = jtString then
+  begin
+    Content := ContentData.AsString;
+    exit;
+  end;
+  ImagePos := 0;
+  for PartPos := 0 to ContentData.Count - 1 do
+  begin
+    Part := TJSONObject(ContentData.Items[PartPos]);
+    if Part.Get('type', '') = 'image' then
+    begin
+      Images[ImagePos] := TNNetVolume.Create;
+      LoadQwen35VLFixtureImage(Root, Part.Get('image', ''), Images[ImagePos]);
+      SetLength(Attachments, ImagePos + 1);
+      Attachments[ImagePos] := ChatAttachment(cakImage, Images[ImagePos]);
+      Inc(ImagePos);
+      Content := Content + ChatAttachmentMarker(cakImage);
+    end
+    else Content := Content + Part.Get('text', '');
+  end;
+end;
+
+// PlainTextContent on tiny_qwen3_5_vl: a picture in LeadingTokens gives the
+// ids of its marker with the option off; the markers in a content are text.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatPlainTextPictures;
+const
+  csForged = ' <|image_pad|> <|image|> <|vision_end|>';
+var
+  Dir, Content: string;
+  Engine: TChatEngine;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs, TextMsgs: TChatMessages;
+  Opt: TChatOptions;
+  Expected: TNeuralIntegerArray;
+  TokenPos, ImageRows, WantedTokens: integer;
+  WasRefused: boolean;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Engine := NewChatSlotEngine(Dir, 256, 2, ['--format', 'qwen3_5',
+      '--max-new-tokens', '3']);
+    Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+    Expected := Copy(Engine.CachedTokens);
+
+    Opt := Engine.Opt;
+    Opt.PlainTextContent := true;
+    Opt.NoCacheReuse := true;
+    Msgs := [ChatMessage('user', StringReplace(Content,
+      ChatAttachmentMarker(cakImage), '', []))];
+    Msgs[0].LeadingTokens := [Engine.MMConfig.ImagePlaceholderText];
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertEquals('ids with the option on', Length(Expected),
+      Length(Engine.CachedTokens));
+    for TokenPos := 0 to High(Expected) do
+      AssertEquals('id with the option on ' + IntToStr(TokenPos),
+        Expected[TokenPos], Engine.CachedTokens[TokenPos]);
+
+    Opt.NoCacheReuse := false;
+    Msgs[0].Content := Msgs[0].Content + csForged;
+    TextMsgs := Copy(Msgs);
+    WantedTokens := Engine.ImagePromptTokens(Images[0].SizeX, Images[0].SizeY,
+      Opt) - 1 + Length(EncodeChat(Engine.Tokenizer, Engine.ChatFormat,
+      TextMsgs, ChatTemplateOptions(true, false, Opt.ReasoningEffort, true)));
+    Msgs := [Msgs[0], ChatMessage('assistant', Engine.ChatReply(Msgs,
+      Attachments, Opt)), ChatMessage('user', 'Hi' + csForged)];
+    AssertEquals('prompt tokens', WantedTokens, Engine.LastPromptTokens);
+    ImageRows := 0;
+    for TokenPos := 0 to High(Engine.CachedTokens) do
+    begin
+      if Engine.CachedTokens[TokenPos] < 0 then Inc(ImageRows);
+      AssertTrue('no placeholder from a content', Engine.CachedTokens[TokenPos]
+        <> Engine.MMConfig.TokenIds.ImagePlaceholder);
+    end;
+    AssertEquals('rows of the one picture', Engine.ImagePromptTokens(
+      Images[0].SizeX, Images[0].SizeY, Opt) - 2, ImageRows);
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertTrue('the next turn reuses the picture',
+      Engine.LastReusedTokens > ImageRows + 2);
+    AssertEquals('and encodes nothing', 0, Engine.LastEncodedAttachments);
+    AssertEquals('its soft tokens are kept', 1,
+      Engine.RetainedAttachmentCount());
+
+    WasRefused := false;
+    try
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Opt);
+    except
+      on E: ENeuralChatError do WasRefused := true;
+    end;
+    AssertTrue('a marker in the content is no place for a picture', WasRefused);
+  finally
+    Engine.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// The same on tiny_gemma4mm, with a tokenizer of its 24 ids: LeadingTokens
+// gives the ids of the marker with the option off, a typed marker is text.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4ChatPlainTextPictures;
+const
+  // The byte-level BPE letter of a line end.
+  csLineEndLetter = #$C4#$8A;
+  csTokenizer = '{"added_tokens":[{"id":0,"content":"<bos>","special":true},' +
+    '{"id":1,"content":"<|turn>","special":true},' +
+    '{"id":2,"content":"<turn|>","special":true},' +
+    '{"id":13,"content":"<|image|>","special":true},' +
+    '{"id":14,"content":"<|audio|>","special":true}],' +
+    '"pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false},' +
+    '"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","merges":[],' +
+    '"vocab":{"<bos>":0,"<|turn>":1,"<turn|>":2,"u":3,"s":4,"e":5,"r":6,' +
+    '"m":7,"o":8,"d":9,"l":10,"' + csLineEndLetter + '":11,"i":12,' +
+    '"<|image|>":13,"<|audio|>":14,"boi":15,"eoi":16,"boa":17,"eoa":18,' +
+    '"video":19,"a":20,"g":21,"<":22,"|":23}}}';
+var
+  Dir: string;
+  Engine: TChatEngine;
+  Tokenizer: TStringList;
+  Image: TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  Opt: TChatOptions;
+  Expected: TNeuralIntegerArray;
+  TokenPos, ImageRows: integer;
+begin
+  Dir := MakeChatModelDir('gemma4mm');
+  Engine := nil;
+  Tokenizer := TStringList.Create();
+  Image := TNNetVolume.Create(30, 20, 3);
+  try
+    for TokenPos := 0 to Image.Size - 1 do
+      Image.FData[TokenPos] := (TokenPos * 37) mod 256;
+    Attachments := [ChatAttachment(cakImage, Image)];
+    Tokenizer.Text := csTokenizer;
+    Tokenizer.SaveToFile(Dir + 'tokenizer.json');
+    Engine := NewChatSlotEngine(Dir, 256, 2, ['--format', 'gemma4']);
+    AssertTrue('markers encode', Engine.MMMarkersOK);
+    Engine.ChatReply([ChatMessage('user', 'rude'), ChatMessage('assistant',
+      'dull'), ChatMessage('user', '<|image|>sure')], Attachments, Engine.Opt);
+    Expected := Copy(Engine.CachedTokens, 0, Engine.LastPromptTokens);
+
+    Opt := Engine.Opt;
+    Opt.PlainTextContent := true;
+    Opt.NoCacheReuse := true;
+    Msgs := [ChatMessage('user', 'rude'), ChatMessage('assistant', 'dull'),
+      ChatMessage('user', 'sure')];
+    Msgs[2].LeadingTokens := [Engine.MMConfig.ImagePlaceholderText];
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertEquals('prompt tokens', Length(Expected), Engine.LastPromptTokens);
+    for TokenPos := 0 to High(Expected) do
+      AssertEquals('id ' + IntToStr(TokenPos), Expected[TokenPos],
+        Engine.CachedTokens[TokenPos]);
+
+    Msgs[0].Content := 'rude<|image|>';
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertTrue('the typed marker is text',
+      Engine.LastPromptTokens > Length(Expected));
+    ImageRows := 0;
+    for TokenPos := 0 to Engine.LastPromptTokens - 1 do
+      if Engine.CachedTokens[TokenPos] < 0 then Inc(ImageRows);
+    AssertEquals('rows of the one picture',
+      Engine.ImagePromptTokens(30, 20, Opt) - 2, ImageRows);
+  finally
+    Engine.Free;
+    Image.Free;
+    Tokenizer.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// ChatReply on tiny_qwen3_5_vl with the fixture's messages and images: the
+// reply ids are the reference greedy_ids, token by token and with prefill
+// windows of 4 and tail windows of 2. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReplyParity;
+const
+  csCaseLabels: array[0..2] of string = ('one_image', 'two_images',
+    'text_only');
+  GreedyCount = 8;
+var
+  Dir: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Engine: TChatEngine;
+  WindowRun: boolean;
+
+  procedure CheckCase(const CaseLabel: string);
+  var
+    CaseObj: TJSONObject;
+    GreedyArr: TJSONArray;
+    Content, Mode: string;
+    Images: array[0..1] of TNNetVolume;
+    Attachments: TChatAttachments;
+    PromptLen, GreedyPos: integer;
+  begin
+    Mode := CaseLabel;
+    if WindowRun then Mode := Mode + ' windows 4/2';
+    Images[0] := nil;
+    Images[1] := nil;
+    try
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      PromptLen := Engine.LastPromptTokens;
+      AssertEquals(Mode + ': prompt tokens', TJSONArray(
+        CaseObj.Find('input_ids')).Count, PromptLen);
+      // CachedTokens ends one id before the last sampled one.
+      AssertTrue(Mode + ': ' + IntToStr(GreedyCount) + ' ids decoded',
+        Length(Engine.CachedTokens) >= PromptLen + GreedyCount);
+      if WindowRun and (CaseLabel <> 'text_only') then
+        AssertTrue(Mode + ': windows used', Engine.LastPrefillWindows > 0);
+      for GreedyPos := 0 to GreedyCount - 1 do
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos],
+          Engine.CachedTokens[PromptLen + GreedyPos]);
+    finally
+      Images[0].Free;
+      Images[1].Free;
+    end;
+  end;
+
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1), '--prefill-window',
+          '4', '--prefill-tail-window', '2'])
+      else
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1)]);
+      CheckCase('one_image');
+      CheckCase('two_images');
+      if not WindowRun then CheckCase('text_only');
+      FreeAndNil(Engine);
+    end;
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.RunQwen35VLChatPrefillWindowParity(
+  const ExtraArgs: array of string);
+const
+  MaxNew = 8;
+var
+  Dir, Content, ModeName: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  RunPos, ArgPos, PromptLen, GreedyPos, SameAsFP32: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      RunPos := Ord(WindowRun);
+      EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+        IntToStr(MaxNew)];
+      if WindowRun then
+        Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+          EngineArgs, Length(EngineArgs));
+      for ArgPos := 0 to High(ExtraArgs) do
+        Insert(ExtraArgs[ArgPos], EngineArgs, Length(EngineArgs));
+      Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+      ModeName := ChatWeightModeName(Engine.Opt.WeightMode);
+      AssertTrue(ModeName + ': quantized weights',
+        Engine.Opt.WeightMode <> cwmFP32);
+      Turns[RunPos].Reply := Engine.ChatReply([ChatMessage('user', Content)],
+        Attachments, Engine.Opt);
+      Turns[RunPos].Completion := Engine.LastCompletionTokens;
+      Turns[RunPos].Cached := Copy(Engine.CachedTokens);
+      Logits[RunPos].Copy(Engine.Session.Output());
+      AssertEquals(ModeName + ': windows used', WindowRun,
+        Engine.LastPrefillWindows > 0);
+      PromptLen := Engine.LastPromptTokens;
+      FreeAndNil(Engine);
+    end;
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    SameAsFP32 := 0;
+    for GreedyPos := 0 to Length(Turns[0].Cached) - PromptLen - 1 do
+      if (GreedyPos < GreedyArr.Count) and (GreedyArr.Integers[GreedyPos] =
+        Turns[0].Cached[PromptLen + GreedyPos]) then Inc(SameAsFP32);
+    WriteLn('Qwen3.5-VL two_images --', ModeName, ': ', SameAsFP32,
+      ' of ', Length(Turns[0].Cached) - PromptLen,
+      ' decoded ids equal the fp32 reference; logit diff ',
+      MaxAbsVolumeDiff(Logits[0], Logits[1]));
+    AssertSameChatTurn(Turns[0], Turns[1], ModeName + ' windows 4/2');
+    AssertEquals(ModeName + ' windows 4/2: final logits', 0,
+      MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-5);
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatPrefillWindowInt8Parity;
+begin
+  RunQwen35VLChatPrefillWindowParity(['--int8', '--kv-int8']);
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatOpenCLParity;
+{$IFDEF OpenCL}
+const
+  MaxNew = 8;
+  Devices: array[0..1] of string = ('--cpu', '--gpu');
+var
+  Dir, Content, Mode: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  DevicePos, PromptLen, GreedyPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then Mode := 'windows 4/2' else Mode := 'token by token';
+      for DevicePos := 0 to 1 do
+      begin
+        EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+          IntToStr(MaxNew + 1), Devices[DevicePos]];
+        if WindowRun then
+          Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+            EngineArgs, Length(EngineArgs));
+        Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+        AssertEquals(Mode + ': OpenCL on for ' + Devices[DevicePos],
+          DevicePos = 1, Assigned(Engine.GpuCL));
+        Turns[DevicePos].Reply := Engine.ChatReply(
+          [ChatMessage('user', Content)], Attachments, Engine.Opt);
+        Turns[DevicePos].Completion := Engine.LastCompletionTokens;
+        Turns[DevicePos].Cached := Copy(Engine.CachedTokens);
+        Logits[DevicePos].Copy(Engine.Session.Output());
+        AssertEquals(Mode + ': two images encoded', 2,
+          Engine.LastEncodedAttachments);
+        if DevicePos = 1 then
+        begin
+          AssertAllOnDevice(Engine.NN, TNNetInterleavedMRotaryEmbedding,
+            Mode + ' width-1 net');
+          AssertTrue(Mode + ': vision tower on OpenCL',
+            Engine.QwenVisionTower.OpenCLEnabled());
+          AssertAllOnDevice(Engine.QwenVisionTower.Net, TNNetFusedSDPA,
+            Mode + ' vision tower net');
+          if WindowRun then
+            AssertAllOnDevice(Engine.WindowNN, TNNetInterleavedMRotaryEmbedding,
+              Mode + ' window net');
+        end;
+        PromptLen := Engine.LastPromptTokens;
+        FreeAndNil(Engine);
+      end;
+      AssertSameChatTurn(Turns[0], Turns[1], Mode + ' OpenCL vs CPU');
+      for GreedyPos := 0 to MaxNew - 1 do
+        AssertEquals(Mode + ' OpenCL greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], Turns[1].Cached[PromptLen + GreedyPos]);
+      WriteLn('Qwen3.5-VL two_images OpenCL vs CPU, ', Mode,
+        ': final logit diff ', MaxAbsVolumeDiff(Logits[0], Logits[1]));
+      AssertEquals(Mode + ': final logits', 0,
+        MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-3);
+    end;
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Turn 2 of an image conversation on tiny_qwen3_5_vl resumes turn 1's cached
+// prefix (image rows included) and decodes the ids a fresh engine decodes from
+// the whole two-turn conversation. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatSecondTurnConsistency;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Warm, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos, LastImageRow: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Warm := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Warm := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    WriteLn('Qwen3.5-VL turn 2: ', Warm.LastReusedTokens, ' of ',
+      Warm.LastPromptTokens, ' prompt ids reused (',
+      ChatResumeRouteName(Warm.LastResumeRoute), ')');
+    LastImageRow := -1;
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      if Warm.CachedTokens[TokenPos] < 0 then LastImageRow := TokenPos;
+    AssertTrue('turn 2 reuses the image rows', LastImageRow >= 0);
+    AssertTrue('turn 2 reuses the image rows',
+      Warm.LastReusedTokens > LastImageRow);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine reused nothing', 0, Fresh.LastReusedTokens);
+    AssertTrue('turn 2: a reply', Warm.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Warm.CachedTokens));
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Warm.CachedTokens[TokenPos]);
+  finally
+    Warm.Free;
+    Fresh.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Under --no-cache-reuse turn 2 of an image conversation on tiny_qwen3_5_vl
+// feeds the image rows again from the soft tokens the engine kept (no tower
+// run) and decodes the ids of a fresh engine; a conversation without the
+// image frees them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatEmbeddingReuse;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Refed, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Refed := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Refed := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--no-cache-reuse']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 1 encodes the image', 1, Refed.LastEncodedAttachments);
+    AssertEquals('turn 1 keeps its soft tokens', 1,
+      Refed.RetainedAttachmentCount());
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 2 re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('turn 2 encodes nothing', 0, Refed.LastEncodedAttachments);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine encodes the image', 1,
+      Fresh.LastEncodedAttachments);
+    AssertTrue('turn 2: a reply', Refed.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Refed.CachedTokens));
+    for TokenPos := 0 to High(Refed.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Refed.CachedTokens[TokenPos]);
+    Refed.ChatReply([ChatMessage('user', 'Say hi.')], Refed.Opt);
+    AssertEquals('a conversation without the image keeps none', 0,
+      Refed.RetainedAttachmentCount());
+  finally
+    Refed.Free;
+    Fresh.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
   end;
 end;
 
@@ -50726,21 +53620,10 @@ begin
   AssertTrue('qkv_bias', Config.QkvBias);
 end;
 
-// Swin Transformer V2 image-classification parity test. tests/fixtures/
-// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
-// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
-// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
-// model cast to float64 as the oracle. The config exercises the full SwinV2
-// path: cosine attention with a per-head clamped exp(logit_scale), the
-// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
-// residual ordering, reduction-then-norm patch merging, and the shifted-window
-// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
-// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
-// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
-procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+// Asserts that NN maps the pixels of tiny_swinv2_logits.json to its logits (< 1e-4).
+procedure TTestNeuralPretrained.AssertSwinV2LogitsMatchFixture(NN: TNNet;
+  const Config: TSwinConfig);
 var
-  NN: TNNet;
-  Config: TSwinConfig;
   RefRoot: TJSONData;
   RefJson: TStringList;
   Pixels, RowArr, ChanArr, LogitsArr: TJSONArray;
@@ -50748,10 +53631,6 @@ var
   ChanCnt, YCnt, XCnt: integer;
   Diff, MaxDiff: double;
 begin
-  RandSeed := 424242;
-  NN := BuildSwinV2FromSafeTensors(
-    FixturePath('tiny_swinv2.safetensors'), Config,
-    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
   RefJson := TStringList.Create;
   ImageInput := TNNetVolume.Create;
   RefRoot := nil;
@@ -50796,6 +53675,52 @@ begin
     RefRoot.Free;
     ImageInput.Free;
     RefJson.Free;
+  end;
+end;
+
+// Swin Transformer V2 image-classification parity test. tests/fixtures/
+// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
+// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
+// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
+// model cast to float64 as the oracle. The config exercises the full SwinV2
+// path: cosine attention with a per-head clamped exp(logit_scale), the
+// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
+// residual ordering, reduction-then-norm patch merging, and the shifted-window
+// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
+// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
+// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
+procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+var
+  NN: TNNet;
+  Config: TSwinConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
+  try
+    AssertSwinV2LogitsMatchFixture(NN, Config);
+  finally
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the logit scale of every head: the
+// reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestSwinV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TSwinConfig;
+begin
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}false, FixturePath('tiny_swinv2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertSwinV2LogitsMatchFixture(Reloaded, Config);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
@@ -52357,6 +55282,139 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestSDUNetSDXLDiffusersParity;
+var
+  NN: TNNet;
+  Config: TSDUNetConfig;
+  OracleRoot: TJSONData;
+  UNetCheck: TJSONObject;
+  Latent, EncStates, PooledText, TimeIdsVolume, Noise, Expected: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
+  TimeIdPos: integer;
+  MaxDiff: double;
+begin
+  NN := BuildSDUNetFromSafeTensors(
+    FixturePath('tiny_sdxl/unet/diffusion_pytorch_model.safetensors'), Config,
+    {pTrainable=}false);
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Latent := TNNetVolume.Create;
+  EncStates := TNNetVolume.Create;
+  PooledText := TNNetVolume.Create;
+  TimeIdsVolume := TNNetVolume.Create;
+  Noise := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    AssertTrue('text_time', Config.UseAddEmbedding);
+    AssertTrue('use_linear_projection', Config.UseLinearProjection);
+    AssertEquals('pooled text dim', 20, Config.AdditionEmbedTextDim);
+    AssertEquals('mid transformer layers', 2,
+      Config.TransformerLayersPerBlock[Config.NumBlockOut - 1]);
+    UNetCheck := TJSONObject(OracleRoot).Objects['unet_check'];
+    LoadNestedOracleVolume(UNetCheck.Arrays['sample'], true, Latent);
+    LoadNestedOracleVolume(UNetCheck.Arrays['encoder_hidden_states'], true,
+      EncStates);
+    LoadNestedOracleVolume(UNetCheck.Arrays['text_embeds'], true, PooledText);
+    LoadNestedOracleVolume(UNetCheck.Arrays['time_ids'], true, TimeIdsVolume);
+    LoadNestedOracleVolume(UNetCheck.Arrays['output'], true, Expected);
+    AssertEquals('text states length', Config.TextSeqLen, EncStates.SizeX);
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := TimeIdsVolume.FData[TimeIdPos];
+    SDUNetDenoiseSDXL(NN, Config, Latent, EncStates, PooledText,
+      UNetCheck.Get('timestep', 0), TimeIds, Noise);
+    MaxDiff := MaxAbsVolumeDiff(Noise, Expected);
+    AssertTrue('SDXL unet max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Noise.Free;
+    TimeIdsVolume.Free;
+    PooledText.Free;
+    EncStates.Free;
+    Latent.Free;
+    OracleRoot.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestClipTextTowerHiddenStates;
+const
+  csEncoderFolders: array[0..1] of string = ('text_encoder', 'text_encoder_2');
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+  csProjectionNames: array[0..1] of string = ('', 'text_projection.weight');
+var
+  OracleRoot: TJSONData;
+  Prompts, TextEmbeds: TJSONArray;
+  Prompt: TJSONObject;
+  Config: TClipConfig;
+  Reader: TNNetSafeTensorsReader;
+  NN: TNNet;
+  HiddenStateLayers: TNNetLayerRefArr;
+  TokenIds, Expected, Row: TNNetVolume;
+  SlotPos, PromptPos, TokenPos, BlockCount: integer;
+  MaxDiff: double;
+begin
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  TokenIds := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Row := TNNetVolume.Create;
+  MaxDiff := 0;
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Config := ReadClipConfigFromJSONFile(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/config.json'));
+      BlockCount := Config.Text.NumLayers;
+      Reader := TNNetSafeTensorsReader.Create(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/model.safetensors'));
+      NN := nil;
+      try
+        NN := BuildClipTextTower(Reader, Config, {TextSeqLen=}0,
+          csProjectionNames[SlotPos], {pTrainable=}false, HiddenStateLayers);
+        AssertEquals('hidden state layers', BlockCount + 1,
+          Length(HiddenStateLayers));
+        Prompts := TJSONObject(TJSONObject(OracleRoot).Objects['tokens']).
+          Arrays[csTokenizerKeys[SlotPos]];
+        for PromptPos := 0 to Prompts.Count - 1 do
+        begin
+          Prompt := Prompts.Objects[PromptPos];
+          TokenIds.ReSize(Prompt.Arrays['input_ids'].Count, 1, 1);
+          for TokenPos := 0 to TokenIds.SizeX - 1 do
+            TokenIds.FData[TokenPos] :=
+              Prompt.Arrays['input_ids'].Integers[TokenPos];
+          NN.Compute(TokenIds);
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n1'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 1].Output, Expected));
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n2'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 2].Output, Expected));
+          if SlotPos = 1 then
+          begin
+            ClipCopyTokenRow(NN.GetLastLayer().Output,
+              ClipTextEosPosition(TokenIds, Config.EosTokenId), Row);
+            TextEmbeds := Prompt.Arrays['text_embeds'];
+            Expected.ReSize(1, 1, TextEmbeds.Count);
+            for TokenPos := 0 to TextEmbeds.Count - 1 do
+              Expected.FData[TokenPos] := TextEmbeds.Floats[TokenPos];
+            MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Row, Expected));
+          end;
+        end;
+      finally
+        NN.Free;
+        Reader.Free;
+      end;
+    end;
+    AssertTrue('hidden states max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Row.Free;
+    Expected.Free;
+    TokenIds.Free;
+    OracleRoot.Free;
+  end;
+end;
+
 // Per-block attention-head parity: the diffusers config "attention_head_dim" is
 // a LIST (one head COUNT per resolution block; SDXL-style). The pico fixture
 // (tools/sd_unet_perblock_heads_tiny_fixture) has block_out_channels=[8,16]
@@ -53538,51 +56596,120 @@ begin
 end;
 
 procedure TTestNeuralPretrained.CheckSDPipelineParity(const Folder,
-  OracleFile: string);
+  OracleFile: string; const RunName: string);
 var
   Pipeline: TStableDiffusionPipeline;
-  Embeds, Initial, Image, Expected: TNNetVolume;
-  ImageSize: integer;
+  RunOracle: TJSONObject;
+  Embeds, Pooled, Initial, Image, Expected: TNNetVolume;
+  ImageSize, ImageWidth, ImageHeight: integer;
   MaxDiff: double;
 begin
   FSD15Oracle := LoadSD15Fixture(OracleFile);
   Pipeline := CreateSDPipeline(Folder);
   Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   Expected := TNNetVolume.Create;
   try
     ImageSize := TJSONObject(FSD15Oracle).Get('image_size', 0);
     AssertEquals('default image size', ImageSize, Pipeline.DefaultImageSize);
+    ImageWidth := ImageSize;
+    ImageHeight := ImageSize;
+    RunOracle := TJSONObject(FSD15Oracle);
+    if RunName <> '' then
+    begin
+      RunOracle := SDXLOracleRun(FSD15Oracle, RunName);
+      ApplySDXLRunArguments(Pipeline, RunOracle, ImageWidth, ImageHeight);
+      FSD15StepOracle := RunOracle;
+    end;
     Pipeline.GuidanceScale := TJSONObject(FSD15Oracle).Get('guidance_scale',
       0.0);
-    Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
-    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['latents'], true,
-      Initial);
+    if Pipeline.UNetConfig.UseAddEmbedding then
+    begin
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled);
+    end
+    else
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
+    LoadNestedOracleVolume(RunOracle.Arrays['latents'], true, Initial);
     FSD15StepMaxDiff := 0;
     FSD15StepCount := 0;
     Pipeline.OnStep := @SD15CheckStep;
     AssertFalse('no negative embeds yet', Pipeline.HasNegativePromptEmbeds);
-    Pipeline.GenerateFromEmbeds(Embeds, ImageSize, ImageSize,
+    Pipeline.GenerateFromEmbeds(Embeds, ImageWidth, ImageHeight,
       TJSONObject(FSD15Oracle).Get('steps', 0), 0, Image, Initial);
     AssertTrue('empty prompt encoded', Pipeline.HasNegativePromptEmbeds);
     AssertEquals('steps run', TJSONObject(FSD15Oracle).Get('steps', 0),
       FSD15StepCount);
     AssertTrue('step latents max |diff| = ' + FloatToStr(FSD15StepMaxDiff),
       FSD15StepMaxDiff < 1e-4);
-    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['image'], false,
-      Expected);
-    AssertEquals('image width', ImageSize, Image.SizeX);
+    LoadNestedOracleVolume(RunOracle.Arrays['image'], false, Expected);
+    AssertEquals('image width', ImageWidth, Image.SizeX);
     AssertEquals('image depth', 3, Image.Depth);
     MaxDiff := MaxAbsVolumeDiff(Image, Expected);
     AssertTrue('image max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
   finally
+    FSD15StepOracle := nil;
     Expected.Free;
     Image.Free;
     Initial.Free;
+    Pooled.Free;
     Embeds.Free;
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+function TTestNeuralPretrained.SDXLOracleRun(Root: TJSONData;
+  const Name: string): TJSONObject;
+var
+  Runs: TJSONArray;
+  RunPos: integer;
+begin
+  Result := nil;
+  Runs := TJSONObject(Root).Arrays['runs'];
+  for RunPos := 0 to Runs.Count - 1 do
+    if Runs.Objects[RunPos].Get('name', '') = Name then
+      Result := Runs.Objects[RunPos];
+  AssertTrue('oracle run ' + Name, Assigned(Result));
+end;
+
+procedure TTestNeuralPretrained.ApplySDXLRunArguments(
+  Pipeline: TStableDiffusionPipeline; OracleRun: TJSONObject; out Width,
+  Height: integer);
+var
+  Arguments: TJSONObject;
+  Size: TSDXLSizeConditioning;
+
+  // A diffusers (height, width) or (top, left) pair; absent: left as is.
+  procedure ReadPair(const Key: string; var FirstValue, SecondValue: integer);
+  begin
+    if Arguments.IndexOfName(Key) < 0 then exit;
+    FirstValue := Arguments.Arrays[Key].Integers[0];
+    SecondValue := Arguments.Arrays[Key].Integers[1];
+  end;
+
+begin
+  Arguments := OracleRun.Objects['arguments'];
+  Width := Arguments.Get('width', 16);
+  Height := Arguments.Get('height', 16);
+  Pipeline.NegativePrompt := Arguments.Get('negative_prompt', '');
+  Pipeline.ClipSkip := Arguments.Get('clip_skip', 0);
+  Size := Default(TSDXLSizeConditioning);
+  ReadPair('original_size', Size.OriginalHeight, Size.OriginalWidth);
+  ReadPair('crops_coords_top_left', Size.CropTop, Size.CropLeft);
+  ReadPair('target_size', Size.TargetHeight, Size.TargetWidth);
+  Pipeline.SizeConditioning := Size;
+  if (Arguments.IndexOfName('negative_original_size') >= 0) or
+    (Arguments.IndexOfName('negative_target_size') >= 0) then
+  begin
+    Size := Default(TSDXLSizeConditioning);
+    ReadPair('negative_original_size', Size.OriginalHeight, Size.OriginalWidth);
+    ReadPair('negative_crops_coords_top_left', Size.CropTop, Size.CropLeft);
+    ReadPair('negative_target_size', Size.TargetHeight, Size.TargetWidth);
+    Pipeline.NegativeSizeConditioning := Size;
   end;
 end;
 
@@ -54116,11 +57243,12 @@ end;
 procedure TTestNeuralPretrained.CheckSD15ConditionedParity(
   Pipeline: TStableDiffusionPipeline; const Expected: TJSONObject);
 var
-  Embeds, Initial, Image, ExpectedImage: TNNetVolume;
+  Embeds, Pooled, Initial, Image, ExpectedImage: TNNetVolume;
   ImageWidth, ImageHeight: integer;
   MaxDiff: double;
 begin
   Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   ExpectedImage := TNNetVolume.Create;
@@ -54130,7 +57258,14 @@ begin
     ImageHeight := TJSONObject(FSD15Oracle).Get('height', ImageWidth);
     Pipeline.GuidanceScale := Expected.Get('guidance_scale',
       TJSONObject(FSD15Oracle).Get('guidance_scale', 0.0));
-    Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
+    if Pipeline.UNetConfig.UseAddEmbedding then
+    begin
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled);
+    end
+    else
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
     LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['latents'], true,
       Initial);
     FSD15StepMaxDiff := 0;
@@ -54153,6 +57288,7 @@ begin
     ExpectedImage.Free;
     Image.Free;
     Initial.Free;
+    Pooled.Free;
     Embeds.Free;
   end;
 end;
@@ -54696,14 +57832,16 @@ end;
 
 // BuildSDUNet with IP-Adapter, T2I-Adapter and ControlNet inputs at once:
 // SDUNetConditioningInputs finds each kind with its shape; zero extra inputs
-// (and zero to_v_ip tokens) reproduce the plain UNet.
+// (and zero to_v_ip tokens) reproduce the plain UNet. An SDXL UNet with
+// ControlNet inputs: AddEmbeds is the input SDUNetDenoiseSDXL fills.
 procedure TTestNeuralPretrained.TestSDUNetConditioningInputsLayout;
 var
   Pipeline: TStableDiffusionPipeline;
-  Config: TSDUNetConfig;
-  Plain, Combined, Single: TNNet;
+  Config, AddEmbedsConfig: TSDUNetConfig;
+  Plain, Combined, Single, AddEmbedsNet: TNNet;
   Inputs, SingleInputs: TSDUNetConditioningInputs;
-  Latent, Embeds, PlainNoise, CombinedNoise: TNNetVolume;
+  Latent, Embeds, PlainNoise, CombinedNoise, Pooled: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
   InputPos: integer;
   Refused: boolean;
 begin
@@ -54711,10 +57849,12 @@ begin
   Plain := nil;
   Combined := nil;
   Single := nil;
+  AddEmbedsNet := nil;
   Latent := TNNetVolume.Create;
   Embeds := TNNetVolume.Create;
   PlainNoise := TNNetVolume.Create;
   CombinedNoise := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   try
     Config := Pipeline.UNetConfig;
     Config.LatentGrid := 7;
@@ -54772,7 +57912,45 @@ begin
     AssertTrue('zero extra inputs max |diff| = ' + FloatToStr(
       MaxAbsVolumeDiff(PlainNoise, CombinedNoise)),
       MaxAbsVolumeDiff(PlainNoise, CombinedNoise) < 1e-5);
+    AssertTrue('no add_embeds input', Inputs.AddEmbeds = nil);
+    AddEmbedsConfig := ReadSDUNetConfigFromJSONFile(FixturePath(
+      'tiny_sdxl/unet/config.json'));
+    AddEmbedsConfig.LatentGrid := 7;
+    AddEmbedsConfig.LatentGridY := 5;
+    AddEmbedsConfig.TextSeqLen := 4;
+    AddEmbedsNet := BuildSDUNetFromSafeTensorsEx(FixturePath(
+      'tiny_sdxl/unet/diffusion_pytorch_model.safetensors'), AddEmbedsConfig,
+      false, {pWithControl=}true, {pWithAdapter=}false);
+    Inputs := SDUNetConditioningInputs(AddEmbedsNet, AddEmbedsConfig, false,
+      false, true);
+    AssertTrue('add_embeds input', Assigned(Inputs.AddEmbeds));
+    AssertEquals('add_embeds size', AddEmbedsConfig.AddEmbedsInputDim,
+      Inputs.AddEmbeds.Output.Size);
+    AssertEquals('SDXL control inputs', SDUNetControlDownCount(AddEmbedsConfig),
+      Length(Inputs.ControlDown));
+    Latent.ReSize(7, 5, AddEmbedsConfig.InChannels);
+    Latent.RandomizeGaussian(1.0);
+    Embeds.ReSize(4, 1, AddEmbedsConfig.CrossAttentionDim);
+    Embeds.RandomizeGaussian(1.0);
+    Pooled.ReSize(1, 1, AddEmbedsConfig.AdditionEmbedTextDim);
+    Pooled.RandomizeGaussian(1.0);
+    for InputPos := 0 to 5 do TimeIds[InputPos] := 8 * (InputPos + 1);
+    SDUNetDenoiseSDXL(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, Pooled,
+      500, TimeIds, PlainNoise);
+    Inputs.AddEmbeds.Output.Fill(0);
+    SDUNetDenoise(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, 500,
+      CombinedNoise);
+    AssertTrue('zero add_embeds differ', MaxAbsVolumeDiff(PlainNoise,
+      CombinedNoise) > 1e-3);
+    SDUNetFillAddEmbeds(Inputs.AddEmbeds, AddEmbedsConfig, Pooled, TimeIds);
+    SDUNetDenoise(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, 500,
+      CombinedNoise);
+    AssertTrue('AddEmbeds fill max |diff| = ' + FloatToStr(
+      MaxAbsVolumeDiff(PlainNoise, CombinedNoise)),
+      MaxAbsVolumeDiff(PlainNoise, CombinedNoise) = 0);
   finally
+    Pooled.Free;
+    AddEmbedsNet.Free;
     CombinedNoise.Free;
     PlainNoise.Free;
     Embeds.Free;
@@ -56953,6 +60131,1206 @@ begin
   CheckSDLCMParity('tiny_sd2', 'tiny_sd2_lcm_io.json');
 end;
 
+// Two slots, SDXL defaults; a null text_encoder (the refiner), textual
+// inversion and LoRA files are refused.
+procedure TTestNeuralPretrained.TestStableDiffusionXLConfig;
+var
+  Pipeline: TStableDiffusionPipeline;
+  IndexRoot: TJSONData;
+  IndexLines: TStringList;
+  Folder: string;
+  Raised: boolean;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    AssertEquals('two slots', 2, Pipeline.TextEncoderCount);
+    AssertEquals('default size', 16, Pipeline.DefaultImageSize);
+    AssertEquals('guidance', 5.0, Pipeline.GuidanceScale, 1e-6);
+    AssertTrue('Euler', Pipeline.Sampler = smEuler);
+    AssertTrue('force zeros', Pipeline.ForceZerosForEmptyPrompt);
+    AssertEquals('max tokens', 77, Pipeline.MaxTokenCount);
+    Raised := false;
+    try
+      Pipeline.LoadTextualInversion(
+        FixturePath('tiny_sd15_ti/pico_cat.safetensors'));
+    except
+      Raised := true;
+    end;
+    AssertTrue('textual inversion refused', Raised);
+    Pipeline.AddLoRA(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertEquals('LoRA accepted', 1, Pipeline.LoRACount);
+  finally
+    Pipeline.Free;
+  end;
+  // The constructor refuses a null text_encoder before reading any component.
+  Folder := IncludeTrailingPathDelimiter(GetTempDir(false) + 'cai_sdxl_refiner');
+  ForceDirectories(Folder);
+  IndexLines := TStringList.Create;
+  IndexRoot := nil;
+  try
+    IndexLines.LoadFromFile(FixturePath('tiny_sdxl/model_index.json'));
+    IndexRoot := GetJSON(IndexLines.Text);
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[0] := TJSONNull.Create;
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[1] := TJSONNull.Create;
+    IndexLines.Text := IndexRoot.FormatJSON();
+    IndexLines.SaveToFile(Folder + 'model_index.json');
+  finally
+    IndexRoot.Free;
+    IndexLines.Free;
+  end;
+  Raised := false;
+  try
+    TStableDiffusionPipeline.Create(Folder).Free;
+  except
+    on E: Exception do
+      Raised := Pos('null text_encoder', E.Message) > 0;
+  end;
+  AssertTrue('null text_encoder refused', Raised);
+end;
+
+// TokenizePrompt per slot: tokenizer_2 pads with "!" (id 0), as diffusers.
+procedure TTestNeuralPretrained.TestStableDiffusionXLTokens;
+const
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+var
+  Root: TJSONData;
+  Cases, ExpectedIds: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Ids: TNeuralIntegerArray;
+  SlotPos, CasePos, IdPos: integer;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+        csTokenizerKeys[SlotPos]];
+      for CasePos := 0 to Cases.Count - 1 do
+      begin
+        ExpectedIds := Cases.Objects[CasePos].Arrays['input_ids'];
+        Ids := Pipeline.TokenizePrompt(Cases.Objects[CasePos].Get('prompt', ''),
+          SlotPos);
+        AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' + IntToStr(CasePos) +
+          ' count', ExpectedIds.Count, Length(Ids));
+        for IdPos := 0 to ExpectedIds.Count - 1 do
+          AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' +
+            IntToStr(CasePos) + ' id ' + IntToStr(IdPos),
+            ExpectedIds.Integers[IdPos], Ids[IdPos]);
+      end;
+    end;
+  finally
+    Pipeline.Free;
+    Root.Free;
+  end;
+end;
+
+// EncodePrompts with pooled vectors, all prompts in one load: encode_prompt's
+// prompt embeds and pooled vector (embeds section), and per token prompt the
+// hidden states N - 1 of both slots side by side and slot 1's text_embeds.
+procedure TTestNeuralPretrained.TestStableDiffusionXLEmbeds;
+var
+  Root: TJSONData;
+  EmbedCases, Slot0Cases, Slot1Cases: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Prompts: array of string;
+  Embeds, Pooled: array of TNNetVolume;
+  Expected, Slot0, Slot1: TNNetVolume;
+  CaseCount, CasePos, TokenPos, DepthPos, Slot0Depth, Slot1Depth: integer;
+  MaxDiff, ExpectedValue: double;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  EmbedCases := TJSONObject(Root).Arrays['embeds'];
+  Slot0Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays['tokenizer'];
+  Slot1Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+    'tokenizer_2'];
+  CaseCount := EmbedCases.Count + Slot0Cases.Count;
+  SetLength(Prompts, CaseCount);
+  SetLength(Embeds, CaseCount);
+  SetLength(Pooled, CaseCount);
+  for CasePos := 0 to CaseCount - 1 do
+  begin
+    if CasePos < EmbedCases.Count then
+      Prompts[CasePos] := EmbedCases.Objects[CasePos].Get('prompt', '')
+    else
+      Prompts[CasePos] := Slot0Cases.Objects[CasePos - EmbedCases.Count].Get(
+        'prompt', '');
+    Embeds[CasePos] := TNNetVolume.Create;
+    Pooled[CasePos] := TNNetVolume.Create;
+  end;
+  Expected := TNNetVolume.Create;
+  Slot0 := TNNetVolume.Create;
+  Slot1 := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    Pipeline.EncodePrompts(Prompts, Embeds, Pooled);
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      AssertEquals('embeds tokens', 77, Embeds[CasePos].SizeX);
+      AssertEquals('embeds width', 40, Embeds[CasePos].Depth);
+      AssertEquals('pooled width', 20, Pooled[CasePos].Size);
+      if CasePos < EmbedCases.Count then
+      begin
+        LoadNestedOracleVolume(EmbedCases.Objects[CasePos].Arrays[
+          'prompt_embeds'], false, Expected);
+        MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Embeds[CasePos],
+          Expected));
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          EmbedCases.Objects[CasePos].Arrays['pooled_prompt_embeds']));
+      end
+      else
+      begin
+        LoadNestedOracleVolume(Slot0Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot0);
+        LoadNestedOracleVolume(Slot1Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot1);
+        Slot0Depth := Slot0.Depth;
+        Slot1Depth := Slot1.Depth;
+        AssertEquals('slot widths', 40, Slot0Depth + Slot1Depth);
+        for TokenPos := 0 to Embeds[CasePos].SizeX - 1 do
+          for DepthPos := 0 to 39 do
+          begin
+            if DepthPos < Slot0Depth then
+              ExpectedValue := Slot0.FData[TokenPos * Slot0Depth + DepthPos]
+            else
+              ExpectedValue := Slot1.FData[TokenPos * Slot1Depth + DepthPos -
+                Slot0Depth];
+            MaxDiff := MaxKeepingNaN(MaxDiff, Abs(Embeds[CasePos].FData[
+              TokenPos * 40 + DepthPos] - ExpectedValue));
+          end;
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          Slot1Cases.Objects[CasePos - EmbedCases.Count].Arrays['text_embeds']));
+      end;
+    end;
+    AssertTrue('SDXL embeds max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Pipeline.Free;
+    Slot1.Free;
+    Slot0.Free;
+    Expected.Free;
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      Pooled[CasePos].Free;
+      Embeds[CasePos].Free;
+    end;
+    Root.Free;
+  end;
+end;
+
+// ClipSkip 0 and 1 vs the embeds section and the clip_skip_1 run; the pooled
+// vector stays at clip skip 0. Unkept, then kept nets loaded at 1 (1 -> 0 -> 1).
+procedure TTestNeuralPretrained.TestStableDiffusionXLClipSkipParity;
+var
+  Root: TJSONData;
+  ClipSkipRun, PlainCase: TJSONObject;
+  Runs: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Got, Pooled, Plain, Expected: TNNetVolume;
+  RunPos, KeptCnt: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Runs := TJSONObject(Root).Arrays['runs'];
+  ClipSkipRun := nil;
+  for RunPos := 0 to Runs.Count - 1 do
+    if Runs.Objects[RunPos].Get('name', '') = 'clip_skip_1' then
+      ClipSkipRun := Runs.Objects[RunPos];
+  PlainCase := TJSONObject(Root).Arrays['embeds'].Objects[0];
+  Got := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Plain := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    AssertTrue('clip_skip_1 run', Assigned(ClipSkipRun));
+    AssertEquals('run clip skip', 1, TJSONObject(ClipSkipRun.Objects[
+      'arguments']).Get('clip_skip', 0));
+    for KeptCnt := 0 to 1 do
+    begin
+      if KeptCnt = 1 then Pipeline.LoadComponents(16, 16);
+      Pipeline.ClipSkip := 0;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Plain);
+      LoadNestedOracleVolume(PlainCase.Arrays['prompt_embeds'], false, Expected);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Plain, Expected));
+      Pipeline.ClipSkip := 1;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Got, Pooled);
+      LoadNestedOracleVolume(ClipSkipRun.Arrays['prompt_embeds'], false,
+        Expected);
+      AssertEquals('embeds size', Expected.Size, Got.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Got, Expected));
+      AssertEquals('pooled width', 20, Pooled.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        ClipSkipRun.Arrays['pooled_prompt_embeds']));
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        PlainCase.Arrays['pooled_prompt_embeds']));
+      AssertTrue('skip changes the embeds', MaxAbsVolumeDiff(Got, Plain) > 1e-3);
+    end;
+    AssertTrue('clip skip max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+    Raised := false;
+    try
+      Pipeline.ClipSkip := Pipeline.TextConfig.Text.NumLayers;
+    except
+      Raised := true;
+    end;
+    AssertTrue('ClipSkip = num_hidden_layers refused', Raised);
+  finally
+    Pipeline.Free;
+    Expected.Free;
+    Plain.Free;
+    Pooled.Free;
+    Got.Free;
+    Root.Free;
+  end;
+end;
+
+type
+  // The plain conditioner that keeps the guided noise of the first step and
+  // the add_embeds input of every UNet pass, by pass kind.
+  TSDXLAddEmbedsProbe = class(TStableDiffusionConditioner)
+  public
+    FirstGuidedNoise: TNNetVolume;
+    HasFirstGuidedNoise: boolean;
+    PromptAddEmbeds, NegativeAddEmbeds: TNNetVolumeList;
+    constructor Create();
+    destructor Destroy(); override;
+    procedure PredictGuidedNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, PromptEmbeds: TNNetVolume; Timestep: TNeuralFloat;
+      Pred: TNNetVolume); override;
+    procedure PredictNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, Embeds: TNNetVolume; Timestep: TNeuralFloat;
+      Inputs: TStableDiffusionPassInputs; Pred: TNNetVolume); override;
+  end;
+
+constructor TSDXLAddEmbedsProbe.Create();
+begin
+  inherited Create();
+  FirstGuidedNoise := TNNetVolume.Create;
+  PromptAddEmbeds := TNNetVolumeList.Create;
+  NegativeAddEmbeds := TNNetVolumeList.Create;
+end;
+
+destructor TSDXLAddEmbedsProbe.Destroy();
+begin
+  NegativeAddEmbeds.Free;
+  PromptAddEmbeds.Free;
+  FirstGuidedNoise.Free;
+  inherited Destroy();
+end;
+
+procedure TSDXLAddEmbedsProbe.PredictGuidedNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, PromptEmbeds: TNNetVolume;
+  Timestep: TNeuralFloat; Pred: TNNetVolume);
+begin
+  inherited PredictGuidedNoise(UNet, Config, Latents, PromptEmbeds, Timestep,
+    Pred);
+  if HasFirstGuidedNoise then exit;
+  FirstGuidedNoise.ReSize(Pred);
+  FirstGuidedNoise.Copy(Pred);
+  HasFirstGuidedNoise := true;
+end;
+
+procedure TSDXLAddEmbedsProbe.PredictNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, Embeds: TNNetVolume;
+  Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs;
+  Pred: TNNetVolume);
+var
+  AddEmbeds: TNNetLayer;
+begin
+  AddEmbeds := SDUNetConditioningInputs(UNet, Config, false, false,
+    false).AddEmbeds;
+  if sdpiPrompt in Inputs then
+    PromptAddEmbeds.Add(TNNetVolume.Create(AddEmbeds.Output))
+  else NegativeAddEmbeds.Add(TNNetVolume.Create(AddEmbeds.Output));
+  inherited PredictNoise(UNet, Config, Latents, Embeds, Timestep, Inputs, Pred);
+end;
+
+// Every run through Denoise from its latents: the step-0 guided prediction
+// (both passes, the run's pooled vectors and time ids) against noise_pred_0.
+procedure TTestNeuralPretrained.TestStableDiffusionXLGuidedNoise;
+var
+  Root: TJSONData;
+  Runs: TJSONArray;
+  OracleRun: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLAddEmbedsProbe;
+  Embeds, Pooled, Latents, Expected: TNNetVolume;
+  RunPos, Width, Height, StepCount: integer;
+  RunDiff, MaxDiff: double;
+  DiffLog: string;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Runs := TJSONObject(Root).Arrays['runs'];
+  StepCount := TJSONObject(Root).Get('steps', 0);
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  MaxDiff := 0;
+  DiffLog := '';
+  try
+    for RunPos := 0 to Runs.Count - 1 do
+    begin
+      OracleRun := Runs.Objects[RunPos];
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Probe := TSDXLAddEmbedsProbe.Create;
+      try
+        ApplySDXLRunArguments(Pipeline, OracleRun, Width, Height);
+        Pipeline.GuidanceScale := TJSONObject(Root).Get('guidance_scale', 0.0);
+        Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Embeds,
+          Pooled);
+        Pipeline.SetPooledPromptEmbeds(Pooled);
+        Pipeline.Conditioner := Probe;
+        LoadNestedOracleVolume(OracleRun.Arrays['latents'], true, Latents);
+        Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+        AssertTrue('guided noise kept', Probe.HasFirstGuidedNoise);
+        AssertEquals('prompt passes', StepCount, Probe.PromptAddEmbeds.Count);
+        AssertEquals('negative passes', StepCount,
+          Probe.NegativeAddEmbeds.Count);
+        LoadNestedOracleVolume(OracleRun.Arrays['noise_pred_0'], true,
+          Expected);
+        RunDiff := MaxAbsVolumeDiff(Probe.FirstGuidedNoise, Expected);
+        DiffLog := DiffLog + ' ' + OracleRun.Get('name', '') + ' ' +
+          FloatToStr(RunDiff);
+        MaxDiff := MaxKeepingNaN(MaxDiff, RunDiff);
+      finally
+        Pipeline.Conditioner := nil;
+        Pipeline.Free;
+        Probe.Free;
+      end;
+    end;
+    AssertTrue('guided noise max |diff|:' + DiffLog, MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Latents.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Root.Free;
+  end;
+end;
+
+// CheckSDPipelineParity on the zero-negative, "blurry" negative and 32x16 runs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLParity;
+begin
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'zero_negative');
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'negative_blurry');
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'size_32x16');
+end;
+
+// micro_conditioning end to end; then a 32x16 panorama of two 16x16 windows:
+// every window pass sees the add_embeds of the whole image's time ids; a
+// cleared NegativeSizeConditioning follows SizeConditioning.
+procedure TTestNeuralPretrained.TestStableDiffusionXLSizeConditioning;
+var
+  Root: TJSONData;
+  OracleRun: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLAddEmbedsProbe;
+  Config: TSDUNetConfig;
+  ExpectedInput: TNNetInput;
+  SizeAfterClear: TSDXLSizeConditioning;
+  Embeds, Pooled, ZeroPooled, Latents: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
+  Width, Height, StepCount, PassPos, TimeIdPos: integer;
+  MaxDiff: double;
+begin
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'micro_conditioning');
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  OracleRun := SDXLOracleRun(Root, 'size_32x16');
+  StepCount := TJSONObject(Root).Get('steps', 0);
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Probe := TSDXLAddEmbedsProbe.Create;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  ZeroPooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Config := Pipeline.UNetConfig;
+  ExpectedInput := TNNetInput.Create(Config.AddEmbedsInputDim);
+  MaxDiff := 0;
+  try
+    ApplySDXLRunArguments(Pipeline, OracleRun, Width, Height);
+    AssertEquals('panorama width', 32, Width);
+    Pipeline.GuidanceScale := TJSONObject(Root).Get('guidance_scale', 0.0);
+    Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Embeds, Pooled);
+    Pipeline.SetPooledPromptEmbeds(Pooled);
+    Pipeline.PanoramaWindowWidth := 16;
+    Pipeline.PanoramaWindowHeight := 16;
+    Pipeline.PanoramaStride := 16;
+    Pipeline.Conditioner := Probe;
+    LoadNestedOracleVolume(OracleRun.Arrays['latents'], true, Latents);
+    Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+    AssertEquals('window prompt passes', 2 * StepCount,
+      Probe.PromptAddEmbeds.Count);
+    AssertEquals('window negative passes', 2 * StepCount,
+      Probe.NegativeAddEmbeds.Count);
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := OracleRun.Arrays['add_time_ids'].Floats[TimeIdPos];
+    SDUNetFillAddEmbeds(ExpectedInput, Config, Pooled, TimeIds);
+    for PassPos := 0 to Probe.PromptAddEmbeds.Count - 1 do
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+        Probe.PromptAddEmbeds[PassPos], ExpectedInput.Output));
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := OracleRun.Arrays['negative_add_time_ids'].Floats[
+        TimeIdPos];
+    ZeroPooled.ReSize(Pooled);
+    ZeroPooled.Fill(0);
+    SDUNetFillAddEmbeds(ExpectedInput, Config, ZeroPooled, TimeIds);
+    for PassPos := 0 to Probe.NegativeAddEmbeds.Count - 1 do
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+        Probe.NegativeAddEmbeds[PassPos], ExpectedInput.Output));
+    AssertTrue('window add_embeds max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff = 0);
+    Pipeline.NegativeSizeConditioning := Default(TSDXLSizeConditioning);
+    Pipeline.ClearNegativeSizeConditioning();
+    SizeAfterClear := Pipeline.SizeConditioning;
+    SizeAfterClear.CropTop := 7;
+    Pipeline.SizeConditioning := SizeAfterClear;
+    AssertEquals('cleared negative follows the prompt''s', 7,
+      Pipeline.NegativeSizeConditioning.CropTop);
+  finally
+    Pipeline.Conditioner := nil;
+    ExpectedInput.Free;
+    Latents.Free;
+    ZeroPooled.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Probe.Free;
+    Pipeline.Free;
+    Root.Free;
+  end;
+end;
+
+// On tiny_sdxl: Denoise without a pooled vector (also after Generate), negative
+// embeds without theirs, NullTextInversion, DenoiseEdit, 4 SD 1.x conditioners.
+procedure TTestNeuralPretrained.TestStableDiffusionXLRefusals;
+const
+  csRefusal = 'not supported on an SDXL unet';
+var
+  Pipeline: TStableDiffusionPipeline;
+  Conditioners: array[0..3] of TStableDiffusionConditioner;
+  Embeds, Latents, Image: TNNetVolume;
+  UncondList: TNNetVolumeList;
+  ConditionerPos: integer;
+  RefusalMessage: string;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Conditioners[0] := TStableDiffusionControlNet.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_controlnet/config.json')));
+  Conditioners[1] := TStableDiffusionIPAdapter.Create(
+    FixturePath('tiny_sd15_ip_adapter/ip-adapter_sd15.safetensors'));
+  Conditioners[2] := TStableDiffusionT2IAdapter.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_t2i_adapter/config.json')));
+  Conditioners[3] := TStableDiffusionGLIGEN.Create(FixturePath(
+    'tiny_sd15_gligen/diffusion_pytorch_model.safetensors'));
+  Embeds := TNNetVolume.Create(77, 1, 40);
+  Latents := TNNetVolume.Create(8, 8, 4);
+  Image := TNNetVolume.Create(16, 16, 3);
+  UncondList := TNNetVolumeList.Create;
+  try
+    RefusalMessage := '';
+    try
+      Pipeline.GenerateFromEmbeds(Embeds, 16, 16, 1, 0, Image);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('no pooled vector: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    Pipeline.Generate('a', 16, 16, 1, 0, Image);
+    RefusalMessage := '';
+    try
+      Pipeline.GenerateFromEmbeds(Embeds, 16, 16, 1, 0, Image);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('pooled vector of Generate kept: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    RefusalMessage := '';
+    try
+      Pipeline.SetNegativePromptEmbeds(Embeds);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('negative without pooled: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    RefusalMessage := '';
+    try
+      Pipeline.NullTextInversion(Image, Embeds, 16, 16, 1, 5.0, Latents,
+        UncondList);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('NullTextInversion: ' + RefusalMessage,
+      (Pos(csRefusal, RefusalMessage) > 0) and
+      (Pos('NullTextInversion', RefusalMessage) > 0));
+    RefusalMessage := '';
+    try
+      Pipeline.DenoiseEdit(Embeds, Embeds, 16, 16, 1, nil, Latents, Latents);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('DenoiseEdit: ' + RefusalMessage,
+      (Pos(csRefusal, RefusalMessage) > 0) and
+      (Pos('DenoiseEdit', RefusalMessage) > 0));
+    for ConditionerPos := 0 to High(Conditioners) do
+    begin
+      RefusalMessage := '';
+      try
+        Conditioners[ConditionerPos].BeginDenoise(Pipeline, Latents, 77);
+      except
+        on E: Exception do RefusalMessage := E.Message;
+      end;
+      AssertTrue(Conditioners[ConditionerPos].ClassName + ': ' +
+        RefusalMessage,
+        (Pos(csRefusal, RefusalMessage) > 0) and
+        (Pos(Conditioners[ConditionerPos].ClassName, RefusalMessage) > 0));
+    end;
+  finally
+    UncondList.Free;
+    Image.Free;
+    Latents.Free;
+    Embeds.Free;
+    for ConditionerPos := 0 to High(Conditioners) do
+      Conditioners[ConditionerPos].Free;
+    Pipeline.Free;
+  end;
+end;
+
+// LoadComponents reads 4 files; two prompts at 16x16 equal the unkept images
+// bit for bit with no rebuild; CheckSD15KeptSizeChange covers size changes.
+procedure TTestNeuralPretrained.TestStableDiffusionXLKeepLoaded;
+const
+  cPrompts: array[0..1] of string = ('a red cube', 'a blue ball');
+var
+  Reference, Kept: TStableDiffusionPipeline;
+  Expected: array[0..1] of TNNetVolume;
+  Image: TNNetVolume;
+  ImagePos: integer;
+  Diff: double;
+begin
+  Reference := CreateSDPipeline('tiny_sdxl');
+  Kept := CreateSDPipeline('tiny_sdxl');
+  Expected[0] := TNNetVolume.Create;
+  Expected[1] := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  try
+    for ImagePos := 0 to 1 do
+      Reference.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5,
+        Expected[ImagePos]);
+    Kept.LoadComponents(16, 16);
+    AssertEquals('LoadComponents reads 2 text encoders, UNet, VAE', 4,
+      Kept.WeightFileLoadCount);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Kept.OnPhase := @SD15CountPhase;
+    for ImagePos := 0 to 1 do
+    begin
+      Kept.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5, Image);
+      Diff := MaxAbsVolumeDiff(Image, Expected[ImagePos]);
+      AssertTrue('image ' + IntToStr(ImagePos) + ' max |diff| = ' +
+        FloatToStr(Diff), Diff = 0);
+    end;
+    AssertEquals('16x16 reads no weights file', 4, Kept.WeightFileLoadCount);
+    AssertEquals('both text encoders kept', 0,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('UNet kept', 0, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('VAE kept', 0, FSD15PhaseCounts[sdphLoadVae]);
+    AssertEquals('both slots encode each prompt', 4,
+      FSD15PhaseCounts[sdphEncodePrompt]);
+  finally
+    Image.Free;
+    Expected[1].Free;
+    Expected[0].Free;
+    Kept.Free;
+    Reference.Free;
+  end;
+  CheckSD15KeptSizeChange(sccPlain, false, 'tiny_sdxl');
+  CheckSD15KeptSizeChange(sccInt8, false, 'tiny_sdxl');
+end;
+
+// int8 UNet + both text encoders vs FP32 (TestStableDiffusionPipelineInt8's
+// sequence): each slot's embeds, the pooled vector and the image move a little.
+procedure TTestNeuralPretrained.TestStableDiffusionXLInt8;
+var
+  Pipeline: TStableDiffusionPipeline;
+  EmbedsFP32, EmbedsInt8, PooledFP32, PooledInt8, ImageFP32,
+    ImageInt8: TNNetVolume;
+  Slot0Diff, Slot1Diff, PooledDiff, ImageDiff: double;
+  Slot0Depth: integer;
+
+  // Max |diff| of the embeds over depths FirstDepth .. LastDepth.
+  function EmbedsDepthDiff(FirstDepth, LastDepth: integer): double;
+  var
+    TokenPos, DepthPos: integer;
+  begin
+    Result := 0;
+    for TokenPos := 0 to EmbedsFP32.SizeX - 1 do
+      for DepthPos := FirstDepth to LastDepth do
+        Result := MaxKeepingNaN(Result, Abs(EmbedsInt8[TokenPos, 0, DepthPos] -
+          EmbedsFP32[TokenPos, 0, DepthPos]));
+  end;
+
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  EmbedsFP32 := TNNetVolume.Create;
+  EmbedsInt8 := TNNetVolume.Create;
+  PooledFP32 := TNNetVolume.Create;
+  PooledInt8 := TNNetVolume.Create;
+  ImageFP32 := TNNetVolume.Create;
+  ImageInt8 := TNNetVolume.Create;
+  try
+    Pipeline.EncodePrompt('a red cube', EmbedsFP32, PooledFP32);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageFP32);
+    Pipeline.LoadComponents(16, 16);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Pipeline.OnPhase := @SD15CountPhase;
+    Pipeline.UNetInt8 := true;
+    Pipeline.TextEncoderInt8 := true;
+    Pipeline.ClearNegativePrompt();
+    Pipeline.EncodePrompt('a red cube', EmbedsInt8, PooledInt8);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageInt8);
+    AssertEquals('kept text encoders rebuilt int8', 2,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('kept UNet rebuilt int8', 1, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('kept VAE untouched', 0, FSD15PhaseCounts[sdphLoadVae]);
+    AssertTrue('embeds shape', EmbedsInt8.SameSize(EmbedsFP32) and
+      (EmbedsFP32.SizeY = 1));
+    Slot0Depth := Pipeline.TextConfig.Text.HiddenSize;
+    Slot0Diff := EmbedsDepthDiff(0, Slot0Depth - 1);
+    Slot1Diff := EmbedsDepthDiff(Slot0Depth, EmbedsFP32.Depth - 1);
+    PooledDiff := MaxAbsVolumeDiff(PooledInt8, PooledFP32);
+    ImageDiff := MaxAbsVolumeDiff(ImageInt8, ImageFP32);
+    WriteLn('  SDXL int8 vs FP32 max|diff|: slot 0 embeds ', Slot0Diff:0:6,
+      ' slot 1 embeds ', Slot1Diff:0:6, ' pooled ', PooledDiff:0:6,
+      ' image ', ImageDiff:0:6);
+    AssertTrue('slot 0 int8 embeds max |diff| = ' + FloatToStr(Slot0Diff) +
+      ' must be in (0, 0.1)', (Slot0Diff > 0) and (Slot0Diff < 0.1));
+    AssertTrue('slot 1 int8 embeds max |diff| = ' + FloatToStr(Slot1Diff) +
+      ' must be in (0, 0.1)', (Slot1Diff > 0) and (Slot1Diff < 0.1));
+    AssertTrue('int8 pooled max |diff| = ' + FloatToStr(PooledDiff) +
+      ' must be in (0, 0.1)', (PooledDiff > 0) and (PooledDiff < 0.1));
+    AssertTrue('int8 image max |diff| = ' + FloatToStr(ImageDiff) +
+      ' must be in (0, 0.03)', (ImageDiff > 0) and (ImageDiff < 0.03));
+  finally
+    ImageInt8.Free;
+    ImageFP32.Free;
+    PooledInt8.Free;
+    PooledFP32.Free;
+    EmbedsInt8.Free;
+    EmbedsFP32.Free;
+    Pipeline.Free;
+  end;
+end;
+
+// FP32 and int8, unkept and kept, on OpenCL vs the CPU run: prompt embeds,
+// pooled vector and image < 1e-4; the encode and denoise read OpenCL outputs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLOpenCL;
+{$IFDEF OpenCL}
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipeline: TStableDiffusionPipeline;
+  CPUEmbeds, CPUPooled, CPUImage, Embeds, Pooled, Image: TNNetVolume;
+  IsInt8, IsKept, WasCounting: boolean;
+  CaseName: string;
+  Diff: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  WasCounting := OpenCLTransferCounting;
+  CPUEmbeds := TNNetVolume.Create;
+  CPUPooled := TNNetVolume.Create;
+  CPUImage := TNNetVolume.Create;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Pipeline := nil;
+  try
+    OpenCLTransferCounting := true;
+    for IsInt8 := false to true do
+    begin
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Pipeline.UNetInt8 := IsInt8;
+      Pipeline.TextEncoderInt8 := IsInt8;
+      Pipeline.EncodePrompt('a red cube', CPUEmbeds, CPUPooled);
+      Pipeline.Generate('a red cube', 16, 16, 2, 5, CPUImage);
+      AssertTrue('the CPU run reads no OpenCL output',
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] +
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] = 0);
+      FreeAndNil(Pipeline);
+      for IsKept := false to true do
+      begin
+        CaseName := 'int8 ' + BoolToStr(IsInt8, true) + ' kept ' +
+          BoolToStr(IsKept, true);
+        Pipeline := CreateSDPipeline('tiny_sdxl');
+        Pipeline.EnableOpenCL(PlatformId, DeviceId);
+        Pipeline.UNetInt8 := IsInt8;
+        Pipeline.TextEncoderInt8 := IsInt8;
+        if IsKept then Pipeline.LoadComponents(16, 16);
+        Pipeline.EncodePrompt('a red cube', Embeds, Pooled);
+        Pipeline.Generate('a red cube', 16, 16, 2, 5, Image);
+        AssertTrue(CaseName + ': encode read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] > 0);
+        AssertTrue(CaseName + ': denoise read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] > 0);
+        Diff := MaxAbsVolumeDiff(Embeds, CPUEmbeds);
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Pooled, CPUPooled));
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Image, CPUImage));
+        WriteLn('  SDXL OpenCL vs CPU, ', CaseName, ': max|diff|=', Diff:0:9);
+        AssertTrue(CaseName + ': max |diff| = ' + FloatToStr(Diff),
+          Diff < 1e-4);
+        FreeAndNil(Pipeline);
+      end;
+    end;
+  finally
+    OpenCLTransferCounting := WasCounting;
+    Pipeline.Free;
+    Image.Free;
+    Pooled.Free;
+    Embeds.Free;
+    CPUImage.Free;
+    CPUPooled.Free;
+    CPUEmbeds.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+// StableDiffusionXLImg2ImgPipeline float64 (injected noise and VAE sample, a
+// 16x12 image, Euler at strength 0.6): latents per step and image < 1e-4.
+procedure TTestNeuralPretrained.TestStableDiffusionXLImg2ImgParity;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Img2Img: TStableDiffusionImg2Img;
+  SourceImage, ImageNoise: TNNetVolume;
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_img2img_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Img2Img := TStableDiffusionImg2Img.Create();
+  SourceImage := TNNetVolume.Create;
+  ImageNoise := TNNetVolume.Create;
+  try
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['init_image'],
+      false, SourceImage);
+    SourceImage.Mul(255);
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays[
+      'image_sample_noise'], true, ImageNoise);
+    Img2Img.SetImage(SourceImage);
+    Img2Img.SetSampleNoise(ImageNoise);
+    Img2Img.Strength := TJSONObject(FSD15Oracle).Get('strength', 0.0);
+    Pipeline.Conditioner := Img2Img;
+    CheckSD15ConditionedParity(Pipeline, TJSONObject(FSD15Oracle));
+  finally
+    ImageNoise.Free;
+    SourceImage.Free;
+    Pipeline.Free;
+    Img2Img.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// Per file: one adapted tensor per factor pair, slot 0 prefixes refused by
+// text_encoder_2, AddLoRA output < 1e-4; kept nets rebuilt by Add/ClearLoRAs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLLoRAParity;
+var
+  Cases: TJSONArray;
+  Expected: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Adapter, Merged: TNNetSafeTensorsReader;
+  Embeds, Pooled, ExpectedEmbeds, PlainEmbeds, PlainPooled: TNNetVolume;
+  AdapterFile, KeyName: string;
+  CasePos, KeyPos, PairCount, AdaptedCount, LoadCount: integer;
+  MaxDiff: double;
+  Raised: boolean;
+
+  // Adapted tensor count of AdapterFile merged into BaseFile.
+  function AdaptedTensors(const BaseFile: string;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean): integer;
+  begin
+    Merged := CreateLoRAMergeChain(TNNetSafeTensorsReader.Create(
+      FixturePath(BaseFile)), [AdapterFile], [1.0], StripPrefixes,
+      SkipPrefixes, SkipUnprefixed);
+    Result := TNNetLoRAMergeReader(Merged).AdaptedTensorCount;
+    FreeAndNil(Merged);
+  end;
+
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_lora_io.json');
+  Pipeline := nil;
+  Adapter := nil;
+  Merged := nil;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  ExpectedEmbeds := TNNetVolume.Create;
+  PlainEmbeds := TNNetVolume.Create;
+  PlainPooled := TNNetVolume.Create;
+  try
+    Cases := TJSONObject(FSD15Oracle).Arrays['cases'];
+    AssertEquals('cases', 2, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      Expected := Cases.Objects[CasePos];
+      AdapterFile := FixturePath('tiny_sdxl_lora/' +
+        Expected.Arrays['files'].Strings[0]);
+      Adapter := TNNetSafeTensorsReader.Create(AdapterFile);
+      PairCount := 0;
+      for KeyPos := 0 to Adapter.Count - 1 do
+      begin
+        KeyName := Adapter.TensorName(KeyPos);
+        if (Pos('.lora_A.', KeyName) > 0) or (Pos('.lora_down.', KeyName) > 0) then
+          Inc(PairCount);
+      end;
+      FreeAndNil(Adapter);
+      AdaptedCount := AdaptedTensors(
+        'tiny_sdxl/unet/diffusion_pytorch_model.safetensors',
+        SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, false);
+      AssertTrue(Expected.Get('name', '') + ' unet tensors adapted',
+        AdaptedCount > 0);
+      AssertEquals(Expected.Get('name', '') + ' slot 0 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder/model.safetensors',
+        SDTextEncoderLoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' slot 1 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+        SDTextEncoder2LoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' every pair merged once',
+        PairCount, AdaptedCount + 24);
+      Raised := false;
+      try
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+          SDTextEncoderLoRAStripPrefixes, [], true);
+      except
+        on E: Exception do Raised := Pos('do not fit', E.Message) > 0;
+      end;
+      AssertTrue(Expected.Get('name', '') + ' slot 0 keys refused by slot 1',
+        Raised);
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      // The second case keeps the nets: AddLoRA and ClearLoRAs rebuild them.
+      if CasePos = 1 then
+      begin
+        Pipeline.LoadComponents();
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          PlainEmbeds, PlainPooled);
+      end;
+      LoadCount := Pipeline.WeightFileLoadCount;
+      Pipeline.AddLoRA(AdapterFile, Expected.Arrays['scales'].Floats[0]);
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      LoadNestedOracleVolume(Expected.Arrays['prompt_embeds'], false,
+        ExpectedEmbeds);
+      MaxDiff := MaxAbsVolumeDiff(Embeds, ExpectedEmbeds);
+      AssertTrue(Expected.Get('name', '') + ' prompt embeds max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      MaxDiff := Gemma4MMMaxDiff(Pooled,
+        Expected.Arrays['pooled_prompt_embeds']);
+      AssertTrue(Expected.Get('name', '') + ' pooled max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      CheckSD15ConditionedParity(Pipeline, Expected);
+      if CasePos = 1 then
+      begin
+        AssertEquals('kept: AddLoRA rebuilds both text encoders and the UNet',
+          LoadCount + 3, Pipeline.WeightFileLoadCount);
+        AssertTrue('kept: negative embeds cached',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.ClearLoRAs();
+        AssertFalse('kept: ClearLoRAs drops the negative embeds',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          Embeds, Pooled);
+        AssertEquals('kept: ClearLoRAs restores the plain prompt embeds', 0,
+          MaxAbsVolumeDiff(Embeds, PlainEmbeds), 0);
+        AssertEquals('kept: ClearLoRAs restores the plain pooled vector', 0,
+          MaxAbsVolumeDiff(Pooled, PlainPooled), 0);
+      end;
+      FreeAndNil(Pipeline);
+    end;
+  finally
+    PlainPooled.Free;
+    PlainEmbeds.Free;
+    ExpectedEmbeds.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Merged.Free;
+    Adapter.Free;
+    Pipeline.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+type
+  // TSDXLAddEmbedsProbe that also keeps the latents after each step and ends
+  // Denoise with EAbort after KeptStepCount steps (its OnStep handler).
+  TSDXLStepProbe = class(TSDXLAddEmbedsProbe)
+  public
+    StepLatents: TNNetVolumeList;
+    KeptStepCount: integer;
+    // The reference's noise of every step, one after the other (ReplayStepNoise).
+    StepNoise: TNNetVolume;
+    // Calls of ReplayStepNoise; each one must ask for the next step.
+    NoiseDrawCount: integer;
+    CreatedTick: QWord;
+    constructor Create();
+    destructor Destroy(); override;
+    procedure KeepStepsAndStop(StepIndex, StepCount: integer;
+      Timestep: double; Latents: TNNetVolume);
+    // OnAncestralNoise: Noise := slice StepIndex of StepNoise.
+    procedure ReplayStepNoise(StepIndex: integer; Noise: TNNetVolume);
+    // OnPhase: writes the phase and the seconds since Create.
+    procedure WritePhase(Phase: TStableDiffusionPipelinePhase);
+  end;
+
+constructor TSDXLStepProbe.Create();
+begin
+  inherited Create();
+  StepLatents := TNNetVolumeList.Create;
+  StepNoise := TNNetVolume.Create;
+  KeptStepCount := 1;
+  CreatedTick := GetTickCount64;
+end;
+
+procedure TSDXLStepProbe.WritePhase(Phase: TStableDiffusionPipelinePhase);
+var
+  PhaseName: string;
+begin
+  WriteStr(PhaseName, Phase);
+  WriteLn(Format('%s at %.1f s', [PhaseName, (GetTickCount64 - CreatedTick) /
+    1000]));
+  Flush(Output);
+end;
+
+destructor TSDXLStepProbe.Destroy();
+begin
+  StepNoise.Free;
+  StepLatents.Free;
+  inherited Destroy();
+end;
+
+procedure TSDXLStepProbe.KeepStepsAndStop(StepIndex,
+  StepCount: integer; Timestep: double; Latents: TNNetVolume);
+begin
+  StepLatents.Add(TNNetVolume.Create(Latents));
+  if StepLatents.Count >= KeptStepCount then Abort;
+end;
+
+procedure TSDXLStepProbe.ReplayStepNoise(StepIndex: integer;
+  Noise: TNNetVolume);
+begin
+  if StepIndex <> NoiseDrawCount then
+    raise Exception.Create('noise asked for step ' + IntToStr(StepIndex) +
+      ' after ' + IntToStr(NoiseDrawCount) + ' draws');
+  Inc(NoiseDrawCount);
+  if (StepIndex + 1) * Noise.Size > StepNoise.Size then
+    raise Exception.Create('step_noise.npy holds no noise for step ' +
+      IntToStr(StepIndex));
+  Move(StepNoise.FData[StepIndex * Noise.Size], Noise.FData[0],
+    Noise.Size * SizeOf(TNeuralFloat));
+end;
+
+// Stage by stage: (a) ids, (b) prompt embeds and pooled vector, (c) from the
+// reference latents, the step-0 guided noise and the latents after step 0
+// (every step on a reference without CFG, Euler a with its step_noise.npy),
+// (d) whole-image decode of the reference's last latents.
+procedure TTestNeuralPretrained.TestStableDiffusionXLRealCheckpointAgainstDiffusers;
+var
+  ModelDir, ReferenceDir, Prompt, StageLog: string;
+  ReferenceText: TStringList;
+  Reference: TJSONData;
+  Arguments: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLStepProbe;
+  Embeds, Pooled, Latents, Image, Expected: TNNetVolume;
+  Ids: TNeuralIntegerArray;
+  ImageValues, ExpectedValues: TIMDoubleArray;
+  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos,
+    StepPos: integer;
+  StageStart: QWord;
+  Psnr, StepDiff: double;
+  FailedSteps: string;
+
+  // Dest := the reference array Name as SizeX x SizeY x Depth, taken from
+  // value SliceStart on (numpy C order is the TNNetVolume order).
+  procedure LoadReference(const Name: string; SizeX, SizeY, Depth: integer;
+    Dest: TNNetVolume; SliceStart: integer = 0);
+  var
+    Loaded: TNNetVolume;
+  begin
+    Loaded := LoadVolumeFromNpy(ReferenceDir + Name + '.npy');
+    try
+      AssertTrue(Name + ' holds the slice',
+        SliceStart + SizeX * SizeY * Depth <= Loaded.Size);
+      Dest.ReSize(SizeX, SizeY, Depth);
+      Move(Loaded.FData[SliceStart], Dest.FData[0], Dest.Size *
+        SizeOf(TNeuralFloat));
+    finally
+      Loaded.Free;
+    end;
+  end;
+
+  // Asserts max |Got - Expected| <= Tolerance * max |Expected| and logs it
+  // with the seconds since StageStart.
+  procedure CheckRelative(const Name: string; Got: TNNetVolume;
+    Tolerance: double);
+  var
+    RelativeDiff: double;
+  begin
+    RelativeDiff := MaxAbsVolumeDiff(Got, Expected) / Expected.GetMaxAbs();
+    StageLog := StageLog + Format(' %s %.3e (max |ref| %.4g, %.1f s);',
+      [Name, RelativeDiff, Expected.GetMaxAbs(),
+      (GetTickCount64 - StageStart) / 1000]);
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertTrue(Name + ' max |diff| / max |ref| = ' + FloatToStr(RelativeDiff),
+      RelativeDiff <= Tolerance);
+  end;
+
+begin
+  ModelDir := GetEnvironmentVariable('NEURAL_SDXL_DIR');
+  ReferenceDir := GetEnvironmentVariable('NEURAL_SDXL_REFERENCE_DIR');
+  if (ModelDir = '') or (ReferenceDir = '') then
+    Ignore('real SDXL check: set NEURAL_SDXL_DIR (stable-diffusion-xl-base-1.0 ' +
+      'or sdxl-turbo) and NEURAL_SDXL_REFERENCE_DIR ' +
+      '(tools/sdxl_diffusers_reference.py --out)');
+  ReferenceDir := IncludeTrailingPathDelimiter(ReferenceDir);
+  ReferenceText := TStringList.Create;
+  try
+    ReferenceText.LoadFromFile(ReferenceDir + 'reference.json');
+    Reference := GetJSON(ReferenceText.Text);
+  finally
+    ReferenceText.Free;
+  end;
+  Arguments := TJSONObject(Reference).Objects['arguments'];
+  Prompt := Arguments.Get('prompt', '');
+  Width := Arguments.Get('width', 0);
+  Height := Arguments.Get('height', 0);
+  StepCount := Arguments.Get('steps', 0);
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Probe := TSDXLStepProbe.Create;
+  Pipeline := TStableDiffusionPipeline.Create(ModelDir);
+  StageLog := Format('SDXL %dx%d, %d steps:', [Width, Height, StepCount]);
+  Pipeline.OnPhase := @Probe.WritePhase;
+  try
+    AssertEquals('reference without negative prompt', '',
+      Arguments.Get('negative_prompt', ''));
+    AssertEquals('reference scheduler', Pipeline.SchedulerClassName,
+      TJSONObject(Reference).Objects['scheduler_config'].Get('_class_name', ''));
+    GridX := Width div Pipeline.VaeScaleFactor;
+    GridY := Height div Pipeline.VaeScaleFactor;
+    for SlotPos := 0 to 1 do
+    begin
+      Ids := Pipeline.TokenizePrompt(Prompt, SlotPos);
+      AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id count', 77, Length(Ids));
+      LoadReference('ids_slot' + IntToStr(SlotPos), Length(Ids), 1, 1, Expected);
+      for IdPos := 0 to High(Ids) do
+        AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id ' + IntToStr(IdPos),
+          Round(Expected.FData[IdPos]), Ids[IdPos]);
+    end;
+    StageLog := StageLog + ' (a) ids of both slots equal;';
+    StageStart := GetTickCount64;
+    Pipeline.EncodePrompt(Prompt, Embeds, Pooled);
+    LoadReference('prompt_embeds', Embeds.SizeX, Embeds.SizeY, Embeds.Depth,
+      Expected);
+    // max |reference| is 853.7 on stable-diffusion-xl-base-1.0: a tight ratio.
+    CheckRelative('(b) prompt embeds', Embeds, 1e-5);
+    LoadReference('pooled_prompt_embeds', 1, 1, Pooled.Size, Expected);
+    CheckRelative('(b) pooled vector', Pooled, 1e-4);
+    StageStart := GetTickCount64;
+    Pipeline.GuidanceScale := Arguments.Get('guidance_scale', 0.0);
+    Pipeline.SetPooledPromptEmbeds(Pooled);
+    Pipeline.Conditioner := Probe;
+    Pipeline.OnStep := @Probe.KeepStepsAndStop;
+    // A CFG step costs two UNet passes: only step 0 fits the time limit.
+    if Pipeline.CFGGuidanceScale <= 1 then Probe.KeptStepCount := StepCount;
+    if Pipeline.Scheduler.StepTakesNoise(Pipeline.Sampler) then
+    begin
+      AssertTrue('step_noise.npy (--step-noise) for ' +
+        Pipeline.SchedulerClassName, FileExists(ReferenceDir + 'step_noise.npy'));
+      Probe.StepNoise.Free;
+      Probe.StepNoise := LoadVolumeFromNpy(ReferenceDir + 'step_noise.npy');
+      Pipeline.OnAncestralNoise := @Probe.ReplayStepNoise;
+    end;
+    LoadReference('latents', GridX, GridY, 4, Latents);
+    try
+      Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+    except
+      on EAbort do ;
+    end;
+    AssertTrue('(c) guided noise kept', Probe.HasFirstGuidedNoise);
+    LoadReference('noise_pred_0', GridX, GridY, 4, Expected);
+    CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 5e-4);
+    AssertEquals('(c) steps kept', Probe.KeptStepCount,
+      Probe.StepLatents.Count);
+    if Assigned(Pipeline.OnAncestralNoise) then
+    begin
+      AssertEquals('(c) step_noise.npy holds one noise per step',
+        StepCount * GridX * GridY * 4, Probe.StepNoise.Size);
+      AssertEquals('(c) one noise draw per step run',
+        Probe.StepLatents.Count, Probe.NoiseDrawCount);
+    end;
+    // Each step starts from the pipeline's own latents of the step before.
+    FailedSteps := '';
+    for StepPos := 0 to Probe.StepLatents.Count - 1 do
+    begin
+      LoadReference('latents_after', GridX, GridY, 4, Expected,
+        StepPos * GridX * GridY * 4);
+      StepDiff := MaxAbsVolumeDiff(Probe.StepLatents[StepPos], Expected) /
+        Expected.GetMaxAbs();
+      StageLog := StageLog + Format(' (c) latents after step %d %.3e;',
+        [StepPos, StepDiff]);
+      if not (StepDiff <= 5e-4) then
+        FailedSteps := FailedSteps + Format(' %d (%.3e > 5e-4)',
+          [StepPos, StepDiff]);
+    end;
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertEquals('(c) max |diff| / max |ref| of the latents after steps', '',
+      FailedSteps);
+    LoadReference('latents_after', GridX, GridY, 4, Latents,
+      (StepCount - 1) * GridX * GridY * 4);
+    LoadReference('image', Width, Height, 3, Expected);
+    SetLength(ExpectedValues, Expected.Size);
+    for ValuePos := 0 to Expected.Size - 1 do
+      ExpectedValues[ValuePos] := Expected.FData[ValuePos];
+    StageStart := GetTickCount64;
+    Pipeline.VaeTileSize := 0;
+    Pipeline.DecodeLatents(Latents, Width, Height, Image);
+    AssertEquals('(d) image size', Expected.Size, Image.Size);
+    SetLength(ImageValues, Image.Size);
+    for ValuePos := 0 to Image.Size - 1 do
+      ImageValues[ValuePos] := Image.FData[ValuePos];
+    Psnr := ComputePSNR(ImageValues, ExpectedValues, Height, Width, 3, 1.0);
+    StageLog := StageLog + Format(' (d) whole decode: PSNR %.2f dB, ' +
+      'max |diff| %.3e (%.1f s);', [Psnr, MaxAbsVolumeDiff(Image, Expected),
+      (GetTickCount64 - StageStart) / 1000]);
+    AssertTrue('(d) whole-image PSNR ' + FloatToStr(Psnr) + ' dB', Psnr > 35);
+  finally
+    WriteLn(StageLog);
+    Pipeline.Conditioner := nil;
+    Pipeline.OnAncestralNoise := nil;
+    Pipeline.Free;
+    Probe.Free;
+    Expected.Free;
+    Image.Free;
+    Latents.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Reference.Free;
+  end;
+end;
+
 // One UNet call with the guidance-scale embedding (time_embedding.cond_proj)
 // vs diffusers float64; a plain SD UNet config has no guidance input.
 procedure TTestNeuralPretrained.TestSDUNetTimeCondProjDimParity;
@@ -57755,7 +62133,8 @@ begin
 end;
 
 procedure TTestNeuralPretrained.CheckSD15KeptSizeChange(
-  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean);
+  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean;
+  const Folder: string);
 const
   cSizeCount = 3;
   // 14x18 is a 7x9 latent grid: the UNet adds odd-size crops there. The
@@ -57803,7 +62182,7 @@ var
   function CreatePipeline(Conditioner: TStableDiffusionConditioner):
     TStableDiffusionPipeline;
   begin
-    Result := CreateSD15Pipeline();
+    Result := CreateSDPipeline(Folder);
     {$IFDEF OpenCL}
     if OnOpenCL then Result.EnableOpenCL(PlatformId, DeviceId);
     {$ENDIF}
@@ -75061,106 +79440,1020 @@ begin
   end;
 end;
 
-// Importer-level NF4 parity: drives the BuildLlamaFromSafeTensors NF4 wiring
-// (IsNF4QuantizedTensor detection + LoadNF4QuantizedTensorFlat dequant-at-load)
-// through a real TNNetSafeTensorsReader on the committed pico bnb-4bit fixture
-// (tests/fixtures/pico_nf4_linear.safetensors: a [6,20] q_proj weight stored as
-// a packed U8 nibble buffer + FP32 .absmax sibling, no double-quant markers).
-// Asserts the importer detects it as NF4 and expands it to the numpy-reference
-// dequant matrix (tests/fixtures/pico_nf4_linear.json) to < 1e-5.
-procedure TTestNeuralPretrained.TestNF4ImporterLinearParity;
+// Every (FirstElement, NumElements) range of DequantizeBnb4bit is bit-equal to
+// the same span of the whole decode, which matches the per-element formula.
+procedure TTestNeuralPretrained.TestBnb4bitDequantElementRange;
+const
+  cElementCount = 200;
+  cBlockSizes: array[0..1] of integer = (64, 7);
+  cGuardValue = -12345.0;
 var
-  Reader: TNNetSafeTensorsReader;
-  RefJson: TStringList;
-  Root: TJSONData;
-  Obj: TJSONObject;
-  DeqArr, RowArr: TJSONArray;
-  WName: string;
-  OutDim, InDim, i, j: integer;
-  W: TNNetVolume;
-  Diff, MaxDiff, Ref: double;
+  PkBytes: array of byte;
+  Absmax, Whole, Want, Got: array of single;
+  Codebook: array[0..15] of single;
+  BlockSizeIdx, CodebookIdx, BlockSize, BlockCount, Element, FirstElement,
+    ElementCount, Code: integer;
 begin
-  RandSeed := 424242;
-  RefJson := TStringList.Create;
-  W := TNNetVolume.Create;
-  Reader := TNNetSafeTensorsReader.Create(
-    FixturePath('pico_nf4_linear.safetensors'));
-  try
-    RefJson.LoadFromFile(FixturePath('pico_nf4_linear.json'));
-    Root := GetJSON(RefJson.Text);
-    try
-      Obj := Root as TJSONObject;
-      WName := Obj.Strings['weight_name'];
-      OutDim := Obj.Integers['out_dim'];
-      InDim := Obj.Integers['in_dim'];
-      DeqArr := Obj.Arrays['dequant'];
-
-      // The importer must recognise the packed U8 + .absmax pair as NF4.
-      AssertTrue('detected as NF4 quantized', IsNF4QuantizedTensor(Reader, WName));
-      AssertEquals('packed weight dtype is U8', 'U8', Reader.GetDType(WName));
-      AssertEquals('absmax dtype is F32', 'F32',
-        Reader.GetDType(WName + '.absmax'));
-
-      // Expand to a flat F32 [OutDim, InDim] buffer (same layout a dense load
-      // would produce) and compare to the numpy reference matrix.
-      LoadNF4QuantizedTensorFlat(Reader, WName, OutDim, InDim, W);
-      AssertEquals('dequant element count', OutDim * InDim, W.Size);
-      MaxDiff := 0;
-      for j := 0 to OutDim - 1 do
+  RandSeed := 20261221;
+  SetLength(PkBytes, (cElementCount + 1) div 2);
+  for Element := 0 to High(PkBytes) do
+    PkBytes[Element] := Random(256);
+  SetLength(Whole, cElementCount);
+  SetLength(Want, cElementCount);
+  // One spare element past the longest range catches a write beyond the range.
+  SetLength(Got, cElementCount + 1);
+  for BlockSizeIdx := 0 to High(cBlockSizes) do
+    for CodebookIdx := 0 to 1 do
+    begin
+      BlockSize := cBlockSizes[BlockSizeIdx];
+      BlockCount := (cElementCount + BlockSize - 1) div BlockSize;
+      SetLength(Absmax, BlockCount);
+      for Element := 0 to BlockCount - 1 do
+        Absmax[Element] := 0.3 + 0.17 * Element;
+      for Code := 0 to 15 do
+        if CodebookIdx = 0 then
+          Codebook[Code] := NF4Code(Code)
+        else
+          Codebook[Code] := 0.37 * Code - 2.1 + 0.001 * Code * Code;
+      for Element := 0 to cElementCount - 1 do
       begin
-        RowArr := DeqArr.Arrays[j];
-        AssertEquals('dequant row width', InDim, RowArr.Count);
-        for i := 0 to InDim - 1 do
-        begin
-          Ref := RowArr.Floats[i];
-          Diff := Abs(W.FData[j * InDim + i] - Ref);
-          if Diff > MaxDiff then MaxDiff := Diff;
-        end;
+        if (Element and 1) = 0 then
+          Code := PkBytes[Element shr 1] shr 4
+        else
+          Code := PkBytes[Element shr 1] and $0F;
+        Want[Element] := Codebook[Code] * Absmax[Element div BlockSize];
       end;
-      AssertTrue('NF4 importer linear parity max|diff|=' + FloatToStr(MaxDiff) +
-        ' < 1e-5', MaxDiff < 1e-5);
-    finally
-      Root.Free;
+      DequantizeBnb4bit(@PkBytes[0], @Codebook[0], @Absmax[0], 0,
+        cElementCount, @Whole[0], BlockSize);
+      for Element := 0 to cElementCount - 1 do
+        AssertTrue('bnb4 whole decode bs=' + IntToStr(BlockSize) + ' elem ' +
+          IntToStr(Element), Whole[Element] = Want[Element]);
+      if CodebookIdx = 0 then
+      begin
+        DequantizeNF4(@PkBytes[0], @Absmax[0], cElementCount, @Got[0],
+          BlockSize);
+        AssertTrue('DequantizeNF4 equals DequantizeBnb4bit',
+          CompareMem(@Got[0], @Whole[0], cElementCount * SizeOf(single)));
+      end;
+      for FirstElement := 0 to cElementCount - 1 do
+        for ElementCount := 1 to cElementCount - FirstElement do
+        begin
+          Got[ElementCount] := cGuardValue;
+          DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @Codebook[0],
+            @Absmax[FirstElement div BlockSize], FirstElement, ElementCount,
+            @Got[0], BlockSize);
+          if (Got[ElementCount] <> cGuardValue) or not CompareMem(@Got[0],
+            @Whole[FirstElement], ElementCount * SizeOf(single)) then
+            Fail('bnb4 range bs=' + IntToStr(BlockSize) + ' codebook ' +
+              IntToStr(CodebookIdx) + ' first ' + IntToStr(FirstElement) +
+              ' count ' + IntToStr(ElementCount) +
+              ' differs from the whole decode or writes past the range');
+        end;
+    end;
+end;
+
+// nf4_dq_big of the pico_bnb fixtures (bitsandbytes 0.51.0, 260 blocks, two
+// nested blocks): nested absmax and rows 0, 1, 128-130 bit-equal to bitsandbytes.
+procedure TTestNeuralPretrained.TestBnbNestedAbsmaxAgainstBitsandbytes;
+const
+  cName = 'nf4_dq_big.weight';
+  cRows: array[0..4] of integer = (0, 1, 128, 129, 130);
+var
+  Reader, RefReader: TNNetSafeTensorsReader;
+  PkBytes, AbsmaxCodes, QuantStateBytes, RowIndexBytes: TBytes;
+  QuantMap, NestedAbsmax, NestedQuantMap, RefAbsmax, RefRows: TNNetVolume;
+  QuantStateJson: TJSONData;
+  QuantState: TJSONObject;
+  QuantStateText: string;
+  Absmax, Row: array of single;
+  BlockSize, NestedBlockSize, RowCount, InDim, BlockCount, RowIdx, Element,
+    FirstElement, FirstBlock: integer;
+  NestedOffset: single;
+begin
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  QuantMap := TNNetVolume.Create;
+  NestedAbsmax := TNNetVolume.Create;
+  NestedQuantMap := TNNetVolume.Create;
+  RefAbsmax := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  QuantStateJson := nil;
+  try
+    Reader.LoadTensorRawBytes(cName + '.quant_state.bitsandbytes__nf4',
+      QuantStateBytes);
+    SetString(QuantStateText, PAnsiChar(@QuantStateBytes[0]),
+      Length(QuantStateBytes));
+    QuantStateJson := GetJSON(QuantStateText);
+    QuantState := QuantStateJson as TJSONObject;
+    BlockSize := QuantState.Integers['blocksize'];
+    NestedBlockSize := QuantState.Integers['nested_blocksize'];
+    NestedOffset := QuantState.Floats['nested_offset'];
+    RowCount := QuantState.Arrays['shape'].Integers[0];
+    InDim := QuantState.Arrays['shape'].Integers[1];
+    AssertEquals('row count', 131, RowCount);
+    AssertEquals('absmax dtype', 'U8', Reader.GetDType(cName + '.absmax'));
+    Reader.LoadTensorRawBytes(cName, PkBytes);
+    Reader.LoadTensorRawBytes(cName + '.absmax', AbsmaxCodes);
+    Reader.LoadTensorFlat(cName + '.quant_map', QuantMap);
+    Reader.LoadTensorFlat(cName + '.nested_absmax', NestedAbsmax);
+    Reader.LoadTensorFlat(cName + '.nested_quant_map', NestedQuantMap);
+    RefReader.LoadTensorFlat('nf4_dq_big.absmax_decoded', RefAbsmax);
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorRawBytes('nf4_dq_big.row_index', RowIndexBytes);
+    BlockCount := Length(AbsmaxCodes);
+    AssertEquals('block count', (RowCount * InDim + BlockSize - 1) div BlockSize,
+      BlockCount);
+    AssertEquals('reference absmax count', BlockCount, RefAbsmax.Size);
+
+    SetLength(Absmax, BlockCount);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[0], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[0], 0, BlockCount, NestedBlockSize, NestedOffset,
+      @Absmax[0]);
+    for Element := 0 to BlockCount - 1 do
+      AssertTrue('nested absmax block ' + IntToStr(Element) + ' got ' +
+        FloatToStr(Absmax[Element]) + ' want ' +
+        FloatToStr(RefAbsmax.FData[Element]),
+        Absmax[Element] = RefAbsmax.FData[Element]);
+    // A block range that starts inside the first nested block and crosses into
+    // the second.
+    FirstBlock := 250;
+    SetLength(Row, BlockCount - FirstBlock);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[FirstBlock], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[FirstBlock div NestedBlockSize], FirstBlock,
+      BlockCount - FirstBlock, NestedBlockSize, NestedOffset, @Row[0]);
+    AssertTrue('nested absmax block range',
+      CompareMem(@Row[0], @Absmax[FirstBlock], Length(Row) * SizeOf(single)));
+
+    SetLength(Row, InDim);
+    for RowIdx := 0 to High(cRows) do
+    begin
+      AssertEquals('row_index ' + IntToStr(RowIdx), cRows[RowIdx],
+        PInt64(@RowIndexBytes[RowIdx * SizeOf(Int64)])^);
+      FirstElement := cRows[RowIdx] * InDim;
+      DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @QuantMap.FData[0],
+        @Absmax[FirstElement div BlockSize], FirstElement, InDim, @Row[0],
+        BlockSize);
+      for Element := 0 to InDim - 1 do
+        AssertTrue('row ' + IntToStr(cRows[RowIdx]) + ' elem ' +
+          IntToStr(Element) + ' got ' + FloatToStr(Row[Element]) + ' want ' +
+          FloatToStr(RefRows.FData[RowIdx * InDim + Element]),
+          Row[Element] = RefRows.FData[RowIdx * InDim + Element]);
     end;
   finally
+    QuantStateJson.Free;
+    RefRows.Free;
+    RefAbsmax.Free;
+    NestedQuantMap.Free;
+    NestedAbsmax.Free;
+    QuantMap.Free;
+    RefReader.Free;
     Reader.Free;
-    W.Free;
-    RefJson.Free;
   end;
 end;
 
-// Double-quant guard: bitsandbytes can int8-quantize the absmax itself (a
-// nested_absmax + quant_map). DequantizeNF4 consumes FP32 absmax only, so the
-// importer must RAISE (not silently dequant garbage) when it sees the nested /
-// double-quant markers. The fixture stores a U8 .absmax + .nested_absmax.
-procedure TTestNeuralPretrained.TestNF4ImporterRejectsDoubleQuant;
+// TNNetBnb4bitReader on the [5, 39] linears of the pico_bnb variants: dtype,
+// [out, in] shape and FP32 decode equal to bitsandbytes; siblings hidden.
+procedure TTestNeuralPretrained.TestBnb4bitReaderAgainstBitsandbytes;
+const
+  cMaxLinearPos = 4;
+  cLinears: array[0..cMaxLinearPos] of string = ('nf4', 'fp4', 'fp4_dq',
+    'nf4_f16', 'nf4_dq_f16');
+  cDTypes: array[0..cMaxLinearPos] of string = ('NF4', 'FP4', 'FP4', 'NF4',
+    'NF4');
+  cMaxSuffixPos = 5;
+  cSiblingSuffixes: array[0..cMaxSuffixPos] of string = ('.absmax',
+    '.quant_map', '.nested_absmax', '.nested_quant_map',
+    '.quant_state.bitsandbytes__nf4', '.quant_state.bitsandbytes__fp4');
 var
-  Reader: TNNetSafeTensorsReader;
-  W: TNNetVolume;
-  WName: string;
-  Raised: boolean;
+  Reader, Int8Reader: TNNetBnb4bitReader;
+  RefReader, PlainReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  RawBytes: TBytes;
+  LinearIdx, SuffixIdx, Element: integer;
+  Name: string;
+  IsF16Source, Raised: boolean;
+  Value: single;
 begin
-  RandSeed := 424242;
-  WName := 'model.layers.0.self_attn.q_proj.weight';
-  W := TNNetVolume.Create;
-  Reader := TNNetSafeTensorsReader.Create(
-    FixturePath('pico_nf4_doublequant.safetensors'));
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  PlainReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Int8Reader := nil;
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
   try
-    // Still detected as a 4-bit pair (U8 weight + .absmax sibling present)...
-    AssertTrue('double-quant still detected as NF4',
-      IsNF4QuantizedTensor(Reader, WName));
-    // ...but expanding it must RAISE rather than feed quantized absmax in.
-    Raised := False;
-    try
-      LoadNF4QuantizedTensorFlat(Reader, WName, 6, 20, W);
-    except
-      on E: EPretrainedImportError do
-        Raised := True;
+    AssertEquals('quantized linears', 6, Reader.QuantizedTensorCount);
+    AssertEquals('visible tensors: 6 linears + plain_f16', 7, Reader.Count);
+    for LinearIdx := 0 to cMaxLinearPos do
+    begin
+      Name := cLinears[LinearIdx] + '.weight';
+      AssertEquals(Name + ' dtype', cDTypes[LinearIdx], Reader.GetDType(Name));
+      AssertTrue(Name + ' IsBnb4bitDType', IsBnb4bitDType(Reader.GetDType(Name)));
+      AssertEquals(Name + ' dims', 2, Reader.DimCount(Name));
+      AssertEquals(Name + ' out', 5, Reader.DimSize(Name, 0));
+      AssertEquals(Name + ' in', 39, Reader.DimSize(Name, 1));
+      AssertEquals(Name + ' double quantization',
+        Pos('_dq', Name) > 0, Reader.IsDoubleQuantized(Name));
+      AssertTrue(Name + ' streams rows', Reader.CanStreamTensorRows(Name));
+      for SuffixIdx := 0 to cMaxSuffixPos do
+        AssertFalse(Name + cSiblingSuffixes[SuffixIdx] + ' hidden',
+          Reader.HasTensor(Name + cSiblingSuffixes[SuffixIdx]));
+      Reader.LoadTensorFlat(Name, Got);
+      RefReader.LoadTensorFlat(Name, Want);
+      AssertEquals(Name + ' size', Want.Size, Got.Size);
+      // bitsandbytes rounds the FP32 decode of an F16 source to nearest F16.
+      IsF16Source := Pos('_f16', Name) > 0;
+      for Element := 0 to Want.Size - 1 do
+      begin
+        Value := Got.FData[Element];
+        if IsF16Source then Value := DecodeF16(EncodeF16(Value));
+        AssertTrue(Name + ' elem ' + IntToStr(Element) + ' got ' +
+          FloatToStr(Value) + ' want ' + FloatToStr(Want.FData[Element]),
+          Value = Want.FData[Element]);
+      end;
     end;
-    AssertTrue('double-quant NF4 raises EPretrainedImportError', Raised);
+    // An unquantized tensor loads through TNNetSafeTensorsReader.
+    AssertEquals('plain_f16 dtype', 'F16', Reader.GetDType('plain_f16'));
+    AssertFalse('plain_f16 is no quantized linear',
+      Reader.IsDoubleQuantized('plain_f16'));
+    Reader.LoadTensorFlat('plain_f16', Got);
+    PlainReader.LoadTensorFlat('plain_f16', Want);
+    AssertEquals('plain_f16 size', 32, Got.Size);
+    AssertTrue('plain_f16 values',
+      CompareMem(@Got.FData[0], @Want.FData[0], 32 * SizeOf(single)));
+    Reader.LoadTensorRawBytes('plain_f16', RawBytes);
+    AssertEquals('plain_f16 raw bytes', 64, Length(RawBytes));
+    Raised := false;
+    try
+      Reader.LoadTensorRawBytes('nf4.weight', RawBytes);
+    except
+      on E: ENF4Error do Raised := true;
+    end;
+    AssertTrue('raw bytes of a quantized linear raise', Raised);
+    // The bitsandbytes 8-bit form has no quant_state sibling.
+    Int8Reader := TNNetBnb4bitReader.Create(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+    AssertEquals('int8_keys quantized linears', 0,
+      Int8Reader.QuantizedTensorCount);
+    AssertEquals('int8_keys tensors', 3, Int8Reader.Count);
+    AssertEquals('int8_keys weight dtype', 'I8',
+      Int8Reader.GetDType('model.layers.0.self_attn.q_proj.weight'));
+  finally
+    Want.Free;
+    Got.Free;
+    Int8Reader.Free;
+    RefReader.Free;
+    PlainReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// LoadTensorRowsFlat of a quantized linear equals the same rows of
+// LoadTensorFlat for every row range, and bitsandbytes across nested blocks.
+procedure TTestNeuralPretrained.TestBnb4bitReaderRowRanges;
+const
+  cDownProj = 'model.layers.0.mlp.down_proj.weight';
+  cGateProj = 'model.layers.0.mlp.gate_proj.weight';
+  cBigName = 'nf4_dq_big.weight';
+  cBigInDim = 127;
+var
+  Reader, BigReader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Whole, Got, RefRows, RowIndex: TNNetVolume;
+  OutDim, InDim, FirstRow, RowCount, RefRowIdx, SavedStageBytes: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'llama_nf4_dq.safetensors'));
+  BigReader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  SavedStageBytes := NeuralLoaderStageBytes;
+  try
+    AssertEquals('llama_nf4_dq quantized linears', 7,
+      Reader.QuantizedTensorCount);
+    OutDim := Reader.DimSize(cDownProj, 0);
+    InDim := Reader.DimSize(cDownProj, 1);
+    AssertEquals('down_proj out', 32, OutDim);
+    AssertEquals('down_proj in', 33, InDim);
+    Reader.LoadTensorFlat(cDownProj, Whole);
+    for FirstRow := 0 to OutDim - 1 do
+      for RowCount := 1 to OutDim - FirstRow do
+      begin
+        Reader.LoadTensorRowsFlat(cDownProj, FirstRow, RowCount, InDim, Got);
+        if (Got.Size <> RowCount * InDim) or not CompareMem(@Got.FData[0],
+          @Whole.FData[FirstRow * InDim], Got.Size * SizeOf(single)) then
+          Fail('down_proj rows ' + IntToStr(FirstRow) + ' count ' +
+            IntToStr(RowCount) + ' differ from LoadTensorFlat');
+      end;
+    // 5-byte staging chunks: 10 elements, starting on odd elements here.
+    NeuralLoaderStageBytes := 5;
+    Reader.LoadTensorRowsFlat(cDownProj, 1, 3, InDim, Got);
+    AssertTrue('down_proj rows 1-3 in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[InDim], 3 * InDim * SizeOf(single)));
+    Reader.LoadTensorFlat(cDownProj, Got);
+    AssertTrue('down_proj whole in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[0], Whole.Size * SizeOf(single)));
+    NeuralLoaderStageBytes := SavedStageBytes;
+    // gate_proj ends in a partial block.
+    OutDim := Reader.DimSize(cGateProj, 0);
+    InDim := Reader.DimSize(cGateProj, 1);
+    Reader.LoadTensorFlat(cGateProj, Whole);
+    Reader.LoadTensorRowsFlat(cGateProj, OutDim - 1, 1, InDim, Got);
+    AssertTrue('gate_proj last row', CompareMem(@Got.FData[0],
+      @Whole.FData[(OutDim - 1) * InDim], InDim * SizeOf(single)));
+    // nf4_dq_big rows 128-130 cross the nested-absmax block boundary.
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorFlat('nf4_dq_big.row_index', RowIndex);
+    for RefRowIdx := 0 to RowIndex.Size - 1 do
+    begin
+      BigReader.LoadTensorRowsFlat(cBigName, Round(RowIndex.FData[RefRowIdx]),
+        1, cBigInDim, Got);
+      AssertTrue('nf4_dq_big row ' + FloatToStr(RowIndex.FData[RefRowIdx]),
+        CompareMem(@Got.FData[0], @RefRows.FData[RefRowIdx * cBigInDim],
+        cBigInDim * SizeOf(single)));
+    end;
+    AssertEquals('row_index[2]', 128, Round(RowIndex.FData[2]));
+    BigReader.LoadTensorRowsFlat(cBigName, 128, 3, cBigInDim, Got);
+    AssertTrue('nf4_dq_big rows 128-130', CompareMem(@Got.FData[0],
+      @RefRows.FData[2 * cBigInDim], 3 * cBigInDim * SizeOf(single)));
+  finally
+    NeuralLoaderStageBytes := SavedStageBytes;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefReader.Free;
+    BigReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// The per-linear state of TNNetBnb4bitReader survives RenameTensorPrefix,
+// RenameTensor and a RemoveTensorsWithPrefix that compacts the tensor list.
+procedure TTestNeuralPretrained.TestBnb4bitReaderSurvivesRename;
+var
+  Reader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  Element: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
+  try
+    AssertEquals('renamed by prefix', 1,
+      Reader.RenameTensorPrefix('nf4.', 'model.nf4.'));
+    // fp4.weight and fp4_dq.weight sit before nf4.weight in the list.
+    AssertEquals('removed by prefix', 2, Reader.RemoveTensorsWithPrefix('fp4'));
+    AssertFalse('fp4.weight removed', Reader.HasTensor('fp4.weight'));
+    Reader.RenameTensor('nf4_dq_f16.weight', 'model.nf4_dq_f16.weight');
+    AssertEquals('renamed dtype', 'NF4', Reader.GetDType('model.nf4.weight'));
+    Reader.LoadTensorFlat('model.nf4.weight', Got);
+    RefReader.LoadTensorFlat('nf4.weight', Want);
+    AssertTrue('renamed nf4.weight decode', (Got.Size = Want.Size) and
+      CompareMem(@Got.FData[0], @Want.FData[0], Want.Size * SizeOf(single)));
+    AssertTrue('renamed nf4_dq_f16 double quantized',
+      Reader.IsDoubleQuantized('model.nf4_dq_f16.weight'));
+    Reader.LoadTensorRowsFlat('model.nf4_dq_f16.weight', 2, 2, 39, Got);
+    RefReader.LoadTensorFlat('nf4_dq_f16.weight', Want);
+    for Element := 0 to Got.Size - 1 do
+      AssertTrue('renamed nf4_dq_f16 rows 2-3 elem ' + IntToStr(Element),
+        DecodeF16(EncodeF16(Got.FData[Element])) = Want.FData[2 * 39 + Element]);
+  finally
+    Want.Free;
+    Got.Free;
+    RefReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// Max |logit difference| between Logits, a (SeqLen, 1, vocab) net output, and
+// the transformers logits of the pico_bnb reference file RefFile.
+function MaxBnb4bitLogitDiff(const RefFile: string; Logits: TNNetVolume): double;
+var
+  RefReader: TNNetSafeTensorsReader;
+  RefLogits: TNNetVolume;
+  Element: integer;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  RefLogits := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    if RefLogits.Size <> Logits.Size then
+      raise Exception.CreateFmt('%s: %d reference logits, the net gave %d',
+        [RefFile, RefLogits.Size, Logits.Size]);
+    Result := 0;
+    for Element := 0 to RefLogits.Size - 1 do
+      Result := Max(Result, Abs(Logits.FData[Element] - RefLogits.FData[Element]));
+  finally
+    RefLogits.Free;
+    RefReader.Free;
+  end;
+end;
+
+// Computes NN on the input_ids of the pico_bnb reference file RefFile into
+// Logits.
+procedure ComputeBnb4bitReferenceInput(NN: TNNet; const RefFile: string;
+  Logits: TNNetVolume);
+var
+  RefReader: TNNetSafeTensorsReader;
+  InputIds: TNNetVolume;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  InputIds := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('input_ids', InputIds);
+    NN.Compute(InputIds);
+    NN.GetOutput(Logits);
+  finally
+    InputIds.Free;
+    RefReader.Free;
+  end;
+end;
+
+// The first position whose argmax over VocabSize logits differs between
+// Expected and Got (both [positions * VocabSize]); -1 when none does.
+function FirstArgMaxMismatch(Expected, Got: TNNetVolume;
+  VocabSize: integer): integer;
+var
+  PositionPos, MaxPositionPos: integer;
+
+  function PositionArgMax(Logits: TNNetVolume; Position: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to VocabSize - 1 do
+      if Logits.FData[Position * VocabSize + VocabPos] >
+         Logits.FData[Position * VocabSize + Result] then Result := VocabPos;
+  end;
+
+begin
+  MaxPositionPos := Expected.Size div VocabSize - 1;
+  for PositionPos := 0 to MaxPositionPos do
+    if PositionArgMax(Expected, PositionPos) <>
+       PositionArgMax(Got, PositionPos) then exit(PositionPos);
+  Result := -1;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit Llama (NF4, double quantization):
+// FP32 logits match transformers; int8 and int4 builds keep the FP32 argmax.
+procedure TTestNeuralPretrained.TestBuildFromPretrainedBnb4bitLogitParity;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+var
+  WeightsPath, ConfigPath, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetSafeTensorsReader;
+  FP32Logits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  LayerPos: integer;
+
+  procedure AssertSameArgMax(const BuildName: string);
+  begin
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    AssertEquals(BuildName + ': first position whose argmax differs', -1,
+      FirstArgMaxMismatch(FP32Logits, QuantLogits, cVocab));
+  end;
+
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_ref.safetensors');
+  NN := nil;
+  Reader := nil;
+  FP32Logits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, FP32Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, FP32Logits);
+    AssertTrue('FP32 logit parity: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true);
+    for LayerPos := 0 to NN.CountLayers() - 1 do
+      if NN.Layers[LayerPos] is TNNetPointwiseConvLinear then
+        AssertTrue('projection layer ' + IntToStr(LayerPos) + ' holds int8',
+          TNNetPointwiseConvLinear(NN.Layers[LayerPos]).WeightsQuantizedInt8);
+    AssertSameArgMax('int8');
+    FreeAndNil(NN);
+
+    NeuralImportInt4FromRows := true;
+    NeuralImportInt4FromRowsLayerCount := 0;
+    NeuralImportInt4LayerCount := 0;
+    try
+      NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+        ConfigPath, {pQuantizeInt8=}true);
+    finally
+      NeuralImportInt4FromRows := false;
+    end;
+    AssertTrue('int4 layers quantized from the decoded rows',
+      NeuralImportInt4FromRowsLayerCount > 0);
+    AssertEquals('no Q4_0 block copied', 0, NeuralImportInt4LayerCount);
+    AssertSameArgMax('int4');
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    Reader := CreatePretrainedTensorReader(FixturePath('tiny_llama_q8.safetensors'));
+    AssertFalse('an ordinary checkpoint gets the plain reader',
+      Reader is TNNetBnb4bitReader);
+    AssertEquals('an ordinary checkpoint counts nothing', 0,
+      NeuralPretrainedBnb4bitTensorCount);
   finally
     Reader.Free;
-    W.Free;
+    QuantLogits.Free;
+    FP32Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit GPT-2: the Conv1D weights arrive
+// as [out, in], so a transposed (square) attn.c_proj breaks the logit parity.
+procedure TTestNeuralPretrained.TestBuildGPT2Bnb4bitLogitParity;
+var
+  RefPath: string;
+  NN: TNNet;
+  Logits: TNNetVolume;
+  MaxDiff: double;
+begin
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'gpt2_nf4_ref.safetensors');
+  NN := nil;
+  Logits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4.safetensors'),
+      {pSeqLen=}8, {pTrainable=}false,
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4_config.json'),
+      {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 4,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, Logits);
+    AssertTrue('GPT-2 bnb 4-bit logit parity: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// CreatePretrainedTensorReader refuses a bitsandbytes 8-bit file and names
+// the format.
+procedure TTestNeuralPretrained.TestBnb8bitCheckpointRaises;
+var
+  Reader: TNNetSafeTensorsReader;
+  RaisedMessage: string;
+begin
+  Reader := nil;
+  RaisedMessage := '';
+  try
+    Reader := CreatePretrainedTensorReader(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+  except
+    on E: EPretrainedImportError do RaisedMessage := E.Message;
+  end;
+  Reader.Free;
+  AssertTrue('raises EPretrainedImportError', RaisedMessage <> '');
+  AssertTrue('the message names the format: ' + RaisedMessage,
+    Pos('bitsandbytes 8-bit (load_in_8bit)', RaisedMessage) > 0);
+  AssertTrue('the message says it is not supported: ' + RaisedMessage,
+    Pos('not supported', RaisedMessage) > 0);
+end;
+
+// A PEFT LoRA (pico_bnb/llama_nf4_dq_lora) over the pico bnb 4-bit Llama
+// merges as decode(base) + delta: logits match PEFT; int8 keeps the argmax.
+procedure TTestNeuralPretrained.TestLoRAMergeOverBnb4bitBase;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  KName = 'model.layers.0.self_attn.k_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+  cLoRAScale = 2.0; // lora_alpha 4 / r 2
+  cFirstRow = 5;
+  cRowCount = 7;
+var
+  WeightsPath, ConfigPath, AdapterDir, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetLoRAMergeReader;
+  BnbReader: TNNetBnb4bitReader;
+  Merged, Expected, Rows, AdaptedLogits, BaseLogits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  ElemPos, RowSize: integer;
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_lora' + DirectorySeparator + 'ref.safetensors');
+  AdapterDir := ExtractFilePath(RefPath);
+  NN := nil;
+  Reader := nil;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Rows := TNNetVolume.Create;
+  AdaptedLogits := TNNetVolume.Create;
+  BaseLogits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    Reader := TNNetLoRAMergeReader.Create(
+      CreatePretrainedTensorReader(WeightsPath), AdapterDir);
+    AssertEquals('adapted tensors', 2, Reader.AdaptedTensorCount);
+    AssertEquals('adapted quantized linear dtype', 'F32', Reader.GetDType(QName));
+    AssertEquals('unadapted quantized linear dtype', 'NF4',
+      Reader.GetDType(KName));
+    // Whole tensor and a row range against decode(base) + scale * B @ A.
+    Reader.LoadTensorFlat(QName, Merged);
+    BnbReader := TNNetBnb4bitReader.Create(WeightsPath);
+    try
+      BnbReader.LoadTensorFlat(QName, Expected);
+    finally
+      BnbReader.Free;
+    end;
+    AddExpectedLoRADelta(Expected, AdapterDir + 'adapter_model.safetensors',
+      AdapterQPrefix + 'lora_A.weight', AdapterQPrefix + 'lora_B.weight',
+      cLoRAScale);
+    AssertEquals('merged size', Expected.Size, Merged.Size);
+    for ElemPos := 0 to Expected.Size - 1 do
+      AssertEquals('merged element ' + IntToStr(ElemPos),
+        Expected.FData[ElemPos], Merged.FData[ElemPos], 1e-6);
+    RowSize := integer(Reader.DimSize(QName, 1));
+    Reader.LoadTensorRowsFlat(QName, cFirstRow, cRowCount, RowSize, Rows);
+    AssertEquals('row range size', cRowCount * RowSize, Rows.Size);
+    for ElemPos := 0 to Rows.Size - 1 do
+      AssertEquals('row range element ' + IntToStr(ElemPos),
+        Expected.FData[cFirstRow * RowSize + ElemPos], Rows.FData[ElemPos],
+        1e-6);
+    FreeAndNil(Reader);
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, AdaptedLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, AdaptedLogits);
+    AssertTrue('LoRA over bnb 4-bit vs PEFT: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    ComputeBnb4bitReferenceInput(NN, RefPath, BaseLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, BaseLogits);
+    AssertTrue('the adapter moves the logits: max |diff| to the adapter-free ' +
+      'build = ' + FloatToStr(MaxDiff) + ' must be > 1e-2', MaxDiff > 1e-2);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true, {pWeightOwner=}nil, AdapterDir);
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    AssertEquals('int8: first position whose argmax differs', -1,
+      FirstArgMaxMismatch(AdaptedLogits, QuantLogits, cVocab));
+  finally
+    QuantLogits.Free;
+    BaseLogits.Free;
+    AdaptedLogits.Free;
+    Rows.Free;
+    Expected.Free;
+    Merged.Free;
+    Reader.Free;
+    NN.Free;
+  end;
+end;
+
+// Opt-in (NEURAL_BNB_DIR, NEURAL_BNB_REFERENCE from tools/bnb_reference.py): a real
+// bnb 4-bit checkpoint against bitsandbytes and transformers in FP32.
+procedure TTestNeuralPretrained.TestBnb4bitRealCheckpointAgainstBitsandbytes;
+const
+  GreedyCompareCount = 16;
+  MaxLogitDiffLimit = 5e-3;
+  // A reference top-2 gap below this is a near-tie: the argmax may differ.
+  NearTieGap = 1e-3;
+var
+  Dir, RefPath, ErrorMsg, Name, NoticeLine: string;
+  RefReader, Reader: TNNetSafeTensorsReader;
+  BnbReader: TNNetBnb4bitReader;
+  SummaryJson: TJSONData;
+  Summary, Linears, LinearInfo: TJSONObject;
+  Messages: TJSONArray;
+  Msgs: TChatMessages;
+  RefPromptIds, RefGreedyIds, RefLogitIds, PromptIds, Generated: TNeuralIntegerArray;
+  RefLogits, Whole, Got, RefRows, RowIndex, Input, Logits: TNNetVolume;
+  Engine: TChatEngine;
+  Args, Notices: TStringList;
+  Opt: TChatOptions;
+  NN: TNNet;
+  LinearPos, RowPos, Row, InDim, IdPos, Vocab, Position, PositionCount,
+    RefArgMax, GotArgMax, ElementPos, NearTies: integer;
+  Sum, SumSq, SumAbs, RefSum, RefSumSq, MaxDiff, Gap: double;
+  StartTime: TDateTime;
+
+  function ReadIds(const TensorName: string): TNeuralIntegerArray;
+  var
+    Ids: TNNetVolume;
+    IdIdx: integer;
+  begin
+    Ids := TNNetVolume.Create;
+    try
+      RefReader.LoadTensorFlat(TensorName, Ids);
+      Result := nil;
+      SetLength(Result, Ids.Size);
+      for IdIdx := 0 to Ids.Size - 1 do Result[IdIdx] := Round(Ids.FData[IdIdx]);
+    finally
+      Ids.Free;
+    end;
+  end;
+
+  function RowArgMax(V: TNNetVolume; RowIdx: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to Vocab - 1 do
+      if V.FData[RowIdx * Vocab + VocabPos] > V.FData[RowIdx * Vocab + Result] then
+        Result := VocabPos;
+  end;
+
+  // Reference logit of Token1 minus that of Token2 at logit row RowIdx.
+  function RefGap(RowIdx, Token1, Token2: integer): double;
+  begin
+    Result := RefLogits.FData[RowIdx * Vocab + Token1] -
+      RefLogits.FData[RowIdx * Vocab + Token2];
+  end;
+
+begin
+  Dir := GetEnvironmentVariable('NEURAL_BNB_DIR');
+  RefPath := GetEnvironmentVariable('NEURAL_BNB_REFERENCE');
+  if (Dir = '') or (RefPath = '') then
+    Ignore('no real checkpoint (set NEURAL_BNB_DIR and NEURAL_BNB_REFERENCE)');
+  Dir := IncludeTrailingPathDelimiter(Dir);
+  StartTime := Now();
+  RefReader := TNNetSafeTensorsReader.Create(RefPath);
+  Reader := nil;
+  SummaryJson := nil;
+  Engine := nil;
+  NN := nil;
+  Args := TStringList.Create;
+  Notices := TStringList.Create;
+  RefLogits := TNNetVolume.Create;
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  Input := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  try
+    // ---- (a) decoded linears: rows bit-equal, whole-tensor sums ----
+    Reader := CreatePretrainedTensorReader(Dir + 'model.safetensors');
+    AssertTrue('the factory returns TNNetBnb4bitReader',
+      Reader is TNNetBnb4bitReader);
+    BnbReader := TNNetBnb4bitReader(Reader);
+    SummaryJson := GetJSON(RefReader.MetadataValue('bnb_reference'));
+    Summary := SummaryJson as TJSONObject;
+    AssertEquals('quantized linears (bitsandbytes Linear4bit count)',
+      Summary.Integers['quantized_linears'], BnbReader.QuantizedTensorCount);
+    Linears := Summary.Objects['linears'];
+    for LinearPos := 0 to Linears.Count - 1 do
+    begin
+      Name := Linears.Names[LinearPos];
+      LinearInfo := Linears.Items[LinearPos] as TJSONObject;
+      AssertEquals(Name + ' dtype', UpperCase(LinearInfo.Strings['quant_type']),
+        BnbReader.GetDType(Name));
+      AssertEquals(Name + ' double quantization',
+        LinearInfo.Booleans['double_quant'], BnbReader.IsDoubleQuantized(Name));
+      AssertEquals(Name + ' out', LinearInfo.Arrays['shape'].Integers[0],
+        BnbReader.DimSize(Name, 0));
+      InDim := LinearInfo.Arrays['shape'].Integers[1];
+      AssertEquals(Name + ' in', InDim, BnbReader.DimSize(Name, 1));
+      BnbReader.LoadTensorFlat(Name, Whole);
+      Sum := 0; SumSq := 0; SumAbs := 0;
+      for ElementPos := 0 to Whole.Size - 1 do
+      begin
+        Sum := Sum + Whole.FData[ElementPos];
+        SumSq := SumSq + Sqr(double(Whole.FData[ElementPos]));
+        SumAbs := SumAbs + Abs(Whole.FData[ElementPos]);
+      end;
+      RefSum := LinearInfo.Floats['sum'];
+      RefSumSq := LinearInfo.Floats['sum_sq'];
+      AssertTrue(Name + ' sum ' + FloatToStr(Sum) + ' want ' + FloatToStr(RefSum),
+        Abs(Sum - RefSum) <= 1e-9 * SumAbs);
+      AssertTrue(Name + ' sum of squares ' + FloatToStr(SumSq) + ' want ' +
+        FloatToStr(RefSumSq), Abs(SumSq - RefSumSq) <= 1e-9 * SumSq);
+      RefReader.LoadTensorFlat(Name + '.rows', RefRows);
+      RefReader.LoadTensorFlat(Name + '.row_index', RowIndex);
+      for RowPos := 0 to RowIndex.Size - 1 do
+      begin
+        Row := Round(RowIndex.FData[RowPos]);
+        BnbReader.LoadTensorRowsFlat(Name, Row, 1, InDim, Got);
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' bit-equal to bitsandbytes',
+          CompareMem(@Got.FData[0], @RefRows.FData[RowPos * InDim],
+          InDim * SizeOf(single)));
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' equals LoadTensorFlat',
+          CompareMem(@Got.FData[0], @Whole.FData[Row * InDim],
+          InDim * SizeOf(single)));
+      end;
+    end;
+    WriteLn(Format('bnb real: %d quantized linears (%s); %d linears decoded ' +
+      'bit-equal to bitsandbytes', [BnbReader.QuantizedTensorCount,
+      BnbReader.GetDType(Linears.Names[0]), Linears.Count]));
+    FreeAndNil(Reader);
+    Whole.ReSize(1, 1, 1);
+
+    // ---- (b) prompt ids, (c) greedy ids: TChatEngine --greedy --fp32 ----
+    RefPromptIds := ReadIds('prompt_ids');
+    RefGreedyIds := ReadIds('greedy_ids');
+    RefLogitIds := ReadIds('logit_ids');
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    Vocab := RefReader.DimSize('logits', 1);
+    Messages := Summary.Arrays['messages'];
+    SetLength(Msgs, Messages.Count);
+    for IdPos := 0 to Messages.Count - 1 do
+      Msgs[IdPos] := ChatMessage(Messages.Objects[IdPos].Strings['role'],
+        Messages.Objects[IdPos].Strings['content']);
+    Args.Add(Dir);
+    Args.Add('--greedy'); Args.Add('--fp32'); Args.Add('--cpu');
+    Args.Add('--ctx'); Args.Add('256');
+    // CachedTokens holds every generated id but the last.
+    Args.Add('--max-new-tokens'); Args.Add(IntToStr(GreedyCompareCount + 1));
+    AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    Engine := TChatEngine.Create();
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    Notices.Text := FNotices;
+    for IdPos := 0 to Notices.Count - 1 do
+      if Pos('bnb 4-bit', Notices[IdPos]) > 0 then NoticeLine := Notices[IdPos];
+    WriteLn('bnb real notice: ', NoticeLine);
+    PromptIds := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs,
+      ChatTemplateOptions({AddGenerationPrompt=}true,
+        {ContinueFinalMessage=}false, Engine.Opt.ReasoningEffort));
+    WriteLn(Format('bnb real: chat format %s, prompt %d ids (reference %d)',
+      [ChatFormatName(Engine.ChatFormat), Length(PromptIds),
+      Length(RefPromptIds)]));
+    IdPos := 0;
+    while (IdPos <= High(RefPromptIds)) and (IdPos <= High(PromptIds)) and
+      (RefPromptIds[IdPos] = PromptIds[IdPos]) do Inc(IdPos);
+    AssertTrue(Format('prompt ids: %d, reference %d, first difference at ' +
+      'id %d', [Length(PromptIds), Length(RefPromptIds), IdPos]),
+      (IdPos = Length(RefPromptIds)) and (IdPos = Length(PromptIds)));
+    Engine.GenerateFromIds(PromptIds, Engine.Opt);
+    Generated := Copy(Engine.CachedTokens, Length(PromptIds), GreedyCompareCount);
+    FreeAndNil(Engine);
+    AssertEquals('generated ids (no early stop)', GreedyCompareCount,
+      Length(Generated));
+    IdPos := 0;
+    while (IdPos < GreedyCompareCount) and
+      (Generated[IdPos] = RefGreedyIds[IdPos]) do Inc(IdPos);
+    WriteLn(Format('bnb real: %d of the first %d greedy ids equal the ' +
+      'reference before the first difference', [IdPos, GreedyCompareCount]));
+    if IdPos < GreedyCompareCount then
+    begin
+      // Later ids follow a different prefix; only this one is judged.
+      Gap := RefGap(Length(PromptIds) - 1 + IdPos, RefGreedyIds[IdPos],
+        Generated[IdPos]);
+      WriteLn(Format('bnb real: greedy id %d is %d, reference %d, reference ' +
+        'logit gap %.6g', [IdPos, Generated[IdPos], RefGreedyIds[IdPos], Gap]));
+      AssertTrue('greedy id ' + IntToStr(IdPos) + ' differs outside a ' +
+        'near-tie: reference gap ' + FloatToStr(Gap), Gap < NearTieGap);
+    end;
+
+    // ---- logits of BuildFromPretrained FP32 over logit_ids ----
+    PositionCount := Length(RefLogitIds);
+    NN := BuildFromPretrained(Dir + 'model.safetensors', PositionCount,
+      {pTrainable=}false, Dir + 'config.json', {pQuantizeInt8=}false);
+    Input.ReSize(PositionCount, 1, 1);
+    for IdPos := 0 to PositionCount - 1 do Input.FData[IdPos] := RefLogitIds[IdPos];
+    NN.Compute(Input);
+    NN.GetOutput(Logits);
+    AssertEquals('logit count', RefLogits.Size, Logits.Size);
+    MaxDiff := 0;
+    for ElementPos := 0 to RefLogits.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(Logits.FData[ElementPos] -
+        RefLogits.FData[ElementPos]));
+    NearTies := 0;
+    for Position := 0 to PositionCount - 1 do
+    begin
+      RefArgMax := RowArgMax(RefLogits, Position);
+      GotArgMax := RowArgMax(Logits, Position);
+      if RefArgMax <> GotArgMax then
+      begin
+        Gap := RefGap(Position, RefArgMax, GotArgMax);
+        WriteLn(Format('bnb real: logit row %d argmax %d, reference %d, ' +
+          'reference gap %.6g', [Position, GotArgMax, RefArgMax, Gap]));
+        AssertTrue('argmax of logit row ' + IntToStr(Position) + ' differs ' +
+          'outside a near-tie: reference gap ' + FloatToStr(Gap),
+          Gap < NearTieGap);
+        Inc(NearTies);
+      end;
+    end;
+    WriteLn(Format('bnb real: %d logit rows, max |logit diff| %.6g, argmax ' +
+      'equal on %d, near-ties %d; %.1f s', [PositionCount, MaxDiff,
+      PositionCount - NearTies, NearTies, (Now() - StartTime) * SecsPerDay]));
+    AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' below ' +
+      FloatToStr(MaxLogitDiffLimit), MaxDiff < MaxLogitDiffLimit);
+  finally
+    NN.Free;
+    Engine.Free;
+    SummaryJson.Free;
+    Reader.Free;
+    Logits.Free;
+    Input.Free;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefLogits.Free;
+    Notices.Free;
+    Args.Free;
+    RefReader.Free;
+  end;
+end;
+
+// A LoRA adapter over a Q8_0 GGUF base raises, naming the dtype and the
+// unsupported quantized GGUF base.
+procedure TTestNeuralPretrained.TestLoRAMergeRefusesQuantizedGGUFBase;
+const
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+var
+  GGUFPath, AdapterDir, QDType, RaisedMessage: string;
+  GGUFReader: TNNetGGUFReader;
+  Writer: TNNetSafeTensorsWriter;
+  ConfigText: TStringList;
+  Config: TLlamaConfig;
+  OutDim, InDim: integer;
+begin
+  GGUFPath := FixturePath('tiny_llama_q8.gguf');
+  GGUFReader := CreateLlamaGGUFReader(GGUFPath, Config);
+  try
+    QDType := GGUFReader.GetDType(QName);
+    OutDim := integer(GGUFReader.DimSize(QName, 0));
+    InDim := integer(GGUFReader.DimSize(QName, 1));
+  finally
+    GGUFReader.Free;
+  end;
+  AssertEquals('q_proj dtype of the GGUF fixture', 'Q8_0', QDType);
+  AdapterDir := GetTempDir(false) + 'cai_lora_gguf_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  AssertTrue('temp adapter dir', ForceDirectories(AdapterDir));
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.Text := '{"peft_type": "LORA", "r": 2, "lora_alpha": 4, ' +
+      '"target_modules": ["q_proj"]}';
+    ConfigText.SaveToFile(AdapterDir + 'adapter_config.json');
+    Writer := TNNetSafeTensorsWriter.Create(
+      AdapterDir + 'adapter_model.safetensors');
+    try
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_A.weight', 2, InDim);
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_B.weight', OutDim, 2);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+    RaisedMessage := '';
+    try
+      BuildFromGGUFEx(GGUFPath, Config, {pSeqLen=}0, {pTrainable=}false,
+        {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir).Free;
+    except
+      on E: EPretrainedImportError do RaisedMessage := E.Message;
+    end;
+    AssertTrue('a LoRA adapter over a Q8_0 GGUF base must be refused',
+      RaisedMessage <> '');
+    AssertTrue('the message names the dtype: ' + RaisedMessage,
+      Pos('dtype Q8_0', RaisedMessage) > 0);
+    AssertTrue('the message refuses a quantized GGUF base: ' + RaisedMessage,
+      Pos('A quantized GGUF base is not supported', RaisedMessage) > 0);
+  finally
+    DeleteFile(AdapterDir + 'adapter_model.safetensors');
+    DeleteFile(AdapterDir + 'adapter_config.json');
+    RemoveDir(AdapterDir);
+    ConfigText.Free;
   end;
 end;
 

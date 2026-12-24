@@ -19,7 +19,7 @@ One fixture, KB-scale, pinned in tests/fixtures/:
         - in_proj packs [gate | (x|B|C) | dt]; only the (x|B|C) slab
           (conv_dim = intermediate + 2*n_groups*state) goes through the
           depthwise CAUSAL conv1d (k=4) WITH bias + SiLU;
-        - the EXTRA grouped gated RMSNorm BEFORE out_proj:
+        - the EXTRA gated RMSNorm BEFORE out_proj:
           out = rms(y * silu(gate)) * norm_weight  (HF MambaRMSNormGated);
         - bias-free in/out_proj (use_bias false) and the TIED lm_head.
 

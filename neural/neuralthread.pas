@@ -134,6 +134,9 @@ type
   function ReadProcFieldKB(const ProcFileName, FieldName: string): int64;
   // ReadProcFieldKB of /proc/self/status: VmRSS, VmHWM, VmData of this process.
   function ProcessStatusKB(const FieldName: string): int64;
+  // Sets this process's VmHWM back to its current VmRSS (writes 5 to
+  // /proc/self/clear_refs, Linux 4.0 and later); false when that fails.
+  function ResetProcessPeakRSS(): boolean;
   // Portable interlocked helpers for the layer-graph inference scheduler
   // (TNNet.ComputeParallel): claim/publish per-layer compute states and
   // count remaining layers across worker threads. All are full memory
@@ -349,6 +352,31 @@ end;
 function ProcessStatusKB(const FieldName: string): int64;
 begin
   Result := ReadProcFieldKB('/proc/self/status', FieldName);
+end;
+
+function ResetProcessPeakRSS(): boolean;
+{$IFDEF LINUX}
+var
+  ClearRefs: TFileStream;
+  Command: char;
+{$ENDIF}
+begin
+  Result := false;
+  {$IFDEF LINUX}
+  if not FileExists('/proc/self/clear_refs') then exit;
+  Command := '5';
+  try
+    ClearRefs := TFileStream.Create('/proc/self/clear_refs', fmOpenWrite);
+    try
+      ClearRefs.WriteBuffer(Command, 1);
+      Result := true;
+    finally
+      ClearRefs.Free;
+    end;
+  except
+    Result := false;
+  end;
+  {$ENDIF}
 end;
 
 procedure DebugThreadCount;

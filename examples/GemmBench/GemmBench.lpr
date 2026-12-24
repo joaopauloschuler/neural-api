@@ -11,8 +11,8 @@ private (spilled) bytes as the device compiler reports them. Before timing,
 each weight mode runs once on two small shapes (516 and 515
 rows, a ragged reduction axis, 37 columns) against a plain Pascal loop over the
 same codes; a max |diff| above 1e-4 * max(1, max |y|) is reported as FAIL and
-nothing is timed. With FP16 B (--b fp16|both) the int8 parity also runs on
-the half kernels: max |diff| against the Pascal loop over B rounded to half
+nothing is timed. With FP16 B (--b fp16|both) the parity also runs on the
+half kernels: max |diff| against the Pascal loop over B rounded to half
 must stay within the same 1e-4 bound, and against the unrounded B within
 2^-11 * sum |w * b| (half rounding) plus that bound; the first diff must be
 the smaller one, which proves the kernel read B as half.
@@ -42,12 +42,12 @@ K-splits (raw partials + merge), off never splits, auto picks per shape
 (SetTiledGemmSplitK); the block grid never splits. Each timing line reports
 the lanes and K-splits that ran. Parity runs on both grids and on the large
 grid at 3 K-splits.
---b picks the B operand of the int8 rows (default fp32). fp16 arms the layer
-FP16 activation mode (PrepareForComputeInt8 pFP16 = True, the --gpu-fp16 path)
-so the _h kernels run, and prints two rows: "fp16" times the GEMM alone on the
-resident half B; "fp16+cast" binds a resident FP32 B as a layer's resident
-source is bound, so each launch also runs cai_f32_to_half, as a real layer
-pays. int4 has no FP16-B kernel: it runs with FP32 B only (none under fp16).
+--b picks the B operand (default fp32). fp16 arms the layer FP16 activation
+mode (pFP16 = True of PrepareForComputeInt8 and PrepareForComputeInt4, the
+--experimental-fp16 path) so the _h kernels run, and prints two rows: "fp16"
+times the GEMM alone on the resident half B; "fp16+cast" binds a resident FP32
+B as a layer's resident source is bound, so each launch also runs
+cai_f32_to_half, as a real layer pays.
 
 Coded by Claude (AI).
 *)
@@ -169,8 +169,6 @@ begin
   end;
   if not (RunInt8 or RunInt4) then
     PrintUsageAndHalt('--int8 and --int4 exclude each other');
-  if RunBFP16 and not RunInt8 then
-    PrintUsageAndHalt('--b fp16 and both need the int8 rows (drop --int4)');
   if TokenCnt = 0 then
   begin
     if Pico then TokenCnt := csPicoTokens else TokenCnt := 4096;
@@ -180,8 +178,9 @@ begin
   begin
     if (CustomRows < 1) or (CustomReduction < 1) then
       PrintUsageAndHalt('--rows and --reduction go together and must be positive');
-    if RunInt4 and RunBFP32 and (CustomReduction mod 32 <> 0) then
-      PrintUsageAndHalt('int4 needs --reduction to be a multiple of 32 (add --int8)');
+    if RunInt4 and (CustomReduction mod 32 <> 0) then
+      PrintUsageAndHalt('the int4 rows need --reduction to be a multiple ' +
+        'of 32; --int8 without --int4 times the int8 rows alone');
   end;
 end;
 
@@ -267,14 +266,14 @@ begin
 end;
 
 // Arms DotCL with the weights of a shape and B for Columns columns; BHalf
-// (int8 only) arms the FP16 activation mode, as a --gpu-fp16 layer does.
+// arms the FP16 activation mode, as an --experimental-fp16 layer does.
 function PrepareShape(DotCL: TDotProductSharedKernel; Rows, Reduction: integer;
   Int4, BHalf: boolean; const Codes: TBytes; const Scales: TNeuralFloatDynArr;
   B: TNNetVolume): boolean;
 begin
   if Int4
     then Result := DotCL.PrepareForComputeInt4(@Codes[0], @Scales[0], Rows,
-      Reduction, B) = CL_SUCCESS
+      Reduction, B, {pHalfScales=}false, BHalf) = CL_SUCCESS
     else Result := DotCL.PrepareForComputeInt8(@Codes[0], @Scales[0], Rows,
       Reduction, B, BHalf) = CL_SUCCESS;
 end;
@@ -285,7 +284,7 @@ procedure RunGemm(DotCL: TDotProductSharedKernel; B: TNNetVolume;
   Int4, NewB: boolean; ResidentB: cl_mem = nil);
 begin
   if Int4
-    then DotCL.ComputeInt4(B, {ActFN=}0, NewB)
+    then DotCL.ComputeInt4(B, {ActFN=}0, NewB, nil, true, ResidentB)
     else DotCL.ComputeInt8(B, {ActFN=}0, NewB, nil, true, ResidentB);
 end;
 
@@ -391,10 +390,11 @@ end;
 // kernel, as the device compiler reports them for Kernel's program.
 procedure PrintKernelResources(Kernel: TNeuralKernel);
 const
-  csCodeKernels: array[0..5] of string = ('cai_dot_product_int8_tiled',
+  csCodeKernels: array[0..7] of string = ('cai_dot_product_int8_tiled',
     'cai_dot_product_int8_tiled_block', 'cai_dot_product_int8_tiled_h',
     'cai_dot_product_int8_tiled_h_block', 'cai_dot_product_int4_tiled',
-    'cai_dot_product_int4_tiled_block');
+    'cai_dot_product_int4_tiled_block', 'cai_dot_product_int4_tiled_h',
+    'cai_dot_product_int4_tiled_h_block');
 var
   KernelIdx: integer;
   K: cl_kernel;
@@ -544,14 +544,15 @@ var
   Hidden, MlpHidden, ShapeIdx, ParityReduction: integer;
   Int4, BHalf, ParityOk: boolean;
   ParityPass: integer;
+  FP16KernelName: string;
 
   // True when the (Int4, BHalf) variant was asked for and has a kernel.
   function VariantRuns(pInt4, pBHalf: boolean): boolean;
   begin
-    if pInt4
-      then Result := RunInt4 and RunBFP32 and not pBHalf
-      else Result := RunInt8 and ((pBHalf and RunBFP16) or
-        ((not pBHalf) and RunBFP32));
+    if pInt4 then Result := RunInt4 else Result := RunInt8;
+    if pBHalf
+      then Result := Result and RunBFP16
+      else Result := Result and RunBFP32;
   end;
 
 begin
@@ -593,23 +594,23 @@ begin
     Halt(1);
   end;
   Int8Kernel := TNeuralKernel.CreateFromProgram(Kernel, 'cai_dot_product_int8');
-  // The FP16-B entry point a --gpu-fp16 layer injects (TNNetPointwiseConvLinear).
+  // The FP16-B entry point an --experimental-fp16 layer injects
+  // (TNNetLayerConcatedWeights.EnableOpenCL).
   FP16Kernel := nil;
   if RunBFP16 then
   begin
-    FP16Kernel := TNeuralKernel.CreateFromProgram(Kernel, 'cai_dot_product_int8_h');
+    if RunInt8
+      then FP16KernelName := 'cai_dot_product_int8_h'
+      else FP16KernelName := 'cai_dot_product_int4_splitk_h';
+    FP16Kernel := TNeuralKernel.CreateFromProgram(Kernel, FP16KernelName);
     if not Assigned(FP16Kernel.Kernel) then
     begin
-      WriteLn('cai_dot_product_int8_h was not built on this device: no fp16 rows.');
+      WriteLn(FP16KernelName, ' was not built on this device: no fp16 rows.');
       FreeAndNil(FP16Kernel);
       RunBFP16 := false;
       if not RunBFP32 then Halt(1);
     end;
   end;
-  if RunBFP16 and RunInt4 then
-    if RunBFP32
-      then WriteLn('int4 has no FP16-B kernel: int4 runs with FP32 B only.')
-      else WriteLn('int4 has no FP16-B kernel: int4 skipped.');
   DotCL := TDotProductSharedKernel.Create(Kernel, Int8Kernel, FP16Kernel);
   DotCL.HideMessages();
   try

@@ -631,16 +631,16 @@ type
       procedure DotProductsTiledInt8(NumAs, BStart, BFinish, VectorSize: integer; const Codes: array of ShortInt; const Scales: array of TNeuralFloat; VBs: TNNetVolume; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
       procedure DotProductsTiledInt8(NumAs, BStart, BFinish, VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolume; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
       // Int8 x int8 twin of DotProductsTiledInt8: each output is an exact int32
-      // sum scaled once by Codes.Scale[row] * BScale. Coded by Claude (AI).
-      procedure DotProductsTiledInt8Int8(NumAs, NumBs, VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat; TileSizeA, TileSizeB: integer); overload;
+      // sum scaled once by the Codes scale of its A row times the VBs scale of its B column.
+      procedure DotProductsTiledInt8Int8(NumAs, NumBs, VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8; TileSizeA, TileSizeB: integer); overload;
       // Ranged twin, same contract as the ranged DotProductsTiledInt8: B columns
       // [BStart..BFinish], A rows [AStart..AFinish] (AFinish < 0 = all rows).
-      procedure DotProductsTiledInt8Int8(NumAs, BStart, BFinish, VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
+      procedure DotProductsTiledInt8Int8(NumAs, BStart, BFinish, VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
       // Int4-weight x int8-input twin of DotProductsTiledInt8Int8: the block
-      // scales live in Weights, BScale is the input scale; VBs needs its int4 input planes.
-      procedure DotProductsTiledInt4Int8(NumAs, NumBs, VectorSize: integer; Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat; TileSizeA, TileSizeB: integer); overload;
+      // scales live in Weights, one input scale per B column in VBs; VBs needs its int4 input planes.
+      procedure DotProductsTiledInt4Int8(NumAs, NumBs, VectorSize: integer; Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8; TileSizeA, TileSizeB: integer); overload;
       // Ranged form, same tiling and output layout as the ranged DotProductsTiledInt8Int8.
-      procedure DotProductsTiledInt4Int8(NumAs, BStart, BFinish, VectorSize: integer; Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
+      procedure DotProductsTiledInt4Int8(NumAs, BStart, BFinish, VectorSize: integer; Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8; TileSizeA, TileSizeB: integer; AStart: integer = 0; AFinish: integer = -1); overload;
       procedure PointwiseNorm(pNorms: TNNetVolume = nil);
       procedure PointwiseMul(pNorms: TNNetVolume = nil);
       // Exp writes dst[0..N-1] := exp(src[0..N-1]). On an AVX2 build it
@@ -16264,23 +16264,24 @@ begin
 end;
 
 procedure TNNetVolume.DotProductsTiledInt8Int8(NumAs, NumBs, VectorSize: integer;
-  Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat;
+  Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8;
   TileSizeA, TileSizeB: integer);
 begin
-  DotProductsTiledInt8Int8(NumAs, 0, NumBs - 1, VectorSize, Codes, VBs, BScale,
+  DotProductsTiledInt8Int8(NumAs, 0, NumBs - 1, VectorSize, Codes, VBs,
     TileSizeA, TileSizeB);
 end;
 
 procedure TNNetVolume.DotProductsTiledInt8Int8(NumAs, BStart, BFinish,
   VectorSize: integer; Codes: TNNetVolumeQuant8; VBs: TNNetVolumeQuant8;
-  BScale: TNeuralFloat; TileSizeA, TileSizeB: integer;
+  TileSizeA, TileSizeB: integer;
   AStart: integer = 0; AFinish: integer = -1);
 var
   CntA, CntB: integer;
   RowBase, AOfs, BPos: integer;
   PtrA, PtrB: TNeuralInt8ArrPtr;
   CodeData, BData: TNeuralInt8ArrPtr;
-  ScaleData: TNeuralFloatArrPtr;
+  ScaleData, BScaleData: TNeuralFloatArrPtr;
+  BScale: TNeuralFloat;
   // Tiling
   TileACnt, TileBCnt: integer;
   StartTileA, EndTileA, StartTileB, EndTileB: integer;
@@ -16295,6 +16296,7 @@ begin
   CodeData := Codes.DataPtr;
   BData := VBs.DataPtr;
   ScaleData := Codes.ScalePtr;
+  BScaleData := VBs.ScalePtr;
   MaxTileA := ((AFinish - AStart + 1) + TileSizeA - 1) div TileSizeA - 1;
   MaxTileB := ((BFinish - BStart + 1) + TileSizeB - 1) div TileSizeB - 1;
   for TileBCnt := 0 to MaxTileB do
@@ -16311,6 +16313,7 @@ begin
       for CntB := StartTileB to EndTileB do
       begin
         PtrB := TNeuralInt8ArrPtr(@BData^[BPos]);
+        BScale := BScaleData^[CntB];
         AOfs := TileAOfs0;
         for CntA := StartTileA to EndTileA do
         begin
@@ -16331,16 +16334,16 @@ end;
 
 
 procedure TNNetVolume.DotProductsTiledInt4Int8(NumAs, NumBs, VectorSize: integer;
-  Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8; BScale: TNeuralFloat;
+  Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8;
   TileSizeA, TileSizeB: integer);
 begin
   DotProductsTiledInt4Int8(NumAs, 0, NumBs - 1, VectorSize, Weights, VBs,
-    BScale, TileSizeA, TileSizeB);
+    TileSizeA, TileSizeB);
 end;
 
 procedure TNNetVolume.DotProductsTiledInt4Int8(NumAs, BStart, BFinish,
   VectorSize: integer; Weights: TNNetVolumeQuant4; VBs: TNNetVolumeQuant8;
-  BScale: TNeuralFloat; TileSizeA, TileSizeB: integer;
+  TileSizeA, TileSizeB: integer;
   AStart: integer = 0; AFinish: integer = -1);
 var
   CntA, CntB: integer;
@@ -16351,7 +16354,8 @@ var
   PackedData: TNeuralByteArrPtr;
   BData: TNeuralInt8ArrPtr;
   BSum8Data: TNeuralFloatArrPtr;
-  ScaleData: TNeuralFloatArrPtr;
+  ScaleData, BScaleData: TNeuralFloatArrPtr;
+  BScale: TNeuralFloat;
   BSum8Pos: integer;
   // Tiling
   TileACnt, TileBCnt: integer;
@@ -16367,6 +16371,7 @@ begin
       ' planes (call EnableInt4InputPlanes + ComputeInt4InputPlanes).');
   PackedData := Weights.DataPtr;
   ScaleData := Weights.ScalePtr;
+  BScaleData := VBs.ScalePtr;
   PackedRowBytes := Weights.PackedRowBytes;
   BlocksPerRow := Weights.BlocksPerRow;
   BData := VBs.PairedCodesPtr;
@@ -16390,6 +16395,7 @@ begin
       begin
         PtrB := TNeuralInt8ArrPtr(@BData^[BPos]);
         PtrBSum8 := TNeuralFloatArrPtr(@BSum8Data^[BSum8Pos]);
+        BScale := BScaleData^[CntB];
         PackedOfs := TilePackedOfs0;
         ScaleOfs := TileScaleOfs0;
         for CntA := StartTileA to EndTileA do

@@ -23,6 +23,7 @@ are relative to the `webui/` folder.
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
+- [The coding agent](#the-coding-agent)
 
 ## Who can reach the program
 
@@ -800,3 +801,39 @@ Stop, and at start (`*.tmp` of the outputs, every upload).
 decoders run on the uploaded bytes; a fault in one runs as the server's
 user (a separate process, so not inside the server's memory). Keep ffmpeg
 updated from the system's packages.
+
+## The coding agent
+
+`--coder FOLDER` lets a chat model propose shell commands and file writes
+([`API.md`](API.md#coder)). Each one runs only after a yes to
+`POST /api/coder/approval`. Without the flag the routes do nothing.
+
+- **The folder is a starting point, not a sandbox.** Commands start in it and
+  relative file names begin there. An approved command has all the rights of the
+  user who runs the server: it can read, change and delete that user's files
+  anywhere, use the network, and read the server's environment variables
+  (`HF_TOKEN` too; only `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are removed). A
+  write goes to the path that the request shows as `write_target`, which may be
+  outside the folder.
+- **Who can say yes.** There is no login. Every program and every account on this
+  computer can reach a loopback port, and so can whoever uses a port forwarded to
+  it (`ssh -L`, a container, a proxy). Each of them can start tasks and approve
+  them, and so can a command you approved. Use `--coder` only on a computer whose
+  accounts and programs you trust.
+- **What is refused.** The program does not start with `--coder` and a `--host`
+  other than `localhost` or a full `127.x.x.x`: any other name, a short form or an
+  IPv6 address would make it listen on every network. Nor does it start with a
+  folder that does not exist. The
+  [request checks](#request-checks) keep other sites' pages out. No request can
+  turn on auto-approve or change the folder, the time limit of commands, the step
+  limit or the system prompt (400 `unknown_field`), and
+  `NEURALCODER_AUTO_APPROVE` has no effect. An answer counts only for the request
+  whose id it names, once; a page left open from before a restart cannot answer a
+  new request.
+- **What the page shows is written by a model.** A command or a file can hold
+  control characters that hide a part of it, and text it read from a file or the
+  network can steer the model. The page shows the whole content as plain text
+  with such characters marked ([`CLIENT.md`](CLIENT.md#coder)).
+
+Stop and the end of the program reject the pending request and kill the running
+command with everything it started in its session.

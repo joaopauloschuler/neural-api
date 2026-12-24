@@ -29,7 +29,6 @@ interface
 uses
   {$IFNDEF FPC}System.Classes, Windows, Vcl.Graphics, System.JSON, System.Generics.Collections, neuraldelphi, {$ENDIF}
   neuralvolume, neuralnetwork, neuralimageresize, pascoremath32
-
   {$IFDEF FPC},
   FPimage, FPReadBMP, FPReadPCX, FPReadJPEG, FPReadPNG,
   FPReadGif, FPReadPNM, FPReadPSD, FPReadTGA, FPReadTiff,

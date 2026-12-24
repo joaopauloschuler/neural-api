@@ -232,25 +232,6 @@ begin
   else Result := '';
 end;
 
-// Resets the kernel's peak-RSS mark (VmHWM) to the current RSS; false when
-// /proc/self/clear_refs is not writable.
-function ResetPeakRss(): boolean;
-{$IFDEF UNIX}
-var
-  Handle: cint;
-  Command: char;
-{$ENDIF}
-begin
-  Result := false;
-  {$IFDEF UNIX}
-  Handle := FpOpen('/proc/self/clear_refs', O_WRONLY);
-  if Handle < 0 then exit;
-  Command := '5';
-  Result := FpWrite(Handle, Command, 1) = 1;
-  FpClose(Handle);
-  {$ENDIF}
-end;
-
 function PhaseName(Phase: TQwenImage21PipelinePhase): string;
 begin
   case Phase of
@@ -1694,7 +1675,7 @@ var
   // image), then TokenIds into PromptEmbeds; ends the encode phase line.
   procedure EncodePrompt();
   begin
-    IsPeakPerImage := (UseStats or UseProfile) and ResetPeakRss();
+    IsPeakPerImage := (UseStats or UseProfile) and ResetProcessPeakRSS();
     PrepareConditionImages();
     PrepareInitLatents();
     // First, so the stage table's encode times are the prompt's.
@@ -1857,7 +1838,7 @@ var
   begin
     // The image that encoded the prompt had its mark reset before the encode.
     if ImageNumber <> EncodeImageNumber then
-      IsPeakPerImage := (UseStats or UseProfile) and ResetPeakRss();
+      IsPeakPerImage := (UseStats or UseProfile) and ResetProcessPeakRSS();
     ImageStart := GetTickCount64;
     GetOutputSize(OutputWidth, OutputHeight);
     ApplyPanorama();

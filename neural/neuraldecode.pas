@@ -1355,6 +1355,12 @@ type
     FHiddenLayer: TNNetLayer;        // lazily resolved last-hidden-state layer
     // Writes AbsPos to every collected position layer before a forward.
     procedure SetWindowPosition(AbsPos: integer);
+    // Sets per-row (T, H, W) positions of a WindowLen-row window on every M-RoPE
+    // layer; raises when the net has another position layer or none.
+    procedure SetWindowRowPositions(WindowLen: integer;
+      const PosT, PosH, PosW: array of integer);
+    // Drops the per-row positions: the next window uses PositionOffset alone.
+    procedure ClearWindowRowPositions();
     // Gives KV alias i a cache of its own again (empty session only).
     procedure UnbindKVAlias(i: integer);
     // After the owners' caches changed length: the aliases follow.
@@ -1404,10 +1410,16 @@ type
     // position of the FIRST token in the window; it is written to every
     // position layer's PositionOffset before pNet.Compute (see the exactness
     // contract above).
-    procedure StepForward(InV: TNNetVolume; AbsPos: integer);
+    procedure StepForward(InV: TNNetVolume; AbsPos: integer); overload;
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
-    procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer);
+    procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer); overload;
+    // The window steps with per-row (T, H, W) M-RoPE positions (one entry per
+    // window row, no offset added); the next AbsPos step is plain 1-D again.
+    procedure StepForward(InV: TNNetVolume;
+      const PosT, PosH, PosW: array of integer); overload;
+    procedure StepForwardToHidden(InV: TNNetVolume;
+      const PosT, PosH, PosW: array of integer); overload;
     // The LM-head input layer (LMHeadInputLayer), resolved once: the
     // layer HiddenState reads and StepForwardToHidden stops at.
     function HiddenLayer(): TNNetLayer;
@@ -6548,6 +6560,61 @@ begin
   // before the LM-head input, so the skipped layers hold no state.
   FNet.Compute(InV, {FromLayerIdx=}0, FParallel,
     {EndLayerIdx=}HiddenLayer().LayerIdx);
+end;
+
+procedure TNNetStreamingDecoder.SetWindowRowPositions(WindowLen: integer;
+  const PosT, PosH, PosW: array of integer);
+var
+  i, HiRope: integer;
+begin
+  if (Length(FRopes) = 0) or (Length(FLearnedPos) > 0) or
+    (Length(FSinusoidalPos) > 0) or (Length(FAttnTemps) > 0) then
+    raise EArgumentException.Create('TNNetStreamingDecoder: per-row (T, H, W) ' +
+      'positions need a net whose only position layers are M-RoPE layers.');
+  if (Length(PosT) <> WindowLen) or (Length(PosH) <> WindowLen) or
+    (Length(PosW) <> WindowLen) then
+    raise EArgumentException.Create('TNNetStreamingDecoder: per-row positions ' +
+      'need ' + IntToStr(WindowLen) + ' entries per axis, one per window row.');
+  HiRope := High(FRopes);
+  for i := 0 to HiRope do
+    if not (FRopes[i] is TNNetMRotaryEmbedding) then
+      raise EArgumentException.Create('TNNetStreamingDecoder: per-row ' +
+        'positions need M-RoPE; layer ' + IntToStr(FRopes[i].LayerIdx) +
+        ' is a ' + FRopes[i].ClassName + '.');
+  for i := 0 to HiRope do
+    TNNetMRotaryEmbedding(FRopes[i]).SetPositions(PosT, PosH, PosW);
+end;
+
+procedure TNNetStreamingDecoder.ClearWindowRowPositions();
+var
+  i, HiRope: integer;
+begin
+  HiRope := High(FRopes);
+  for i := 0 to HiRope do
+    if FRopes[i] is TNNetMRotaryEmbedding then
+      TNNetMRotaryEmbedding(FRopes[i]).ClearPositions();
+end;
+
+procedure TNNetStreamingDecoder.StepForward(InV: TNNetVolume;
+  const PosT, PosH, PosW: array of integer);
+begin
+  SetWindowRowPositions(InV.SizeX, PosT, PosH, PosW);
+  try
+    StepForward(InV, {AbsPos=}0);
+  finally
+    ClearWindowRowPositions();
+  end;
+end;
+
+procedure TNNetStreamingDecoder.StepForwardToHidden(InV: TNNetVolume;
+  const PosT, PosH, PosW: array of integer);
+begin
+  SetWindowRowPositions(InV.SizeX, PosT, PosH, PosW);
+  try
+    StepForwardToHidden(InV, {AbsPos=}0);
+  finally
+    ClearWindowRowPositions();
+  end;
 end;
 
 procedure TNNetStreamingDecoder.TruncateTo(CommittedLen: integer);

@@ -128,7 +128,13 @@ type
     // Matched against the lowercased text (Content is lowercase), as HF
     // normalized added tokens on a lowercasing normalizer (CLIP).
     Normalized: boolean;
+    // A GGUF USER_DEFINED piece: Special here, but text, not a control token.
+    UserDefined: boolean;
   end;
+
+  // A byte span of a text; Start is 1-based.
+  TNeuralTextSpan = record Start, Len: integer; end;
+  TNeuralTextSpanArray = array of TNeuralTextSpan;
 
   // One emitted token's char span in the ORIGINAL input text. Start is the
   // 1-based byte index of the first char of the token's surface text; Length
@@ -152,6 +158,13 @@ type
     Key: PAnsiChar;
     KeyLen: integer;
     Rank: integer;
+  end;
+
+  // A candidate adjacent pair of the heap merge loop of BPEWord: Key is
+  // rank shl 32 + left symbol slot; the stamps are those of both symbols.
+  TNeuralHFPairEntry = record
+    Key: Int64;
+    StampLeft, StampRight: integer;
   end;
 
   { TNeuralHFTokenizer }
@@ -183,6 +196,9 @@ type
       FAddedIdIndexBuilt: boolean;
       // Some added token is Normalized: Encode also scans a lowercased copy.
       FHasNormalizedAddedTokens: boolean;
+      // Per FAddedTokens entry: a control token. Set only while
+      // EncodeWithPlainSpans runs; nil otherwise.
+      FIsControlToken: array of boolean;
       // model flags
       FByteFallback, FFuseUnk, FIgnoreMerges: boolean;
       FUnkId, FBosId, FEosId: integer;
@@ -216,7 +232,8 @@ type
       FByteLevelUseRegex: boolean;
       // Split pre-tokenizer (Qwen2 / Llama-3 cl100k-style pattern)
       FSplitPreTok: boolean;
-      FSplitDigitsMax: integer;   // 1 (Qwen2 \p{N}) or 3 (cl100k \p{N}{1,3})
+      // 1 (Qwen2 and Nemotron-H \p{N}) or 3 (cl100k and o200k \p{N}{1,3})
+      FSplitDigitsMax: integer;
       // Qwen3.5/3.6 variant of the Qwen2 pattern: letter runs are
       // [\p{L}\p{M}]+ (combining marks JOIN the run) and the punct class
       // excludes \p{M}. False = the legacy \p{L}-only classes.
@@ -227,6 +244,8 @@ type
       // o200k_base / GPT-4o-family Split pattern (case-aware letter runs --
       // see SplitO200kPieces).
       FO200kPreTok: boolean;
+      // The o200k letter runs take a contraction suffix (Nemotron-H: false).
+      FO200kContractions: boolean;
       // Digits pre-tokenizer BEFORE ByteLevel (StarCoder2/SantaCoder:
       // Sequence[Digits, ByteLevel]): numeric codepoints are isolated on the
       // RAW text ahead of the GPT-2 regex split. individual_digits=true ->
@@ -290,6 +309,13 @@ type
       // live at two places at once -- every encode branch below fills it,
       // BPEs it, and is done with it before the next word.
       FSymbolBuf: TStringList;
+      // Heap merge loop of BPEWordHeap: symbols in their original slots,
+      // linked by FBPEPrev/FBPENext (-1 ends); FBPEStamp changes on every
+      // change of a symbol (-1 once merged away). Reused across words.
+      FBPEHeapMinSymbols: integer;
+      FBPESym: array of string;
+      FBPEPrev, FBPENext, FBPEStamp: array of integer;
+      FBPEHeap: array of TNeuralHFPairEntry;
       // Open-addressed hash over FMerges, keyed on the SAME 'left'#1'right'
       // byte sequence the sorted-list Find() matched -- but probed straight
       // from the two symbols, so a rank lookup neither builds the temporary
@@ -308,12 +334,19 @@ type
       function VocabFind(const Token: string): integer; // id or -1
       function MergeRank(const A, B: string): integer;  // rank or MaxInt
       procedure BPEWord(const Symbols: TStringList; Ids: TIntegerList);
+      // Deterministic BPEWord merges through a min-heap of (rank, left slot):
+      // O(n log n) for n symbols; same ids as the rescan loop of BPEWord.
+      procedure BPEWordHeap(const Symbols: TStringList; Ids: TIntegerList);
       // Reconstructs FMerges from BPE-.model pieces (HF generate_merges).
       // PieceScoreV non-empty: a higher merged-piece score ranks first.
       procedure ReconstructBPEMerges(const PieceTextV: array of string;
         APieceCount: integer; const PieceScoreV: array of double);
       procedure UnigramWord(const PieceText: string; Ids: TIntegerList);
       procedure EmitTokenOrFallback(const Symbol: string; Ids: TIntegerList);
+      // For a control token that merges spelled out of plain text: emits its
+      // codepoints one by one. False for a single codepoint. Apart from
+      // EmitTokenOrFallback, whose hot path then has no managed temporary.
+      function EmitCodePoints(const Symbol: string; Ids: TIntegerList): boolean;
       function BertNormalize(const Segment: string): string;
       procedure BertPieces(const Segment: string; Pieces: TStringList);
       procedure WordPieceWord(const WordText: string; Ids: TIntegerList);
@@ -337,8 +370,13 @@ type
       procedure MapPieceToByteLevel(const Piece: string;
         Symbols: TStringList);
       // Longest added token at Position; Normalized ones match in LowerText.
+      // A control token that touches PlainSpan (Len 0 = none) does not match.
       function FindAddedToken(const Text, LowerText: string; Position: integer;
-        out TokenIndex: integer): boolean;
+        const PlainSpan: TNeuralTextSpan; out TokenIndex: integer): boolean;
+      // True for a control token while EncodeWithPlainSpans runs.
+      function IsBlockedControlId(Id: integer): boolean;
+      procedure EncodeText(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
       // Sets the fields of the regex Split pre-tokenizer whose tokenizer.json
@@ -418,6 +456,12 @@ type
       // in the text but never auto-injected.
       procedure Encode(const Text: string; Ids: TIntegerList); overload;
       function Encode(const Text: string): TNeuralIntegerArray; overload;
+      // Encode, but no control token comes from the bytes of PlainSpans
+      // (ascending, disjoint). Control tokens: special ones and ControlTexts.
+      function EncodeWithPlainSpans(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray;
+        const ControlTexts: array of string): TNeuralIntegerArray;
+      function HasAddedToken(const Content: string): boolean;
 
       // Encode + offset mapping (HF return_offsets_mapping + word_ids
       // equivalent). Returns one TNeuralTokenOffset per emitted token id with
@@ -509,6 +553,10 @@ type
       // so reseed RandSeed for reproducible segmentations. No effect on the
       // WordPiece or Unigram paths (only the BPE merge loop drops merges).
       property DropoutProb: TNeuralFloat read FDropoutProb write FDropoutProb;
+      // A word of more symbols than this takes the heap merge loop
+      // (BPEWordHeap); shorter words take the rescan loop. Same ids either way.
+      property BPEHeapMinSymbols: integer read FBPEHeapMinSymbols
+        write FBPEHeapMinSymbols;
   end;
 
 // fpjson portability helpers, exported for the other HF-JSON readers
@@ -615,16 +663,22 @@ const
     '\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
   // o200k_harmony (OpenAI gpt-oss tokenizer.json): identical to
   // csO200kSplitPattern except the two LOWERCASE letter-run classes also
-  // carry \p{Lm}. Every \p{Lm} codepoint is non-ASCII, and the splitter's
-  // ASCII-case approximation already treats all non-ASCII letters as the
-  // lowercase class, so both patterns split identically -- dispatched to
-  // the same SplitO200kPieces.
+  // carry \p{Lm}. SplitO200kPieces does not tell \p{Lm} from the other
+  // letters, so it splits both patterns alike.
   csO200kHarmonySplitPattern =
     '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*' +
     '[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:''s|''t|''re|''ve|''m|''ll|''d)?|' +
     '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+' +
     '[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:''s|''t|''re|''ve|''m|''ll|''d)?|' +
     '\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
+  // Nemotron-H family: o200k_harmony without the contraction suffixes and
+  // with one number per piece.
+  csNemotronHSplitPattern =
+    '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*' +
+    '[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|' +
+    '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+' +
+    '[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|' +
+    '\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
 
 // Compact CANONICAL Unicode tables (decomposition, composition, combining
 // class) backing the NFD/NFC normalizers below. AUTO-GENERATED from Python
@@ -1402,6 +1456,8 @@ begin
   FMerges.Duplicates := dupIgnore;
   FSymbolBuf := TStringList.Create();
   FDropoutProb := 0.0;
+  // Up to 4 symbols both merge loops take the same time; above, the heap is faster.
+  FBPEHeapMinSymbols := 4;
   BuildByteTable();
   ClearState();
 end;
@@ -1442,6 +1498,7 @@ begin
   FSplitMarksJoin := false;
   FDeepSeekPreTok := false;
   FO200kPreTok := false;
+  FO200kContractions := false;
   FDigitsPreTok := false;
   FDigitsIndividual := false;
   FFalconPreTok := false;
@@ -3043,14 +3100,23 @@ begin
   end
   else if (Pattern = csO200kSplitPattern) or
     (Pattern = csO200kHarmonySplitPattern) then
+  begin
     // case-aware multi-alternation splitter (distinct from cl100k);
-    // the harmony variant (gpt-oss) splits identically under the
-    // ASCII-case approximation
-    FO200kPreTok := true
+    // SplitO200kPieces splits the harmony variant (gpt-oss) alike
+    FSplitDigitsMax := 3;
+    FO200kContractions := true;
+    FO200kPreTok := true;
+  end
+  else if Pattern = csNemotronHSplitPattern then
+  begin
+    FSplitDigitsMax := 1;
+    FO200kPreTok := true;
+  end
   else
     raise EHFTokenizerError.Create(
       'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
-      'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
+      'Qwen3.5, Llama-3/cl100k, o200k and Nemotron-H patterns are ' +
+      'recognized): ' +
       Pattern);
 end;
 
@@ -3221,6 +3287,7 @@ begin
           FAddedTokens[High(FAddedTokens)].Content := FIdToToken[Cnt];
           FAddedTokens[High(FAddedTokens)].Id := Cnt;
           FAddedTokens[High(FAddedTokens)].Special := true;
+          FAddedTokens[High(FAddedTokens)].UserDefined := TokType = 4;
         end;
       end;
     end
@@ -3400,7 +3467,8 @@ begin
 end;
 
 function TNeuralHFTokenizer.FindAddedToken(const Text, LowerText: string;
-  Position: integer; out TokenIndex: integer): boolean;
+  Position: integer; const PlainSpan: TNeuralTextSpan;
+  out TokenIndex: integer): boolean;
 var
   Cnt, BestLen, ContentLen, AddedHi, TextLen: integer;
   Content: string;
@@ -3426,6 +3494,9 @@ begin
       (Source^ = Content[1]) and
       CompareMem(Source, @Content[1], ContentLen) then
     begin
+      if (PlainSpan.Len > 0) and FIsControlToken[Cnt] and
+        (Position < PlainSpan.Start + PlainSpan.Len) and
+        (Position + ContentLen > PlainSpan.Start) then continue;
       BestLen := ContentLen;
       TokenIndex := Cnt;
       Result := true;
@@ -4128,21 +4199,8 @@ begin
   end;
 end;
 
-// Splits a segment with the o200k_base / GPT-4o-family Split pre_tokenizer
-// pattern:
-//   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lo}\p{M}]+
-//                                                       (?i:contraction)? |
-//   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lo}\p{M}]*
-//                                                       (?i:contraction)? |
-//   \p{N}{1,3} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
-// Hand-written ordered-alternation matcher (no regex engine). EXACT byte
-// parity is guaranteed only over ASCII letters/digits/punct/whitespace and
-// CJK -- the same approximation stance as SplitCl100kPieces/SplitDeepSeek-
-// Pieces. The Lu/Ll case distinction uses the ASCII case tables; non-ASCII
-// letters are treated as the Ll/Lo (lowercase) class (CJK is Lo, and most
-// accented Latin in the test corpus is lowercase), so the two letter
-// alternations collapse to the cl100k single letter run for those scripts.
-// \p{M} combining marks are treated as letters (no separate table).
+// Splits Segment by the o200k, o200k harmony or Nemotron-H Split pattern. A
+// letter above U+017F outside IsCJKLetterCP counts as \p{Ll} only here.
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
@@ -4157,73 +4215,78 @@ var
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
   end;
 
-  // \p{Lu}\p{Lt}\p{Lm} approximated by ASCII A-Z.
+  // \p{Lo} approximated by the IsCJKIdeographCP ranges, U+3040..U+30FF and
+  // the Hangul syllables.
+  function IsCJKLetterCP(CP: cardinal): boolean;
+  begin
+    Result := IsCJKIdeographCP(CP) or ((CP >= $3040) and (CP <= $30FF)) or
+      ((CP >= $AC00) and (CP <= $D7A3));
+  end;
+
+  // [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]: marks, CJK letters and, up to U+017F,
+  // the letters LowercaseCP changes and the Lo letters U+00AA and U+00BA.
   function IsUpperLetterCP(CP: cardinal): boolean;
   begin
-    Result := (CP >= Ord('A')) and (CP <= Ord('Z'));
+    if CP < 128 then Exit((CP >= Ord('A')) and (CP <= Ord('Z')));
+    if IsMarkCP(CP) then Exit(true);
+    if not IsLetterCP(CP) then Exit(false);
+    if CP <= $17F then
+      Exit((LowercaseCP(CP) <> CP) or (CP = $AA) or (CP = $BA));
+    Result := IsCJKLetterCP(CP);
   end;
 
-  // \p{Ll}\p{Lo}\p{M} approximated: any letter that is not ASCII-upper.
+  // [\p{Ll}\p{Lo}\p{M}] (harmony: also \p{Lm}): marks and every letter that is
+  // not uppercase by the same approximation.
   function IsLowerLetterCP(CP: cardinal): boolean;
   begin
-    Result := IsLetterCP(CP) and (not IsUpperLetterCP(CP));
+    if CP < 128 then Exit((CP >= Ord('a')) and (CP <= Ord('z')));
+    if IsMarkCP(CP) then Exit(true);
+    if not IsLetterCP(CP) then Exit(false);
+    Result := (CP > $17F) or (LowercaseCP(CP) = CP);
   end;
 
-  // Tries the two letter alternations starting at Idx. Returns the index of
-  // the LAST matched codepoint (>= Idx) or -1 when neither alternation
-  // matches. HasLead := the segment may start with ONE optional
-  // [^\r\n\p{L}\p{N}] char glued to the letter run.
+  // Tries the two letter alternations at Idx: the index of the last matched
+  // codepoint, or -1 when neither matches.
   function MatchLetterAlt(Idx: integer): integer;
   var
-    P, UpperEnd, LowerEnd: integer;
-    LeadOk: boolean;
+    P, LettersStart, UpperEnd: integer;
+    HasLead: boolean;
   begin
-    Result := -1;
     P := Idx;
-    LeadOk := false;
-    // optional leading non-CR/LF non-letter non-number char
+    // optional leading non-CR/LF non-letter non-number char (a mark too)
     // #2/#8: Total = Length(CPs) here (set after decode), so P < Total == P <= High(CPs)
-    if (P < Total) and (not IsNewlineCP(CPs[P])) and
-      (not IsLetterCP(CPs[P])) and (not IsNumberCP(CPs[P])) then
-    begin
-      LeadOk := true;
-      Inc(P);
-    end;
-    // [\p{Lu}...]* greedy uppercase run
+    HasLead := (P < Total) and (not IsNewlineCP(CPs[P])) and
+      (not IsLetterCP(CPs[P])) and (not IsNumberCP(CPs[P]));
+    if HasLead then Inc(P);
+    LettersStart := P;
+    while (P < Total) and IsUpperLetterCP(CPs[P]) do Inc(P);
     UpperEnd := P - 1;
-    while (P < Total) and IsUpperLetterCP(CPs[P]) do
+    if (P < Total) and IsLowerLetterCP(CPs[P]) then
     begin
-      UpperEnd := P;
-      Inc(P);
-    end;
-    // [\p{Ll}...]+ : alt 1 requires >=1 lowercase letter here
-    LowerEnd := P - 1;
-    while (P < Total) and IsLowerLetterCP(CPs[P]) do
+      // alt 1: the uppercase run, then the greedy lowercase run
+      while (P < Total) and IsLowerLetterCP(CPs[P]) do Inc(P);
+      Result := P - 1;
+    end
+    else
     begin
-      LowerEnd := P;
-      Inc(P);
-    end;
-    if LowerEnd >= UpperEnd + 1 then
-    begin
-      // alt 1 matched (had at least one lowercase letter). End = LowerEnd
-      // (+ optional contraction).
-      Result := LowerEnd;
-      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
-      Exit;
-    end;
-    // alt 2: [\p{Lu}...]+[\p{Ll}...]* -- needs >=1 uppercase letter (no
-    // lowercase was consumed because alt 1 failed). The uppercase run above
-    // already is the [\p{Lu}...]+; lowercase run is empty.
-    if UpperEnd >= Idx then
-    begin
+      // alt 1 backtracks: [\p{Ll}...]+ is the last codepoint of the
+      // uppercase run that the lowercase class also takes (a mark, Lo)
       Result := UpperEnd;
-      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
-      Exit;
+      while (Result >= LettersStart) and
+        (not IsLowerLetterCP(CPs[Result])) do
+        Dec(Result);
+      if Result < LettersStart then
+      begin
+        if HasLead and IsLowerLetterCP(CPs[Idx]) then
+          Result := Idx // alt 1 without the lead: a lead mark alone
+        else if UpperEnd >= LettersStart then
+          Result := UpperEnd // alt 2: [\p{Lu}...]+ with an empty lowercase run
+        else
+          Exit(-1); // the punctuation or whitespace alternation takes the run
+      end;
     end;
-    // Neither letter alternation produced a letter. If the only thing
-    // matched was the optional lead char, the alternation does NOT apply
-    // (the lead char is part of the punct alternation instead).
-    if LeadOk then Result := -1;
+    if FO200kContractions then
+      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
   end;
 
 begin
@@ -4240,10 +4303,10 @@ begin
       Idx := RunEnd + 1;
       continue;
     end;
-    // 3. \p{N}{1,3}
+    // 3. \p{N}{1,FSplitDigitsMax}
     if IsNumberCP(CPs[Idx]) then
     begin
-      RunEnd := NumberRunEnd(CPs, Idx, Total, 3);
+      RunEnd := NumberRunEnd(CPs, Idx, Total, FSplitDigitsMax);
       Pieces.Add(Collect(Idx, RunEnd));
       Idx := RunEnd + 1;
     end
@@ -4288,6 +4351,11 @@ var
   TokenId, Cnt, SymbolLen, StartCount: integer;
 begin
   TokenId := VocabFind(Symbol);
+  if (TokenId >= 0) and IsBlockedControlId(TokenId) then
+  begin
+    if EmitCodePoints(Symbol, Ids) then Exit;
+    TokenId := -1;
+  end;
   if TokenId >= 0 then
   begin
     Ids.Add(TokenId);
@@ -4324,12 +4392,39 @@ begin
     Ids.Add(FUnkId);
 end;
 
+function TNeuralHFTokenizer.EmitCodePoints(const Symbol: string;
+  Ids: TIntegerList): boolean;
+var
+  Position, CPStart, SymbolLen: integer;
+begin
+  SymbolLen := Length(Symbol);
+  Position := 1;
+  NextCodePoint(Symbol, Position);
+  Result := Position <= SymbolLen;
+  if not Result then exit;
+  Position := 1;
+  while Position <= SymbolLen do
+  begin
+    CPStart := Position;
+    NextCodePoint(Symbol, Position);
+    EmitTokenOrFallback(Copy(Symbol, CPStart, Position - CPStart), Ids);
+  end;
+end;
+
+function TNeuralHFTokenizer.IsBlockedControlId(Id: integer): boolean;
+var
+  TokenIndex: integer;
+begin
+  Result := (FIsControlToken <> nil) and IsAddedTokenId(Id, TokenIndex) and
+    FIsControlToken[TokenIndex];
+end;
+
 // Ranked BPE merge loop over the symbols of one word/piece.
 procedure TNeuralHFTokenizer.BPEWord(const Symbols: TStringList;
   Ids: TIntegerList);
 var
   Cnt, BestIdx, BestRank, Rank, WholeId, SymMax, SymCntM2: integer;
-  SymCount, PairMax, TailCnt: integer;
+  SymCount, PairMax, TailCnt, WholeLen, WritePos: integer;
   Whole, Left, Right: string;
 begin
   if Symbols.Count = 0 then exit;
@@ -4337,11 +4432,19 @@ begin
   // below runs and dropout can produce an alternative segmentation.
   if FIgnoreMerges and (FDropoutProb <= 0) then
   begin
-    Whole := '';
     SymMax := Symbols.Count - 1;
-    for Cnt := 0 to SymMax do Whole := Whole + Symbols[Cnt];
+    WholeLen := 0;
+    for Cnt := 0 to SymMax do Inc(WholeLen, Length(Symbols[Cnt]));
+    SetLength(Whole, WholeLen);
+    WritePos := 1;
+    for Cnt := 0 to SymMax do
+    begin
+      Left := Symbols[Cnt];
+      if Left <> '' then Move(Left[1], Whole[WritePos], Length(Left));
+      Inc(WritePos, Length(Left));
+    end;
     WholeId := VocabFind(Whole);
-    if WholeId >= 0 then
+    if (WholeId >= 0) and not IsBlockedControlId(WholeId) then
     begin
       Ids.Add(WholeId);
       Exit;
@@ -4383,6 +4486,11 @@ begin
       Symbols[BestIdx] := Symbols[BestIdx] + Symbols[BestIdx + 1];
       Symbols.Delete(BestIdx + 1);
     end;
+  end
+  else if Symbols.Count > FBPEHeapMinSymbols then
+  begin
+    BPEWordHeap(Symbols, Ids);
+    exit;
   end
   else
   begin
@@ -4434,6 +4542,121 @@ begin
   SymMax := Symbols.Count - 1;
   for Cnt := 0 to SymMax do
     EmitTokenOrFallback(Symbols[Cnt], Ids);
+end;
+
+procedure TNeuralHFTokenizer.BPEWordHeap(const Symbols: TStringList;
+  Ids: TIntegerList);
+var
+  SymCount, SymMax, HeapCount, Slot, Left, Right, After: integer;
+  Top: TNeuralHFPairEntry;
+
+  procedure SiftDown(Pos: integer);
+  var
+    Child: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    Entry := FBPEHeap[Pos];
+    while true do
+    begin
+      Child := 2 * Pos + 1;
+      if Child >= HeapCount then break;
+      if (Child + 1 < HeapCount) and
+        (FBPEHeap[Child + 1].Key < FBPEHeap[Child].Key) then Inc(Child);
+      if FBPEHeap[Child].Key >= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Child];
+      Pos := Child;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+  // Appends the pair (PairLeft, PairRight) when the merges hold it; the
+  // caller sifts it up, or heapifies after the first fill.
+  function AppendPair(PairLeft, PairRight: integer): boolean;
+  var
+    Rank: integer;
+  begin
+    Rank := MergeRank(FBPESym[PairLeft], FBPESym[PairRight]);
+    Result := Rank < High(integer);
+    if not Result then exit;
+    FBPEHeap[HeapCount].Key := (Int64(Rank) shl 32) or PairLeft;
+    FBPEHeap[HeapCount].StampLeft := FBPEStamp[PairLeft];
+    FBPEHeap[HeapCount].StampRight := FBPEStamp[PairRight];
+    Inc(HeapCount);
+  end;
+
+  procedure PushPair(PairLeft, PairRight: integer);
+  var
+    Pos, Parent: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    if not AppendPair(PairLeft, PairRight) then exit;
+    Pos := HeapCount - 1;
+    Entry := FBPEHeap[Pos];
+    while Pos > 0 do
+    begin
+      Parent := (Pos - 1) shr 1;
+      if FBPEHeap[Parent].Key <= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Parent];
+      Pos := Parent;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+begin
+  SymCount := Symbols.Count;
+  SymMax := SymCount - 1;
+  if Length(FBPESym) < SymCount then
+  begin
+    SetLength(FBPESym, SymCount);
+    SetLength(FBPEPrev, SymCount);
+    SetLength(FBPENext, SymCount);
+    SetLength(FBPEStamp, SymCount);
+  end;
+  // At most SymCount - 1 initial pairs plus two new pairs per merge.
+  if Length(FBPEHeap) < 3 * SymCount then SetLength(FBPEHeap, 3 * SymCount);
+  for Slot := 0 to SymMax do
+  begin
+    FBPESym[Slot] := Symbols[Slot];
+    FBPEPrev[Slot] := Slot - 1;
+    FBPENext[Slot] := Slot + 1;
+    FBPEStamp[Slot] := 0;
+  end;
+  FBPENext[SymMax] := -1;
+  HeapCount := 0;
+  for Slot := 0 to SymMax - 1 do AppendPair(Slot, Slot + 1);
+  for Slot := (HeapCount div 2) - 1 downto 0 do SiftDown(Slot);
+  while HeapCount > 0 do
+  begin
+    Top := FBPEHeap[0];
+    Dec(HeapCount);
+    if HeapCount > 0 then
+    begin
+      FBPEHeap[0] := FBPEHeap[HeapCount];
+      SiftDown(0);
+    end;
+    // FBPENext[Left] changes only when Left merges, which changes its
+    // stamp, so equal stamps mean the entry is still the pair at Left.
+    Left := integer(Top.Key and $FFFFFFFF);
+    if FBPEStamp[Left] <> Top.StampLeft then continue;
+    Right := FBPENext[Left];
+    if (Right < 0) or (FBPEStamp[Right] <> Top.StampRight) then continue;
+    FBPESym[Left] := FBPESym[Left] + FBPESym[Right];
+    FBPESym[Right] := '';
+    Inc(FBPEStamp[Left]);
+    FBPEStamp[Right] := -1;
+    After := FBPENext[Right];
+    FBPENext[Left] := After;
+    if After >= 0 then FBPEPrev[After] := Left;
+    if FBPEPrev[Left] >= 0 then PushPair(FBPEPrev[Left], Left);
+    if After >= 0 then PushPair(Left, After);
+  end;
+  Slot := 0;
+  while Slot >= 0 do
+  begin
+    EmitTokenOrFallback(FBPESym[Slot], Ids);
+    FBPESym[Slot] := '';
+    Slot := FBPENext[Slot];
+  end;
 end;
 
 // Unigram (SentencePiece) Viterbi segmentation of one pre-tokenized piece.
@@ -4539,7 +4762,7 @@ begin
       CPI := CPStart[I];
       Sub := Copy(PieceText, CPI, CPJ - CPI);
       TokenId := VocabFind(Sub);
-      if TokenId >= 0 then
+      if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         CandScore := BSI + FUniScore[TokenId]
       else if J = I + 1 then
       begin
@@ -4725,7 +4948,7 @@ begin
         Sub := Copy(WordText, BStart, CPByte[EndIdx] - BStart);
         if StartIdx > 0 then Sub := FWPPrefix + Sub;
         TokenId := VocabFind(Sub);
-        if TokenId >= 0 then
+        if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         begin
           Found := TokenId;
           break;
@@ -5059,9 +5282,50 @@ begin
   Result := UnicodeNormalize(Text, Compose, Compat);
 end;
 
+function IntegerListToArray(Ids: TIntegerList): TNeuralIntegerArray;
+var
+  Cnt, IdsCnt, IdsCntM1: integer;
+begin
+  IdsCnt := Ids.Count;
+  SetLength(Result, IdsCnt);
+  IdsCntM1 := IdsCnt - 1;
+  for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+end;
+
 procedure TNeuralHFTokenizer.Encode(const Text: string; Ids: TIntegerList);
+begin
+  EncodeText(Text, nil, Ids);
+end;
+
+function TNeuralHFTokenizer.EncodeWithPlainSpans(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray;
+  const ControlTexts: array of string): TNeuralIntegerArray;
+var
+  Ids: TIntegerList;
+  Cnt, AddedHi: integer;
+begin
+  AddedHi := High(FAddedTokens);
+  Ids := TIntegerList.Create();
+  try
+    SetLength(FIsControlToken, AddedHi + 1);
+    for Cnt := 0 to AddedHi do
+      FIsControlToken[Cnt] :=
+        (FAddedTokens[Cnt].Special and not FAddedTokens[Cnt].UserDefined) or
+        AnsiMatchStr(FAddedTokens[Cnt].Content, ControlTexts);
+    EncodeText(Text, PlainSpans, Ids);
+    Result := IntegerListToArray(Ids);
+  finally
+    FIsControlToken := nil;
+    Ids.Free;
+  end;
+end;
+
+procedure TNeuralHFTokenizer.EncodeText(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
 var
   Position, SegStart, TokenIndex, TextLen: integer;
+  SpanPos, SpansHi: integer;
+  PlainSpan: TNeuralTextSpan; // the first one that ends at or after Position
   LowerText: string;
 begin
   if GetVocabSize() = 0 then
@@ -5072,14 +5336,23 @@ begin
   if not FAddedIdIndexBuilt then BuildAddedIdIndex();
   if FHasNormalizedAddedTokens then LowerText := LowercaseCodePoints(Text)
   else LowerText := Text;
+  PlainSpan := Default(TNeuralTextSpan);
+  SpanPos := 0;
+  SpansHi := High(PlainSpans);
   while Position <= TextLen do
   begin
+    while (SpanPos <= SpansHi) and
+      (Position >= PlainSpan.Start + PlainSpan.Len) do
+    begin
+      PlainSpan := PlainSpans[SpanPos];
+      Inc(SpanPos);
+    end;
     // The gate is exact: FindAddedToken only ever matches a token whose first
     // byte equals Text[Position] (or its lowercase for a Normalized token,
     // whose uppercase first byte is gated too), so a closed gate cannot hide
     // a match.
     if FAddedFirstByte[byte(Text[Position])] and
-      FindAddedToken(Text, LowerText, Position, TokenIndex) then
+      FindAddedToken(Text, LowerText, Position, PlainSpan, TokenIndex) then
     begin
       if Position > SegStart then
         EncodeSegment(Copy(Text, SegStart, Position - SegStart), Ids,
@@ -5099,15 +5372,11 @@ end;
 function TNeuralHFTokenizer.Encode(const Text: string): TNeuralIntegerArray;
 var
   Ids: TIntegerList;
-  Cnt, IdsCnt, IdsCntM1: integer;
 begin
   Ids := TIntegerList.Create();
   try
     Encode(Text, Ids);
-    IdsCnt := Ids.Count;
-    SetLength(Result, IdsCnt);
-    IdsCntM1 := IdsCnt - 1;
-    for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+    Result := IntegerListToArray(Ids);
   finally
     Ids.Free;
   end;
@@ -5566,6 +5835,15 @@ begin
   else if IsAddedTokenId(Id, TokenIndex)
   then Result := FAddedTokens[TokenIndex].Content
   else Result := '';
+end;
+
+function TNeuralHFTokenizer.HasAddedToken(const Content: string): boolean;
+var
+  TokenIndex: integer;
+begin
+  for TokenIndex := 0 to High(FAddedTokens) do
+    if FAddedTokens[TokenIndex].Content = Content then exit(true);
+  Result := false;
 end;
 
 function TNeuralHFTokenizer.AddedTokenCount(): integer;

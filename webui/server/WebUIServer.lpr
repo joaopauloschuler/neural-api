@@ -50,7 +50,7 @@ uses
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports,
-  uwebuinetworks, uwebuidependencies,
+  uwebuinetworks, uwebuidependencies, uwebuicoder,
   uwebuiselftest;
 
 // ---------------------------------------------------------------------------
@@ -125,6 +125,7 @@ var
   DatasetStore: TWebUIDatasetStore;
   SynthSessionStore: TWebUISynthSessionStore;
   CheckpointFeature: TWebUICheckpointFeature;
+  CoderFeature: TWebUICoderFeature;
   Ffmpeg: TWebUIFfmpeg;
   VideoProber: TWebUIVideoProber;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
@@ -247,6 +248,8 @@ begin
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
+  CoderFeature := TWebUICoderFeature.Create(Catalogue, Opt.CoderFolder);
+  Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -289,6 +292,9 @@ begin
       ' models)');
     Write(AddedModelsNote);
     WriteLn(Ffmpeg.StartLine());
+    if Opt.CoderFolder <> '' then
+      WriteLn('Coding agent:      ', Opt.CoderFolder, ' (it asks in the browser' +
+        ' before each command and file)');
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
         ' (not huggingface.co)');
@@ -316,6 +322,8 @@ begin
     // then the server waits for them, then the job threads stop (a running
     // job and its OnEnded hook may use a feature), then the features go.
     Handler.RequestStop();
+    // Now, not in its destructor: a second Ctrl+C would leave a command running.
+    if CoderFeature.Session <> nil then CoderFeature.Session.Stop();
     JobSystem.Jobs.CancelAll();
     Server.Free;
     SignalStopHandler := nil;

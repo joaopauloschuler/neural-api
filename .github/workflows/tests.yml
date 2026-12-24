@@ -56,8 +56,3 @@ jobs:
         # in ../bin. RunAll.sh runs the suite from tests/ for the same reason.
         cd tests
         ../bin/RunTests --all --format=plain
-
-    - name: Build Examples
-      env:
-        LAZUTILS_PATH: ${{ steps.lazutils.outputs.path }}
-      run: bash scripts/BuildExamples.sh

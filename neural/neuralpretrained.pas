@@ -568,22 +568,12 @@ function ReadGPT2Config(Reader: TNNetSafeTensorsReader;
 
 function GPT2ConfigToString(const Config: TGPT2Config): string;
 
-// bitsandbytes 4-bit (NF4) detection + dequant-at-load helpers (exposed for the
-// importer NF4 wiring and its parity test; see implementation comments).
-function IsNF4QuantizedTensor(Reader: TNNetSafeTensorsReader;
-  const WName: string): boolean;
-procedure LoadNF4QuantizedTensorFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; NumRows, InDim: integer; Dest: TNNetVolume);
-
 // Raises EPretrainedImportError when a layer of NN holds a partly filled
 // int4 import (TNNet.BeginInt4QuantImports). Coded by Claude (AI).
 procedure RequireCompleteInt4QuantImports(NN: TNNet; const What: string);
 
-// HF nn.Linear [out, in] -> pointwise-linear neuron loader, and the staged
-// whole-slab helper feeding its pSrcSlab (see the implementation comments).
-// Exposed for the staged-vs-streamed slice parity test.
-procedure StageTensorSlabFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; SrcRows, InDim: integer; Dest: TNNetVolume);
+// HF nn.Linear [out, in] -> pointwise-linear neuron loader (see the
+// implementation comments).
 procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
   Layer: TNNetLayer; const WName: string; InDim, OutDim: integer;
   NeuronBase: integer = 0; ExpectedNeurons: integer = -1;
@@ -603,6 +593,8 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
 // reader, so every Build*FromSafeTensors* importer in this unit accepts a
 // single-file or sharded checkpoint of either format through this helper.
 // A ".gguf" extension gets TNNetGGUFReader with the ggml tensor names.
+// A safetensors file a bitsandbytes 4-bit save_pretrained wrote gets
+// TNNetBnb4bitReader; a bitsandbytes 8-bit one raises EPretrainedImportError.
 function CreatePretrainedTensorReader(
   const FileName: string): TNNetSafeTensorsReader;
 
@@ -937,14 +929,13 @@ type
                                // an MoE expert, whose width is IntermediateSize);
                                // 0 = use IntermediateSize.
     // Qwen2-VL M-RoPE (Multimodal Rotary Position Embedding): when
-    // MRoPEEnabled the Q/K rotary layers (hoisted to the whole projection
-    // when the rotary is full-width) are TNNetMRotaryEmbedding
+    // MRoPEEnabled the Q/K rotary layers are TNNetMRotaryEmbedding
     // (the 3-D temporal/height/width index variant) instead of the scalar
     // TNNetRotaryEmbedding. MRoPESectionT/H/W are the channel-pair counts
-    // (mrope_section) summing to head_dim/2. The per-token 3-D positions are
-    // supplied at run time by Qwen2VLRunLogits (text tokens get the same
-    // scalar in all three sections, so they fall back to 1-D RoPE). Every
-    // other family leaves MRoPEEnabled false (ordinary 1-D RoPE).
+    // (mrope_section) summing to rotary_dim/2. The per-token 3-D positions are
+    // set at run time by Qwen2VLSetMRoPEPositions (text tokens get the same
+    // scalar in all three sections, so they fall back to 1-D RoPE). Only the
+    // image builds (Qwen2-VL, Qwen3-VL and qwen3_5 pImageInput) set it.
     MRoPEEnabled: boolean;
     MRoPESectionT, MRoPESectionH, MRoPESectionW: integer;
     // Qwen3-VL: pairs take their section from TNNetInterleavedMRotaryEmbedding.
@@ -6409,6 +6400,9 @@ function MusicGenConfigToString(const Config: TMusicGenConfig): string;
 // weights.
 function ReadGenerationDefaultsFromJSONFile(
   const FileName: string): TGenerationDefaults;
+// JsonText with each bare Infinity, -Infinity and NaN (Python's json module
+// writes them, FPC's JSON parser rejects them) as a string; strings are kept.
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
 // Convenience: reads generation_config.json from inside ModelDir (the snapshot
 // directory beside model.safetensors). Returns a not-Found record if absent.
 function ReadGenerationDefaultsFromDir(
@@ -7044,11 +7038,17 @@ procedure SaveMambaToSafeTensors(Net: TNNet; const Config: TMambaConfig;
 // "falcon_mamba", and imports on the MAMBA path above.)
 // Mamba-2 is a MULTI-HEAD SSM: the state transition A is a single SCALAR
 // per head (A = -exp(A_log), A_log NumHeads-long), B/C are SHARED across the
-// heads of a group (n_groups, GQA-like), and an extra grouped gated RMSNorm
-// precedes out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
+// heads of a group (n_groups, GQA-like), and an extra gated RMSNorm precedes
+// out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
 // TNNetSelectiveSSM. The conv1d/in_proj/out_proj plumbing reuses the Mamba-1
 // pattern. Causal-LM contract like the decoder families ((SeqLen,1,1) ids
 // in, (SeqLen,1,vocab) logits out).
+// The gated RMSNorm gives each of the n_groups channel spans its own RMS, as
+// the mamba-ssm package does. Hugging Face's mamba2 class takes one RMS over the
+// full d_inner for any n_groups, except in a training forward that runs the fused
+// mamba-ssm kernel (one RMS per group). With n_groups > 1 the default logits
+// therefore differ from its inference logits; pFullWidthNorm = True gives those.
+// No config field says which norm a checkpoint was trained with.
 type
   TMamba2Config = record
     HiddenSize: integer;          // hidden_size (d_model)
@@ -7083,18 +7083,21 @@ function Mamba2ConfigToString(const Config: TMamba2Config): string;
 // pSeqLen <= 0 uses 1024 (Mamba has no positional limit).
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // Same, reading the config from ConfigFileName ('' = "config.json" in the
 // directory of FileName) and returning it in Config.
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // ====================== RECURRENT GEMMA IMPORT ===========================
 // BuildRecurrentGemmaFromSafeTensors imports Google's Griffin/Hawk hybrid
@@ -7295,8 +7298,10 @@ function BuildJambaFromSafeTensors(const FileName: string;
 //       ReLU(x)^2), the single-projection counterpart of the gated
 //       TNNetReGLUSquared used by BitNet.
 // The Mamba2 mixer reuses the standalone Mamba2 in_proj packing exactly
-// ([gate | x|B|C | dt], d_mlp=0) and the attention is bias-free GQA with NoPE
-// and an explicit config head_dim (NOT hidden/num_heads), scaling head_dim^-0.5.
+// ([gate | x|B|C | dt], d_mlp=0), but its gated RMSNorm divides each of the
+// n_groups spans of d_inner / n_groups channels by its own RMS. The attention
+// is bias-free GQA with NoPE and an explicit config head_dim (NOT
+// hidden/num_heads), scaling head_dim^-0.5.
 // RMSNorm throughout. Tokenizer is a tokenizer.json BPE (already supported).
 //
 // Supports the M/*/- block types (the dense Nemotron-H base/4B/8B/47B) AND
@@ -7349,12 +7354,13 @@ type
     LayerNormEps: double;         // layer_norm_epsilon (default 1e-5)
     TieWordEmbeddings: boolean;   // tie_word_embeddings (default false)
     ModelType: string;            // 'nemotron_h'
-    Prefix: string;               // 'model.' (detected from the checkpoint)
+    Prefix: string;               // 'backbone.', 'model.' or '' (detected)
   end;
 
 // Reads an HF Nemotron-H config.json (model_type "nemotron_h"). The block
 // schedule comes from "hybrid_override_pattern" (string of M/*/-) or
-// "layers_block_type" (list of "mamba"/"attention"/"mlp"); one is required.
+// "layers_block_type" (list of "mamba" or "linear_attention", "attention" or
+// "full_attention", "mlp", "moe"); one is required.
 function ReadNemotronHConfigFromJSONFile(const FileName: string): TNemotronHConfig;
 
 function NemotronHConfigToString(const Config: TNemotronHConfig): string;
@@ -8291,7 +8297,14 @@ procedure BuildClipFromSafeTensors(const FileName: string;
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet; overload;
+// Same; HiddenStateLayers[k] outputs HF hidden_states[k] (0: position embedding, k: sum
+// ending block k). With output sharing by liveness, pin each layer read after Compute.
+function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
+  const Config: TClipConfig; TextSeqLen: integer;
+  const ProjectionTensorName: string; pTrainable: boolean;
+  out HiddenStateLayers: TNNetLayerRefArr;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet; overload;
 
 // Builds + loads the CLIP ViT VISION tower alone (the reusable half: a
 // plain pre-LN ViT with a class token). Prefix is the tensor-name prefix
@@ -8342,6 +8355,11 @@ function BuildOpenClipVisionTower(const FileName: string;
 // when absent). TokenIds is the (SeqLen,1,1) text-net input volume.
 function ClipTextEosPosition(TokenIds: TNNetVolume;
   EosTokenId: integer): integer;
+
+// Row := the depth column at TokenPos of a (SeqLen,1,Depth) net output,
+// resized to (1,1,Depth); no normalization.
+procedure ClipCopyTokenRow(NetOutput: TNNetVolume; TokenPos: integer;
+  Row: TNNetVolume);
 
 // Copies the depth column at TokenPos of a (SeqLen,1,Depth) net output
 // into Embedding ((1,1,Depth)) and L2-normalizes it - the CLIP embedding
@@ -9417,6 +9435,8 @@ type
     Text: TLlamaConfig;    // the Qwen3 text decoder (text_config)
     ImageTokenId: integer; // image_token_id (<|image_pad|>); -1 = absent
     VideoTokenId: integer; // video_token_id (<|video_pad|>); -1 = absent
+    VisionStartTokenId: integer; // vision_start_token_id; -1 = absent
+    VisionEndTokenId: integer;   // vision_end_token_id; -1 = absent
     Vision: TQwen3VLVisionConfig; // Depth = 0 when vision_config is absent
   end;
 
@@ -9428,7 +9448,7 @@ type
     PatchSize, TemporalPatchSize, MergeSize: integer;
   end;
 
-// Reads a HF Qwen3-VL config.json: text_config through
+// Reads a HF Qwen3-VL or Qwen3.5 config.json: text_config through
 // ReadLlamaConfigFromJSONFile plus the wrapper's token ids and vision_config.
 function ReadQwen3VLConfigFromJSONFile(const FileName: string): TQwen3VLConfig;
 
@@ -9447,6 +9467,11 @@ procedure Qwen3VLSmartResize(Height, Width, Factor: integer;
 procedure Qwen3VLPreprocessImage(Image: TNNetVolume;
   const Processor: TQwen3VLImageProcessorConfig; Patches: TNNetVolume;
   out GridH, GridW: integer);
+
+// Image (W,H,3|4) in 0..255 to Resized (W',H',3) at the smart_resize size, PIL
+// 8-bit bicubic; alpha dropped as Image.convert("RGB"). Resized may be Image.
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
 
 // Grid (row, col) of every patch in block-major order (the 2-D RoPE positions).
 procedure BuildQwen3VLVisionPositions(GridH, GridW, MergeSize: integer;
@@ -9511,6 +9536,11 @@ type
     FParallel: boolean;
     FMaxThreads: integer;
     FShareHostOutputs: boolean;
+    {$IFDEF OpenCL}
+    // Not owned: the armed net whose OpenCL context Net and WeightOwner use.
+    FOpenCLContextNet: TNNet;
+    FOpenCLHasSharedKernel, FWeightOwnerOnOpenCL: boolean;
+    {$ENDIF}
     procedure LoadFromReader(Reader: TNNetSafeTensorsReader;
       const Prefix: string);
   public
@@ -9530,10 +9560,23 @@ type
     // Preprocesses Image (see Qwen3VLPreprocessImage) and runs EncodePatches.
     procedure Encode(Image, Merged: TNNetVolume;
       const DeepStack: array of TNNetVolume);
+    // Encode of an image of any size, resized first by
+    // Qwen3VLResizeImageForProcessor.
+    procedure EncodeResized(Image, Merged: TNNetVolume;
+      const DeepStack: array of TNNetVolume);
     // Patches as Qwen3VLPreprocessImage writes them; DeepStack needs one
     // volume per deepstack_visual_indexes entry.
     procedure EncodePatches(Patches: TNNetVolume; GridH, GridW: integer;
       Merged: TNNetVolume; const DeepStack: array of TNNetVolume);
+    {$IFDEF OpenCL}
+    // Next Net runs in ContextNet's OpenCL context (WeightOwner uploads then);
+    // ContextNet must stay armed while the tower encodes.
+    procedure EnableOpenCLInContextOf(ContextNet: TNNet;
+      pHasSharedKernel: boolean);
+    // Back to the CPU forward; frees Net and WeightOwner's OpenCL buffers.
+    procedure DisableOpenCL();
+    function OpenCLEnabled(): boolean;
+    {$ENDIF}
     property Config: TQwen3VLVisionConfig read FConfig;
     property Processor: TQwen3VLImageProcessorConfig read FProcessor;
     property WeightOwner: TNNet read FWeightOwner;
@@ -9616,6 +9659,10 @@ function CreateOpenCLContextNet(pPlatform: cl_platform_id;
 // so the borrowing nets armed after it use its OpenCL weights.
 procedure ArmWeightOwnerInOpenCLContext(WeightOwner, ContextNet: TNNet;
   pHasSharedKernel: boolean);
+
+// Frees WeightOwner's OpenCL buffers and the weight caches that served them;
+// the host weights stay for the CPU forward.
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
 {$ENDIF}
 
 // The Qwen-Image-2.1 text-to-image ChatML prompt (system message, user Prompt,
@@ -12782,6 +12829,8 @@ type
     GuidanceScale: TNNetLayer;
     // The (1,1,1) class label of a UNet with NumClassEmbeds > 0.
     ClassLabel: TNNetLayer;
+    // The SDXL add_embeds input (UseAddEmbedding); see SDUNetFillAddEmbeds.
+    AddEmbeds: TNNetLayer;
     IPKeyTokens, IPValueTokens: TNNetLayer;
     // The GLIGEN object tokens and every fuser's two TNNetGatedResidual gates.
     GLIGENObjects: TNNetLayer;
@@ -12806,6 +12855,15 @@ function SDUNetConditioningInputs(Net: TNNet; const Config: TSDUNetConfig;
 // Inputs.GuidanceScale; does nothing when the UNet has no guidance input.
 procedure SDUNetFillGuidanceScale(const Inputs: TSDUNetConditioningInputs;
   GuidanceScale: TNeuralFloat);
+
+// [PooledText | add_time_proj(TimeIds)] into an SDXL UNet's add_embeds input;
+// TimeIds: original h, w, crop top, left, target h, w (diffusers add_time_ids).
+procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
+  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat); overload;
+// The same into AddEmbeds, the TSDUNetConditioningInputs.AddEmbeds of the UNet.
+procedure SDUNetFillAddEmbeds(AddEmbeds: TNNetLayer;
+  const Config: TSDUNetConfig; PooledText: TNNetVolume;
+  const TimeIds: array of TNeuralFloat); overload;
 
 // Fills all three inputs, runs one forward, and copies the predicted noise
 // into Noise. Latent is (LatentGrid, LatentGridYOf, InChannels); EncStates is
@@ -13235,6 +13293,33 @@ type
       write FTokenScales;
   end;
 
+  // One tokenizer and its text encoder of a TStableDiffusionPipeline: folder
+  // names, text encoder config, the tokenizer (loaded on first use), kept net.
+  TSDTextEncoderSlot = record
+    TokenizerFolder, TextEncoderFolder: string;
+    Config: TClipConfig;
+    // The pad token text (special_tokens_map.json wins over
+    // tokenizer_config.json).
+    PadToken: string;
+    // The LoRA key prefixes of this text encoder; other keys are skipped.
+    LoRAStripPrefixes: TStringArray;
+    Tokenizer: TNeuralHFTokenizer;
+    // Kept by LoadComponents: the net and the token count and clip skip it
+    // was built for.
+    Net: TNNet;
+    NetSeqLen, NetClipSkip: integer;
+    // Of the net AcquireTextEncoder built last (SDXL; nil otherwise): the layer
+    // giving the prompt hidden state, and text_projection.
+    NetHiddenState, NetProjection: TNNetLayer;
+  end;
+
+  // SDXL micro-conditioning in pixels (diffusers original_size,
+  // crops_coords_top_left, target_size); a side of 0 is the pass's.
+  TSDXLSizeConditioning = record
+    OriginalWidth, OriginalHeight, CropLeft, CropTop, TargetWidth,
+      TargetHeight: integer;
+  end;
+
   // Stable Diffusion 1.x / 2.x text-to-image (diffusers StableDiffusionPipeline) over
   // a model_index.json folder: CLIP tokenizer + text encoder, UNet, VAE decoder,
   // classifier-free guidance with an empty (or negative) prompt. Each component
@@ -13254,24 +13339,31 @@ type
     FKarrasSigmas: boolean;
     FUNetConfig: TSDUNetConfig;
     FVaeConfig: TVaeDecoderConfig;
-    FTextConfig: TClipConfig;
-    // tokenizer_config.json: model_max_length (capped at the text positions);
-    // the pad token text (special_tokens_map.json wins); FTokenizer is loaded
-    // by the first TokenizePrompt.
+    // Slots 0 .. FTextEncoderCount - 1 are in use.
+    FTextEncoderSlots: array[0..1] of TSDTextEncoderSlot;
+    FTextEncoderCount: integer;
+    // tokenizer_config.json: model_max_length (capped at the text positions).
     FMaxTokenCount: integer;
-    FPadToken: string;
-    FTokenizer: TNeuralHFTokenizer;
     // Textual inversion concepts in load order: the token as given and its
     // flat [N, hidden] vectors, the token embedding rows after the vocab.
     FInversionTokens: array of string;
     FInversionVectors: TNNetVolumeList;
     FGuidanceScale: TNeuralFloat;
+    FForceZerosForEmptyPrompt: boolean;
     FNegativePrompt: string;
     // The unconditional embeds of guided steps: set, or encoded on first use
     // (FNegativeEmbedsFromPrompt: from NegativePrompt, re-encoded to the
     // prompt's chunk count when it differs).
     FNegativePromptEmbeds: TNNetVolume;
     FHasNegativePromptEmbeds, FNegativeEmbedsFromPrompt: boolean;
+    // SDXL: the pooled vectors of the prompt (once set) and of the negative
+    // prompt (with FNegativePromptEmbeds), and the size conditioning of each.
+    FPooledPromptEmbeds, FNegativePooledEmbeds: TNNetVolume;
+    FHasPooledPromptEmbeds, FHasNegativeSizeConditioning: boolean;
+    FSizeConditioning, FNegativeSizeConditioning: TSDXLSizeConditioning;
+    // During Denoise (SDXL): the add_time_ids of the passes that see the
+    // prompt (sdpiPrompt) and of the others.
+    FAddTimeIds, FNegativeAddTimeIds: array[0..5] of TNeuralFloat;
     FPromptWeighting: boolean;
     FMaxPromptChunkCount, FClipSkip: integer;
     FPromptNotice: string;
@@ -13286,13 +13378,12 @@ type
     // only when its token count or latent grid changes; nil until built.
     FKeepComponents: boolean;
     FUNetInt8, FTextEncoderInt8: boolean;
-    FTextEncoder, FUNet, FVaeDecoder, FVaeEncoder: TNNet;
+    FUNet, FVaeDecoder, FVaeEncoder: TNNet;
     // While kept: the weights of the size-bound nets above, read once at a
     // 1x1 latent grid; each size builds a net borrowing them (BuildWeightOwner).
     FUNetOwner, FVaeDecoderOwner, FVaeEncoderOwner: TNNet;
     FUNetOwnerIPAdapterFile, FUNetOwnerGLIGENFile: string;
     FWeightFileLoadCount: integer;
-    FTextEncoderSeqLen, FTextEncoderClipSkip: integer;
     FUNetGridX, FUNetGridY, FUNetTextSeqLen: integer;
     FUNetWithControl, FUNetWithAdapter: boolean;
     // The kept FUNet / FVaeDecoder / FVaeEncoder was armed with
@@ -13376,10 +13467,18 @@ type
     FOpenCLDevices: TEasyOpenCL;
     {$ENDIF}
     function ComponentFolder(const Component: string): string;
-    // Loads tokenizer/, registers the pad token as special and the textual
-    // inversion tokens.
-    procedure EnsureTokenizer();
-    // Adds Token, Token_1, ... of concept ConceptPos to FTokenizer; raises
+    // Slot SlotPos := the configs of TokenizerFolder and TextEncoderFolder;
+    // SlotMaxTokenCount := its model_max_length (capped at the text positions).
+    procedure ReadTextEncoderSlot(SlotPos: integer; const TokenizerFolder,
+      TextEncoderFolder: string; const LoRAStripPrefixes: array of string;
+      out SlotMaxTokenCount: integer);
+    // Loads slot SlotPos's tokenizer, registers the pad token as special and
+    // (slot 0) the textual inversion tokens.
+    procedure EnsureTokenizer(SlotPos: integer);
+    // Frees the kept net of every slot.
+    procedure FreeTextEncoderNets();
+    function GetTextConfig(): TClipConfig;
+    // Adds Token, Token_1, ... of concept ConceptPos to slot 0's tokenizer; raises
     // unless their ids are the embedding rows after the text encoder vocab.
     procedure RegisterInversionTokens(ConceptPos: integer);
     // Charges the open phase to ImageStats, then starts Phase (EndPhase: none)
@@ -13427,7 +13526,7 @@ type
     function UNetStepConfig(GridX, GridY, TextSeqLen: integer): TSDUNetConfig;
     // The kept net of that shape, or a new one (kept when ComponentsLoaded)
     // after starting its load phase; ReleaseComponent ends its use.
-    function AcquireTextEncoder(SeqLen, ClipSkip: integer): TNNet;
+    function AcquireTextEncoder(SlotPos, SeqLen, ClipSkip: integer): TNNet;
     function AcquireUNet(GridX, GridY, TextSeqLen: integer;
       WithControl, WithAdapter: boolean; const IPAdapterFile,
       GLIGENFile: string; out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
@@ -13452,15 +13551,17 @@ type
     // Frees Net, or (kept) frees its shared activations (TNNet.ReleaseHostOutputs).
     procedure ReleaseComponent(Net: TNNet);
     procedure FreeKeptComponents();
-    // Builds text_encoder/ once for every list; Embeds[i] := its hidden state
-    // ClipSkip blocks before the last, through final_layer_norm.
-    procedure EncodeTokenIdLists(const TokenLists: array of TNeuralIntegerArray;
-      const Embeds: array of TNNetVolume; ClipSkip: integer);
-    // Prompt's ids without bos/eos after ExpandInversionTokens, one weight per
-    // id (ParseSDPromptWeights spans when PromptWeighting, else all 1).
+    // Builds slot SlotPos's text encoder once for every list; Embeds[i] := its prompt
+    // hidden state (AcquireTextEncoder); PooledRows[i] (empty: none) := its projected eos row.
+    procedure EncodeTokenIdLists(SlotPos: integer;
+      const TokenLists: array of TNeuralIntegerArray;
+      const Embeds: array of TNNetVolume; ClipSkip: integer;
+      const PooledRows: array of TNNetVolume);
+    // Prompt's slot SlotPos ids without bos/eos after ExpandInversionTokens, one
+    // weight per id (ParseSDPromptWeights spans when PromptWeighting, else all 1).
     // Chunk i holds TextIds[ChunkStarts[i] .. ChunkStarts[i + 1] - 1]: runs of
     // MaxTokenCount - 2 ids, and every A1111 BREAK closes the current chunk.
-    procedure PromptTextIds(const Prompt: string;
+    procedure PromptTextIds(SlotPos: integer; const Prompt: string;
       out TextIds: TNeuralIntegerArray; out Weights: TNeuralFloatDynArr;
       out ChunkStarts: TNeuralIntegerArray);
     // Prompt after ExpandInversionTokens as weighted spans (one span of weight 1
@@ -13472,7 +13573,9 @@ type
       MaxChunkCount: integer): integer;
     // ChunkCount chunks of [bos] + ids + [eos] + pads, flat, split at ChunkStarts
     // (nil: every MaxTokenCount - 2 ids); weights 1 off the text or TextWeights nil.
-    procedure LayoutPromptChunks(const TextIds: TNeuralIntegerArray;
+    // bos, eos and pad are slot SlotPos's.
+    procedure LayoutPromptChunks(SlotPos: integer;
+      const TextIds: TNeuralIntegerArray;
       const TextWeights: TNeuralFloatDynArr;
       const ChunkStarts: TNeuralIntegerArray; ChunkCount: integer;
       out ChunkIds: TNeuralIntegerArray; out ChunkWeights: TNeuralFloatDynArr);
@@ -13480,9 +13583,10 @@ type
     // concatenated along X, then weighted (ApplyPromptWeights); cuts go to PromptNotice.
     // A shorter prompt fills the count with empty chunks, or with RepeatChunks
     // with its own weighted embeds again (chunk k is its chunk k mod its count).
+    // Two slots: each so, joined on depth; PooledEmbeds[i] := slot 1's first-chunk pooled row.
     procedure EncodePromptList(const Prompts: array of string;
-      const Embeds: array of TNNetVolume; MinChunkCount, MaxChunkCount: integer;
-      RepeatChunks: boolean = false);
+      const Embeds, PooledEmbeds: array of TNNetVolume;
+      MinChunkCount, MaxChunkCount: integer; RepeatChunks: boolean = false);
     // lpw_stable_diffusion: each token row times its weight, then the whole
     // volume rescaled to its unweighted mean.
     procedure ApplyPromptWeights(Embeds: TNNetVolume;
@@ -13517,10 +13621,24 @@ type
     // Encodes NegativePrompt as the unconditional embeds unless they are set or
     // already hold PromptEmbeds' token count; raises when set ones differ.
     procedure EnsureNegativePromptEmbeds(PromptEmbeds: TNNetVolume);
+    // True on two slots with ForceZerosForEmptyPrompt and NegativePrompt '':
+    // the negative embeds and pooled vector are zeros, not encoded.
+    function IsNegativePromptZeroed(): boolean;
+    // Dest := Pooled after checking it is an SDXL pooled vector; Caller names
+    // the routine in the message.
+    procedure CopyPooledEmbeds(const Caller: string; Pooled, Dest: TNNetVolume);
+    // diffusers _get_add_time_ids of Size for a Width x Height pass.
+    procedure SizeTimeIds(const Size: TSDXLSizeConditioning; Width,
+      Height: integer; var TimeIds: array of TNeuralFloat);
+    function GetNegativeSizeConditioning(): TSDXLSizeConditioning;
+    procedure SetNegativeSizeConditioning(const Value: TSDXLSizeConditioning);
+    procedure SetForceZerosForEmptyPrompt(Value: boolean);
     // Latents of Image (W, H, 3|4, 0..255) resized to Width x Height and
     // VAE-encoded as img2img does (SampleNoise nil: the latent mean).
     procedure EncodeImageLatents(Image: TNNetVolume; Width, Height: integer;
       Latents, SampleNoise: TNNetVolume);
+    // Raises on an SDXL UNet, naming Caller (class and routine) and Reason.
+    procedure RefuseAddedConditioning(const Caller, Reason: string);
     // Denoise, or (IsInversion) InvertLatents at the pipeline's GuidanceScale;
     // Edit set: also DenoiseEdit's target track on EditEmbeds and EditLatents.
     procedure RunSteps(PromptEmbeds: TNNetVolume; Width, Height,
@@ -13552,8 +13670,8 @@ type
     procedure PredictPanoramaWindow(WindowIdx: integer;
       WindowInput, WindowOutput: TNNetVolume);
   public
-    // Reads model_index.json and the scheduler/, text_encoder/, tokenizer/,
-    // unet/ and vae/ configs; no weights are loaded here.
+    // Reads model_index.json and the scheduler/, text_encoder/, tokenizer/, unet/
+    // and vae/ configs (SDXL: also tokenizer_2/, text_encoder_2/); no weights.
     constructor Create(const ModelFolder: string);
     destructor Destroy(); override;
     {$IFDEF OpenCL}
@@ -13580,7 +13698,7 @@ type
       const Token: string = ''): string;
     // diffusers maybe_convert_prompt: "Token" -> "Token Token_1 ..." per concept.
     function ExpandInversionTokens(const Prompt: string): string;
-    // A LoRA .safetensors (diffusers, kohya/A1111) merged into the UNet and the
+    // A LoRA .safetensors (diffusers, kohya/A1111) merged into the UNet and each
     // text encoder as they load; drops kept nets and encoded negative embeds.
     procedure AddLoRA(const FileName: string; Scale: TNeuralFloat = 1.0);
     procedure ClearLoRAs();
@@ -13588,8 +13706,10 @@ type
     // drops a kept UNet, not the weights it borrows.
     procedure EnableFreeU(S1, S2, B1, B2: TNeuralFloat);
     procedure DisableFreeU();
-    // [bos] + ids (truncated) + [eos], padded with the pad token to MaxTokenCount.
-    function TokenizePrompt(const Prompt: string): TNeuralIntegerArray;
+    // [bos] + ids (truncated) + [eos], padded with the pad token to MaxTokenCount,
+    // in slot SlotPos's tokenizer.
+    function TokenizePrompt(const Prompt: string;
+      SlotPos: integer = 0): TNeuralIntegerArray;
     // The flat ids EncodePrompt feeds the text encoder (chunks of MaxTokenCount,
     // at least MinChunkCount) and one weight per id.
     function TokenizePromptChunks(const Prompt: string;
@@ -13600,11 +13720,17 @@ type
       PromptEmbeds: TNNetVolume);
     // lpw_stable_diffusion / A1111 long prompt: (ChunkCount * MaxTokenCount, 1,
     // hidden), A1111 weights applied when PromptWeighting.
-    procedure EncodePrompt(const Prompt: string; PromptEmbeds: TNNetVolume);
+    procedure EncodePrompt(const Prompt: string; PromptEmbeds: TNNetVolume); overload;
+    // SDXL: also PooledEmbeds := the pooled vector (1, 1, projection_dim).
+    procedure EncodePrompt(const Prompt: string;
+      PromptEmbeds, PooledEmbeds: TNNetVolume); overload;
     // EncodePrompt of each prompt (e.g. prompt and negative prompt) at the
     // chunk count of the longest, in one text encoder load.
     procedure EncodePrompts(const Prompts: array of string;
-      const Embeds: array of TNNetVolume);
+      const Embeds: array of TNNetVolume); overload;
+    // SDXL: also PooledEmbeds[i] := prompt i's pooled vector.
+    procedure EncodePrompts(const Prompts: array of string;
+      const Embeds, PooledEmbeds: array of TNNetVolume); overload;
     // EncodePrompts, but a prompt with fewer chunks than the longest repeats
     // its own chunks instead of adding empty ones (IC-Light gradio_demo
     // encode_prompt_pair: torch.cat([c] * ceil(max / len))[:max]).
@@ -13614,9 +13740,16 @@ type
     // the last block's final_layer_norm state at its eos; ClipSkip is ignored.
     procedure EncodePooledPhrases(const Phrases: array of string;
       Pooled: TNNetVolume);
-    // Replaces the unconditional embeds (NegativePrompt's, encoded on demand).
-    procedure SetNegativePromptEmbeds(Embeds: TNNetVolume);
+    // Replaces the unconditional embeds (NegativePrompt's, encoded on demand);
+    // an SDXL pipeline needs their pooled vector too, any other none.
+    procedure SetNegativePromptEmbeds(Embeds: TNNetVolume;
+      Pooled: TNNetVolume = nil);
+    // SDXL: the prompt's pooled vector (EncodePrompt's PooledEmbeds) that
+    // Denoise and GenerateFromEmbeds read; Generate sets its own and unsets it.
+    procedure SetPooledPromptEmbeds(Pooled: TNNetVolume);
     procedure ClearNegativePrompt();
+    // NegativeSizeConditioning follows SizeConditioning again.
+    procedure ClearNegativeSizeConditioning();
     // Standard-normal (GridX, GridY, latent_channels) latents from Seed (FPC RNG;
     // the global RandSeed is restored). Torch's noise is not reproducible.
     procedure MakeInitialLatents(Width, Height: integer; Seed: cardinal;
@@ -13703,6 +13836,16 @@ type
     // An LCM-distilled UNet (time_cond_proj_dim) embeds it instead, one pass.
     property GuidanceScale: TNeuralFloat read FGuidanceScale
       write FGuidanceScale;
+    // model_index.json force_zeros_for_empty_prompt (default true): SDXL's empty
+    // negative prompt gives zero embeds and pooled vector.
+    property ForceZerosForEmptyPrompt: boolean read FForceZerosForEmptyPrompt
+      write SetForceZerosForEmptyPrompt;
+    // SDXL add_time_ids of the prompt passes and of the others (unset: the
+    // prompt's). Denoise's pass size: the whole panorama, the highres size.
+    property SizeConditioning: TSDXLSizeConditioning read FSizeConditioning
+      write FSizeConditioning;
+    property NegativeSizeConditioning: TSDXLSizeConditioning
+      read GetNegativeSizeConditioning write SetNegativeSizeConditioning;
     // The CFG weight the passes use: GuidanceScale, or 1 when the UNet embeds it.
     property CFGGuidanceScale: TNeuralFloat read GetCFGGuidanceScale;
     property NegativePrompt: string read FNegativePrompt
@@ -13727,7 +13870,10 @@ type
     // scheduler_config.json _class_name.
     property SchedulerClassName: string read FSchedulerClassName;
     property UNetConfig: TSDUNetConfig read FUNetConfig;
-    property TextConfig: TClipConfig read FTextConfig;
+    // Slot 0's text encoder config.
+    property TextConfig: TClipConfig read GetTextConfig;
+    // The text encoder slots in use.
+    property TextEncoderCount: integer read FTextEncoderCount;
     property MaxTokenCount: integer read FMaxTokenCount;
     // A1111 "(word:1.3)" / "(word)" / "[word]" weights in prompts (default true;
     // false reads brackets as text).
@@ -18854,11 +19000,15 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // vocab x hidden LM head; a tied embedding still loads); only the model types
 // PretrainedModelTypeUsesLlamaBuilderDirectly accepts. A twin borrowing from
 // such a net must pass it too.
+// pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
+// (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
+// pMamba2FullWidthNorm: mamba2 only; pFullWidthNorm of the Mamba-2 importer.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 
 // True when Path is a .gguf file, or a directory with no config.json and exactly
 // one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
@@ -19044,6 +19194,9 @@ const
   SDUNetLoRASkipPrefixes: array[0..1] of string = ('text_encoder', 'lora_te');
   SDTextEncoderLoRAStripPrefixes: array[0..2] of string =
     ('text_encoder.', 'lora_te_', 'lora_te1_');
+  // SDXL's second text encoder (text_encoder_2/).
+  SDTextEncoder2LoRAStripPrefixes: array[0..1] of string =
+    ('text_encoder_2.', 'lora_te2_');
 
 // Wraps Base in one CreateFromFile reader per adapter file (Scales[i] each);
 // takes ownership of Base, also when it raises.
@@ -19367,6 +19520,9 @@ var
   // Layers whose FP32-row int4 import a loader committed; it only grows, like
   // NeuralImportInt4LayerCount.
   NeuralImportInt4FromRowsLayerCount: integer = 0;
+  // Quantized linears of the bnb 4-bit files CreatePretrainedTensorReader
+  // opened; it only grows, like NeuralImportInt4LayerCount.
+  NeuralPretrainedBnb4bitTensorCount: integer = 0;
 
 implementation
 
@@ -19422,6 +19578,42 @@ begin
   JsonText.LoadFromFile(FileName);
 end;
 
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
+const
+  csNonFiniteNumbers: array[0..2] of string = ('-Infinity', 'Infinity', 'NaN');
+var
+  CharPos, TextLen, UncopiedStart, NumberPos: integer;
+  InsideString: boolean;
+begin
+  Result := '';
+  TextLen := Length(JsonText);
+  UncopiedStart := 1;
+  InsideString := false;
+  CharPos := 1;
+  while CharPos <= TextLen do
+  begin
+    case JsonText[CharPos] of
+      '"': InsideString := not InsideString;
+      '\': Inc(CharPos); // the escaped character never ends the string
+      '-', 'I', 'N':
+        if not InsideString then
+          for NumberPos := Low(csNonFiniteNumbers) to High(csNonFiniteNumbers) do
+            if Copy(JsonText, CharPos, Length(csNonFiniteNumbers[NumberPos])) =
+              csNonFiniteNumbers[NumberPos] then
+            begin
+              Result := Result +
+                Copy(JsonText, UncopiedStart, CharPos - UncopiedStart) +
+                '"' + csNonFiniteNumbers[NumberPos] + '"';
+              Inc(CharPos, Length(csNonFiniteNumbers[NumberPos]) - 1);
+              UncopiedStart := CharPos + 1;
+              break;
+            end;
+    end;
+    Inc(CharPos);
+  end;
+  Result := Result + Copy(JsonText, UncopiedStart, TextLen);
+end;
+
 // Reads and parses FileName as a JSON object (errors name ImporterName); the
 // caller frees the result.
 function LoadImportJSONObject(const FileName, ImporterName: string): TJSONObject;
@@ -19436,7 +19628,7 @@ begin
   try
     LoadImportJSONText(JsonText, FileName);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError(ImporterName + ' import: config "' + FileName +
@@ -19452,6 +19644,69 @@ begin
     JsonText.Free;
   end;
   Result := TJSONObject(Root);
+end;
+
+// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
+// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
+function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
+  const KeySuffix: string): string;
+var
+  TensorPos, MaxTensorPos: integer;
+  TensorKey, DottedSuffix: string;
+begin
+  Result := '';
+  if Reader.HasTensor(KeySuffix) then exit;
+  DottedSuffix := '.' + KeySuffix;
+  MaxTensorPos := Reader.Count - 1;
+  for TensorPos := 0 to MaxTensorPos do
+  begin
+    TensorKey := Reader.TensorName(TensorPos);
+    if (Length(TensorKey) > Length(DottedSuffix)) and
+       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
+         Length(DottedSuffix)) = DottedSuffix) and
+       ((Result = '') or
+        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
+      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
+  end;
+end;
+
+// True when a tensor of Reader is the quant_state of a bitsandbytes 4-bit
+// quantized linear.
+function HasBnb4bitQuantState(Reader: TNNetSafeTensorsReader): boolean;
+var
+  TensorIdx: integer;
+  LinearName, QuantType: string;
+begin
+  Result := false;
+  for TensorIdx := 0 to Reader.Count - 1 do
+    if SplitBnb4bitQuantStateName(Reader.TensorName(TensorIdx), LinearName,
+      QuantType) then
+      exit(true);
+end;
+
+// Raises when Reader holds a bitsandbytes 8-bit linear: X.weight I8 beside
+// X.SCB and X.weight_format.
+procedure RaiseIfBnb8bitCheckpoint(Reader: TNNetSafeTensorsReader);
+const
+  cScbSuffix = '.SCB';
+var
+  TensorIdx: integer;
+  TensorName, ModuleName: string;
+begin
+  for TensorIdx := 0 to Reader.Count - 1 do
+  begin
+    TensorName := Reader.TensorName(TensorIdx);
+    if Copy(TensorName, Length(TensorName) - Length(cScbSuffix) + 1,
+      Length(cScbSuffix)) <> cScbSuffix then continue;
+    ModuleName := Copy(TensorName, 1, Length(TensorName) - Length(cScbSuffix));
+    if Reader.HasTensor(ModuleName + '.weight_format') and
+       Reader.HasTensor(ModuleName + '.weight') and
+       (Reader.GetDType(ModuleName + '.weight') = 'I8') then
+      ImportError('"' + Reader.FileName + '" is a bitsandbytes 8-bit ' +
+        '(load_in_8bit) checkpoint ("' + ModuleName + '.weight" is I8 with ' +
+        'SCB row scales); this format is not supported. Load its bitsandbytes ' +
+        '4-bit form or the original checkpoint.');
+  end;
 end;
 
 function CreatePretrainedTensorReader(
@@ -19473,7 +19728,22 @@ begin
   else if Ext = '.gguf' then
     Result := TNNetGGUFReader.Create(FileName)
   else
+  begin
     Result := TNNetSafeTensorsReader.Create(FileName);
+    try
+      RaiseIfBnb8bitCheckpoint(Result);
+      if HasBnb4bitQuantState(Result) then
+      begin
+        FreeAndNil(Result);
+        Result := TNNetBnb4bitReader.Create(FileName);
+        Inc(NeuralPretrainedBnb4bitTensorCount,
+          TNNetBnb4bitReader(Result).QuantizedTensorCount);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  end;
 end;
 
 function ReadGPT2Config(Reader: TNNetSafeTensorsReader;
@@ -19761,18 +20031,49 @@ begin
   end;
 end;
 
+// Copies Rows rows of RowSize elements of Src into the weights of Layer:
+// neuron NeuronBase + r receives row r verbatim.
+procedure CopySlabRowsToNeurons(Src: TNNetVolume; Rows, RowSize: integer;
+  Layer: TNNetLayer; NeuronBase: integer);
+var
+  RowCnt, MaxRowPos, SrcBase, RowBytes: integer;
+begin
+  MaxRowPos := Rows - 1;
+  RowBytes := RowSize * csNeuralFloatSize;
+  SrcBase := 0;
+  for RowCnt := 0 to MaxRowPos do
+  begin
+    Move(Src.FData[SrcBase],
+      Layer.FArrNeurons[NeuronBase + RowCnt].Weights.FData[0], RowBytes);
+    Inc(SrcBase, RowSize);
+  end;
+end;
+
 procedure LoadConv1DWeights(Reader: TNNetSafeTensorsReader;
   Layer: TNNetLayer; const WName, BName: string; InDim, OutDim: integer);
 var
   W, B: TNNetVolume;
   j, OutDimM1: integer;
+  IsQuantizedLinear: boolean;
 begin
   EnsureWritableImportWeights(Layer);
   if not Reader.HasTensor(WName) then
     ImportError('GPT-2 import: missing tensor "' + WName + '".');
   if not Reader.HasTensor(BName) then
     ImportError('GPT-2 import: missing tensor "' + BName + '".');
-  if (Reader.DimCount(WName) <> 2) or
+  // bitsandbytes transposes a Conv1D weight before it quantizes it. The dtype
+  // decides, not the shape: attn.c_proj is square.
+  IsQuantizedLinear := IsBnb4bitDType(Reader.GetDType(WName));
+  if IsQuantizedLinear then
+  begin
+    if (Reader.DimCount(WName) <> 2) or
+       (Reader.DimSize(WName, 0) <> OutDim) or
+       (Reader.DimSize(WName, 1) <> InDim) then
+      ImportError('GPT-2 import: bnb 4-bit "' + WName + '" must have shape [' +
+        IntToStr(OutDim) + ', ' + IntToStr(InDim) + '] (bitsandbytes stores ' +
+        'a Conv1D weight as [out, in]), got ' + Reader.ShapeAsString(WName));
+  end
+  else if (Reader.DimCount(WName) <> 2) or
      (Reader.DimSize(WName, 0) <> InDim) or
      (Reader.DimSize(WName, 1) <> OutDim) then
     ImportError('GPT-2 import: "' + WName + '" must have shape [' +
@@ -19800,9 +20101,13 @@ begin
           IntToStr(InDim) + '.');
       Layer.FArrNeurons[j].BiasWeight := B.FData[j];
     end;
-    // HF Conv1D stores [in, out]: neuron j is COLUMN j of the slab.
-    CopySlabColumnsToNeurons(W, {SrcBase=}0, {Stride=}OutDim, {Rows=}InDim,
-      {ColBase=}0, {ColCount=}OutDim, Layer, {NeuronBase=}0);
+    if IsQuantizedLinear then
+      CopySlabRowsToNeurons(W, {Rows=}OutDim, {RowSize=}InDim, Layer,
+        {NeuronBase=}0)
+    else
+      // HF Conv1D stores [in, out]: neuron j is COLUMN j of the slab.
+      CopySlabColumnsToNeurons(W, {SrcBase=}0, {Stride=}OutDim, {Rows=}InDim,
+        {ColBase=}0, {ColCount=}OutDim, Layer, {NeuronBase=}0);
   finally
     B.Free;
     W.Free;
@@ -20543,7 +20848,7 @@ end;
 // schedule / scaling is identical either way; only the per-token rotary index
 // differs. Coded by Claude (AI).
 // pRotaryHeadDim > 0 requests the head-tiled full-width layer and
-// pRotaryTileDims > 0 the partial rotary within each tile (M-RoPE: full only).
+// pRotaryTileDims > 0 the partial rotary within each tile.
 function CreateRoPELayerForConfig(const Config: TLlamaConfig;
   Base: TNeuralFloat; const S: TRoPEScalingConfig;
   pRotaryHeadDim: integer = 0;
@@ -20554,18 +20859,16 @@ begin
     if S.Mode = rsmLongRoPE then
       ImportError('CreateRoPELayerForConfig: M-RoPE + LongRoPE is not ' +
         'supported (no Qwen2-VL config combines them).');
-    if pRotaryTileDims > 0 then
-      ImportError('CreateRoPELayerForConfig: M-RoPE has no partial rotary.');
     if Config.MRoPEInterleaved then
       Result := TNNetInterleavedMRotaryEmbedding.Create(Base,
         Config.MRoPESectionT, Config.MRoPESectionH, Config.MRoPESectionW,
         S.Mode, S.Factor, S.OriginalContextLen, S.YarnAlpha, S.YarnBeta,
-        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim)
+        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims)
     else
       Result := TNNetMRotaryEmbedding.Create(Base, Config.MRoPESectionT,
         Config.MRoPESectionH, Config.MRoPESectionW, S.Mode, S.Factor,
         S.OriginalContextLen, S.YarnAlpha, S.YarnBeta, S.YarnAttnFactor,
-        S.YarnTruncate, pRotaryHeadDim);
+        S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims);
   end
   else
     Result := CreateRoPEFromScaling(Base, S, pRotaryHeadDim, pRotaryTileDims);
@@ -20642,6 +20945,44 @@ begin
   Config.LogitsScaling := 1.0;
 end;
 
+// Config.MRoPESectionT/H/W := RopeParams.mrope_section (nil/absent: Default-
+// Section), checked to sum to RotaryDims/2 when RotaryDims > 0; interleaved.
+procedure ReadInterleavedMRoPESection(RopeParams: TJSONObject;
+  RotaryDims: integer; const DefaultSection: array of integer;
+  const FamilyName: string; var Config: TLlamaConfig);
+var
+  SectionArr: TJSONArray;
+  PairCount, SectionPos, MaxSectionPos: integer;
+begin
+  SectionArr := nil;
+  if RopeParams <> nil then
+    SectionArr := TJSONArray(RopeParams.Find('mrope_section', jtArray));
+  if SectionArr <> nil then
+  begin
+    PairCount := 0;
+    MaxSectionPos := SectionArr.Count - 1;
+    for SectionPos := 0 to MaxSectionPos do
+      Inc(PairCount, SectionArr.Integers[SectionPos]);
+    if (RotaryDims > 0) and (2 * PairCount <> RotaryDims) then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section sums to ' +
+        IntToStr(PairCount) + ' channel pairs, expected rotary dims/2 = ' +
+        IntToStr(RotaryDims div 2) + '.');
+    if SectionArr.Count <> 3 then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section has ' +
+        IntToStr(SectionArr.Count) + ' entries, expected 3.');
+    Config.MRoPESectionT := SectionArr.Integers[0];
+    Config.MRoPESectionH := SectionArr.Integers[1];
+    Config.MRoPESectionW := SectionArr.Integers[2];
+  end;
+  if Config.MRoPESectionT + Config.MRoPESectionH + Config.MRoPESectionW = 0 then
+  begin
+    Config.MRoPESectionT := DefaultSection[0];
+    Config.MRoPESectionH := DefaultSection[1];
+    Config.MRoPESectionW := DefaultSection[2];
+  end;
+  Config.MRoPEInterleaved := true;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -20655,8 +20996,6 @@ var
   LayerTypeStr: string;
   FullAttnInterval: integer;
   TieFromWrapper: boolean;
-  MRoPESectionArr: TJSONArray;
-  MRoPEPairCount, MaxSectionPos: integer;
   i: integer;
   MoEMax: integer;
   DimModelBase: integer;
@@ -20936,37 +21275,13 @@ begin
               'scaling) reduces to 1-D RoPE for text.');
           Result.RopeTheta := TJSONObject(RopeParamsField).Get('rope_theta',
             Result.RopeTheta);
-          if TJSONObject(RopeParamsField).Find('mrope_section') is TJSONArray then
-          begin
-            MRoPESectionArr :=
-              TJSONArray(TJSONObject(RopeParamsField).Find('mrope_section'));
-            MRoPEPairCount := 0;
-            MaxSectionPos := MRoPESectionArr.Count - 1;
-            for i := 0 to MaxSectionPos do
-              Inc(MRoPEPairCount, MRoPESectionArr.Integers[i]);
-            if (Result.HeadDim > 0) and
-               (2 * MRoPEPairCount <> Result.HeadDim) then
-              ImportError('Llama import: Qwen3-VL mrope_section sums to ' +
-                IntToStr(MRoPEPairCount) + ' channel pairs, expected ' +
-                'head_dim/2 = ' + IntToStr(Result.HeadDim div 2) + '.');
-            if MRoPESectionArr.Count <> 3 then
-              ImportError('Llama import: Qwen3-VL mrope_section has ' +
-                IntToStr(MRoPESectionArr.Count) + ' entries, expected 3.');
-            Result.MRoPESectionT := MRoPESectionArr.Integers[0];
-            Result.MRoPESectionH := MRoPESectionArr.Integers[1];
-            Result.MRoPESectionW := MRoPESectionArr.Integers[2];
-          end;
-        end;
+        end
+        else
+          RopeParamsField := nil;
         // The sections are used only when the image encoder sets
         // MRoPEEnabled; transformers' default mrope_section is [24, 20, 20].
-        if Result.MRoPESectionT + Result.MRoPESectionH +
-           Result.MRoPESectionW = 0 then
-        begin
-          Result.MRoPESectionT := 24;
-          Result.MRoPESectionH := 20;
-          Result.MRoPESectionW := 20;
-        end;
-        Result.MRoPEInterleaved := true;
+        ReadInterleavedMRoPESection(TJSONObject(RopeParamsField),
+          Result.HeadDim, [24, 20, 20], 'Qwen3-VL', Result);
       end;
     end
     else if ModelType = 'qwen3_moe' then
@@ -21102,6 +21417,12 @@ begin
          (Result.PartialRotaryFactor > 1) then
         ImportError('Llama import: config partial_rotary_factor must be ' +
           'in (0, 1], got ' + FloatToStr(Result.PartialRotaryFactor) + '.');
+      // Read for image input; MRoPEEnabled stays false (text-only import).
+      // transformers' default mrope_section is [11, 11, 10].
+      if not (FloatField is TJSONObject) then FloatField := nil;
+      ReadInterleavedMRoPESection(TJSONObject(FloatField),
+        Trunc(Result.HeadDim * Result.PartialRotaryFactor), [11, 11, 10],
+        'Qwen3.5', Result);
       // Linear-attention (gated DeltaNet) geometry; HF defaults.
       Result.LinearNumKHeads := Obj.Get('linear_num_key_heads', 16);
       Result.LinearNumVHeads := Obj.Get('linear_num_value_heads', 32);
@@ -21699,86 +22020,6 @@ begin
     {HasBeta=}False, {BetaFromTensor=}False, {ValidateBeta=}False, 'Llama');
 end;
 
-// Returns True iff WName is stored as a bitsandbytes 4-bit (NF4) quantized
-// tensor, i.e. the packed-nibble weight `WName` (uint8) plus its per-block
-// FP32 scale sibling `WName + '.absmax'` are both present. HF Linear4bit
-// checkpoints store the weight this way (the dense `WName` is the packed U8
-// buffer, the unpacked [out, in] shape lives in the quant-state metadata, not
-// in the safetensors shape - the U8 tensor is typically [ceil(numel/2), 1]).
-function IsNF4QuantizedTensor(Reader: TNNetSafeTensorsReader;
-  const WName: string): boolean;
-begin
-  Result := Reader.HasTensor(WName) and
-            Reader.HasTensor(WName + '.absmax') and
-            (Reader.GetDType(WName) = 'U8');
-end;
-
-// Dequantizes a bitsandbytes 4-bit (NF4) weight `WName` into Dest as a flat
-// F32 [NumRows * InDim] buffer in HF nn.Linear [out, in] row-major order (the
-// same layout Reader.LoadTensorFlat produces for a dense weight), so callers
-// can treat the result identically to an F32 weight. `WName` is the packed
-// uint8 nibble stream (ceil(NumRows*InDim/2) bytes, HIGH nibble first) and
-// `WName + '.absmax'` the per-block FP32 scales (NF4_DEFAULT_BLOCKSIZE = 64
-// elements/block). The element count NumRows*InDim is taken from the caller's
-// expected shape, not the (collapsed) U8 tensor shape.
-//
-// DOUBLE-QUANT IS DEFERRED: bitsandbytes can itself int8-quantize the absmax
-// (a nested absmax + offset + quant_map). neuralnf4.DequantizeNF4 consumes
-// already-FP32 absmax only, so if any nested/double-quant marker is present
-// (`*.nested_absmax`, `*.nested_quant_map`, `*.quant_state.*`) or the absmax
-// sibling is not FP32, we RAISE rather than feed quantized absmax in and
-// silently produce garbage. Single-quant (FP32 absmax) is the only supported
-// path here.
-procedure LoadNF4QuantizedTensorFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; NumRows, InDim: integer; Dest: TNNetVolume);
-var
-  AbsmaxName: string;
-  PackedBytes: TBytes;
-  Absmax: TNNetVolume;
-  NumElements, ExpectedBytes, ExpectedBlocks: Int64;
-begin
-  AbsmaxName := WName + '.absmax';
-  // Reject double-quantized absmax up front: the helper consumes FP32 absmax.
-  if Reader.HasTensor(WName + '.nested_absmax') or
-     Reader.HasTensor(WName + '.nested_quant_map') or
-     Reader.HasTensor(WName + '.quant_state.bitsandbytes__nf4') or
-     Reader.HasTensor(WName + '.quant_state.bitsandbytes__fp4') then
-    ImportError('NF4 import: "' + WName + '" is DOUBLE-quantized ' +
-      '(nested/quant_state absmax present). DequantizeNF4 consumes FP32 ' +
-      'absmax only; double-quant dequant is not yet supported.');
-  if Reader.GetDType(AbsmaxName) <> 'F32' then
-    ImportError('NF4 import: "' + AbsmaxName + '" must be FP32 (single-quant ' +
-      'absmax), got dtype "' + Reader.GetDType(AbsmaxName) + '". ' +
-      'Double-quantized absmax is not yet supported.');
-  if Reader.GetDType(WName) <> 'U8' then
-    ImportError('NF4 import: "' + WName + '" must be a packed uint8 (U8) ' +
-      'tensor, got dtype "' + Reader.GetDType(WName) + '".');
-  NumElements := Int64(NumRows) * InDim;
-  ExpectedBytes := (NumElements + 1) shr 1;       // 2 nibbles/byte
-  ExpectedBlocks := (NumElements + NF4_DEFAULT_BLOCKSIZE - 1)
-    div NF4_DEFAULT_BLOCKSIZE;
-  Reader.LoadTensorRawBytes(WName, PackedBytes);
-  if Length(PackedBytes) <> ExpectedBytes then
-    ImportError('NF4 import: "' + WName + '" has ' + IntToStr(Length(PackedBytes)) +
-      ' packed bytes, expected ' + IntToStr(ExpectedBytes) + ' for a [' +
-      IntToStr(NumRows) + ', ' + IntToStr(InDim) + '] (' +
-      IntToStr(NumElements) + '-element) NF4 weight.');
-  Absmax := TNNetVolume.Create;
-  try
-    Reader.LoadTensorFlat(AbsmaxName, Absmax);
-    if Absmax.Size <> ExpectedBlocks then
-      ImportError('NF4 import: "' + AbsmaxName + '" has ' +
-        IntToStr(Absmax.Size) + ' block scales, expected ' +
-        IntToStr(ExpectedBlocks) + ' (' + IntToStr(NF4_DEFAULT_BLOCKSIZE) +
-        ' elements/block for ' + IntToStr(NumElements) + ' elements).');
-    Dest.ReSize(integer(NumElements), 1, 1);
-    DequantizeNF4(@PackedBytes[0], @Absmax.FData[0], NumElements, @Dest.FData[0],
-      NF4_DEFAULT_BLOCKSIZE);
-  finally
-    Absmax.Free;
-  end;
-end;
-
 type
   { TQuantRowChunkFan }
   // Fans the int8 (or Q4_0 int4) row imports of ONE streamed row chunk over
@@ -21938,20 +22179,6 @@ begin
   end;
 end;
 
-// Materializes the WHOLE [SrcRows, InDim] tensor as one flat FP32 buffer,
-// expanding a packed bitsandbytes NF4 tensor on the way - the same buffer
-// LoadLlamaLinearWeights builds internally when it cannot stream rows. A
-// caller that slices one slab many times stages it once with this and passes
-// it back through that routine's pSrcSlab.
-procedure StageTensorSlabFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; SrcRows, InDim: integer; Dest: TNNetVolume);
-begin
-  if IsNF4QuantizedTensor(Reader, WName) then
-    LoadNF4QuantizedTensorFlat(Reader, WName, SrcRows, InDim, Dest)
-  else
-    Reader.LoadTensorFlat(WName, Dest);
-end;
-
 // Interleaved channel of HF rotate_half row RowInHead: pairs (r, r +
 // RotateHalfDim/2), r < RotaryDims/2, go to (2r, 2r+1); the rest follow in order.
 function RotateHalfToInterleavedRow(RowInHead, RotateHalfDim,
@@ -22014,9 +22241,9 @@ end;
 // caller passes true on the earlier calls and flushes the layer once after
 // the group.
 // pSrcSlab supplies the WHOLE [SrcRows, InDim] tensor already materialized as
-// flat FP32 (StageTensorSlabFlat), so this call slices it from RAM instead of
+// flat FP32 (Reader.LoadTensorFlat), so this call slices it from RAM instead of
 // touching the reader. It exists for readers that cannot serve row ranges
-// (packed NF4, the quantized-GGUF and synthetic view readers): those fall back
+// (the quantized-GGUF and synthetic view readers): those fall back
 // to decoding the entire slab PER SLICE, so a caller taking many slices out of
 // one slab stages it once and hands it here. The rows loaded are byte-identical
 // to the reader path - it is the same buffer that path would have built.
@@ -22076,33 +22303,25 @@ begin
       ImportError('Llama import: "' + BiasName + '" must have shape [' +
         IntToStr(SrcRows) + '], got ' + Reader.ShapeAsString(BiasName));
   end;
-  // bitsandbytes 4-bit (NF4) weights ship as a packed U8 buffer whose
-  // safetensors shape is the COLLAPSED packed shape (not [out, in]); the logical
-  // [out, in] shape is what the caller passes. Skip the dense shape check for
-  // those and dequantize-at-load below (LoadNF4QuantizedTensorFlat validates the
-  // packed byte / absmax-block counts against [SrcRows, InDim]).
-  if not IsNF4QuantizedTensor(Reader, WName) then
+  if pFlatSlabRows then
   begin
-    if pFlatSlabRows then
-    begin
-      // Rank-agnostic: the elements must form the flat [SrcRows, InDim]
-      // matrix, and the CONTIGUOUS dimension must be InDim (a transposed
-      // slab has the same element count but stores columns).
-      if (Reader.DimCount(WName) < 2) or
-         (Reader.DimSize(WName, Reader.DimCount(WName) - 1) <> InDim) or
-         (Reader.ElementCount(WName) <> Int64(SrcRows) * InDim) then
-        ImportError('Llama import: "' + WName + '" must hold ' +
-          IntToStr(SrcRows) + ' x ' + IntToStr(InDim) + ' row-major ' +
-          'elements with a contiguous last dimension of ' + IntToStr(InDim) +
-          ', got ' + Reader.ShapeAsString(WName));
-    end
-    else if (Reader.DimCount(WName) <> 2) or
-       (Reader.DimSize(WName, 0) <> SrcRows) or
-       (Reader.DimSize(WName, 1) <> InDim) then
-      ImportError('Llama import: "' + WName + '" must have shape [' +
-        IntToStr(SrcRows) + ', ' + IntToStr(InDim) + '] (nn.Linear stores ' +
-        '[out, in]), got ' + Reader.ShapeAsString(WName));
-  end;
+    // Rank-agnostic: the elements must form the flat [SrcRows, InDim]
+    // matrix, and the CONTIGUOUS dimension must be InDim (a transposed
+    // slab has the same element count but stores columns).
+    if (Reader.DimCount(WName) < 2) or
+       (Reader.DimSize(WName, Reader.DimCount(WName) - 1) <> InDim) or
+       (Reader.ElementCount(WName) <> Int64(SrcRows) * InDim) then
+      ImportError('Llama import: "' + WName + '" must hold ' +
+        IntToStr(SrcRows) + ' x ' + IntToStr(InDim) + ' row-major ' +
+        'elements with a contiguous last dimension of ' + IntToStr(InDim) +
+        ', got ' + Reader.ShapeAsString(WName));
+  end
+  else if (Reader.DimCount(WName) <> 2) or
+     (Reader.DimSize(WName, 0) <> SrcRows) or
+     (Reader.DimSize(WName, 1) <> InDim) then
+    ImportError('Llama import: "' + WName + '" must have shape [' +
+      IntToStr(SrcRows) + ', ' + IntToStr(InDim) + '] (nn.Linear stores ' +
+      '[out, in]), got ' + Reader.ShapeAsString(WName));
   if Layer.Neurons.Count <> ExpectedNeurons then
     ImportError('Llama import: internal error - layer for "' + WName +
       '" has ' + IntToStr(Layer.Neurons.Count) + ' neurons, expected ' +
@@ -22123,8 +22342,8 @@ begin
   if Layer is TNNetLayerConcatedWeights then
     QLayer := TNNetLayerConcatedWeights(Layer);
   // Direct-to-int8 row streaming: when the layer already sits in the armed
-  // int8 container (TNNet.BuildQuantInt8) and the checkpoint tensor is a
-  // plain dense F32/F16/BF16 matrix, every row is read and quantized
+  // int8 container (TNNet.BuildQuantInt8) and the reader streams the
+  // tensor's rows as FP32 (CanStreamTensorRows), every row is read and quantized
   // straight into the int8 codes. The FP32 restore
   // (EnsureWritableImportWeights) + full-tensor W + requantize-sweep
   // round-trip is skipped entirely, so peak memory is one small chunk of
@@ -22140,7 +22359,6 @@ begin
   DirectInt8 := (pSrcSlab = nil) and
     (QLayer <> nil) and QLayer.WeightsQuantizedInt8 and
     (QLayer.QuantInt8VectorSize = InDim) and
-    (not IsNF4QuantizedTensor(Reader, WName)) and
     Reader.CanStreamTensorRows(WName);
   // Direct Q4_0 -> int4: the checkpoint tensor already holds the exact block
   // layout TNNetVolumeQuant4 stores, so its rows are copied in verbatim and
@@ -22154,7 +22372,6 @@ begin
     QLayer.SupportsInt4Weights() and
     (NeuronBase = 0) and (OutDim = ExpectedNeurons) and
     ((InDim mod TNNetVolumeQuant4.BlockSize) = 0) and
-    (not IsNF4QuantizedTensor(Reader, WName)) and
     Reader.CanStreamTensorPackedQ4_0(WName);
   if DirectInt4 then DirectInt4 := QLayer.BeginInt4QuantImport(InDim);
   // Direct FP32 -> int4: an int4 import over the WHOLE layer, opened before its
@@ -22262,11 +22479,9 @@ begin
       // stream just this block's rows instead of materializing - and
       // BF16/F16-decoding - all SrcRows of the slab and copying OutDim rows
       // out of it. Every extra slice of the same slab otherwise re-reads and
-      // re-decodes the whole thing. The packed NF4 form has no row view and
-      // the synthetic-view readers answer CanStreamTensorRows false, so both
-      // fall back to the full load.
+      // re-decodes the whole thing. A reader that answers CanStreamTensorRows
+      // false falls back to the full load.
       RowStream := (pSrcSlab = nil) and (SrcRows > OutDim) and
-        (not IsNF4QuantizedTensor(Reader, WName)) and
         Reader.CanStreamTensorRows(WName);
       WSrc := W;
       if pSrcSlab <> nil then
@@ -22281,12 +22496,7 @@ begin
       end
       else
       begin
-        if IsNF4QuantizedTensor(Reader, WName) then
-          // bnb-4bit: expand the packed nibbles + FP32 absmax into a flat F32
-          // [SrcRows, InDim] buffer; the rest of the loader is dtype-agnostic.
-          LoadNF4QuantizedTensorFlat(Reader, WName, SrcRows, InDim, W)
-        else
-          Reader.LoadTensorFlat(WName, W);
+        Reader.LoadTensorFlat(WName, W);
         WRowBase := SrcRowBase;    // W holds the whole slab
       end;
       for j := 0 to OutDimM1 do
@@ -22946,11 +23156,17 @@ begin
           '" is not in the target_modules of ' + ConfigName + '.');
       DType := FBase.GetDType(BaseName);
       BaseDimCount := FBase.DimCount(BaseName);
-      if ((DType <> 'F32') and (DType <> 'F16') and (DType <> 'BF16')) or
+      // A bnb 4-bit base serves decoded FP32, as PEFT merges into
+      // dequantize_bnb_weight(weight); a quantized GGUF base is refused.
+      if ((DType <> 'F32') and (DType <> 'F16') and (DType <> 'BF16') and
+        not IsBnb4bitDType(DType)) or
         ((BaseDimCount <> 2) and (BaseDimCount <> 4)) then
-        ImportError('LoRA merge: base tensor "' + BaseName + '" (dtype ' +
-          DType + ', shape ' + FBase.ShapeAsString(BaseName) +
-          ') is not a dense F32/F16/BF16 matrix or convolution kernel.');
+        ImportError('LoRA merge: base tensor "' + BaseName + '" has dtype ' +
+          DType + ' and shape ' + FBase.ShapeAsString(BaseName) +
+          '; a LoRA adapter merges only into an F32/F16/BF16 matrix or ' +
+          'convolution kernel or an NF4/FP4 linear of a bitsandbytes 4-bit ' +
+          'file. A quantized GGUF base is not supported: use the F32/F16 ' +
+          'GGUF or the safetensors checkpoint.');
       Module.AName := AdapterKey;
       Module.BName := BName;
       Module.OutDim := integer(FBase.DimSize(BaseName, 0));
@@ -24402,13 +24618,10 @@ function LlamaAttnHoistPlan(const Config: TLlamaConfig;
 var
   PerHeadOnly, FullRotary, PartialOK: boolean;
 begin
-  // The two variants that genuinely need a layer PER HEAD between the
-  // projection and the SDPA, and can therefore hoist nothing:
-  //  - partial M-RoPE (TNNetMRotaryEmbedding tiles only a full-rotary head);
-  //  - Llama-4's QK-L2 norm: applied AFTER RoPE, per head.
+  // Llama-4's QK-L2 norm needs a layer PER HEAD between the projection and
+  // the SDPA (it is applied AFTER RoPE), so it hoists nothing.
   FullRotary := RotaryDims >= HeadDim;
-  PerHeadOnly := (Config.MRoPEEnabled and not FullRotary) or
-    Config.Llama4QKL2Norm;
+  PerHeadOnly := Config.Llama4QKL2Norm;
   // LongRoPE can NEVER be hoisted, at any rotary width: CreateRoPEFromScaling
   // routes it to CreateLongRoPE, whose signature carries no head dim, so a
   // hoisted layer would run its frequency schedule over the WHOLE projection
@@ -25370,8 +25583,8 @@ begin
             //     STRAIGHT (no rotary permutation - the gate multiplies the
             //     attention output, which lives in HF channel order).
             TensorNameStr := BlockPrefix + 'self_attn.q_proj.weight';
-            // Readers with no row view (packed NF4, quantized GGUF and the
-            // synthetic views) decode the WHOLE slab per slice, which the
+            // Readers with no row view (quantized GGUF and the synthetic
+            // views) decode the WHOLE slab per slice, which the
             // 2*NumHeads slices below would turn into 2*NumHeads full decodes
             // per block. Stage the slab once for those and slice it from RAM;
             // row-streamable readers keep the per-slice streaming path and
@@ -25381,8 +25594,7 @@ begin
               if not Reader.CanStreamTensorRows(TensorNameStr) then
               begin
                 QSlab := TNNetVolume.Create;
-                StageTensorSlabFlat(Reader, TensorNameStr, 2 * QWidth,
-                  Config.HiddenSize, QSlab);
+                Reader.LoadTensorFlat(TensorNameStr, QSlab);
               end;
               for d := 0 to NumHeadsM1 do
               begin
@@ -43679,7 +43891,7 @@ procedure LoadLinearWeights(Reader: TNNetSafeTensorsReader;
   HasBias: boolean);
 var
   W, B: TNNetVolume;
-  j, OutDimM1, SrcBase, RowBytes: integer;
+  j, OutDimM1: integer;
 begin
   EnsureWritableImportWeights(Layer);
   if not Reader.HasTensor(WName) then
@@ -43707,19 +43919,14 @@ begin
           IntToStr(OutDim) + '], got ' + Reader.ShapeAsString(BName));
       Reader.LoadTensorFlat(BName, B);
     end;
+    CopySlabRowsToNeurons(W, {Rows=}OutDim, {RowSize=}InDim, Layer,
+      {NeuronBase=}0);
     OutDimM1 := OutDim - 1;
-    RowBytes := InDim * csNeuralFloatSize;
-    SrcBase := 0;   // #12: carry the source row base (step InDim)
     for j := 0 to OutDimM1 do
-    begin
-      // #13: neuron j's weights are HF row j verbatim - one contiguous copy.
-      Move(W.FData[SrcBase], Layer.FArrNeurons[j].Weights.FData[0], RowBytes);
-      Inc(SrcBase, InDim);
       if HasBias then
         Layer.FArrNeurons[j].BiasWeight := B.FData[j]
       else
         Layer.FArrNeurons[j].BiasWeight := 0;
-    end;
   finally
     B.Free;
     W.Free;
@@ -61599,8 +61806,6 @@ end;
 
 function ReadMamba2ConfigFromJSONFile(const FileName: string): TMamba2Config;
 var
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
   ModelType: string;
   Field: TJSONData;
@@ -61617,23 +61822,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Mamba2 import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Mamba2');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Mamba2 import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Mamba2 import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'mamba2');
     if ModelType <> 'mamba2' then
       ImportError('Mamba2 import: config model_type is "' + ModelType +
@@ -61674,8 +61864,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', True);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
@@ -61705,7 +61894,8 @@ type
 
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ReaderMax: integer;
   Reader: TNNetSafeTensorsReader;
@@ -61714,7 +61904,7 @@ var
   EmbeddingLayer, FinalNorm, LMHead: TNNetLayer;
   BranchInput, XBCConv, DtSplit, GateSplit: TNNetLayer;
   BlockCnt, SeqLen, i, j, ConvDim, ProjSize, ConvBiasSuppress: integer;
-  NumLayersM1, VocabSizeM1, HiddenSizeM1: integer;
+  NumLayersM1, VocabSizeM1, HiddenSizeM1, NormGroupCount: integer;
   Tmp: TNNetVolume;
   MixPrefix, TensorNameStr, InBias, OutBias: string;
   Consumed: TStringList;
@@ -61795,6 +61985,12 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Mamba2 import: num_hidden_layers must be >= 1.');
+      if pFullWidthNorm then NormGroupCount := 1
+      else NormGroupCount := Config.NGroups;
+      if (NormGroupCount < 1) or (Config.DInner mod NormGroupCount <> 0) then
+        ImportError('Mamba2 import: d_inner (' + IntToStr(Config.DInner) +
+          ') must be divisible by n_groups (' + IntToStr(NormGroupCount) +
+          '): the gated norm splits d_inner into n_groups equal spans.');
       if Reader.HasTensor('backbone.embeddings.weight') then
         Config.Prefix := 'backbone.'
       else if Reader.HasTensor('embeddings.weight') then
@@ -61856,7 +62052,7 @@ begin
         NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
         Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
           Config.NumHeads, Config.HeadDim, Config.StateSize,
-          Config.NGroups, Config.LayerNormEps) );
+          Config.NGroups, Config.LayerNormEps, NormGroupCount) );
         // (5) out_proj back to hidden + residual sum.
         Blocks[BlockCnt].OutProj := NN.AddLayer(
           TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
@@ -61966,7 +62162,8 @@ end;
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ConfigPath: string;
 begin
@@ -61974,17 +62171,18 @@ begin
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadMamba2ConfigFromJSONFile(ConfigPath);
   Result := BuildMamba2FromSafeTensorsWithConfig(FileName, Config, pSeqLen,
-    pTrainable, pQuantizeInt8);
+    pTrainable, pQuantizeInt8, pFullWidthNorm);
 end;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   IgnoredConfig: TMamba2Config;
 begin
   Result := BuildMamba2FromSafeTensorsEx(FileName, IgnoredConfig, pSeqLen,
-    pTrainable, ConfigFileName, pQuantizeInt8);
+    pTrainable, ConfigFileName, pQuantizeInt8, pFullWidthNorm);
 end;
 
 // ====================== RECURRENT GEMMA IMPORT (impl) =====================
@@ -63182,10 +63380,8 @@ function ReadNemotronHConfigFromJSONFile(
   const FileName: string): TNemotronHConfig;
 var
   LpMax: integer;
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
-  ModelType, Pattern: string;
+  ModelType, Pattern, HeadDimName: string;
   Field, ListData: TJSONData;
   Arr: TJSONArray;
   i, LenPattern: integer;
@@ -63203,23 +63399,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Nemotron-H import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Nemotron-H');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Nemotron-H import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Nemotron-H import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'nemotron_h');
     if ModelType <> 'nemotron_h' then
       ImportError('Nemotron-H import: config model_type is "' + ModelType +
@@ -63227,7 +63408,8 @@ begin
     Result.ModelType := ModelType;
 
     // ---- block schedule: hybrid_override_pattern (string) OR
-    //      layers_block_type (list of "mamba"/"attention"/"mlp"/"moe") ----
+    //      layers_block_type (list; recent transformers calls the Mamba-2
+    //      block "linear_attention" and the attention "full_attention") ----
     Pattern := '';
     Field := Obj.Find('hybrid_override_pattern');
     if (Field <> nil) and (Field.JSONType = jtString) then
@@ -63242,13 +63424,16 @@ begin
         for i := 0 to LpMax do
         begin
           sb := LowerCase(Arr.Strings[i]);
-          if sb = 'mamba' then Pattern := Pattern + 'M'
-          else if sb = 'attention' then Pattern := Pattern + '*'
+          if (sb = 'mamba') or (sb = 'linear_attention') then
+            Pattern := Pattern + 'M'
+          else if (sb = 'attention') or (sb = 'full_attention') then
+            Pattern := Pattern + '*'
           else if sb = 'mlp' then Pattern := Pattern + '-'
           else if sb = 'moe' then Pattern := Pattern + 'E'
           else
             ImportError('Nemotron-H import: layers_block_type entry "' + sb +
-              '" is not one of mamba/attention/mlp/moe.');
+              '" is not one of mamba/linear_attention, ' +
+              'attention/full_attention, mlp, moe.');
         end;
       end;
     end;
@@ -63281,11 +63466,19 @@ begin
       ImportError('Nemotron-H import: num_attention_heads (' +
         IntToStr(Result.NumHeads) + ') must be divisible by ' +
         'num_key_value_heads (' + IntToStr(Result.NumKVHeads) + ').');
-    Field := Obj.Find('head_dim');
+    // The modeling code of Nemotron-H-4B-Base-8K reads attention_head_dim and
+    // ignores head_dim; later configs have head_dim alone.
+    HeadDimName := 'attention_head_dim';
+    Field := Obj.Find(HeadDimName);
+    if (Field = nil) or Field.IsNull then
+    begin
+      HeadDimName := 'head_dim';
+      Field := Obj.Find(HeadDimName);
+    end;
     if (Field = nil) or Field.IsNull then
       Result.HeadDim := Result.HiddenSize div Result.NumHeads
     else
-      Result.HeadDim := RequiredInt('head_dim');
+      Result.HeadDim := RequiredInt(HeadDimName);
     Result.IntermediateSize := RequiredInt('intermediate_size');
 
     // ---- MoE ('E' block) config (only required if the schedule has an 'E') ----
@@ -63360,8 +63553,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', False);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
@@ -63433,6 +63625,7 @@ var
   NumRoutedExpertsM1: integer;
   Tmp, BiasVec: TNNetVolume;
   MixPrefix, LayerP, AttP, TensorNameStr, InBias, OutBias, MoeP: string;
+  ExpertUpName, ExpertDownName: string;
   Consumed: TStringList;
 
   procedure MarkConsumed(const TName: string);
@@ -63515,13 +63708,10 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Nemotron-H import: empty block schedule.');
-      if Reader.HasTensor('model.embeddings.weight') then
-        Config.Prefix := 'model.'
-      else if Reader.HasTensor('embeddings.weight') then
-        Config.Prefix := ''
-      else
-        ImportError('Nemotron-H import: neither "model.embeddings.weight" ' +
-          'nor "embeddings.weight" found - not a Nemotron-H checkpoint?');
+      Config.Prefix := FindTensorKeyPrefix(Reader, 'embeddings.weight');
+      if not Reader.HasTensor(Config.Prefix + 'embeddings.weight') then
+        ImportError('Nemotron-H import: no "embeddings.weight" tensor ' +
+          '(under any prefix) found - not a Nemotron-H checkpoint?');
       if (Reader.DimCount(Config.Prefix + 'embeddings.weight') <> 2) or
          (Reader.DimSize(Config.Prefix + 'embeddings.weight', 0) <>
           Config.VocabSize) or
@@ -63577,9 +63767,9 @@ begin
         case Config.BlockTypes[BlockCnt] of
           nhMamba2:
           begin
-            // Identical to the standalone Mamba2 mixer: in_proj packs
-            // [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU on
-            // x|B|C, TNNetMamba2 SSD scan, out_proj.
+            // The standalone Mamba2 mixer with n_groups norm groups: in_proj
+            // packs [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU
+            // on x|B|C, TNNetMamba2 SSD scan, out_proj.
             Blocks[BlockCnt].InProj := NN.AddLayerAfter(
               TNNetPointwiseConvLinear.Create(ProjSize, 1).SetTrainable(pTrainable), NormedSrc);
             NN.AddLayerAfter(
@@ -63596,7 +63786,7 @@ begin
             NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
             Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
               Config.MambaNumHeads, Config.MambaHeadDim, Config.StateSize,
-              Config.NGroups, Config.LayerNormEps) );
+              Config.NGroups, Config.LayerNormEps, {pNormGroups=}Config.NGroups) );
             Blocks[BlockCnt].OutProj := NN.AddLayer(
               TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
           end;
@@ -63819,18 +64009,37 @@ begin
               end;
               MarkConsumed(MoeP + 'gate.e_score_correction_bias');
             end;
-            // Routed experts: 3D slabs [E, *, *] of ordinary [out, in] expert
-            // matrices, split up/down (no fused gate|up half-swap).
-            LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertUp,
-              MoeP + 'experts.up_proj', Config.NumRoutedExperts,
-              {OutDim=}Config.MoEIntermediateSize, {InDim=}Config.HiddenSize,
-              {Scale=}1.0, 'Nemotron-H import: ');
-            LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertDown,
-              MoeP + 'experts.down_proj', Config.NumRoutedExperts,
-              {OutDim=}Config.HiddenSize, {InDim=}Config.MoEIntermediateSize,
-              {Scale=}1.0, 'Nemotron-H import: ');
-            MarkConsumed(MoeP + 'experts.up_proj');
-            MarkConsumed(MoeP + 'experts.down_proj');
+            // Routed experts: either 3D slabs [E, *, *] of ordinary [out, in]
+            // expert matrices (transformers 5 save format), or one 2-D
+            // tensor per expert (experts.N.up_proj.weight, NVIDIA's
+            // published 30B-A3B checkpoints). Split up/down, no gate proj.
+            if Reader.HasTensor(MoeP + 'experts.up_proj') then
+            begin
+              LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertUp,
+                MoeP + 'experts.up_proj', Config.NumRoutedExperts,
+                {OutDim=}Config.MoEIntermediateSize, {InDim=}Config.HiddenSize,
+                {Scale=}1.0, 'Nemotron-H import: ');
+              LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertDown,
+                MoeP + 'experts.down_proj', Config.NumRoutedExperts,
+                {OutDim=}Config.HiddenSize, {InDim=}Config.MoEIntermediateSize,
+                {Scale=}1.0, 'Nemotron-H import: ');
+              MarkConsumed(MoeP + 'experts.up_proj');
+              MarkConsumed(MoeP + 'experts.down_proj');
+            end
+            else
+              for e := 0 to NumRoutedExpertsM1 do
+              begin
+                ExpertUpName := MoeP + 'experts.' + IntToStr(e) +
+                  '.up_proj.weight';
+                ExpertDownName := MoeP + 'experts.' + IntToStr(e) +
+                  '.down_proj.weight';
+                LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].ExpertUp[e],
+                  ExpertUpName, Config.HiddenSize, Config.MoEIntermediateSize);
+                LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].ExpertDown[e],
+                  ExpertDownName, Config.MoEIntermediateSize, Config.HiddenSize);
+                MarkConsumed(ExpertUpName);
+                MarkConsumed(ExpertDownName);
+              end;
             // Shared expert (a plain non-gated relu2 MLP).
             if Config.NumSharedExperts > 0 then
             begin
@@ -63857,6 +64066,9 @@ begin
       begin
         TensorNameStr := Reader.TensorName(i);
         if Consumed.IndexOf(TensorNameStr) >= 0 then continue;
+        // The multi-token-prediction head (mtp.*, Nemotron 3.5) is out of
+        // scope for the decoder; transformers ignores it on load too.
+        if Pos('mtp.', TensorNameStr) = 1 then continue;
         ImportError('Nemotron-H import: unexpected tensor "' + TensorNameStr +
           '" (shape ' + Reader.ShapeAsString(TensorNameStr) +
           ') in ' + FileName + ' - refusing a partial import.');
@@ -68818,6 +69030,19 @@ function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const ProjectionTensorName: string; pTrainable: boolean;
   ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
 var
+  HiddenStateLayers: TNNetLayerRefArr;
+begin
+  Result := BuildClipTextTower(Reader, Config, TextSeqLen,
+    ProjectionTensorName, pTrainable, HiddenStateLayers, ExtraTokenRows,
+    pQuantizeInt8);
+end;
+
+function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
+  const Config: TClipConfig; TextSeqLen: integer;
+  const ProjectionTensorName: string; pTrainable: boolean;
+  out HiddenStateLayers: TNNetLayerRefArr;
+  ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
+var
   NN: TNNet;
   TokEmb, PosEmb, FinalLN, Proj: TNNetLayer;
   Blocks: TClipBlockLayersArray;
@@ -68859,10 +69084,15 @@ begin
       TNNetLearnedPositionalEmbedding.Create(Config.TextMaxPositions).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
     SetLength(Blocks, Config.Text.NumLayers);
+    SetLength(HiddenStateLayers, Config.Text.NumLayers + 1);
+    HiddenStateLayers[0] := PosEmb;
     TextNumLayersM1 := Config.Text.NumLayers - 1;
     for BlockCnt := 0 to TextNumLayersM1 do
+    begin
       AddClipEncoderBlock(NN, Config.Text, {CausalMask=}true,
         Blocks[BlockCnt], pTrainable);
+      HiddenStateLayers[BlockCnt + 1] := NN.GetLastLayer();
+    end;
     FinalLN := NN.AddLayer(
       TNNetTokenLayerNorm.Create(Config.Text.LayerNormEps).SetTrainable(pTrainable) );
     // text_projection applied PER TOKEN; HF's text_embeds is the row at
@@ -69142,23 +69372,32 @@ begin
   end;
 end;
 
-procedure ClipExtractEmbedding(NetOutput: TNNetVolume; TokenPos: integer;
-  Embedding: TNNetVolume);
+procedure ClipCopyTokenRow(NetOutput: TNNetVolume; TokenPos: integer;
+  Row: TNNetVolume);
 var
-  Depth, SrcBase: integer;
-  Norm: TNeuralFloat;
+  Depth: integer;
 begin
   Depth := NetOutput.Depth;
   if (NetOutput.SizeY <> 1) or (NetOutput.SizeX < 1) or (Depth < 1) then
-    ImportError('ClipExtractEmbedding: expected a (SeqLen,1,depth) ' +
+    ImportError('ClipCopyTokenRow: expected a (SeqLen,1,depth) ' +
       'volume, got ' + IntToStr(NetOutput.SizeX) + 'x' +
       IntToStr(NetOutput.SizeY) + 'x' + IntToStr(Depth) + '.');
   if (TokenPos < 0) or (TokenPos >= NetOutput.SizeX) then
-    ImportError('ClipExtractEmbedding: TokenPos ' + IntToStr(TokenPos) +
+    ImportError('ClipCopyTokenRow: TokenPos ' + IntToStr(TokenPos) +
       ' out of range 0..' + IntToStr(NetOutput.SizeX - 1) + '.');
-  Embedding.ReSize(1, 1, Depth);
-  SrcBase := TokenPos * Depth;
-  Move(NetOutput.FData[SrcBase], Embedding.FData[0], Depth * csNeuralFloatSize);
+  Row.ReSize(1, 1, Depth);
+  Move(NetOutput.FData[TokenPos * Depth], Row.FData[0],
+    Depth * csNeuralFloatSize);
+end;
+
+procedure ClipExtractEmbedding(NetOutput: TNNetVolume; TokenPos: integer;
+  Embedding: TNNetVolume);
+var
+  Depth: integer;
+  Norm: TNeuralFloat;
+begin
+  Depth := NetOutput.Depth;
+  ClipCopyTokenRow(NetOutput, TokenPos, Embedding);
   Norm := Sqrt(TNNetVolume.DotProduct(
     Embedding.GetRawPtr(0), Embedding.GetRawPtr(0), Depth));
   if Norm > 0 then
@@ -77982,7 +78221,7 @@ var
 
     SetLength(WindowOuts, NW);
     // Every window slices the SAME [3*ADim, ADim] qkv slab. Readers with no row
-    // view (packed NF4, quantized GGUF, the synthetic views) decode the whole
+    // view (quantized GGUF, the synthetic views) decode the whole
     // slab per slice, i.e. 3*NW full decodes per block; stage it once for those
     // and slice it from RAM. Row-streamable readers keep the streaming path and
     // never pay the slab-sized transient.
@@ -77991,8 +78230,7 @@ var
       if not Reader.CanStreamTensorRows(Prefix + '.attn.qkv.weight') then
       begin
         QkvSlab := TNNetVolume.Create;
-        StageTensorSlabFlat(Reader, Prefix + '.attn.qkv.weight',
-          3 * ADim, ADim, QkvSlab);
+        Reader.LoadTensorFlat(Prefix + '.attn.qkv.weight', QkvSlab);
       end;
       for wIdx := 0 to NWM1 do
       begin
@@ -81924,15 +82162,9 @@ end;
 
 // Disarmed, the low-memory convolutions drop the host caches arming built.
 procedure TQwenImage21VaeDecoder.ReleaseOpenCLWeights();
-var
-  LayerPos, MaxLayerPos: integer;
 begin
   if not FWeightOwnerOnOpenCL then exit;
-  FWeightOwner.DisableOpenCL();
-  MaxLayerPos := FWeightOwner.GetLastLayerIdx();
-  for LayerPos := 0 to MaxLayerPos do
-    if FWeightOwner.Layers[LayerPos] is TNNetConvolution then
-      FWeightOwner.Layers[LayerPos].FlushWeightCache();
+  DisarmWeightOwnerFromOpenCL(FWeightOwner);
   FWeightOwnerOnOpenCL := false;
 end;
 {$ENDIF}
@@ -83656,10 +83888,10 @@ end;
 // time_ids_emb] in that order, and copies it into the input. The host mirrors
 // TNNetSinusoidalTimeEmbedding's frequency table exactly (freq[i] =
 // exp(-ln(10000)*i/half)); the cos-first order matches diffusers.
-procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
-  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat);
+procedure SDUNetFillAddEmbeds(AddEmbeds: TNNetLayer;
+  const Config: TSDUNetConfig; PooledText: TNNetVolume;
+  const TimeIds: array of TNeuralFloat);
 var
-  AddIn: TNNetLayer;
   Vec: TNNetVolume;
   half, halfM1, i, k, base: integer;
   LogMax, freq, angle, c: TNeuralFloat;
@@ -83675,8 +83907,7 @@ begin
     ImportError('SDUNetFillAddEmbeds: pooled text size ' +
       IntToStr(PooledText.Size) + ' <> AdditionEmbedTextDim ' +
       IntToStr(Config.AdditionEmbedTextDim) + '.');
-  AddIn := SDUNetNthInput(Net, SDUNetSkipInputBase(Config) - 1);
-  Vec := AddIn.Output;
+  Vec := AddEmbeds.Output;
   if Vec.Size <> Config.AddEmbedsInputDim then
     ImportError('SDUNetFillAddEmbeds: add_embeds input size ' +
       IntToStr(Vec.Size) + ' <> AddEmbedsInputDim ' +
@@ -83707,6 +83938,16 @@ begin
       base := base + Config.AdditionTimeEmbedDim;
     end;
   end;
+end;
+
+procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
+  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat);
+begin
+  if not Config.UseAddEmbedding then
+    ImportError('SDUNetFillAddEmbeds: this UNet was not built with ' +
+      'add_embedding.');
+  SDUNetFillAddEmbeds(SDUNetNthInput(Net, SDUNetSkipInputBase(Config) - 1),
+    Config, PooledText, TimeIds);
 end;
 
 function SDUNetTextStatesInput(Net: TNNet): TNNetLayer;
@@ -83818,6 +84059,9 @@ begin
   Result.ControlMid := nil;
   Result.GuidanceScale := nil;
   Result.ClassLabel := nil;
+  Result.AddEmbeds := nil;
+  if Config.UseAddEmbedding then
+    Result.AddEmbeds := Inputs[SDUNetSkipInputBase(Config) - 1];
   if Config.TimeCondProjDim > 0 then Result.GuidanceScale := Inputs[3];
   if Config.NumClassEmbeds > 0 then
     Result.ClassLabel := Inputs[3 + Ord(Config.TimeCondProjDim > 0)];
@@ -87516,30 +87760,6 @@ begin
     ImportError('RRDBNet import: config "' + FileName + '": scale (' +
       IntToStr(Result.Scale) + ') * pixel_unshuffle (' +
       IntToStr(Result.PixelUnshuffle) + ') must be 2 or 4.');
-  end;
-end;
-
-// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
-// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
-function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
-  const KeySuffix: string): string;
-var
-  TensorPos, MaxTensorPos: integer;
-  TensorKey, DottedSuffix: string;
-begin
-  Result := '';
-  if Reader.HasTensor(KeySuffix) then exit;
-  DottedSuffix := '.' + KeySuffix;
-  MaxTensorPos := Reader.Count - 1;
-  for TensorPos := 0 to MaxTensorPos do
-  begin
-    TensorKey := Reader.TensorName(TensorPos);
-    if (Length(TensorKey) > Length(DottedSuffix)) and
-       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
-         Length(DottedSuffix)) = DottedSuffix) and
-       ((Result = '') or
-        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
-      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
   end;
 end;
 
@@ -110177,9 +110397,10 @@ begin
   end;
 end;
 
-// vision_config with the transformers Qwen3VLVisionConfig defaults; Depth = 0
-// when Obj is nil.
-function ReadQwen3VLVisionConfig(Obj: TJSONObject): TQwen3VLVisionConfig;
+// vision_config with the transformers Qwen3VLVisionConfig defaults and the
+// family's DefaultDeepStackIndexes; Depth = 0 when Obj is nil.
+function ReadQwen3VLVisionConfig(Obj: TJSONObject;
+  const DefaultDeepStackIndexes: array of integer): TQwen3VLVisionConfig;
 var
   IndexArr: TJSONArray;
   RopeObj: TJSONObject;
@@ -110222,7 +110443,12 @@ begin
   end;
   IndexArr := TJSONArray(Obj.Find('deepstack_visual_indexes', jtArray));
   if IndexArr = nil then
-    Result.DeepStackIndexes := TNeuralIntegerArray.Create(8, 16, 24)
+  begin
+    SetLength(Result.DeepStackIndexes, Length(DefaultDeepStackIndexes));
+    MaxIndexPos := High(DefaultDeepStackIndexes);
+    for IndexPos := 0 to MaxIndexPos do
+      Result.DeepStackIndexes[IndexPos] := DefaultDeepStackIndexes[IndexPos];
+  end
   else
   begin
     SetLength(Result.DeepStackIndexes, IndexArr.Count);
@@ -110238,9 +110464,12 @@ var
   Root: TJSONData;
 begin
   Result.Text := ReadLlamaConfigFromJSONFile(FileName);
-  if Result.Text.ModelType <> 'qwen3_vl' then
+  if (Result.Text.ModelType <> 'qwen3_vl') and
+     (Result.Text.ModelType <> 'qwen3_5') and
+     (Result.Text.ModelType <> 'qwen3_5_moe') then
     ImportError('Qwen3-VL import: config model_type is "' +
-      Result.Text.ModelType + '", expected "qwen3_vl".');
+      Result.Text.ModelType + '", expected "qwen3_vl", "qwen3_5" or ' +
+      '"qwen3_5_moe".');
   JsonText := TStringList.Create;
   Root := nil;
   try
@@ -110248,8 +110477,17 @@ begin
     Root := GetJSON(JsonText.Text);
     Result.ImageTokenId := TJSONObject(Root).Get('image_token_id', -1);
     Result.VideoTokenId := TJSONObject(Root).Get('video_token_id', -1);
-    Result.Vision := ReadQwen3VLVisionConfig(
-      TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)));
+    Result.VisionStartTokenId :=
+      TJSONObject(Root).Get('vision_start_token_id', -1);
+    Result.VisionEndTokenId := TJSONObject(Root).Get('vision_end_token_id', -1);
+    // Qwen3.5 has no DeepStack mergers; Qwen3-VL defaults to blocks 8/16/24.
+    if Result.Text.ModelType = 'qwen3_vl' then
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)),
+        [8, 16, 24])
+    else
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)), []);
   finally
     Root.Free;
     JsonText.Free;
@@ -110270,6 +110508,9 @@ begin
   if ConfigFileName <> '' then ConfigPath := ConfigFileName
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadQwen3VLConfigFromJSONFile(ConfigPath);
+  if Config.Text.ModelType <> 'qwen3_vl' then
+    ImportError('Qwen3-VL text encoder: ' + ConfigPath + ' has model_type "' +
+      Config.Text.ModelType + '", expected "qwen3_vl".');
   DeepStackInputs := 0;
   if pImageInput then
   begin
@@ -110611,6 +110852,17 @@ procedure ArmWeightOwnerInOpenCLContext(WeightOwner, ContextNet: TNNet;
 begin
   WeightOwner.ForceOpenCL(true);
   WeightOwner.EnableOpenCLInContextOf(ContextNet, pHasSharedKernel);
+end;
+
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
+var
+  LayerPos, MaxLayerPos: integer;
+begin
+  WeightOwner.DisableOpenCL();
+  MaxLayerPos := WeightOwner.GetLastLayerIdx();
+  for LayerPos := 0 to MaxLayerPos do
+    if WeightOwner.Layers[LayerPos] is TNNetConvolution then
+      WeightOwner.Layers[LayerPos].FlushWeightCache();
 end;
 {$ENDIF}
 
@@ -111752,27 +112004,17 @@ begin
     (ClassName = 'StableDiffusionDepth2ImgPipeline') or
     (ClassName = 'StableDiffusionUpscalePipeline') or
     (ClassName = 'LatentConsistencyModelPipeline') or
-    (ClassName = 'LatentConsistencyModelImg2ImgPipeline');
+    (ClassName = 'LatentConsistencyModelImg2ImgPipeline') or
+    (ClassName = 'StableDiffusionXLPipeline');
 end;
 
 constructor TStableDiffusionPipeline.Create(const ModelFolder: string);
 var
   JsonText: TStringList;
-  Root, Node: TJSONData;
-  Obj: TJSONObject;
-  IndexFile, TokenizerConfigFile, SpecialTokensFile: string;
-  CachePos: integer;
-
-  procedure ReadPadToken(Config: TJSONObject);
-  var
-    PadNode: TJSONData;
-  begin
-    PadNode := Config.Find('pad_token');
-    if PadNode is TJSONString then FPadToken := PadNode.AsString
-    else if PadNode is TJSONObject then
-      FPadToken := TJSONObject(PadNode).Get('content', FPadToken);
-  end;
-
+  Root, TextEncoderNode: TJSONData;
+  VaeObj: TJSONObject;
+  IndexFile: string;
+  CachePos, SlotMaxTokenCount: integer;
 begin
   inherited Create;
   FModelFolder := IncludeTrailingPathDelimiter(ModelFolder);
@@ -111782,6 +112024,8 @@ begin
   FSelfAttentionMask := TNNetVolume.Create();
   FNegativePromptEmbeds := TNNetVolume.Create();
   FStepNegativeEmbeds := FNegativePromptEmbeds;
+  FPooledPromptEmbeds := TNNetVolume.Create();
+  FNegativePooledEmbeds := TNNetVolume.Create();
   FInversionVectors := TNNetVolumeList.Create();
   FGuidanceScale := 7.5;
   FPromptWeighting := true;
@@ -111800,8 +112044,6 @@ begin
   FHighResStrength := 0.5;
   FGeneratePassCount := 1;
   IndexFile := FModelFolder + 'model_index.json';
-  TokenizerConfigFile := ComponentFolder('tokenizer') + 'tokenizer_config.json';
-  SpecialTokensFile := ComponentFolder('tokenizer') + 'special_tokens_map.json';
   JsonText := TStringList.Create;
   Root := nil;
   try
@@ -111815,6 +112057,13 @@ begin
       ImportError('TStableDiffusionPipeline: ' + IndexFile + ' names "' +
         TJSONObject(Root).Get('_class_name', '') + '", not a Stable ' +
         'Diffusion 1.x/2.x pipeline (StableDiffusionPipeline, ...).');
+    TextEncoderNode := TJSONObject(Root).Find('text_encoder');
+    if (TextEncoderNode is TJSONArray) and (TJSONArray(TextEncoderNode).Count > 0)
+      and (TJSONArray(TextEncoderNode).Items[0] is TJSONNull) then
+      ImportError('TStableDiffusionPipeline: ' + IndexFile + ' has a null ' +
+        'text_encoder (the SDXL refiner); the refiner is not supported.');
+    FForceZerosForEmptyPrompt := TJSONObject(Root).Get(
+      'force_zeros_for_empty_prompt', true);
     FreeAndNil(Root);
     JsonText.LoadFromFile(ComponentFolder('scheduler') +
       'scheduler_config.json');
@@ -111823,10 +112072,116 @@ begin
       FSchedulerClassName := TJSONObject(Root).Get('_class_name', '');
     FreeAndNil(Root);
     SelectSamplerFromConfig(JsonText.Text);
-    FTextConfig := ReadClipConfigFromJSONFile(ComponentFolder('text_encoder') +
-      'config.json');
-    FMaxTokenCount := FTextConfig.TextMaxPositions;
-    FPadToken := '<|endoftext|>';
+  finally
+    Root.Free;
+    JsonText.Free;
+  end;
+  ReadTextEncoderSlot(0, 'tokenizer', 'text_encoder',
+    SDTextEncoderLoRAStripPrefixes, FMaxTokenCount);
+  FTextEncoderCount := 1;
+  FUNetConfig := ReadSDUNetConfigFromJSONFile(ComponentFolder('unet') +
+    'config.json');
+  FDeepCacheBranch := FUNetConfig.LayersPerBlock;
+  FConfigUNetInChannels := FUNetConfig.InChannels;
+  FVaeConfig := ReadVaeDecoderConfigFromJSONFile(ComponentFolder('vae') +
+    'config.json');
+  if FUNetConfig.UseAddEmbedding then
+  begin
+    ReadTextEncoderSlot(1, 'tokenizer_2', 'text_encoder_2',
+      SDTextEncoder2LoRAStripPrefixes, SlotMaxTokenCount);
+    FTextEncoderCount := 2;
+    FGuidanceScale := 5.0;
+    if SlotMaxTokenCount <> FMaxTokenCount then
+      ImportError('TStableDiffusionPipeline: tokenizer model_max_length ' +
+        IntToStr(FMaxTokenCount) + ' <> tokenizer_2 model_max_length ' +
+        IntToStr(SlotMaxTokenCount) + '.');
+    if FTextEncoderSlots[0].Config.Text.HiddenSize +
+      FTextEncoderSlots[1].Config.Text.HiddenSize <>
+      FUNetConfig.CrossAttentionDim then
+      ImportError('TStableDiffusionPipeline: text_encoder hidden_size ' +
+        IntToStr(FTextEncoderSlots[0].Config.Text.HiddenSize) +
+        ' + text_encoder_2 hidden_size ' +
+        IntToStr(FTextEncoderSlots[1].Config.Text.HiddenSize) +
+        ' <> unet cross_attention_dim ' +
+        IntToStr(FUNetConfig.CrossAttentionDim) + '.');
+    if FTextEncoderSlots[1].Config.ProjectionDim <>
+      FUNetConfig.AdditionEmbedTextDim then
+      ImportError('TStableDiffusionPipeline: text_encoder_2 projection_dim ' +
+        IntToStr(FTextEncoderSlots[1].Config.ProjectionDim) +
+        ' <> the pooled width of the unet add embedding ' +
+        IntToStr(FUNetConfig.AdditionEmbedTextDim) + '.');
+    VaeObj := LoadVaeConfigJSONObject(ComponentFolder('vae') + 'config.json');
+    try
+      if Assigned(VaeObj.Find('latents_mean')) and
+        not (VaeObj.Find('latents_mean') is TJSONNull) then
+        ImportError('TStableDiffusionPipeline: vae latents_mean is set; ' +
+          'SDXL latents with a mean and std are not supported.');
+    finally
+      VaeObj.Free;
+    end;
+  end;
+  // An inpainting UNet takes latents | mask | masked-image latents, an
+  // InstructPix2Pix one latents | image latents, a depth2img one latents |
+  // depth, an x4 upscaler one latents | the RGB low-res image.
+  if ((FUNetConfig.InChannels <> FVaeConfig.LatentChannels) and
+    (FUNetConfig.InChannels <> FVaeConfig.LatentChannels + 3) and
+    (FUNetConfig.InChannels <> 2 * FVaeConfig.LatentChannels + 1) and
+    (FUNetConfig.InChannels <> 2 * FVaeConfig.LatentChannels) and
+    (FUNetConfig.InChannels <> FVaeConfig.LatentChannels + 1)) or
+    (FUNetConfig.OutChannels <> FVaeConfig.LatentChannels) then
+    ImportError('TStableDiffusionPipeline: unet in/out_channels ' +
+      IntToStr(FUNetConfig.InChannels) + '/' +
+      IntToStr(FUNetConfig.OutChannels) + ' do not fit vae latent_channels ' +
+      IntToStr(FVaeConfig.LatentChannels) + '.');
+  if (FTextEncoderCount = 1) and (FTextEncoderSlots[0].Config.Text.HiddenSize <>
+    FUNetConfig.CrossAttentionDim) then
+    ImportError('TStableDiffusionPipeline: text encoder hidden_size ' +
+      IntToStr(FTextEncoderSlots[0].Config.Text.HiddenSize) +
+      ' <> unet cross_attention_dim ' +
+      IntToStr(FUNetConfig.CrossAttentionDim) + '.');
+end;
+
+procedure TStableDiffusionPipeline.ReadTextEncoderSlot(SlotPos: integer;
+  const TokenizerFolder, TextEncoderFolder: string;
+  const LoRAStripPrefixes: array of string; out SlotMaxTokenCount: integer);
+var
+  JsonText: TStringList;
+  Root, Node: TJSONData;
+  Obj: TJSONObject;
+  TokenizerConfigFile, SpecialTokensFile: string;
+  PrefixPos: integer;
+
+  procedure ReadPadToken(Config: TJSONObject);
+  var
+    PadNode: TJSONData;
+  begin
+    PadNode := Config.Find('pad_token');
+    if PadNode is TJSONString then
+      FTextEncoderSlots[SlotPos].PadToken := PadNode.AsString
+    else if PadNode is TJSONObject then
+      FTextEncoderSlots[SlotPos].PadToken := TJSONObject(PadNode).Get(
+        'content', FTextEncoderSlots[SlotPos].PadToken);
+  end;
+
+begin
+  FTextEncoderSlots[SlotPos].TokenizerFolder := TokenizerFolder;
+  FTextEncoderSlots[SlotPos].TextEncoderFolder := TextEncoderFolder;
+  SetLength(FTextEncoderSlots[SlotPos].LoRAStripPrefixes,
+    Length(LoRAStripPrefixes));
+  for PrefixPos := 0 to High(LoRAStripPrefixes) do
+    FTextEncoderSlots[SlotPos].LoRAStripPrefixes[PrefixPos] :=
+      LoRAStripPrefixes[PrefixPos];
+  TokenizerConfigFile := ComponentFolder(TokenizerFolder) +
+    'tokenizer_config.json';
+  SpecialTokensFile := ComponentFolder(TokenizerFolder) +
+    'special_tokens_map.json';
+  FTextEncoderSlots[SlotPos].Config := ReadClipConfigFromJSONFile(
+    ComponentFolder(TextEncoderFolder) + 'config.json');
+  SlotMaxTokenCount := FTextEncoderSlots[SlotPos].Config.TextMaxPositions;
+  FTextEncoderSlots[SlotPos].PadToken := '<|endoftext|>';
+  JsonText := TStringList.Create;
+  Root := nil;
+  try
     if FileExists(TokenizerConfigFile) then
     begin
       JsonText.LoadFromFile(TokenizerConfigFile);
@@ -111837,8 +112192,8 @@ begin
         // Some exports store model_max_length as a huge sentinel float.
         Node := Obj.Find('model_max_length');
         if (Node is TJSONNumber) and (Node.AsFloat >= 2) and
-          (Node.AsFloat < FMaxTokenCount) then
-          FMaxTokenCount := Round(Node.AsFloat);
+          (Node.AsFloat < SlotMaxTokenCount) then
+          SlotMaxTokenCount := Round(Node.AsFloat);
         ReadPadToken(Obj);
       end;
       FreeAndNil(Root);
@@ -111855,37 +112210,24 @@ begin
     Root.Free;
     JsonText.Free;
   end;
-  FUNetConfig := ReadSDUNetConfigFromJSONFile(ComponentFolder('unet') +
-    'config.json');
-  FDeepCacheBranch := FUNetConfig.LayersPerBlock;
-  FConfigUNetInChannels := FUNetConfig.InChannels;
-  FVaeConfig := ReadVaeDecoderConfigFromJSONFile(ComponentFolder('vae') +
-    'config.json');
-  if FUNetConfig.UseAddEmbedding then
-    ImportError('TStableDiffusionPipeline: the unet uses SDXL ' +
-      'addition_embed_type "text_time"; SDXL is not supported yet.');
-  // An inpainting UNet takes latents | mask | masked-image latents, an
-  // InstructPix2Pix one latents | image latents, a depth2img one latents |
-  // depth, an x4 upscaler one latents | the RGB low-res image.
-  if ((FUNetConfig.InChannels <> FVaeConfig.LatentChannels) and
-    (FUNetConfig.InChannels <> FVaeConfig.LatentChannels + 3) and
-    (FUNetConfig.InChannels <> 2 * FVaeConfig.LatentChannels + 1) and
-    (FUNetConfig.InChannels <> 2 * FVaeConfig.LatentChannels) and
-    (FUNetConfig.InChannels <> FVaeConfig.LatentChannels + 1)) or
-    (FUNetConfig.OutChannels <> FVaeConfig.LatentChannels) then
-    ImportError('TStableDiffusionPipeline: unet in/out_channels ' +
-      IntToStr(FUNetConfig.InChannels) + '/' +
-      IntToStr(FUNetConfig.OutChannels) + ' do not fit vae latent_channels ' +
-      IntToStr(FVaeConfig.LatentChannels) + '.');
-  if FTextConfig.Text.HiddenSize <> FUNetConfig.CrossAttentionDim then
-    ImportError('TStableDiffusionPipeline: text encoder hidden_size ' +
-      IntToStr(FTextConfig.Text.HiddenSize) + ' <> unet cross_attention_dim ' +
-      IntToStr(FUNetConfig.CrossAttentionDim) + '.');
+end;
+
+function TStableDiffusionPipeline.GetTextConfig(): TClipConfig;
+begin
+  Result := FTextEncoderSlots[0].Config;
+end;
+
+procedure TStableDiffusionPipeline.FreeTextEncoderNets();
+var
+  SlotPos: integer;
+begin
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    FreeAndNil(FTextEncoderSlots[SlotPos].Net);
 end;
 
 destructor TStableDiffusionPipeline.Destroy();
 var
-  CachePos: integer;
+  CachePos, SlotPos: integer;
 begin
   UnloadComponents();
   for CachePos := 0 to High(FDeepCaches) do FDeepCaches[CachePos].Free;
@@ -111896,8 +112238,11 @@ begin
   {$IFDEF OpenCL}
   FOpenCLDevices.Free;
   {$ENDIF}
-  FTokenizer.Free;
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    FTextEncoderSlots[SlotPos].Tokenizer.Free;
   FInversionVectors.Free;
+  FNegativePooledEmbeds.Free;
+  FPooledPromptEmbeds.Free;
   FNegativePromptEmbeds.Free;
   FScheduler.Free;
   inherited Destroy;
@@ -112045,14 +112390,14 @@ end;
 
 procedure TStableDiffusionPipeline.SetTextEncoderInt8(Value: boolean);
 begin
-  if Value <> FTextEncoderInt8 then FreeAndNil(FTextEncoder);
+  if Value <> FTextEncoderInt8 then FreeTextEncoderNets();
   FTextEncoderInt8 := Value;
 end;
 
 procedure TStableDiffusionPipeline.FreeKeptComponents();
 begin
   Inc(FComponentEpoch);
-  FreeAndNil(FTextEncoder);
+  FreeTextEncoderNets();
   FreeAndNil(FUNet);
   FreeAndNil(FVaeDecoder);
   FreeAndNil(FVaeEncoder);
@@ -112065,7 +112410,7 @@ end;
 procedure TStableDiffusionPipeline.LoadComponents(Width, Height: integer);
 var
   DeepCacheLayout: TSDUNetDeepCacheLayout;
-  GridX, GridY: integer;
+  GridX, GridY, SlotPos: integer;
 begin
   BeginOpenCLWatch();
   try
@@ -112074,7 +112419,8 @@ begin
     LatentGridFor(Width, Height, GridX, GridY);
     FKeepComponents := true;
     try
-      AcquireTextEncoder(FMaxTokenCount, FClipSkip);
+      for SlotPos := 0 to FTextEncoderCount - 1 do
+        AcquireTextEncoder(SlotPos, FMaxTokenCount, FClipSkip);
       AcquireUNet(GridX, GridY, FMaxTokenCount,
         ActiveConditioner().UNetWithControl(),
         ActiveConditioner().UNetWithAdapter(),
@@ -112113,22 +112459,26 @@ begin
   Result.TextSeqLen := TextSeqLen;
 end;
 
-function TStableDiffusionPipeline.AcquireTextEncoder(SeqLen,
+function TStableDiffusionPipeline.AcquireTextEncoder(SlotPos, SeqLen,
   ClipSkip: integer): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
   ExtraTokenRows: TNNetVolume;
   SkippedConfig: TClipConfig;
+  HiddenStateLayers: TNNetLayerRefArr;
+  ProjectionTensorName: string;
+  HiddenStatePos: integer;
 begin
-  if Assigned(FTextEncoder) and (FTextEncoderSeqLen = SeqLen) and
-    (FTextEncoderClipSkip = ClipSkip) then
-    exit(FTextEncoder);
+  if Assigned(FTextEncoderSlots[SlotPos].Net) and
+    (FTextEncoderSlots[SlotPos].NetSeqLen = SeqLen) and
+    (FTextEncoderSlots[SlotPos].NetClipSkip = ClipSkip) then
+    exit(FTextEncoderSlots[SlotPos].Net);
   DoPhase(sdphLoadTextEncoder);
   // The old net goes first: peak memory stays one text encoder.
-  FreeAndNil(FTextEncoder);
+  FreeAndNil(FTextEncoderSlots[SlotPos].Net);
   ExtraTokenRows := nil;
   Reader := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
-    ComponentFolder('text_encoder'), 'model'));
+    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
   Inc(FWeightFileLoadCount);
   if Length(FLoRAFiles) > 0 then
   begin
@@ -112136,22 +112486,43 @@ begin
     if not Reader.HasTensor('text_model.embeddings.token_embedding.weight') then
       Reader.RenameTensorPrefix('', 'text_model.');
     Reader := CreateLoRAMergeChain(Reader, FLoRAFiles, FLoRAScales,
-      SDTextEncoderLoRAStripPrefixes, [], {SkipUnprefixed=}true);
+      FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
   end;
   try
-    if FInversionVectors.Count > 0 then
+    if (SlotPos = 0) and (FInversionVectors.Count > 0) then
     begin
       ExtraTokenRows := TNNetVolume.Create();
       FInversionVectors.ConcatInto(ExtraTokenRows);
     end;
-    SkippedConfig := FTextConfig;
-    Dec(SkippedConfig.Text.NumLayers, ClipSkip);
-    Result := BuildClipTextTower(Reader, SkippedConfig, SeqLen, '',
-      {pTrainable=}false, ExtraTokenRows, FTextEncoderInt8);
+    SkippedConfig := FTextEncoderSlots[SlotPos].Config;
+    ProjectionTensorName := '';
+    HiddenStatePos := -1;
+    if FTextEncoderCount > 1 then
+    begin
+      // SDXL: hidden state N - 1 - ClipSkip without final_layer_norm; slot 1
+      // also text_projection of the last block's final_layer_norm.
+      HiddenStatePos := SkippedConfig.Text.NumLayers - 1 - ClipSkip;
+      if SlotPos = 0 then SkippedConfig.Text.NumLayers := HiddenStatePos
+      else ProjectionTensorName := 'text_projection.weight';
+    end
+    else Dec(SkippedConfig.Text.NumLayers, ClipSkip);
+    Result := BuildClipTextTower(Reader, SkippedConfig, SeqLen,
+      ProjectionTensorName, {pTrainable=}false, HiddenStateLayers,
+      ExtraTokenRows, FTextEncoderInt8);
   finally
     ExtraTokenRows.Free;
     Reader.Free;
   end;
+  FTextEncoderSlots[SlotPos].NetHiddenState := nil;
+  FTextEncoderSlots[SlotPos].NetProjection := nil;
+  if HiddenStatePos >= 0 then
+  begin
+    FTextEncoderSlots[SlotPos].NetHiddenState :=
+      HiddenStateLayers[HiddenStatePos];
+    FTextEncoderSlots[SlotPos].NetHiddenState.OutputPinned := true;
+  end;
+  if ProjectionTensorName <> '' then
+    FTextEncoderSlots[SlotPos].NetProjection := Result.GetLastLayer();
   try
     PrepareComponent(Result, FTextEncoderInt8);
   except
@@ -112160,9 +112531,9 @@ begin
   end;
   if FKeepComponents then
   begin
-    FTextEncoder := Result;
-    FTextEncoderSeqLen := SeqLen;
-    FTextEncoderClipSkip := ClipSkip;
+    FTextEncoderSlots[SlotPos].Net := Result;
+    FTextEncoderSlots[SlotPos].NetSeqLen := SeqLen;
+    FTextEncoderSlots[SlotPos].NetClipSkip := ClipSkip;
   end;
 end;
 
@@ -112697,7 +113068,7 @@ end;
 
 procedure TStableDiffusionPipeline.LoRAsChanged();
 begin
-  FreeAndNil(FTextEncoder);
+  FreeTextEncoderNets();
   FreeAndNil(FUNet);
   FreeAndNil(FUNetOwner);
   Inc(FComponentEpoch);
@@ -112769,12 +113140,88 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.SetNegativePromptEmbeds(
-  Embeds: TNNetVolume);
+  Embeds: TNNetVolume; Pooled: TNNetVolume);
 begin
+  if Assigned(Pooled) or FUNetConfig.UseAddEmbedding then
+    CopyPooledEmbeds('SetNegativePromptEmbeds', Pooled, FNegativePooledEmbeds);
   FNegativePromptEmbeds.ReSize(Embeds);
   FNegativePromptEmbeds.Copy(Embeds);
   FHasNegativePromptEmbeds := true;
   FNegativeEmbedsFromPrompt := false;
+end;
+
+procedure TStableDiffusionPipeline.SetPooledPromptEmbeds(Pooled: TNNetVolume);
+begin
+  CopyPooledEmbeds('SetPooledPromptEmbeds', Pooled, FPooledPromptEmbeds);
+  FHasPooledPromptEmbeds := true;
+end;
+
+procedure TStableDiffusionPipeline.CopyPooledEmbeds(const Caller: string;
+  Pooled, Dest: TNNetVolume);
+begin
+  if not FUNetConfig.UseAddEmbedding then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': a pooled vector ' +
+      'needs the SDXL unet of a two text encoder pipeline.');
+  if Pooled = nil then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': an SDXL unet needs ' +
+      'the pooled vector (EncodePrompt''s PooledEmbeds).');
+  if Pooled.Size <> FUNetConfig.AdditionEmbedTextDim then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': pooled vector of ' +
+      IntToStr(Pooled.Size) + ' values, the unet takes ' +
+      IntToStr(FUNetConfig.AdditionEmbedTextDim) + '.');
+  Dest.ReSize(Pooled);
+  Dest.Copy(Pooled);
+end;
+
+function TStableDiffusionPipeline.IsNegativePromptZeroed(): boolean;
+begin
+  Result := (FTextEncoderCount > 1) and FForceZerosForEmptyPrompt and
+    (FNegativePrompt = '');
+end;
+
+procedure TStableDiffusionPipeline.SetForceZerosForEmptyPrompt(Value: boolean);
+begin
+  if Value = FForceZerosForEmptyPrompt then exit;
+  FForceZerosForEmptyPrompt := Value;
+  if FNegativeEmbedsFromPrompt then FHasNegativePromptEmbeds := false;
+end;
+
+procedure TStableDiffusionPipeline.SizeTimeIds(
+  const Size: TSDXLSizeConditioning; Width, Height: integer;
+  var TimeIds: array of TNeuralFloat);
+
+  function SideOrPass(Side, PassSide: integer): integer;
+  begin
+    if Side > 0 then Result := Side
+    else Result := PassSide;
+  end;
+
+begin
+  TimeIds[0] := SideOrPass(Size.OriginalHeight, Height);
+  TimeIds[1] := SideOrPass(Size.OriginalWidth, Width);
+  TimeIds[2] := Size.CropTop;
+  TimeIds[3] := Size.CropLeft;
+  TimeIds[4] := SideOrPass(Size.TargetHeight, Height);
+  TimeIds[5] := SideOrPass(Size.TargetWidth, Width);
+end;
+
+function TStableDiffusionPipeline.GetNegativeSizeConditioning():
+  TSDXLSizeConditioning;
+begin
+  if FHasNegativeSizeConditioning then Result := FNegativeSizeConditioning
+  else Result := FSizeConditioning;
+end;
+
+procedure TStableDiffusionPipeline.SetNegativeSizeConditioning(
+  const Value: TSDXLSizeConditioning);
+begin
+  FNegativeSizeConditioning := Value;
+  FHasNegativeSizeConditioning := true;
+end;
+
+procedure TStableDiffusionPipeline.ClearNegativeSizeConditioning();
+begin
+  FHasNegativeSizeConditioning := false;
 end;
 
 procedure TStableDiffusionPipeline.ClearNegativePrompt();
@@ -112789,29 +113236,34 @@ begin
   else Result := Token + '_' + IntToStr(VectorPos);
 end;
 
-procedure TStableDiffusionPipeline.EnsureTokenizer();
+procedure TStableDiffusionPipeline.EnsureTokenizer(SlotPos: integer);
 var
   Folder: string;
+  Tokenizer: TNeuralHFTokenizer;
   ConceptPos, MaxConceptPos: integer;
 begin
-  if Assigned(FTokenizer) then exit;
-  Folder := ComponentFolder('tokenizer');
-  FTokenizer := TNeuralHFTokenizer.Create();
+  if Assigned(FTextEncoderSlots[SlotPos].Tokenizer) then exit;
+  Folder := ComponentFolder(FTextEncoderSlots[SlotPos].TokenizerFolder);
+  Tokenizer := TNeuralHFTokenizer.Create();
+  FTextEncoderSlots[SlotPos].Tokenizer := Tokenizer;
   try
     // transformers prefers the fast tokenizer.json when the folder has one.
     if FileExists(Folder + 'tokenizer.json') then
-      FTokenizer.LoadFromFile(Folder + 'tokenizer.json')
+      Tokenizer.LoadFromFile(Folder + 'tokenizer.json')
     else
-      FTokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json',
+      Tokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json',
         Folder + 'merges.txt');
     // transformers splits the pad token out of prompts (SD 2.x: every "!").
-    if FTokenizer.TokenToId(FPadToken) >= 0 then
-      FTokenizer.AddSpecialToken(FPadToken);
-    MaxConceptPos := High(FInversionTokens);
-    for ConceptPos := 0 to MaxConceptPos do
-      RegisterInversionTokens(ConceptPos);
+    if Tokenizer.TokenToId(FTextEncoderSlots[SlotPos].PadToken) >= 0 then
+      Tokenizer.AddSpecialToken(FTextEncoderSlots[SlotPos].PadToken);
+    if SlotPos = 0 then
+    begin
+      MaxConceptPos := High(FInversionTokens);
+      for ConceptPos := 0 to MaxConceptPos do
+        RegisterInversionTokens(ConceptPos);
+    end;
   except
-    FreeAndNil(FTokenizer);
+    FreeAndNil(FTextEncoderSlots[SlotPos].Tokenizer);
     raise;
   end;
 end;
@@ -112820,24 +113272,26 @@ procedure TStableDiffusionPipeline.RegisterInversionTokens(
   ConceptPos: integer);
 var
   FirstId, TokenId, PriorPos, MaxPriorPos, VectorPos, MaxVectorPos: integer;
+  EncoderConfig: TClipConfig;
 begin
-  FirstId := FTextConfig.TextVocabSize;
+  EncoderConfig := FTextEncoderSlots[0].Config;
+  FirstId := EncoderConfig.TextVocabSize;
   MaxPriorPos := ConceptPos - 1;
   for PriorPos := 0 to MaxPriorPos do
     Inc(FirstId, FInversionVectors[PriorPos].Size div
-      FTextConfig.Text.HiddenSize);
+      EncoderConfig.Text.HiddenSize);
   MaxVectorPos := FInversionVectors[ConceptPos].Size div
-    FTextConfig.Text.HiddenSize - 1;
+    EncoderConfig.Text.HiddenSize - 1;
   for VectorPos := 0 to MaxVectorPos do
   begin
-    TokenId := FTokenizer.AddToken(
+    TokenId := FTextEncoderSlots[0].Tokenizer.AddToken(
       InversionTokenName(FInversionTokens[ConceptPos], VectorPos));
     if TokenId <> FirstId + VectorPos then
       ImportError('TStableDiffusionPipeline: textual inversion token "' +
         InversionTokenName(FInversionTokens[ConceptPos], VectorPos) +
         '" got tokenizer id ' + IntToStr(TokenId) + ', but its embedding ' +
         'row is ' + IntToStr(FirstId + VectorPos) + ' (the tokenizer and ' +
-        'text_encoder vocab_size ' + IntToStr(FTextConfig.TextVocabSize) +
+        'text_encoder vocab_size ' + IntToStr(EncoderConfig.TextVocabSize) +
         ' disagree).');
   end;
 end;
@@ -112852,6 +113306,10 @@ var
   TensorName, CandidateToken: string;
   Hidden, DimCount, VectorPos, MaxVectorPos, ConceptPos: integer;
 begin
+  if FTextEncoderCount > 1 then
+    ImportError('TStableDiffusionPipeline.LoadTextualInversion: an SDXL ' +
+      'pipeline has two text encoders; textual inversion is not supported ' +
+      'on it.');
   Vectors := TNNetVolume.Create();
   try
     Reader := CreatePretrainedTensorReader(FileName);
@@ -112884,22 +113342,23 @@ begin
         ImportError('LoadTextualInversion: "' + TensorName + '" has shape ' +
           Reader.ShapeAsString(TensorName) + ', not [N, hidden].');
       Hidden := Reader.DimSize(TensorName, DimCount - 1);
-      if Hidden <> FTextConfig.Text.HiddenSize then
+      if Hidden <> FTextEncoderSlots[0].Config.Text.HiddenSize then
         ImportError('LoadTextualInversion: ' + FileName + ' holds vectors ' +
           'of width ' + IntToStr(Hidden) + ', the text encoder hidden_size ' +
-          'is ' + IntToStr(FTextConfig.Text.HiddenSize) +
+          'is ' + IntToStr(FTextEncoderSlots[0].Config.Text.HiddenSize) +
           ' (an embedding trained for another model?).');
       Reader.LoadTensorFlat(TensorName, Vectors);
     finally
       Reader.Free;
     end;
-    EnsureTokenizer();
+    EnsureTokenizer(0);
     MaxVectorPos := Vectors.Size div Hidden - 1;
     for VectorPos := 0 to MaxVectorPos do
     begin
       CandidateToken := InversionTokenName(Result, VectorPos);
-      if (FTokenizer.TokenToId(CandidateToken) >= 0) or
-        (FTokenizer.TokenToId(LowerCase(CandidateToken)) >= 0) then
+      if (FTextEncoderSlots[0].Tokenizer.TokenToId(CandidateToken) >= 0) or
+        (FTextEncoderSlots[0].Tokenizer.TokenToId(
+          LowerCase(CandidateToken)) >= 0) then
         ImportError('LoadTextualInversion: token "' + CandidateToken +
           '" is already in the tokenizer; pass another token.');
     end;
@@ -112913,14 +113372,14 @@ begin
     except
       SetLength(FInversionTokens, ConceptPos);
       FInversionVectors.Delete(ConceptPos);
-      FreeAndNil(FTokenizer);
+      FreeAndNil(FTextEncoderSlots[0].Tokenizer);
       raise;
     end;
   finally
     Vectors.Free;
   end;
   // A kept encoder lacks the new rows; a negative prompt may use the token.
-  FreeAndNil(FTextEncoder);
+  FreeAndNil(FTextEncoderSlots[0].Net);
   if FNegativePrompt <> '' then FHasNegativePromptEmbeds := false;
 end;
 
@@ -112935,15 +113394,15 @@ var
 begin
   Result := Prompt;
   if Length(FInversionTokens) = 0 then exit;
-  EnsureTokenizer();
-  TextIds := FTokenizer.Encode(Prompt);
+  EnsureTokenizer(0);
+  TextIds := FTextEncoderSlots[0].Tokenizer.Encode(Prompt);
   MaxIdPos := High(TextIds);
-  ConceptId := FTextConfig.TextVocabSize;
+  ConceptId := FTextEncoderSlots[0].Config.TextVocabSize;
   MaxConceptPos := High(FInversionTokens);
   for ConceptPos := 0 to MaxConceptPos do
   begin
     VectorCount := FInversionVectors[ConceptPos].Size div
-      FTextConfig.Text.HiddenSize;
+      FTextEncoderSlots[0].Config.Text.HiddenSize;
     IsUsed := false;
     for IdPos := 0 to MaxIdPos do
       if TextIds[IdPos] = ConceptId then IsUsed := true;
@@ -113140,14 +113599,18 @@ begin
   SetLength(Result, RunEnd + 1);
 end;
 
-function TStableDiffusionPipeline.TokenizePrompt(
-  const Prompt: string): TNeuralIntegerArray;
+function TStableDiffusionPipeline.TokenizePrompt(const Prompt: string;
+  SlotPos: integer): TNeuralIntegerArray;
 var
   Weights: TNeuralFloatDynArr;
 begin
-  EnsureTokenizer();
-  LayoutPromptChunks(FTokenizer.Encode(ExpandInversionTokens(Prompt)), nil, nil,
-    1, Result, Weights);
+  if (SlotPos < 0) or (SlotPos >= FTextEncoderCount) then
+    ImportError('TStableDiffusionPipeline.TokenizePrompt: SlotPos ' +
+      IntToStr(SlotPos) + ' is outside 0..' +
+      IntToStr(FTextEncoderCount - 1) + '.');
+  EnsureTokenizer(SlotPos);
+  LayoutPromptChunks(SlotPos, FTextEncoderSlots[SlotPos].Tokenizer.Encode(
+    ExpandInversionTokens(Prompt)), nil, nil, 1, Result, Weights);
 end;
 
 function TStableDiffusionPipeline.PromptSpans(
@@ -113173,7 +113636,7 @@ var
   PlainText, TokenText: string;
   SpanPos, MaxSpanPos, IdPos, MaxIdPos, TrimStart, TrimLength: integer;
 begin
-  PromptTextIds(Prompt, TextIds, Weights, ChunkStarts);
+  PromptTextIds(0, Prompt, TextIds, Weights, ChunkStarts);
   if Length(ChunkStarts) > 2 then
     ImportError('TStableDiffusionPipeline.PromptWordTokens: "' + Prompt +
       '" takes ' + IntToStr(High(ChunkStarts)) + ' chunks; word alignment ' +
@@ -113185,14 +113648,14 @@ begin
     if not Spans[SpanPos].IsChunkBreak then
       PlainText := PlainText + Spans[SpanPos].Text;
   Words := PlainText.Split([' ']);
-  LayoutPromptChunks(TextIds, nil, nil, 1, ChunkIds, ChunkWeights);
+  LayoutPromptChunks(0, TextIds, nil, nil, 1, ChunkIds, ChunkWeights);
   TokenIds := Copy(ChunkIds, 0, Length(TextIds) + 2);
   SetLength(TokenTextLengths, Length(TextIds));
   MaxIdPos := High(TextIds);
   for IdPos := 0 to MaxIdPos do
   begin
     // tokenizer.decode([id]).strip("#") of the reference.
-    TokenText := Trim(FTokenizer.Decode([TextIds[IdPos]]));
+    TokenText := Trim(FTextEncoderSlots[0].Tokenizer.Decode([TextIds[IdPos]]));
     TrimStart := 1;
     TrimLength := Length(TokenText);
     while (TrimLength > 0) and (TokenText[TrimStart] = '#') do
@@ -113240,7 +113703,8 @@ begin
   end;
 end;
 
-procedure TStableDiffusionPipeline.PromptTextIds(const Prompt: string;
+procedure TStableDiffusionPipeline.PromptTextIds(SlotPos: integer;
+  const Prompt: string;
   out TextIds: TNeuralIntegerArray; out Weights: TNeuralFloatDynArr;
   out ChunkStarts: TNeuralIntegerArray);
 var
@@ -113269,7 +113733,7 @@ var
   end;
 
 begin
-  EnsureTokenizer();
+  EnsureTokenizer(SlotPos);
   Spans := PromptSpans(Prompt);
   TextIds := nil;
   Weights := nil;
@@ -113285,7 +113749,7 @@ begin
       AddSegmentChunks(true);
       continue;
     end;
-    SpanIds := FTokenizer.Encode(Spans[SpanPos].Text);
+    SpanIds := FTextEncoderSlots[SlotPos].Tokenizer.Encode(Spans[SpanPos].Text);
     SetLength(TextIds, TextCount + Length(SpanIds));
     SetLength(Weights, TextCount + Length(SpanIds));
     MaxIdPos := High(SpanIds);
@@ -113309,18 +113773,21 @@ begin
     Result := Min(Result, Max(MaxChunkCount, MinChunkCount));
 end;
 
-procedure TStableDiffusionPipeline.LayoutPromptChunks(
+procedure TStableDiffusionPipeline.LayoutPromptChunks(SlotPos: integer;
   const TextIds: TNeuralIntegerArray; const TextWeights: TNeuralFloatDynArr;
   const ChunkStarts: TNeuralIntegerArray; ChunkCount: integer;
   out ChunkIds: TNeuralIntegerArray; out ChunkWeights: TNeuralFloatDynArr);
 var
+  Tokenizer: TNeuralHFTokenizer;
   PadId, ChunkTextCount, ChunkPos, MaxChunkPos, ChunkStart, TextStart: integer;
   TextCount, TokenPos, MaxTokenPos, StartedChunkCount: integer;
 begin
-  EnsureTokenizer();
-  PadId := FTokenizer.TokenToId(FPadToken);
+  EnsureTokenizer(SlotPos);
+  Tokenizer := FTextEncoderSlots[SlotPos].Tokenizer;
+  PadId := Tokenizer.TokenToId(FTextEncoderSlots[SlotPos].PadToken);
   if PadId < 0 then
-    ImportError('TStableDiffusionPipeline: pad token "' + FPadToken +
+    ImportError('TStableDiffusionPipeline: pad token "' +
+      FTextEncoderSlots[SlotPos].PadToken +
       '" is not in the tokenizer vocabulary.');
   ChunkTextCount := FMaxTokenCount - 2;
   SetLength(ChunkIds, ChunkCount * FMaxTokenCount);
@@ -113347,14 +113814,14 @@ begin
       TextStart := 0;
       TextCount := 0;
     end;
-    ChunkIds[ChunkStart] := FTokenizer.BosId;
+    ChunkIds[ChunkStart] := Tokenizer.BosId;
     for TokenPos := 1 to TextCount do
       ChunkIds[ChunkStart + TokenPos] := TextIds[TextStart + TokenPos - 1];
     if Length(TextWeights) > 0 then
       for TokenPos := 1 to TextCount do
         ChunkWeights[ChunkStart + TokenPos] :=
           TextWeights[TextStart + TokenPos - 1];
-    ChunkIds[ChunkStart + TextCount + 1] := FTokenizer.EosId;
+    ChunkIds[ChunkStart + TextCount + 1] := Tokenizer.EosId;
     MaxTokenPos := FMaxTokenCount - 1;
     for TokenPos := TextCount + 2 to MaxTokenPos do
       ChunkIds[ChunkStart + TokenPos] := PadId;
@@ -113367,8 +113834,8 @@ var
   TextIds, ChunkStarts: TNeuralIntegerArray;
   TextWeights: TNeuralFloatDynArr;
 begin
-  PromptTextIds(Prompt, TextIds, TextWeights, ChunkStarts);
-  LayoutPromptChunks(TextIds, TextWeights, ChunkStarts,
+  PromptTextIds(0, Prompt, TextIds, TextWeights, ChunkStarts);
+  LayoutPromptChunks(0, TextIds, TextWeights, ChunkStarts,
     PromptChunkCount(High(ChunkStarts), MinChunkCount, FMaxPromptChunkCount),
     Result, Weights);
 end;
@@ -113408,20 +113875,126 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.EncodePromptList(
-  const Prompts: array of string; const Embeds: array of TNNetVolume;
+  const Prompts: array of string; const Embeds, PooledEmbeds: array of TNNetVolume;
   MinChunkCount, MaxChunkCount: integer; RepeatChunks: boolean);
 var
   TextIdLists, ChunkStartLists, TokenLists: array of TNeuralIntegerArray;
   TextWeightLists, ChunkWeightLists: array of TNeuralFloatDynArr;
   ChunkIds: TNeuralIntegerArray;
-  // Per prompt: the chunks it encodes and the first of them in TokenLists.
-  OwnChunkCounts, FirstListPos: TNeuralIntegerArray;
-  ChunkEmbeds: array of TNNetVolume;
-  OwnEmbeds: TNNetVolume;
-  ChunkCount, PromptPos, MaxPromptPos, ChunkPos, MaxChunkPos: integer;
-  ListPos, MaxListPos, TokenSize, NeededChunkCount, TextCount: integer;
-  OwnChunkCount, ChunkValueCount: integer;
+  // Per prompt: the chunks it encodes, the first of them in TokenLists, and the
+  // chunks its text needs in slot 0.
+  OwnChunkCounts, FirstListPos, NeededChunkCounts: TNeuralIntegerArray;
+  // Two slots: each slot's embeds of every prompt, before the concatenation.
+  SlotEmbeds: array[0..1] of TNNetVolumeList;
+  SlotPos, ConcatPromptPos, MaxPromptPos: integer;
+
+  // Slot SlotPos's embeds of every prompt (and its pooled vectors, when asked).
+  procedure EncodeSlot();
+  var
+    ChunkEmbeds, ChunkPooled: array of TNNetVolume;
+    OwnEmbeds, SlotOutput: TNNetVolume;
+    PromptPos, ChunkCount, ChunkPos, MaxChunkPos, ListPos, MaxListPos,
+      TokenSize: integer;
+    NeededChunkCount, TextCount, OwnChunkCount, ChunkValueCount: integer;
+    IsPooledSlot: boolean;
+  begin
+    ChunkCount := Max(MinChunkCount, 1);
+    for PromptPos := 0 to MaxPromptPos do
+    begin
+      PromptTextIds(SlotPos, Prompts[PromptPos], TextIdLists[PromptPos],
+        TextWeightLists[PromptPos], ChunkStartLists[PromptPos]);
+      NeededChunkCount := High(ChunkStartLists[PromptPos]);
+      if SlotPos = 0 then NeededChunkCounts[PromptPos] := NeededChunkCount
+      else if NeededChunkCount <> NeededChunkCounts[PromptPos] then
+        ImportError('TStableDiffusionPipeline: prompt "' +
+          Copy(Prompts[PromptPos], 1, 40) + '" takes ' +
+          IntToStr(NeededChunkCounts[PromptPos]) + ' chunks in ' +
+          FTextEncoderSlots[0].TokenizerFolder + ' and ' +
+          IntToStr(NeededChunkCount) + ' in ' +
+          FTextEncoderSlots[SlotPos].TokenizerFolder + '.');
+      OwnChunkCounts[PromptPos] := PromptChunkCount(NeededChunkCount,
+        MinChunkCount, MaxChunkCount);
+      ChunkCount := Max(ChunkCount, OwnChunkCounts[PromptPos]);
+    end;
+    ListPos := 0;
+    for PromptPos := 0 to MaxPromptPos do
+    begin
+      if not RepeatChunks then OwnChunkCounts[PromptPos] := ChunkCount;
+      FirstListPos[PromptPos] := ListPos;
+      Inc(ListPos, OwnChunkCounts[PromptPos]);
+    end;
+    SetLength(TokenLists, ListPos);
+    MaxChunkPos := ChunkCount - 1;
+    for PromptPos := 0 to MaxPromptPos do
+    begin
+      OwnChunkCount := OwnChunkCounts[PromptPos];
+      NeededChunkCount := High(ChunkStartLists[PromptPos]);
+      if (SlotPos = 0) and (NeededChunkCount > OwnChunkCount) then
+      begin
+        TextCount := Length(TextIdLists[PromptPos]);
+        if FPromptNotice <> '' then FPromptNotice := FPromptNotice + ' ';
+        FPromptNotice := FPromptNotice + 'Prompt "' +
+          Copy(Prompts[PromptPos], 1, 40) + '..." has ' + IntToStr(TextCount) +
+          ' tokens in ' + IntToStr(NeededChunkCount) + ' chunks; the last ' +
+          IntToStr(NeededChunkCount - OwnChunkCount) + ' chunks (' +
+          IntToStr(TextCount - ChunkStartLists[PromptPos][OwnChunkCount]) +
+          ' tokens) were cut (' + IntToStr(OwnChunkCount) + ' chunks of ' +
+          IntToStr(FMaxTokenCount - 2) + ').';
+      end;
+      LayoutPromptChunks(SlotPos, TextIdLists[PromptPos],
+        TextWeightLists[PromptPos], ChunkStartLists[PromptPos], OwnChunkCount,
+        ChunkIds, ChunkWeightLists[PromptPos]);
+      for ChunkPos := 0 to OwnChunkCount - 1 do
+        TokenLists[FirstListPos[PromptPos] + ChunkPos] :=
+          Copy(ChunkIds, ChunkPos * FMaxTokenCount, FMaxTokenCount);
+    end;
+    IsPooledSlot := (Length(PooledEmbeds) > 0) and (SlotPos = 1);
+    MaxListPos := High(TokenLists);
+    SetLength(ChunkEmbeds, MaxListPos + 1);
+    ChunkPooled := nil;
+    if IsPooledSlot then SetLength(ChunkPooled, MaxListPos + 1);
+    for ListPos := 0 to MaxListPos do
+    begin
+      ChunkEmbeds[ListPos] := TNNetVolume.Create();
+      if IsPooledSlot then ChunkPooled[ListPos] := TNNetVolume.Create();
+    end;
+    OwnEmbeds := TNNetVolume.Create();
+    try
+      EncodeTokenIdLists(SlotPos, TokenLists, ChunkEmbeds, FClipSkip,
+        ChunkPooled);
+      TokenSize := ChunkEmbeds[0].Depth;
+      ChunkValueCount := FMaxTokenCount * TokenSize;
+      for PromptPos := 0 to MaxPromptPos do
+      begin
+        // The prompt's own chunks, weighted; a shorter one then tiles them.
+        OwnChunkCount := OwnChunkCounts[PromptPos];
+        OwnEmbeds.ReSize(OwnChunkCount * FMaxTokenCount, 1, TokenSize);
+        for ChunkPos := 0 to OwnChunkCount - 1 do
+          Move(ChunkEmbeds[FirstListPos[PromptPos] + ChunkPos].FData[0],
+            OwnEmbeds.FData[ChunkPos * ChunkValueCount],
+            ChunkValueCount * SizeOf(TNeuralFloat));
+        ApplyPromptWeights(OwnEmbeds, ChunkWeightLists[PromptPos]);
+        if FTextEncoderCount = 1 then SlotOutput := Embeds[PromptPos]
+        else SlotOutput := SlotEmbeds[SlotPos][PromptPos];
+        SlotOutput.ReSize(ChunkCount * FMaxTokenCount, 1, TokenSize);
+        for ChunkPos := 0 to MaxChunkPos do
+          Move(OwnEmbeds.FData[(ChunkPos mod OwnChunkCount) * ChunkValueCount],
+            SlotOutput.FData[ChunkPos * ChunkValueCount],
+            ChunkValueCount * SizeOf(TNeuralFloat));
+        if IsPooledSlot then
+          PooledEmbeds[PromptPos].Copy(ChunkPooled[FirstListPos[PromptPos]]);
+      end;
+    finally
+      OwnEmbeds.Free;
+      for ListPos := 0 to MaxListPos do ChunkEmbeds[ListPos].Free;
+      for ListPos := 0 to High(ChunkPooled) do ChunkPooled[ListPos].Free;
+    end;
+  end;
+
 begin
+  if (Length(PooledEmbeds) > 0) and (FTextEncoderCount < 2) then
+    ImportError('TStableDiffusionPipeline: a pooled vector needs the two ' +
+      'text encoders of an SDXL pipeline.');
   MaxPromptPos := High(Prompts);
   SetLength(TextIdLists, MaxPromptPos + 1);
   SetLength(ChunkStartLists, MaxPromptPos + 1);
@@ -113429,74 +114002,25 @@ begin
   SetLength(ChunkWeightLists, MaxPromptPos + 1);
   SetLength(OwnChunkCounts, MaxPromptPos + 1);
   SetLength(FirstListPos, MaxPromptPos + 1);
-  ChunkCount := Max(MinChunkCount, 1);
-  for PromptPos := 0 to MaxPromptPos do
-  begin
-    PromptTextIds(Prompts[PromptPos], TextIdLists[PromptPos],
-      TextWeightLists[PromptPos], ChunkStartLists[PromptPos]);
-    OwnChunkCounts[PromptPos] := PromptChunkCount(
-      High(ChunkStartLists[PromptPos]), MinChunkCount, MaxChunkCount);
-    ChunkCount := Max(ChunkCount, OwnChunkCounts[PromptPos]);
-  end;
-  ListPos := 0;
-  for PromptPos := 0 to MaxPromptPos do
-  begin
-    if not RepeatChunks then OwnChunkCounts[PromptPos] := ChunkCount;
-    FirstListPos[PromptPos] := ListPos;
-    Inc(ListPos, OwnChunkCounts[PromptPos]);
-  end;
-  SetLength(TokenLists, ListPos);
-  MaxChunkPos := ChunkCount - 1;
-  for PromptPos := 0 to MaxPromptPos do
-  begin
-    OwnChunkCount := OwnChunkCounts[PromptPos];
-    NeededChunkCount := High(ChunkStartLists[PromptPos]);
-    if NeededChunkCount > OwnChunkCount then
-    begin
-      TextCount := Length(TextIdLists[PromptPos]);
-      if FPromptNotice <> '' then FPromptNotice := FPromptNotice + ' ';
-      FPromptNotice := FPromptNotice + 'Prompt "' +
-        Copy(Prompts[PromptPos], 1, 40) + '..." has ' + IntToStr(TextCount) +
-        ' tokens in ' + IntToStr(NeededChunkCount) + ' chunks; the last ' +
-        IntToStr(NeededChunkCount - OwnChunkCount) + ' chunks (' +
-        IntToStr(TextCount - ChunkStartLists[PromptPos][OwnChunkCount]) +
-        ' tokens) were cut (' + IntToStr(OwnChunkCount) + ' chunks of ' +
-        IntToStr(FMaxTokenCount - 2) + ').';
-    end;
-    LayoutPromptChunks(TextIdLists[PromptPos], TextWeightLists[PromptPos],
-      ChunkStartLists[PromptPos], OwnChunkCount, ChunkIds,
-      ChunkWeightLists[PromptPos]);
-    for ChunkPos := 0 to OwnChunkCount - 1 do
-      TokenLists[FirstListPos[PromptPos] + ChunkPos] :=
-        Copy(ChunkIds, ChunkPos * FMaxTokenCount, FMaxTokenCount);
-  end;
-  MaxListPos := High(TokenLists);
-  SetLength(ChunkEmbeds, MaxListPos + 1);
-  for ListPos := 0 to MaxListPos do ChunkEmbeds[ListPos] := TNNetVolume.Create();
-  OwnEmbeds := TNNetVolume.Create();
+  SetLength(NeededChunkCounts, MaxPromptPos + 1);
+  SlotEmbeds[0] := nil;
+  SlotEmbeds[1] := nil;
   try
-    EncodeTokenIdLists(TokenLists, ChunkEmbeds, FClipSkip);
-    TokenSize := ChunkEmbeds[0].Depth;
-    ChunkValueCount := FMaxTokenCount * TokenSize;
-    for PromptPos := 0 to MaxPromptPos do
-    begin
-      // The prompt's own chunks, weighted; a shorter one then tiles them.
-      OwnChunkCount := OwnChunkCounts[PromptPos];
-      OwnEmbeds.ReSize(OwnChunkCount * FMaxTokenCount, 1, TokenSize);
-      for ChunkPos := 0 to OwnChunkCount - 1 do
-        Move(ChunkEmbeds[FirstListPos[PromptPos] + ChunkPos].FData[0],
-          OwnEmbeds.FData[ChunkPos * ChunkValueCount],
-          ChunkValueCount * SizeOf(TNeuralFloat));
-      ApplyPromptWeights(OwnEmbeds, ChunkWeightLists[PromptPos]);
-      Embeds[PromptPos].ReSize(ChunkCount * FMaxTokenCount, 1, TokenSize);
-      for ChunkPos := 0 to MaxChunkPos do
-        Move(OwnEmbeds.FData[(ChunkPos mod OwnChunkCount) * ChunkValueCount],
-          Embeds[PromptPos].FData[ChunkPos * ChunkValueCount],
-          ChunkValueCount * SizeOf(TNeuralFloat));
-    end;
+    if FTextEncoderCount > 1 then
+      for SlotPos := 0 to 1 do
+      begin
+        SlotEmbeds[SlotPos] := TNNetVolumeList.Create();
+        SlotEmbeds[SlotPos].AddVolumes(MaxPromptPos + 1, 1, 1, 1);
+      end;
+    for SlotPos := 0 to FTextEncoderCount - 1 do EncodeSlot();
+    if FTextEncoderCount > 1 then
+      for ConcatPromptPos := 0 to MaxPromptPos do
+        ConcatVolumesOnDepth(SlotEmbeds[0][ConcatPromptPos],
+          SlotEmbeds[1][ConcatPromptPos], Embeds[ConcatPromptPos],
+          {TrailingDepth=}0);
   finally
-    OwnEmbeds.Free;
-    for ListPos := 0 to MaxListPos do ChunkEmbeds[ListPos].Free;
+    SlotEmbeds[1].Free;
+    SlotEmbeds[0].Free;
   end;
 end;
 
@@ -113515,21 +114039,29 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.SetClipSkip(Value: integer);
+var
+  MinLayerCount, SlotPos: integer;
 begin
   if Value = FClipSkip then exit;
-  if (Value < 0) or (Value >= FTextConfig.Text.NumLayers) then
+  MinLayerCount := FTextEncoderSlots[0].Config.Text.NumLayers;
+  for SlotPos := 1 to FTextEncoderCount - 1 do
+    MinLayerCount := Min(MinLayerCount,
+      FTextEncoderSlots[SlotPos].Config.Text.NumLayers);
+  if (Value < 0) or (Value >= MinLayerCount) then
     ImportError('TStableDiffusionPipeline: ClipSkip=' + IntToStr(Value) +
-      ' is outside 0..' + IntToStr(FTextConfig.Text.NumLayers - 1) + '.');
+      ' is outside 0..' + IntToStr(MinLayerCount - 1) + '.');
   FClipSkip := Value;
   if FNegativeEmbedsFromPrompt then FHasNegativePromptEmbeds := false;
 end;
 
-procedure TStableDiffusionPipeline.EncodeTokenIdLists(
+procedure TStableDiffusionPipeline.EncodeTokenIdLists(SlotPos: integer;
   const TokenLists: array of TNeuralIntegerArray;
-  const Embeds: array of TNNetVolume; ClipSkip: integer);
+  const Embeds: array of TNNetVolume; ClipSkip: integer;
+  const PooledRows: array of TNNetVolume);
 var
   TextNet: TNNet;
   TokenIds: TNNetVolume;
+  HiddenState, Projection: TNNetLayer;
   SeqLen, ListPos, MaxListPos, TokenPos, MaxTokenPos: integer;
 begin
   BeginOpenCLWatch();
@@ -113539,9 +114071,15 @@ begin
     for ListPos := 0 to MaxListPos do
       if Length(TokenLists[ListPos]) <> SeqLen then
         ImportError('TStableDiffusionPipeline: token lists differ in length.');
-    TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
+    TextNet := AcquireTextEncoder(SlotPos, SeqLen, ClipSkip);
+    HiddenState := FTextEncoderSlots[SlotPos].NetHiddenState;
+    Projection := FTextEncoderSlots[SlotPos].NetProjection;
     TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
     try
+      if (Length(PooledRows) > 0) and (Projection = nil) then
+        ImportError('TStableDiffusionPipeline: ' +
+          FTextEncoderSlots[SlotPos].TextEncoderFolder + ' has no ' +
+          'text_projection here, so it gives no pooled vector.');
       DoPhase(sdphEncodePrompt);
       MaxTokenPos := SeqLen - 1;
       for ListPos := 0 to MaxListPos do
@@ -113549,7 +114087,18 @@ begin
         for TokenPos := 0 to MaxTokenPos do
           TokenIds.FData[TokenPos] := TokenLists[ListPos][TokenPos];
         TextNet.Compute(TokenIds);
-        TextNet.GetOutput(Embeds[ListPos]);
+        if Assigned(HiddenState) then
+        begin
+          HiddenState.ForceOutputOnRAM();
+          Embeds[ListPos].Copy(HiddenState.Output);
+        end
+        else TextNet.GetOutput(Embeds[ListPos]);
+        if Length(PooledRows) > 0 then
+        begin
+          Projection.ForceOutputOnRAM();
+          ClipCopyTokenRow(Projection.Output, ClipTextEosPosition(TokenIds,
+            FTextEncoderSlots[SlotPos].Config.EosTokenId), PooledRows[ListPos]);
+        end;
       end;
     finally
       EndPhase();
@@ -113572,7 +114121,7 @@ begin
   MaxTokenPos := High(TokenIds);
   for TokenPos := 0 to MaxTokenPos do TokenList[TokenPos] := TokenIds[TokenPos];
   ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
-  EncodeTokenIdLists([TokenList], [PromptEmbeds], FClipSkip);
+  EncodeTokenIdLists(0, [TokenList], [PromptEmbeds], FClipSkip, []);
 end;
 
 procedure TStableDiffusionPipeline.EncodePooledPhrases(
@@ -113580,6 +114129,7 @@ procedure TStableDiffusionPipeline.EncodePooledPhrases(
 var
   TokenLists: array of TNeuralIntegerArray;
   States: array of TNNetVolume;
+  PooledRows: TNNetVolumeList;
   TokenIds: TNNetVolume;
   PhrasePos, MaxPhrasePos, TokenPos, MaxTokenPos, EosPos, Hidden: integer;
 begin
@@ -113592,21 +114142,25 @@ begin
     States[PhrasePos] := TNNetVolume.Create();
   end;
   TokenIds := TNNetVolume.Create();
+  PooledRows := TNNetVolumeList.Create();
   try
-    EncodeTokenIdLists(TokenLists, States, {ClipSkip=}0);
-    Hidden := FTextConfig.Text.HiddenSize;
+    EncodeTokenIdLists(0, TokenLists, States, {ClipSkip=}0, []);
+    Hidden := FTextEncoderSlots[0].Config.Text.HiddenSize;
     Pooled.ReSize(MaxPhrasePos + 1, 1, Hidden);
+    PooledRows.AddVolumes(MaxPhrasePos + 1, 1, 1, Hidden);
     for PhrasePos := 0 to MaxPhrasePos do
     begin
       MaxTokenPos := High(TokenLists[PhrasePos]);
       TokenIds.ReSize(MaxTokenPos + 1, 1, 1);
       for TokenPos := 0 to MaxTokenPos do
         TokenIds.FData[TokenPos] := TokenLists[PhrasePos][TokenPos];
-      EosPos := ClipTextEosPosition(TokenIds, FTextConfig.EosTokenId);
-      Move(States[PhrasePos].FData[EosPos * Hidden],
-        Pooled.FData[PhrasePos * Hidden], Hidden * csNeuralFloatSize);
+      EosPos := ClipTextEosPosition(TokenIds,
+        FTextEncoderSlots[0].Config.EosTokenId);
+      ClipCopyTokenRow(States[PhrasePos], EosPos, PooledRows[PhrasePos]);
     end;
+    PooledRows.ConcatInto(Pooled);
   finally
+    PooledRows.Free;
     TokenIds.Free;
     for PhrasePos := 0 to MaxPhrasePos do States[PhrasePos].Free;
   end;
@@ -113615,15 +114169,27 @@ end;
 procedure TStableDiffusionPipeline.EncodePrompt(const Prompt: string;
   PromptEmbeds: TNNetVolume);
 begin
-  EncodePrompts([Prompt], [PromptEmbeds]);
+  EncodePrompts([Prompt], [PromptEmbeds], []);
+end;
+
+procedure TStableDiffusionPipeline.EncodePrompt(const Prompt: string;
+  PromptEmbeds, PooledEmbeds: TNNetVolume);
+begin
+  EncodePrompts([Prompt], [PromptEmbeds], [PooledEmbeds]);
 end;
 
 procedure TStableDiffusionPipeline.EncodePrompts(const Prompts: array of string;
   const Embeds: array of TNNetVolume);
 begin
+  EncodePrompts(Prompts, Embeds, []);
+end;
+
+procedure TStableDiffusionPipeline.EncodePrompts(const Prompts: array of string;
+  const Embeds, PooledEmbeds: array of TNNetVolume);
+begin
   ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
   FPromptNotice := '';
-  EncodePromptList(Prompts, Embeds, 1, FMaxPromptChunkCount);
+  EncodePromptList(Prompts, Embeds, PooledEmbeds, 1, FMaxPromptChunkCount);
 end;
 
 procedure TStableDiffusionPipeline.EncodePromptsRepeatingChunks(
@@ -113631,7 +114197,7 @@ procedure TStableDiffusionPipeline.EncodePromptsRepeatingChunks(
 begin
   ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
   FPromptNotice := '';
-  EncodePromptList(Prompts, Embeds, 1, FMaxPromptChunkCount, true);
+  EncodePromptList(Prompts, Embeds, [], 1, FMaxPromptChunkCount, true);
 end;
 
 procedure TStableDiffusionPipeline.MakeInitialLatents(Width, Height: integer;
@@ -113685,13 +114251,31 @@ procedure TStableDiffusionPipeline.EnsureNegativePromptEmbeds(
   PromptEmbeds: TNNetVolume);
 var
   ChunkCount: integer;
+  NegativePooled: array of TNNetVolume;
 begin
   if not FHasNegativePromptEmbeds or (FNegativeEmbedsFromPrompt and
     (FNegativePromptEmbeds.SizeX <> PromptEmbeds.SizeX)) then
   begin
-    ChunkCount := Max(1, PromptEmbeds.SizeX div FMaxTokenCount);
-    EncodePromptList([FNegativePrompt], [FNegativePromptEmbeds], ChunkCount,
-      ChunkCount);
+    if IsNegativePromptZeroed() then
+    begin
+      // diffusers: torch.zeros_like of the prompt embeds and pooled vector.
+      FNegativePromptEmbeds.ReSize(PromptEmbeds);
+      FNegativePromptEmbeds.Fill(0);
+      FNegativePooledEmbeds.ReSize(1, 1, FUNetConfig.AdditionEmbedTextDim);
+      FNegativePooledEmbeds.Fill(0);
+    end
+    else
+    begin
+      NegativePooled := nil;
+      if FTextEncoderCount > 1 then
+      begin
+        SetLength(NegativePooled, 1);
+        NegativePooled[0] := FNegativePooledEmbeds;
+      end;
+      ChunkCount := Max(1, PromptEmbeds.SizeX div FMaxTokenCount);
+      EncodePromptList([FNegativePrompt], [FNegativePromptEmbeds],
+        NegativePooled, ChunkCount, ChunkCount);
+    end;
     FHasNegativePromptEmbeds := true;
     FNegativeEmbedsFromPrompt := true;
   end;
@@ -113699,6 +114283,14 @@ begin
     ImportError('TStableDiffusionPipeline.Denoise: the negative embeds hold ' +
       IntToStr(FNegativePromptEmbeds.SizeX) + ' tokens, the prompt ' +
       IntToStr(PromptEmbeds.SizeX) + ' (encode both with EncodePrompts).');
+end;
+
+procedure TStableDiffusionPipeline.RefuseAddedConditioning(const Caller,
+  Reason: string);
+begin
+  if FUNetConfig.UseAddEmbedding then
+    ImportError(Caller + ': not supported on an SDXL unet ' +
+      '(addition_embed_type "text_time"): ' + Reason + '.');
 end;
 
 procedure TStableDiffusionPipeline.EncodeImageLatents(Image: TNNetVolume;
@@ -113756,6 +114348,8 @@ var
   end;
 
 begin
+  RefuseAddedConditioning('TStableDiffusionPipeline.NullTextInversion',
+    'its UNet passes do not fill the added conditioning');
   LatentGridFor(Width, Height, GridX, GridY);
   if Assigned(FConditioner) then
     ImportError('TStableDiffusionPipeline.NullTextInversion: a ' +
@@ -113907,6 +114501,8 @@ procedure TStableDiffusionPipeline.DenoiseEdit(SourceEmbeds,
 var
   StepConditioner: TStableDiffusionConditioner;
 begin
+  RefuseAddedConditioning('TStableDiffusionPipeline.DenoiseEdit',
+    'Prompt-to-Prompt would need a pooled vector per prompt');
   StepConditioner := ActiveConditioner();
   if FSampler <> smDDIM then
     ImportError('TStableDiffusionPipeline.DenoiseEdit: Prompt-to-Prompt ' +
@@ -114028,6 +114624,14 @@ var
   Eta, NoiseScale, SqrtAb, SqrtOneMinusAb: TNeuralFloat;
   Timestep: double;
 begin
+  if FUNetConfig.UseAddEmbedding then
+  begin
+    if not FHasPooledPromptEmbeds then
+      ImportError('TStableDiffusionPipeline.Denoise: an SDXL unet needs the ' +
+        'prompt''s pooled vector: call SetPooledPromptEmbeds first.');
+    SizeTimeIds(SizeConditioning, Width, Height, FAddTimeIds);
+    SizeTimeIds(NegativeSizeConditioning, Width, Height, FNegativeAddTimeIds);
+  end;
   LatentGridFor(Width, Height, GridX, GridY);
   StepConditioner := ActiveConditioner();
   PlanPanorama(Width, Height);
@@ -114370,6 +114974,14 @@ begin
   if Assigned(FUNetInputs.ControlMid) then
     FUNetInputs.ControlMid.Output.Fill(0);
   SDUNetFillGuidanceScale(FUNetInputs, FGuidanceScale);
+  if Assigned(FUNetInputs.AddEmbeds) then
+  begin
+    if sdpiPrompt in Inputs then
+      SDUNetFillAddEmbeds(FUNetInputs.AddEmbeds, FUNetConfig,
+        FPooledPromptEmbeds, FAddTimeIds)
+    else SDUNetFillAddEmbeds(FUNetInputs.AddEmbeds, FUNetConfig,
+      FNegativePooledEmbeds, FNegativeAddTimeIds);
+  end;
   MaxConditionerPos := High(FPassConditioners);
   for ConditionerPos := 0 to MaxConditionerPos do
     FPassConditioners[ConditionerPos].FillUNetInputs(FUNetInputs, Latents,
@@ -114670,19 +115282,31 @@ end;
 procedure TStableDiffusionPipeline.Generate(const Prompt: string; Width,
   Height, StepCount: integer; Seed: cardinal; Image: TNNetVolume);
 var
-  PromptEmbeds: TNNetVolume;
+  PromptEmbeds, PromptPooled: TNNetVolume;
+  // SDXL: the pooled vectors EncodePromptList fills (empty on one slot).
+  PooledPair: array of TNNetVolume;
   NegativeIds, NegativeChunkStarts: TNeuralIntegerArray;
   NegativeWeights: TNeuralFloatDynArr;
   MinChunkCount: integer;
 begin
   PromptEmbeds := TNNetVolume.Create();
+  PromptPooled := TNNetVolume.Create();
   try
     ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
     FPromptNotice := '';
-    if (CFGGuidanceScale > 1) and not FHasNegativePromptEmbeds then
+    PooledPair := nil;
+    if FTextEncoderCount > 1 then
+    begin
+      SetLength(PooledPair, 2);
+      PooledPair[0] := PromptPooled;
+      PooledPair[1] := FNegativePooledEmbeds;
+    end;
+    if (CFGGuidanceScale > 1) and not FHasNegativePromptEmbeds and
+      not IsNegativePromptZeroed() then
     begin
       EncodePromptList([Prompt, FNegativePrompt],
-        [PromptEmbeds, FNegativePromptEmbeds], 1, FMaxPromptChunkCount);
+        [PromptEmbeds, FNegativePromptEmbeds], PooledPair, 1,
+        FMaxPromptChunkCount);
       FHasNegativePromptEmbeds := true;
       FNegativeEmbedsFromPrompt := true;
     end
@@ -114690,18 +115314,24 @@ begin
     begin
       // As lpw_stable_diffusion: both prompts take the longer one's chunk count.
       MinChunkCount := 1;
-      if (CFGGuidanceScale > 1) and FNegativeEmbedsFromPrompt then
+      if (CFGGuidanceScale > 1) and FNegativeEmbedsFromPrompt and
+        not IsNegativePromptZeroed() then
       begin
-        PromptTextIds(FNegativePrompt, NegativeIds, NegativeWeights,
+        PromptTextIds(0, FNegativePrompt, NegativeIds, NegativeWeights,
           NegativeChunkStarts);
         MinChunkCount := PromptChunkCount(High(NegativeChunkStarts), 1,
           FMaxPromptChunkCount);
       end;
-      EncodePromptList([Prompt], [PromptEmbeds], MinChunkCount,
+      SetLength(PooledPair, Min(Length(PooledPair), 1));
+      EncodePromptList([Prompt], [PromptEmbeds], PooledPair, MinChunkCount,
         FMaxPromptChunkCount);
     end;
+    if FTextEncoderCount > 1 then SetPooledPromptEmbeds(PromptPooled);
     GenerateFromEmbeds(PromptEmbeds, Width, Height, StepCount, Seed, Image);
   finally
+    // A later GenerateFromEmbeds must not take this prompt's pooled vector.
+    FHasPooledPromptEmbeds := false;
+    PromptPooled.Free;
     PromptEmbeds.Free;
   end;
 end;
@@ -115239,6 +115869,8 @@ var
   GridX, GridY, CondFactor, ResidualPos, MaxResidualPos: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionControlNet.BeginDenoise',
+    'BuildControlNet builds no add_embedding');
   Pipeline.PassGridFor(Latents, GridX, GridY);
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionControlNet: call SetControlImage first.');
@@ -115439,6 +116071,8 @@ var
   GridX, GridY, SideMultiple, OwnerGrid, FeaturePos, MaxFeaturePos: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionT2IAdapter.BeginDenoise',
+    'its SDXL adapter weights are not supported');
   Pipeline.PassGridFor(Latents, GridX, GridY);
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionT2IAdapter: call SetHintImage first.');
@@ -115626,6 +116260,8 @@ var
   ImageSize, EmbedDim: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionIPAdapter.BeginDenoise',
+    'its SDXL IP-Adapter weights are not supported');
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionIPAdapter: call SetImage first.');
   if not Assigned(FImageEncoder) or (FNetEpoch <> Pipeline.ComponentEpoch) then
@@ -115846,6 +116482,8 @@ var
   Reader: TNNetSafeTensorsReader;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionGLIGEN.BeginDenoise',
+    'its fusers exist for SD 1.x UNets only');
   if BoxCount() = 0 then
     ImportError('TStableDiffusionGLIGEN: call AddBox first.');
   FSkippedBranchLayers := nil;
@@ -117438,6 +118076,34 @@ begin
     end;
 end;
 
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
+var
+  Rgb: TNNetVolume;
+  ResizedH, ResizedW: integer;
+begin
+  if (Image.Depth <> 3) and (Image.Depth <> 4) then
+    ImportError('Qwen3VLResizeImageForProcessor: expected an RGB or RGBA ' +
+      'image, got ' + IntToStr(Image.Depth) + ' channels.');
+  Qwen3VLSmartResize(Image.SizeY, Image.SizeX,
+    Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
+    Processor.MaxPixels, ResizedH, ResizedW);
+  if Image.Depth = 3 then
+    ResizeImagePIL(Image, Resized, ResizedW, ResizedH, irfBicubic,
+      {RoundToBytes=}true)
+  else
+  begin
+    Rgb := TNNetVolume.Create;
+    try
+      Rgb.CopyChannels(Image, [0, 1, 2]);
+      ResizeImagePIL(Rgb, Resized, ResizedW, ResizedH, irfBicubic,
+        {RoundToBytes=}true);
+    finally
+      Rgb.Free;
+    end;
+  end;
+end;
+
 procedure Qwen3VLInterpolatePositionTable(Table: TNNetVolume;
   GridH, GridW, MergeSize: integer; Dest: TNNetVolume);
 var
@@ -117786,7 +118452,7 @@ begin
          (not Reader.CanStreamTensorRows(QKVName)) then
       begin
         if QKVSlab = nil then QKVSlab := TNNetVolume.Create;
-        StageTensorSlabFlat(Reader, QKVName, 3 * Hidden, Hidden, QKVSlab);
+        Reader.LoadTensorFlat(QKVName, QKVSlab);
         QKVSlabArg := QKVSlab;
       end;
       LoadLlamaLinearWeights(Reader, Block.QProj, QKVName, Hidden, Hidden,
@@ -117944,9 +118610,47 @@ begin
     FConfig.SpatialMergeSize, FPositionRows);
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+  {$IFDEF OpenCL}
+  if Assigned(FOpenCLContextNet) then
+  begin
+    if not FWeightOwnerOnOpenCL then
+    begin
+      ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
+        FOpenCLHasSharedKernel);
+      FWeightOwnerOnOpenCL := true;
+    end;
+    FNet.ShareOpenCLOutputsByLiveness := DefaultShareOpenCLOutputs();
+    FNet.EnableOpenCLInContextOf(FOpenCLContextNet, FOpenCLHasSharedKernel);
+  end;
+  {$ENDIF}
   FNetGridH := GridH;
   FNetGridW := GridW;
 end;
+
+{$IFDEF OpenCL}
+procedure TQwen3VLVisionTower.EnableOpenCLInContextOf(ContextNet: TNNet;
+  pHasSharedKernel: boolean);
+begin
+  if (ContextNet = FOpenCLContextNet) and
+     (pHasSharedKernel = FOpenCLHasSharedKernel) then exit;
+  DisableOpenCL();
+  FOpenCLContextNet := ContextNet;
+  FOpenCLHasSharedKernel := pHasSharedKernel;
+end;
+
+procedure TQwen3VLVisionTower.DisableOpenCL();
+begin
+  ReleaseNet();
+  if FWeightOwnerOnOpenCL then DisarmWeightOwnerFromOpenCL(FWeightOwner);
+  FWeightOwnerOnOpenCL := false;
+  FOpenCLContextNet := nil;
+end;
+
+function TQwen3VLVisionTower.OpenCLEnabled(): boolean;
+begin
+  Result := Assigned(FOpenCLContextNet);
+end;
+{$ENDIF}
 
 procedure TQwen3VLVisionTower.ReleaseNet();
 begin
@@ -117963,6 +118667,20 @@ var
 begin
   Qwen3VLPreprocessImage(Image, FProcessor, FPatches, GridH, GridW);
   EncodePatches(FPatches, GridH, GridW, Merged, DeepStack);
+end;
+
+procedure TQwen3VLVisionTower.EncodeResized(Image, Merged: TNNetVolume;
+  const DeepStack: array of TNNetVolume);
+var
+  Resized: TNNetVolume;
+begin
+  Resized := TNNetVolume.Create;
+  try
+    Qwen3VLResizeImageForProcessor(Image, FProcessor, Resized);
+    Encode(Resized, Merged, DeepStack);
+  finally
+    Resized.Free;
+  end;
 end;
 
 procedure TQwen3VLVisionTower.EncodePatches(Patches: TNNetVolume;
@@ -120865,7 +121583,8 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
   ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
@@ -120909,6 +121628,12 @@ begin
       ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +
         '" given with the .gguf checkpoint ' + GGUFFile +
         '; a .gguf carries its own configuration.');
+    if pImageInput then
+      ImportError('BuildFromPretrained: pImageInput needs a qwen3_5 / ' +
+        'qwen3_5_moe config.json checkpoint, not the .gguf ' + GGUFFile + '.');
+    if pMamba2FullWidthNorm then
+      ImportError('BuildFromPretrained: pMamba2FullWidthNorm needs a mamba2 ' +
+        'config.json checkpoint, not the .gguf ' + GGUFFile + '.');
     Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
       pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
   end;
@@ -120950,7 +121675,7 @@ begin
   try
     LoadImportJSONText(JsonText, ConfigPath);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError('BuildFromPretrained: config "' + ConfigPath +
@@ -121004,6 +121729,19 @@ begin
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot merge a LoRA adapter - only the model types built directly ' +
       'by the Llama builder can (PretrainedModelTypeUsesLlamaBuilderDirectly).');
+  if pImageInput and (ModelType <> 'qwen3_5') and
+    (ModelType <> 'qwen3_5_moe') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pImageInput - only qwen3_5 and qwen3_5_moe can ' +
+      '(qwen3_vl: BuildQwen3VLTextEncoderFromSafeTensors).');
+  if pMamba2FullWidthNorm and (ModelType <> 'mamba2') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pMamba2FullWidthNorm - only mamba2 can.');
+  if Assigned(pWeightOwner) and
+    (Qwen3VLEncoderTakesImages(pWeightOwner) <> pImageInput) then
+    ImportError('BuildFromPretrained: pImageInput must match the weight ' +
+      'owner (its rotary layers are M-RoPE layers exactly when it was built ' +
+      'with pImageInput).');
   if pOmitLMHead and
     (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
@@ -121146,6 +121884,14 @@ begin
     // skipped (TEXT decoder only). See BuildQwen35FromSafeTensorsEx.
   begin
     IgnoredLlamaConfig := ReadLlamaConfigFromJSONFile(ConfigPath);
+    if pImageInput then
+    begin
+      if IgnoredLlamaConfig.MRoPESectionT + IgnoredLlamaConfig.MRoPESectionH +
+         IgnoredLlamaConfig.MRoPESectionW = 0 then
+        ImportError('BuildFromPretrained: ' + ConfigPath + ' has no ' +
+          'mrope_section, so the net cannot take image rows.');
+      IgnoredLlamaConfig.MRoPEEnabled := true;
+    end;
     // A borrowing build never opens the checkpoint.
     if Assigned(pWeightOwner) then LlamaReader := nil
     else if pLoRAAdapterDir <> '' then
@@ -121190,7 +121936,7 @@ begin
     // B/C, gated RMSNorm before out_proj). Causal-LM contract like the other
     // decoder families. See the MAMBA-2 IMPORT section.
     Result := BuildMamba2FromSafeTensorsEx(WeightsPath, IgnoredMamba2Config,
-      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8)
+      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8, pMamba2FullWidthNorm)
   else if ModelType = 'recurrent_gemma' then
     // RecurrentGemma (architectures ["RecurrentGemmaForCausalLM"]) - the
     // Griffin/Hawk recurrent+local-attention hybrid built on the new

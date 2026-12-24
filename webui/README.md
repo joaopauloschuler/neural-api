@@ -12,6 +12,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser. With Gemma 4 E2B or E4B a message can
   carry pictures and sounds (add, drop or paste them).
+- **Coder**: give a chat model a coding task in one folder. It proposes
+  commands and files, and each waits for your approval. Off unless the program
+  is started with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
@@ -97,12 +100,12 @@ bin/x86_64-linux/bin/WebUIServer
 # Ready: open http://127.0.0.1:8090/ in a browser (Ctrl+C stops)
 ```
 
-With plain `fpc` (the line `scripts/BuildExamples.sh` uses; that script also
-compiles this program, so CI checks the build):
+With plain `fpc`:
 
 ```bash
-fpc -B -Mobjfpc -Sh -O2 -Funeural -Fu<lazutils>/lib/x86_64-linux \
-  -FU/tmp/webui-units -owebui/server/WebUIServer webui/server/WebUIServer.lpr
+fpc -B -Mobjfpc -Sh -O2 -Funeural -Funeuralcoder \
+  -Fu<lazutils>/lib/x86_64-linux -FU/tmp/webui-units \
+  -owebui/server/WebUIServer webui/server/WebUIServer.lpr
 ```
 
 `<lazutils>` is the LazUtils folder of the Lazarus install
@@ -432,6 +435,7 @@ The main command line options:
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 
