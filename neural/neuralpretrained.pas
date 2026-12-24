@@ -19509,6 +19509,14 @@ procedure TripoSRExtractMesh(DecoderNet: TNNet; const Refs: TTripoSRDecoderLayer
   Threshold: TNeuralFloat; HasVertexColor: boolean; Density: TNNetVolume;
   Mesh: TNNetTriangleMesh);
 
+{$IFDEF OpenCL}
+type
+  // Arms layers FirstLayerIdx..LastLayerIdx of NN, whose weights are final, for
+  // OpenCL (TNNet.ArmOpenCLLayers).
+  TNeuralImportArmLayersEvent = procedure(NN: TNNet;
+    FirstLayerIdx, LastLayerIdx: integer) of object;
+{$ENDIF}
+
 // NeuralAllowFusedAttention (the global fused-attention A/B toggle) lives in
 // neuralnetwork, next to TNNet.AddGQAAttentionFromSources which reads it, and
 // reaches this unit through the uses clause above.
@@ -19529,6 +19537,15 @@ var
   // Quantized linears of the bnb 4-bit files CreatePretrainedTensorReader
   // opened; it only grows, like NeuralImportInt4LayerCount.
   NeuralPretrainedBnb4bitTensorCount: integer = 0;
+  {$IFDEF OpenCL}
+  // When assigned, the Llama builder loads an inference-only FP32 net without
+  // experts part by part: the token table, the LM head, then each block is
+  // filled and given to this event before the next one gets storage. The first
+  // call begins the arming (TNNet.BeginOpenCLArming); the caller of the build
+  // finishes it. An exception from the event ends the build. Any other build
+  // ignores it, and TNNet.OpenCLArmingUnfinished of the result is false.
+  NeuralImportArmLayers: TNeuralImportArmLayersEvent;
+  {$ENDIF}
 
 implementation
 
@@ -24169,6 +24186,33 @@ begin
   end;
 end;
 
+// Loads an FP32 LM head from HeadName (the token table's name when tied) in
+// slices of rows where the reader streams them, so that the tensor has no second
+// copy in host memory. The weights are those LoadEmbeddingAndLMHead loads.
+procedure LoadLMHeadInSlices(Reader: TNNetSafeTensorsReader; LMHead: TNNetLayer;
+  const HeadName: string; VocabSize, HiddenSize: integer;
+  LogitScaleFold: TNeuralFloat);
+const
+  csSliceBytes = 16 * 1024 * 1024;
+var
+  FirstRow, RowCount, SliceRows: integer;
+begin
+  SliceRows := VocabSize;
+  if Reader.CanStreamTensorRows(HeadName) then
+    SliceRows := Max(1, csSliceBytes div (HiddenSize * csNeuralFloatSize));
+  FirstRow := 0;
+  while FirstRow < VocabSize do
+  begin
+    RowCount := Min(SliceRows, VocabSize - FirstRow);
+    LoadLlamaLinearWeights(Reader, LMHead, HeadName, HiddenSize, RowCount,
+      {NeuronBase=}FirstRow, {ExpectedNeurons=}VocabSize, 0, '',
+      LogitScaleFold, 0, {SrcRowBase=}FirstRow, {SrcRows=}VocabSize,
+      {pFlatSlabRows=}false, {pDeferFlush=}true);
+    Inc(FirstRow, RowCount);
+  end;
+  LMHead.FlushWeightCache();
+end;
+
 // Loads granitemoe's FUSED 3-D expert slab for one block (no Mixtral-style
 // per-expert 2-D tensors). HF GraniteMoeParallelExperts stack every expert
 // into one tensor:
@@ -24716,8 +24760,10 @@ var
   BlockOutput, DeepStackInput: TNNetLayer;
   QuantizeSweeps: boolean;  // per-block QuantizeWeightsInt8 sweeps run
   OwnerWeightLayers: integer;
+  LoadsInParts: boolean;    // NeuralImportArmLayers takes each part once filled
+  BlockLastLayerIdx: array of integer;
   Blocks: array of TLlamaBlockLayers;
-  EmbeddingLayer, FinalNorm, LMHead: TNNetLayer;
+  EmbeddingLayer, FinalNorm, LMHead, HeadWithTable: TNNetLayer;
   BranchInput, NormedSource: TNNetLayer;
   QSource, KSource: TNNetLayer;
   QSlice, KSlice, VSlice, HeadPack, RotSlice, PassSlice: TNNetLayer;
@@ -24754,6 +24800,15 @@ var
     Consumed.Add(TName);
   end;
 
+  // Every weight of these layers is loaded.
+  procedure PartLoaded(FirstLayerIdx, LastLayerIdx: integer);
+  begin
+    {$IFDEF OpenCL}
+    if LoadsInParts then
+      NeuralImportArmLayers(NN, FirstLayerIdx, LastLayerIdx);
+    {$ENDIF}
+  end;
+
   // The owner's layer at the index the next AddLayer will take; nil when
   // the build does not borrow. A TNNetEmbedding sizes its table in its
   // constructor, before any net sees it, so it takes the owner layer there.
@@ -24773,6 +24828,9 @@ begin
   NN := nil;
   BorrowWeights := Assigned(pWeightOwner);
   QuantizeSweeps := pQuantizeInt8 and (not BorrowWeights);
+  LoadsInParts := {$IFDEF OpenCL}Assigned(NeuralImportArmLayers) and
+    (not pTrainable) and (not pQuantizeInt8) and (not BorrowWeights) and
+    (Config.NumLocalExperts < 1){$ELSE}false{$ENDIF};
   Consumed := TStringList.Create;
   Consumed.Sorted := True;
   Consumed.Duplicates := dupIgnore;
@@ -24938,6 +24996,7 @@ begin
       // the owner's as they are attached (TNNet.BuildWeightOwner).
       NN.BuildQuantInt8 := QuantizeSweeps;
       NN.BuildWeightOwner := pWeightOwner;
+      {$IFDEF OpenCL} NN.BuildWeightsOnDemand := LoadsInParts; {$ENDIF}
       NN.AddLayer( TNNetInput.Create(SeqLen) );
       // EncodeZero=1: token id 0 is a real token (<unk> in the Llama vocab),
       // not padding.
@@ -24958,6 +25017,7 @@ begin
       if not pTrainable then NN.SetTrainable();
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
       SetLength(Blocks, Config.NumLayers);
+      SetLength(BlockLastLayerIdx, Config.NumLayers);
       SetLength(KRotated, Config.NumKVHeads);
       SetLength(VSlices, Config.NumKVHeads);
       SetLength(HeadOutputs, Config.NumHeads);
@@ -25430,6 +25490,7 @@ begin
             TNNetInput.Create(SeqLen, 1, Config.HiddenSize) );
           NN.AddLayer( TNNetSum.Create([BlockOutput, DeepStackInput]) );
         end;
+        BlockLastLayerIdx[BlockCnt] := NN.GetLastLayerIdx();
         if not pTrainable then NN.SetTrainable();
         if QuantizeSweeps then NN.QuantizeWeightsInt8();
       end;
@@ -25456,6 +25517,7 @@ begin
       end;
       if not pTrainable then NN.SetTrainable();
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      {$IFDEF OpenCL} NN.BuildWeightsOnDemand := false; {$ENDIF}
 
       if BorrowWeights then
       begin
@@ -25520,15 +25582,28 @@ begin
         LogitScaleFold := 1.0 / Config.LogitsScaling
       else
         LogitScaleFold := 1.0;
+      EmbName := Config.Prefix + 'embed_tokens.weight';
       Tmp := TNNetVolume.Create;
       try
-        LoadEmbeddingAndLMHead(Reader, EmbeddingLayer, LMHead,
-          Config.Prefix + 'embed_tokens.weight', LMHeadName,
+        // In parts the head waits: a tied one is a second copy of the table.
+        if LoadsInParts then HeadWithTable := nil
+        else HeadWithTable := LMHead;
+        LoadEmbeddingAndLMHead(Reader, EmbeddingLayer, HeadWithTable,
+          EmbName, LMHeadName,
           Config.VocabSize, Config.HiddenSize, Config.TieWordEmbeddings,
           Config.EmbedScale, Config.EmbeddingMultiplier, LogitScaleFold,
           pQuantizeInt8, Tmp, Consumed, 'Llama import: ');
       finally
         Tmp.Free;
+      end;
+      PartLoaded(0, EmbeddingLayer.LayerIdx);
+      if LoadsInParts and Assigned(LMHead) then
+      begin
+        // The whole head at once: an upload strip has weights of every neuron.
+        if Config.TieWordEmbeddings then LMHeadName := EmbName;
+        LoadLMHeadInSlices(Reader, LMHead, LMHeadName, Config.VocabSize,
+          Config.HiddenSize, LogitScaleFold);
+        PartLoaded(LMHead.LayerIdx, LMHead.LayerIdx);
       end;
       // Re-quantize the refilled LM head before streaming the blocks.
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
@@ -26058,6 +26133,9 @@ begin
           i, Config.HiddenSize, 0, -1, 0, '',
           Config.ResidualMultiplier);
         MarkConsumed(TensorNameStr + 'down_proj.weight');
+        if BlockCnt = 0 then i := EmbeddingLayer.LayerIdx
+        else i := BlockLastLayerIdx[BlockCnt - 1];
+        PartLoaded(i + 1, BlockLastLayerIdx[BlockCnt]);
         // Re-quantize the block just refilled with checkpoint weights.
         if QuantizeSweeps then NN.QuantizeWeightsInt8();
       end;

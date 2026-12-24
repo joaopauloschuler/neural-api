@@ -18067,6 +18067,11 @@ type
       // Set before the base SetPrevLayer by a layer that never reads
       // FConcatedWInter (TNNetDeconvolution): no interleaved copy.
       FNoInterleavedWeights: boolean;
+      {$IFDEF OpenCL}
+      // Sized while TNNet.BuildWeightsOnDemand was set and still without
+      // storage: neither the host nor OpenCL memory has these weights.
+      FWeightsNeverStored: boolean;
+      {$ENDIF}
       // True when every forward sizes FOutputRaw itself before a host write,
       // so SetPrevLayer leaves it empty. False here.
       function HostOutputRawOnDemand(): boolean; virtual;
@@ -18099,6 +18104,8 @@ type
       constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); overload; virtual;
       destructor Destroy(); override;
       {$IFDEF OpenCL}
+      // Without storage while TNNet.BuildWeightsOnDemand is set.
+      procedure SetNumWeightsForAllNeurons(x, y, d: integer); overload; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
       procedure EnsureHostWeights(); override;
@@ -21863,6 +21870,8 @@ type
       // The owner layer index the next weight-bearing layer pairs with.
       FBuildWeightOwnerLayerPos: integer;
       {$IFDEF OpenCL}
+      // See BuildWeightsOnDemand.
+      FBuildWeightsOnDemand: boolean;
       // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution, or an
       // inference-only pointwise one with FP32 weights, runs its device forward
       // with the half B operand (the _h kernels) instead of the FP32 one; so do
@@ -24013,6 +24022,14 @@ type
       property OpenCLArmingUnfinished: boolean read FOpenCLArmingUnfinished;
       // True from BeginOpenCLArming on.
       function OpenCLEnabled(): boolean; override;
+      // While true, a layer attached to this net that ReleaseUploadedHostWeights
+      // can free sizes its FP32 weights without storage. EnsureHostWeights, which
+      // the checkpoint loaders call, gives them zeroed storage; arming a layer
+      // that never got it raises. For a net that ArmOpenCLLayers arms part by
+      // part as it is loaded: the builder sets it before the first AddLayer and
+      // clears it after the last.
+      property BuildWeightsOnDemand: boolean
+        read FBuildWeightsOnDemand write FBuildWeightsOnDemand;
       // EnableOpenCL inside Owner's armed context/program (own command queue),
       // so layers linked to Owner's retain its resident weights instead of
       // uploading a copy. Owner first; either net may be freed first. Coded by Claude (AI).
@@ -94784,8 +94801,34 @@ begin
   ReleaseIm2ColKernel();
 end;
 
+procedure TNNetConvolutionBase.SetNumWeightsForAllNeurons(x, y, d: integer);
+var
+  NeuronPos, MaxNeuronPos: integer;
+begin
+  FWeightsNeverStored := Assigned(FNN) and FNN.FBuildWeightsOnDemand and
+    (not Assigned(FNN.FBuildWeightOwner)) and (not FNN.FBuildQuantInt8) and
+    FPointwise and FLowMemory and (not FIsTrainable) and
+    (not FLinkedNeurons) and FCanSetNumWeightsForAllNeurons and
+    (FNeurons.Count > 0) and NeuralInt8QuantizableClass(Self);
+  if not FWeightsNeverStored then
+  begin
+    inherited SetNumWeightsForAllNeurons(x, y, d);
+    exit;
+  end;
+  Inc(FWeightElementsSized, int64(FNeurons.Count) * x * y * d);
+  MaxNeuronPos := FNeurons.Count - 1;
+  for NeuronPos := 0 to MaxNeuronPos do
+    FNeurons[NeuronPos].FWeights.ReSizeWithoutData(x, y, d);
+  AfterWeightUpdate();
+  BuildArrNeurons();
+end;
+
 procedure TNNetConvolutionBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
+  if FWeightsNeverStored then
+    raise Exception.Create(ClassName + '.EnableOpenCL: layer ' +
+      IntToStr(FLayerIdx) + ' was built without weight storage ' +
+      '(TNNet.BuildWeightsOnDemand) and no weights were loaded into it.');
   inherited EnableOpenCL(DotProductKernel);
   // The inherited call creates FDotCL only when the size verdict passed, while
   // TNNet.EnableOpenCL reaches every layer: a convolution the verdict left on
@@ -94919,10 +94962,17 @@ var
 begin
   if FQuantInt8 or FQuantInt4 or (FNeurons.Count = 0) or
     FNeurons[0].FWeights.HasData() then exit;
+  MaxNeuronPos := FNeurons.Count - 1;
+  if FWeightsNeverStored then
+  begin
+    for NeuronPos := 0 to MaxNeuronPos do
+      FNeurons[NeuronPos].FWeights.UnshareData();
+    FWeightsNeverStored := false;
+    exit;
+  end;
   // Only an owner frees the neurons it lends, so its buffer has them.
   if Assigned(FWeightOwner) then Source := FWeightOwner.FDotCL
   else Source := FDotCL;
-  MaxNeuronPos := FNeurons.Count - 1;
   MaxWeightPos := FNeurons[0].FWeights.Size - 1;
   Downloaded := TNNetVolume.Create(MaxWeightPos + 1, 1, MaxNeuronPos + 1);
   try

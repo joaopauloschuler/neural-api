@@ -5764,17 +5764,3 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC25 — Host memory while loading FP32 models on OpenCL. The file is
-      read per tensor; the peak (20 GB for Qwen3.5-4B) is the layers' own
-      neuron rows, allocated when the net is built; the upload adds one strip
-      of 16 MB. Scope: the Llama builder as used by `TChatEngine` for FP32,
-      `--gpu`, low memory, inference; every other path stays as it is. Each
-      step keeps greedy replies identical.
-      (e) Streaming load: rows of a block are released right after the build,
-      then each block is filled, armed and released in turn (table, then LM
-      head, first). A strip takes weights from every neuron, so all rows of
-      the head must be filled when it is armed. A tied head has its own copy
-      of the table's rows: filling it after the table is armed and released
-      keeps one of the two on the host. Target peak: the largest of table,
-      head and block, plus one strip and up to 256 MB freed but not yet
-      returned to the system. A failed upload loads again on the CPU.

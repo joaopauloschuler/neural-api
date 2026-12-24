@@ -886,8 +886,22 @@ type
     // Raises EChatOpenCLLoadError when an OpenCL call failed since
     // OpenCLFailureCount() was FailureMark.
     procedure CheckOpenCLLoad(FailureMark: integer);
-    // The OpenCL steps of LoadModel: arm NN, arm the prefill twins, run the
-    // first forward. Virtual so that a test can make them fail.
+    // LoadModel puts NN on the GPU part by part while it reads the checkpoint,
+    // so that host memory never holds all weights. Only for FP32 weights that
+    // leave host memory, and only of the Llama builder, which still loads nets
+    // with experts whole. Virtual so that a test can say no.
+    function LoadsNNInParts(): boolean; virtual;
+    // Assigns what TNNet reads when it is armed.
+    procedure SetNNOpenCLOptions(Net: TNNet);
+    // NeuralImportArmLayers of such a load; Net is NN before it is assigned.
+    // Raises EChatOpenCLLoadError as soon as a part fails.
+    procedure ArmLoadedLayers(Net: TNNet;
+      FirstLayerIdx, LastLayerIdx: integer); virtual;
+    // ArmNNOnOpenCL, then CheckOpenCLLoad.
+    procedure ArmNNAndCheck(FailureMark: integer);
+    // The OpenCL steps of LoadModel: arm NN (after a load in parts: finish it),
+    // arm the prefill twins, run the first forward. Virtual so that a test can
+    // make them fail.
     procedure ArmNNOnOpenCL(); virtual;
     procedure ArmTwinsOnOpenCL(); virtual;
     // One window of every prefill rung, one step with logits and one capture
@@ -3216,10 +3230,68 @@ begin
       ' out', [FailureCount]));
 end;
 
+function TChatEngine.LoadsNNInParts(): boolean;
+begin
+  Result := Assigned(GpuCL) and (Opt.WeightMode = cwmFP32) and
+    Opt.LowMemory and PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType);
+end;
+
+procedure TChatEngine.SetNNOpenCLOptions(Net: TNNet);
+begin
+  // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the half
+  // kernel: it sizes the half B buffer, and a later write does nothing.
+  Net.OpenCLFP16 := Opt.ExperimentalFP16;
+  Net.ReleaseUploadedHostWeights := Opt.LowMemory;
+  // No chat code reads a linear's output: the hidden state is the final
+  // norm's. The twins are not armed: their tiled grid never fuses.
+  Net.FuseOpenCLResidualSums := true;
+end;
+
+procedure TChatEngine.ArmLoadedLayers(Net: TNNet;
+  FirstLayerIdx, LastLayerIdx: integer);
+begin
+  try
+    if not Net.OpenCLArmingUnfinished then
+    begin
+      SetNNOpenCLOptions(Net);
+      if not Net.BeginOpenCLArming(GpuCL.PlatformIds[Opt.GpuPlatform],
+        GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel) then
+        raise EChatOpenCLLoadError.Create('OpenCL could not be started');
+    end;
+    Net.ArmOpenCLLayers(FirstLayerIdx, LastLayerIdx);
+  except
+    on Exception do
+    begin
+      CheckOpenCLLoad(OpenCLFailureMark);
+      raise;
+    end;
+  end;
+  CheckOpenCLLoad(OpenCLFailureMark);
+end;
+
+procedure TChatEngine.ArmNNAndCheck(FailureMark: integer);
+begin
+  try
+    ArmNNOnOpenCL();
+  except
+    // Weights that cannot be read back raise: that is a failed call too.
+    on Exception do
+    begin
+      CheckOpenCLLoad(FailureMark);
+      raise;
+    end;
+  end;
+  CheckOpenCLLoad(FailureMark);
+  if not NN.OpenCLEnabled() then
+    raise EChatOpenCLLoadError.Create('OpenCL could not be started');
+end;
+
 procedure TChatEngine.ArmNNOnOpenCL();
 begin
-  NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-    GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+  if NN.OpenCLArmingUnfinished then NN.FinishOpenCLArming()
+  else
+    NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+      GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
 end;
 
 procedure TChatEngine.ArmTwinsOnOpenCL();
@@ -3340,6 +3412,7 @@ var
   KVSlotsGiven: boolean;        // --kv-slots N was on the command line
   PrefillWindowIsDefault: boolean; // csDefaultPrefillWindow, not typed
   OpenCLOn: boolean;            // OpenCL offload is live (not fallen back)
+  LoadedInParts: boolean;       // NN is on the GPU as soon as it is loaded
   {$IFDEF OpenCL}
   FailureMark: integer;         // OpenCLFailureCount before the arming
   HostPrefillStep: TChatNotifyEvent; // OnPrefillStep as the host set it
@@ -3662,10 +3735,24 @@ begin
       if Opt.OmitLMHead then
         Notice('[no LM head: the net ends at the final norm (hidden states' +
           ' for a decision head; no logits, no chat)]');
+      LoadedInParts := false;
+      {$IFDEF OpenCL}
+      FailureMark := OpenCLFailureCount();
+      if LoadsNNInParts() then
+      begin
+        OpenCLFailureMark := FailureMark;
+        NeuralImportArmLayers := @ArmLoadedLayers;
+      end;
+      {$ENDIF}
       NN := BuildFromPretrained(Opt.ModelDir, {pSeqLen=}1,
         {pTrainable=}false, '', {pQuantizeInt8=}Opt.WeightMode <> cwmFP32,
         {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput,
         Opt.Mamba2FullWidthNorm);
+      {$IFDEF OpenCL}
+      NeuralImportArmLayers := nil; // a second full build is not NN
+      LoadedInParts := NN.OpenCLArmingUnfinished;
+      if LoadedInParts then ArmNNAndCheck(FailureMark);
+      {$ENDIF}
       Int4DirectLayerCount := NeuralImportInt4LayerCount;
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
       if NeuralPretrainedBnb4bitTensorCount > 0 then
@@ -3714,15 +3801,21 @@ begin
     finally
       NeuralImportInt4FromQ4_0 := false;
       NeuralImportInt4FromRows := false;
+      {$IFDEF OpenCL} NeuralImportArmLayers := nil; {$ENDIF}
     end;
     // Low-memory forward path, set independently of trainability. The importer
     // built inference-only with low memory ON (SetTrainable's pLowMemory default);
     // honor --max-fast-memory by re-sweeping the layers, then flush each weight
     // cache so the concatenated-weight cache is (re)built or dropped to match.
-    NN.SetTrainable({pTrainable=}false, {pLowMemory=}Opt.LowMemory);
-    LastIdx := NN.GetLastLayerIdx();
-    for Cnt := 0 to LastIdx do
-      NN.Layers[Cnt].FlushWeightCache();
+    // A net loaded in parts is in its final state: a flush would read every
+    // uploaded weight back.
+    if not LoadedInParts then
+    begin
+      NN.SetTrainable({pTrainable=}false, {pLowMemory=}Opt.LowMemory);
+      LastIdx := NN.GetLastLayerIdx();
+      for Cnt := 0 to LastIdx do
+        NN.Layers[Cnt].FlushWeightCache();
+    end;
     if Assigned(WindowNN) then
     begin
       WindowNN.SetTrainable({pTrainable=}false, {pLowMemory=}Opt.LowMemory);
@@ -3730,8 +3823,10 @@ begin
       for Cnt := 0 to LastIdx do
         WindowNN.Layers[Cnt].FlushWeightCache();
     end;
-    Notice(Format('Model loaded in %.1fs.',
-      [(GetTickCount64() - LoadStart) / 1000]));
+    if LoadedInParts then Line := ' and uploaded to the GPU part by part'
+    else Line := '';
+    Notice(Format('Model loaded in %.1fs%s.',
+      [(GetTickCount64() - LoadStart) / 1000, Line]));
 
     // --int4 runs BEFORE EnableOpenCL: TNNetLayerConcatedWeights.QuantizeWeightsInt4
     // refuses a layer that already has OpenCL enabled.
@@ -3754,7 +3849,9 @@ begin
     end;
 
     // The borrowing twin: NN's weight state is final (int8, or int4 above) and
-    // OpenCL is not enabled yet, the order TNNetLayer.LinkWeightsFrom needs.
+    // OpenCL is not enabled on the twin yet, the order TNNetLayer.LinkWeightsFrom
+    // needs. NN may be armed already: linking reads none of the weights that are
+    // in OpenCL memory only.
     // NeuralAllowFusedAttention is still the build-time value, so the twin
     // gets the same graph. It takes no quantize step of its own (its layers
     // borrow), only the low-memory sweep that decides its own caches.
@@ -3810,26 +3907,19 @@ begin
         ' packed codes at half the int8 traffic; activations stay FP32 without' +
         ' --experimental-fp16]');
     LoadStart := GetTickCount64();
-    // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
-    // half kernel, so it must be assigned before the call below: that is
-    // what sizes the half B buffer, and a later write does nothing.
-    NN.OpenCLFP16 := Opt.ExperimentalFP16;
-    // Before the arming too; a borrowing twin uses NN's uploaded weights.
-    NN.ReleaseUploadedHostWeights := Opt.LowMemory;
+    // Before the arming; a borrowing twin uses NN's uploaded weights.
     if Assigned(WindowNN) then
       WindowNN.ReleaseUploadedHostWeights := Opt.LowMemory;
     if Assigned(TailNN) then
       TailNN.ReleaseUploadedHostWeights := Opt.LowMemory;
-    // No chat code reads a linear's output: the hidden state is the final
-    // norm's. The twins are not armed: their tiled grid never fuses.
-    NN.FuseOpenCLResidualSums := true;
-    FailureMark := OpenCLFailureCount();
-    try
-      ArmNNOnOpenCL();
+    if not LoadedInParts then
+    begin
+      SetNNOpenCLOptions(NN);
+      FailureMark := OpenCLFailureCount();
       // A twin would upload again what failed here.
-      CheckOpenCLLoad(FailureMark);
-      if not NN.OpenCLEnabled() then
-        raise EChatOpenCLLoadError.Create('OpenCL could not be started');
+      ArmNNAndCheck(FailureMark);
+    end;
+    try
       ArmTwinsOnOpenCL();
     except
       // Weights that cannot be read back raise: that is a failed call too.
@@ -3840,8 +3930,9 @@ begin
       end;
     end;
     CheckOpenCLLoad(FailureMark);
-    Notice(Format('GPU weights uploaded in %.1fs.',
-      [(GetTickCount64() - LoadStart) / 1000]));
+    if not LoadedInParts then
+      Notice(Format('GPU weights uploaded in %.1fs.',
+        [(GetTickCount64() - LoadStart) / 1000]));
     // After EnableOpenCL, which decides per layer whether the half kernel runs.
     if Opt.ExperimentalFP16 then
       Notice('[--experimental-fp16: the OpenCL matmuls of ' +

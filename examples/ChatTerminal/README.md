@@ -424,10 +424,14 @@ per-layer rows, charged to the layer that waited rather than the layer that
 computed. Read the ranking, not the total: the private-queue run is a slower
 program than the one you are profiling.
 
-With `--fp32 --gpu`, `--low-memory` (the default) uploads the embedding table
-and the linear layers one at a time and frees their host weights, so GPU memory
-holds the only copy. Host memory peaks at about one copy of the weights, while
-the checkpoint is read. A layer that runs on the CPU, such as the embedding of a
+With `--fp32 --gpu`, `--low-memory` (the default) frees the host weights of the
+embedding table and the linear layers once they are uploaded, so GPU memory
+holds the only copy. The Llama-type models without experts (Llama, Mistral,
+Qwen, Gemma up to 3, Phi-3 and others) are read and uploaded in parts: the
+table, the LM head, then block after block. Host memory then peaks at about the
+largest part (vocabulary x hidden size x 4 bytes for the table or the head) plus
+what the program needs anyway. For other models it peaks at about one copy of
+the weights. A layer that runs on the CPU, such as the embedding of a
 prompt with pictures, reads its weights back from the GPU first and keeps them.
 `--max-fast-memory` keeps every host copy: about three times the weights.
 

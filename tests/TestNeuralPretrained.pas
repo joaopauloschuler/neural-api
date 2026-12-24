@@ -980,6 +980,11 @@ type
     // call that fails during a reply ends it before the next token, and later
     // replies.
     procedure TestChatLoadOpenCLFallback;
+    // --fp32 --gpu puts the net on OpenCL part by part: only the part being
+    // armed has host weights. Replies, logits and saved weights are those of a
+    // load that reads the whole net first, with and without prefill twins, tied
+    // or not, with a LoRA adapter and from a .gguf. Every other load is whole.
+    procedure TestChatLoadInParts;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
@@ -49301,20 +49306,23 @@ end;
 
 {$IFDEF OpenCL}
 type
-  TLoadFailure = (lfNone, lfHarmless, lfWeights, lfBetweenRanges, lfTwin, lfTwinRaises,
-    lfFirstStep, lfCPULoadToo);
+  TLoadFailure = (lfNone, lfHarmless, lfFirstPart, lfMiddleBlock, lfLastBlock,
+    lfPartRaises, lfWeights, lfTwin, lfTwinRaises, lfFirstStep, lfCPULoadToo);
 
   TLoadFailureEngine = class(TChatEngine)
   private
-    // NN's first linear is armed again and its weight upload fails.
-    procedure FailWeightUpload();
+    // The first linear of Net from layer FirstLayerIdx on is armed again and its
+    // weight upload fails.
+    procedure FailWeightUpload(Net: TNNet; FirstLayerIdx: integer);
   protected
+    procedure ArmLoadedLayers(Net: TNNet;
+      FirstLayerIdx, LastLayerIdx: integer); override;
     procedure ArmNNOnOpenCL(); override;
     procedure ArmTwinsOnOpenCL(); override;
     procedure RunFirstOpenCLStep(); override;
   public
     Failure: TLoadFailure;
-    NNArmings, TwinArmings, DecodeSteps: integer;
+    PartArmings, NNArmings, TwinArmings, DecodeSteps: integer;
     // An OnDecodeStep: an OpenCL call fails after the first token.
     procedure FailAfterFirstToken();
   end;
@@ -49331,45 +49339,59 @@ begin
   EasyCL.Free;
 end;
 
-procedure TLoadFailureEngine.FailWeightUpload();
+procedure TLoadFailureEngine.FailWeightUpload(Net: TNNet;
+  FirstLayerIdx: integer);
 var
   Failing: TFailingUploadDotCL;
   Layer: TConvolutionUploadAccess;
   LayerPos: integer;
 begin
-  LayerPos := 1;
-  while NN.Layers[LayerPos].ClassType <> TNNetPointwiseConvLinear do
+  LayerPos := FirstLayerIdx;
+  while Net.Layers[LayerPos].ClassType <> TNNetPointwiseConvLinear do
     Inc(LayerPos);
-  Layer := TConvolutionUploadAccess(NN.Layers[LayerPos]);
+  Layer := TConvolutionUploadAccess(Net.Layers[LayerPos]);
   Layer.EnsureHostWeights();
   Failing := TFailingUploadDotCL.Create(Layer.FDotCL.DotProductKernel,
     Layer.FInt8Kernel);
   Failing.HideMessages();
   Failing.RangesBeforeFailure := 0;
-  NN.RegisterOpenCLOwned(Failing);
+  Net.RegisterOpenCLOwned(Failing);
   Layer.FreeDotProductCL(Layer.FDotCL);
   Layer.FDotCL := Failing;
   Layer.EnableOpenCL(Failing.DotProductKernel);
 end;
 
-procedure TLoadFailureEngine.ArmNNOnOpenCL();
+// The parts of the tiny Qwen3.5 are the token table, the LM head and 8 blocks.
+procedure TLoadFailureEngine.ArmLoadedLayers(Net: TNNet;
+  FirstLayerIdx, LastLayerIdx: integer);
+const
+  csLastPart: array[lfFirstPart..lfPartRaises] of integer = (1, 6, 10, 5);
 var
+  IsLastPart: boolean;
   FailureMark: integer;
 begin
-  Inc(NNArmings);
-  if Failure = lfBetweenRanges then
+  FailureMark := OpenCLFailureCount();
+  Inc(PartArmings);
+  IsLastPart := (Failure in [lfFirstPart..lfPartRaises]) and
+    (PartArmings = csLastPart[Failure]);
+  // The arming that raises here counts its failure first.
+  if IsLastPart and (Failure = lfPartRaises) then
   begin
-    // As a load that fills and arms one part of NN after the other.
-    FailureMark := OpenCLFailureCount();
-    NN.BeginOpenCLArming(GpuCL.PlatformIds[Opt.GpuPlatform],
-      GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-    NN.ArmOpenCLLayers(0, NN.GetLastLayerIdx() div 2);
-    CheckOpenCLLoad(FailureMark);
-    FailWeightUpload();
-    CheckOpenCLLoad(FailureMark);
+    FailOpenCLCall({IsCounted=}true);
+    FirstLayerIdx := Net.CountLayers();
   end;
+  inherited ArmLoadedLayers(Net, FirstLayerIdx, LastLayerIdx);
+  if not IsLastPart then exit;
+  if Failure = lfFirstPart then FailOpenCLCall({IsCounted=}true)
+  else FailWeightUpload(Net, FirstLayerIdx);
+  CheckOpenCLLoad(FailureMark);
+end;
+
+procedure TLoadFailureEngine.ArmNNOnOpenCL();
+begin
+  Inc(NNArmings);
   inherited ArmNNOnOpenCL();
-  if Failure in [lfWeights, lfCPULoadToo] then FailWeightUpload();
+  if Failure in [lfWeights, lfCPULoadToo] then FailWeightUpload(NN, 1);
   if Failure = lfCPULoadToo then DeleteFile(Opt.ModelDir + 'model.safetensors');
 end;
 
@@ -49458,6 +49480,7 @@ var
   procedure CheckMode();
   var
     FellBack: boolean;
+    PartCount: integer;
   begin
     WriteStr(Mode, Failure);
     Mode := Mode + ' ' + WeightFlag;
@@ -49470,9 +49493,18 @@ var
       Engine.OpenCLProblem <> '');
     AssertEquals(Mode + ': OpenCL is on', not FellBack, Assigned(Engine.GpuCL));
     AssertEquals(Mode + ': Opt.Gpu', not FellBack, Engine.Opt.Gpu);
-    AssertEquals(Mode + ': NN armed once', 1, Engine.NNArmings);
+    if WeightFlag <> '--fp32' then PartCount := 0
+    else if Failure = lfFirstPart then PartCount := 1
+    else if Failure = lfMiddleBlock then PartCount := 6
+    else if Failure = lfPartRaises then PartCount := 5
+    else PartCount := 10;
+    AssertEquals(Mode + ': parts armed', PartCount, Engine.PartArmings);
+    AssertEquals(Mode + ': NN armed or finished once',
+      Ord(not (Failure in [lfFirstPart..lfPartRaises])), Engine.NNArmings);
     AssertEquals(Mode + ': twins armed only after a good NN',
-      Ord(not (Failure in [lfWeights, lfBetweenRanges])), Engine.TwinArmings);
+      Ord(not (Failure in [lfFirstPart..lfWeights])), Engine.TwinArmings);
+    AssertFalse(Mode + ': no import arms layers any more',
+      Assigned(NeuralImportArmLayers));
     Reply(Engine, Actual);
     AssertSameChatTurn(Expected, Actual, Mode);
     if FellBack then
@@ -49551,6 +49583,257 @@ begin
     Engine.Free;
     CPUEngine.Free;
     RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+type
+  // Loads NN whole, as every engine without --fp32 --gpu.
+  TWholeLoadEngine = class(TChatEngine)
+  protected
+    function LoadsNNInParts(): boolean; override;
+  end;
+
+  // Counts the parts and compares the host weights around each arming.
+  TPartLoadEngine = class(TChatEngine)
+  protected
+    procedure ArmLoadedLayers(Net: TNNet;
+      FirstLayerIdx, LastLayerIdx: integer); override;
+  public
+    PartCount: integer;
+    Fault: string; // of the first part that was not as expected
+  end;
+
+// Bytes of the linears' and token tables' FP32 weights in these layers; with
+// OnlyStored, of those that host memory holds.
+function LinearWeightBytes(Net: TNNet; FirstLayerIdx, LastLayerIdx: integer;
+  OnlyStored: boolean): int64;
+var
+  LayerPos, NeuronPos: integer;
+  Layer: TNNetLayer;
+begin
+  Result := 0;
+  for LayerPos := FirstLayerIdx to LastLayerIdx do
+  begin
+    Layer := Net.Layers[LayerPos];
+    if not ((Layer is TNNetEmbedding) or
+      (Layer.ClassType = TNNetPointwiseConvLinear)) then continue;
+    for NeuronPos := 0 to Layer.Neurons.Count - 1 do
+      if Layer.Neurons[NeuronPos].Weights.HasData() or (not OnlyStored) then
+        Inc(Result, Layer.Neurons[NeuronPos].Weights.GetMemSize());
+  end;
+end;
+
+function TWholeLoadEngine.LoadsNNInParts(): boolean;
+begin
+  Result := false;
+end;
+
+procedure TPartLoadEngine.ArmLoadedLayers(Net: TNNet;
+  FirstLayerIdx, LastLayerIdx: integer);
+var
+  Part, Stored, StoredAfter: int64;
+begin
+  Inc(PartCount);
+  Part := LinearWeightBytes(Net, FirstLayerIdx, LastLayerIdx, false);
+  Stored := LinearWeightBytes(Net, 0, Net.GetLastLayerIdx(), true);
+  inherited ArmLoadedLayers(Net, FirstLayerIdx, LastLayerIdx);
+  StoredAfter := LinearWeightBytes(Net, 0, Net.GetLastLayerIdx(), true);
+  if (Fault = '') and ((Part = 0) or (Stored <> Part) or (StoredAfter <> 0)) then
+    Fault := Format('part %d, layers %d to %d of %d bytes: %d bytes stored' +
+      ' before the arming, %d after', [PartCount, FirstLayerIdx, LastLayerIdx,
+      Part, Stored, StoredAfter]);
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestChatLoadInParts;
+{$IFDEF OpenCL}
+var
+  Prompt: TNeuralIntegerArray;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  function Load(const Model: string; const ExtraArgs: array of string;
+    HasTwins: boolean; const LoRAAdapterDir: string; EngineClass: TChatEngineClass;
+    out Turn: TChatTurnRecord): TChatEngine;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+  begin
+    Args := TStringList.Create();
+    try
+      Args.Add(Model); Args.Add('--greedy'); Args.Add('--fp32');
+      Args.Add('--serial');
+      Args.Add('--ctx'); Args.Add('32');
+      Args.Add('--max-new-tokens'); Args.Add('6');
+      Args.Add('--prefill-window');
+      if HasTwins then
+      begin
+        Args.Add('4'); Args.Add('--prefill-tail-window'); Args.Add('2');
+      end
+      else Args.Add('0');
+      Args.AddStrings(ExtraArgs);
+      AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    finally
+      Args.Free;
+    end;
+    Opt.LoRAAdapterDir := LoRAAdapterDir;
+    Result := EngineClass.Create();
+    AssertTrue('LoadModel: ' + ErrorMsg, Result.LoadModel(Opt, ErrorMsg));
+    Turn.Reply := Result.GenerateFromIds(Prompt, Result.Opt);
+    Turn.Completion := Result.LastCompletionTokens;
+    Turn.Cached := Copy(Result.CachedTokens);
+  end;
+
+  // Model loaded in PartCount parts against the whole load and the CPU load.
+  procedure CheckParts(const Model, What: string; PartCount: integer;
+    HasTwins: boolean; const LoRAAdapterDir: string);
+  var
+    Whole, Parts, CPU: TChatEngine;
+    WholeTurn, PartsTurn, CPUTurn: TChatTurnRecord;
+  begin
+    Whole := nil;
+    Parts := nil;
+    CPU := nil;
+    try
+      Whole := Load(Model, ['--gpu'], HasTwins, LoRAAdapterDir,
+        TWholeLoadEngine, WholeTurn);
+      Parts := Load(Model, ['--gpu'], HasTwins, LoRAAdapterDir,
+        TPartLoadEngine, PartsTurn);
+      CPU := Load(Model, ['--cpu'], HasTwins, LoRAAdapterDir,
+        TPartLoadEngine, CPUTurn);
+      AssertEquals(What + ': twins', HasTwins,
+        Assigned(Parts.WindowNN) and Assigned(Parts.TailNN));
+      AssertTrue(What + ': on OpenCL', Whole.NN.OpenCLEnabled() and
+        Parts.NN.OpenCLEnabled() and (not CPU.NN.OpenCLEnabled()));
+      AssertEquals(What + ': parts', PartCount,
+        TPartLoadEngine(Parts).PartCount);
+      AssertEquals(What + ': the host weights of every part', '',
+        TPartLoadEngine(Parts).Fault);
+      AssertEquals(What + ': no parts on the CPU', 0,
+        TPartLoadEngine(CPU).PartCount);
+      AssertEquals(What + ': no host weights after the reply', 0,
+        LinearWeightBytes(Parts.NN, 0, Parts.NN.GetLastLayerIdx(), true));
+      AssertSameChatTurn(WholeTurn, PartsTurn, What + ', parts and whole');
+      AssertSameChatTurn(CPUTurn, PartsTurn, What + ', parts and CPU');
+      AssertEquals(What + ': the last logits', 0,
+        MaxAbsVolumeDiff(Whole.Session.Output(), Parts.Session.Output()), 0);
+      AssertTrue(What + ': the logits are not zero',
+        Parts.Session.Output().GetMaxAbs() > 0);
+      // Reads the weights back from OpenCL memory.
+      AssertTrue(What + ': the saved weights',
+        Parts.NN.SaveDataToString() = CPU.NN.SaveDataToString());
+    finally
+      CPU.Free;
+      Parts.Free;
+      Whole.Free;
+    end;
+  end;
+
+  procedure CheckWhole(const Model, What: string;
+    const Args: array of string);
+  var
+    Engine: TChatEngine;
+    Turn: TChatTurnRecord;
+  begin
+    Engine := Load(Model, Args, false, '', TPartLoadEngine, Turn);
+    try
+      AssertTrue(What + ': on OpenCL', Engine.NN.OpenCLEnabled());
+      AssertEquals(What + ': parts', 0, TPartLoadEngine(Engine).PartCount);
+    finally
+      Engine.Free;
+    end;
+  end;
+
+  // A linear sized without storage gets it from EnsureHostWeights; until then
+  // it cannot be armed.
+  procedure CheckOnDemandWeights();
+  var
+    Net: TNNet;
+    Message: string;
+  begin
+    Net := TNNet.Create();
+    try
+      Net.BuildWeightsOnDemand := true;
+      Net.AddLayer(TNNetInput.Create(2, 1, 16));
+      Net.AddLayer(TNNetPointwiseConvLinear.Create(8).SetTrainable(false));
+      Net.AddLayer(TNNetPointwiseConvLinear.Create(8));
+      Net.BuildWeightsOnDemand := false;
+      AssertEquals('on demand: weights', 16 * 8, Net.Layers[1].CountWeights());
+      AssertFalse('on demand: no storage',
+        Net.Layers[1].Neurons[7].Weights.HasData());
+      AssertTrue('a trainable layer keeps its storage',
+        Net.Layers[2].Neurons[7].Weights.HasData());
+      AssertTrue('begin', Net.BeginOpenCLArming(PlatformId, DeviceId));
+      Message := ArmingRefusal(Net, 1, 1);
+      AssertTrue('arming without weights raises: ' + Message,
+        Pos('no weights were loaded', Message) > 0);
+      Net.Layers[1].EnsureHostWeights();
+      AssertTrue('on demand: storage',
+        Net.Layers[1].Neurons[7].Weights.HasData());
+      AssertEquals('on demand: zeros', 0,
+        Net.Layers[1].Neurons[7].Weights.GetMaxAbs(), 0);
+      AssertEquals('armed', '', ArmingRefusal(Net, 1, 1));
+    finally
+      Net.Free;
+    end;
+  end;
+
+const
+  // Untied; tied; tied with a scaled token table.
+  csStems: array[0..2] of string = ('qwen3_5', 'qwen3', 'gemma2');
+  csBlocks: array[0..2] of integer = (8, 2, 2);
+  csWholeStems: array[0..1] of string = ('qwen3_5_moe', 'gemma4');
+var
+  Dir: string;
+  TokenPos, StemPos: integer;
+  PartCount: integer;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  SetLength(Prompt, 9);
+  for TokenPos := 0 to High(Prompt) do
+    Prompt[TokenPos] := (5 * TokenPos + 2) mod 8; // the .gguf has 8 tokens
+  Dir := '';
+  try
+    for StemPos := 0 to High(csStems) do
+    begin
+      Dir := MakeChatModelDir(csStems[StemPos]);
+      PartCount := csBlocks[StemPos] + 2; // the token table and the LM head
+      CheckParts(Dir, csStems[StemPos], PartCount, false, '');
+      CheckParts(Dir, csStems[StemPos] + ' with twins', PartCount, true, '');
+      if csStems[StemPos] <> 'gemma2' then
+        CheckParts(Dir, csStems[StemPos] + ' with LoRA', PartCount, false,
+          ExtractFilePath(FixturePath('lora_merge_' + csStems[StemPos] +
+          DirectorySeparator + 'logits.json')));
+      if StemPos = 0 then
+      begin
+        CheckWhole(Dir, '--max-fast-memory', ['--gpu', '--max-fast-memory']);
+        CheckWhole(Dir, '--int8', ['--gpu', '--int8']);
+        CheckWhole(Dir, '--int4', ['--gpu', '--int4']);
+      end;
+      RemoveChatModelDir(Dir);
+    end;
+    for StemPos := 0 to High(csWholeStems) do
+    begin
+      Dir := MakeChatModelDir(csWholeStems[StemPos]);
+      CheckWhole(Dir, csWholeStems[StemPos], ['--gpu']);
+      RemoveChatModelDir(Dir);
+    end;
+    Dir := '';
+    CheckParts(FixturePath('tiny_llama_chat.gguf'), 'gguf', 4, false, '');
+    CheckOnDemandWeights();
+  finally
+    if Dir <> '' then RemoveChatModelDir(Dir);
   end;
 end;
 {$ELSE}
