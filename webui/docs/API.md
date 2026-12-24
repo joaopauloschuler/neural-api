@@ -394,8 +394,9 @@ trained here, so there is nothing to download.").
 
 ### `DELETE /api/checkpoints/<id>`
 
-`{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
-is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
+`{"now_ms", "freed_bytes", "checkpoint"}`. 409 `downloading` with a sentence
+while the entry is downloading, 409 `in_use` while it is reserved by a load
+(`BeginCheckpointLoad`), loading or loaded
 (the client unloads first through `/api/unload`). Deletes the entry's files
 and their parts (`.part` and `.part.info`; `freed_bytes` counts the `.part`
 files), except files that another entry has or is downloading (a part stays
@@ -403,8 +404,7 @@ only for a running download), then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
 outside the checkpoint folder or behind a symbolic link inside it (on Windows
 any reparse point, junctions too), nothing is deleted and the answer is 409
-with a sentence that names the link or path (`unsafe_path`; the other two are
-`in_use` and `downloading`). When a file cannot be deleted, the others still
+`unsafe_path` with a sentence that names the link or path. When a file cannot be deleted, the others still
 are, and the answer is 500 `files_not_deleted` ("<name> was not deleted
 completely: <path> could not be deleted. Check that no other program uses it
 and the rights of its folder, then try again."): a second DELETE deletes the

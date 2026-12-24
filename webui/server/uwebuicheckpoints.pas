@@ -5250,6 +5250,7 @@ function TWebUICheckpointFeature.RemoveOwnedEntry(
 var
   Folder, DataDir, UnsafePath, OwnedFile: string;
   FolderBytes: int64;
+  IsFolderRemoved: boolean;
 begin
   FreedBytes := 0;
   Result := false;
@@ -5285,9 +5286,11 @@ begin
     // First: when the list cannot be saved, the files are still there.
     FCatalogue.RequireAddedModelsSavable();
     FolderBytes := FolderByteCount(Folder);
-    if not RemoveFolderTree(Folder) then
+    IsFolderRemoved := RemoveFolderTree(Folder);
+    // Also after a full deletion: the entry stays when the save below fails.
+    FCatalogue.RefreshEntryDiskStates(Entry);
+    if not IsFolderRemoved then
     begin
-      FCatalogue.RefreshEntryDiskStates(Entry);
       Status := 500;
       ErrorCode := 'files_not_deleted';
       ErrorText := FilesNotDeletedText(Entry.Name, 'removed',
