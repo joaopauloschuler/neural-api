@@ -102,14 +102,14 @@ catalogue entry, in catalogue order:
 ```js
 { // GET /api/catalogue, read once per page load and again only when
   // catalogue_version of GET /api/system changes:
-  id, group, group_name, variant, name, task, maker, description, size_bytes,
+  id, group, group_name, variant, name, task, family, maker, description, size_bytes,
   ram_bytes, ram_bytes_is_lower_bound, licence, licence_kind, recommended,
   added_by_user, trained_by_user, bundled, model_folder, external, repo,
   // GET /api/checkpoint-states; an entry the reply leaves out is missing:
   state, disk_state, bytes_on_disk, job_id, download_error, unusable_message,
   missing_files, missing_bytes, file_list_outdated,
   // GET /api/checkpoints/<id>, only once fetchDetails(id) has read them:
-  family, folders, voices, default_voice, sizes, limits, defaults, classifier, detailKey }
+  folders, voices, default_voice, sizes, limits, defaults, classifier, detailKey }
 ```
 
 | Name | Does |
@@ -1470,6 +1470,8 @@ and `requestFields` sends it as `words`, as on Cut Out. The slider takes its ran
 first value from `limits.min_confidence` of the chosen model; `confidences` keeps the user's
 percentage by model id, in the browser too. An empty result can advise a lower percentage,
 so `showCounts` reads the limits of the model that made it (`fetchDetails`), not of the chosen one.
+
+`modelNote` tells a face model by its `family` (`findsFaces`), and the note of RT-DETR points to it.
 
 `renderAnswer`
 fills the counts and the list from `info.detections`, whose labels (and those of

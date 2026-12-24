@@ -112,6 +112,7 @@ const
   // The catalogue "families" of the Find Objects feature (uwebuidetect).
   csWebUIRtDetrFamily = 'rt_detr';
   csWebUIOwlViTFamily = 'owlvit';
+  csWebUIRetinaFaceFamily = 'retinaface';
   // The catalogue "family" of the Erase feature (uwebuierase).
   csWebUILaMaFamily = 'lama';
   // Image requests (POST /api/image checks them; "limits" sends them).
@@ -1080,7 +1081,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..15, 0..2] of string = (
+  csWebUITaskFamilies: array[0..16, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1092,6 +1093,7 @@ const
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
     ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
+    ('detect', csWebUIRetinaFaceFamily, ''),
     ('erase', csWebUILaMaFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
@@ -2259,6 +2261,7 @@ begin
   Result.Add('variant', TextOrNullJSON(Variant));
   Result.Add('name', Name);
   Result.Add('task', Task);
+  Result.Add('family', Family);
   Result.Add('maker', TextOrNullJSON(Maker));
   Result.Add('description', Description);
   Result.Add('size_bytes', TJSONInt64Number.Create(SizeBytes));
@@ -5207,7 +5210,6 @@ var
   DetailName: string;
 begin
   Result := Entry.CatalogueJSON();
-  Result.Add('family', Entry.Family);
   AddEntryState(Result, Entry, SlotState, SlotId);
   Folders := TJSONArray.Create();
   for SourcePos := 0 to High(Entry.Sources) do

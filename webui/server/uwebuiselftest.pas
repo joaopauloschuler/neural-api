@@ -1808,13 +1808,21 @@ begin
 end;
 
 // A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
-function SamplePng(W, H: integer; WithAlpha: boolean): string;
+// ContrastDivisor > 1 brings every colour nearer to mid gray.
+function SamplePng(W, H: integer; WithAlpha: boolean;
+  ContrastDivisor: integer = 1): string;
 var
   Picture: TFPMemoryImage;
   Writer: TFPWriterPNG;
   Stream: TMemoryStream;
   X, Y: integer;
   Colour: TFPColor;
+
+  function Level(Step: integer): word;
+  begin
+    Result := (128 + (Step mod 256 - 128) div ContrastDivisor) * 257;
+  end;
+
 begin
   Picture := TFPMemoryImage.Create(W, H);
   Writer := TFPWriterPNG.Create;
@@ -1823,9 +1831,9 @@ begin
     for Y := 0 to H - 1 do
       for X := 0 to W - 1 do
       begin
-        Colour.Red := ((X * 37 + Y * 11) mod 256) * 257;
-        Colour.Green := ((X * 5 + Y * 23) mod 256) * 257;
-        Colour.Blue := ((X * Y) mod 256) * 257;
+        Colour.Red := Level(X * 37 + Y * 11);
+        Colour.Green := Level(X * 5 + Y * 23);
+        Colour.Blue := Level(X * Y);
         Colour.Alpha := alphaOpaque;
         if WithAlpha and (X < 4) and (Y < 4) then Colour.Alpha := $8000;
         Picture.Colors[X, Y] := Colour;
@@ -17819,9 +17827,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/detect with the pico RT-DETR and OWL-ViT fixtures: limits,
-  // refusals, boxes and "detections", words, alpha, a high min_confidence, a
-  // marked source, Stop, uploads, hiding objects.
+  // POST /api/detect with the pico RT-DETR, OWL-ViT and RetinaFace fixtures:
+  // limits, refusals, boxes, words, a high min_confidence, Stop, hiding objects.
   procedure DetectChecks(const ClientDir: string);
   const
     csRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -17834,6 +17841,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
       ' ["model.safetensors", "config.json", "vocab.json", "merges.txt",' +
       ' "preprocessor_config.json"]}]}';
+    csRetinaFaceEntry = '{"id": "%0:s", "name": "%1:s", "task": "detect",' +
+      ' "family": "retinaface", "description": "d", "recommended": false,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
+      ' ["detection_mobilenet0.25_Final.pth"]}]}';
   var
     Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
     Entry: TWebUICheckpointEntry;
@@ -18190,6 +18201,199 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' fail the load with their sentences: ' + Difference + ' ' + Phases);
     end;
 
+    // Stores a fixture as the RetinaFace file of Repo.
+    procedure PlaceRetinaFace(const Repo, WeightsFixture: string);
+    var
+      FileName: string;
+    begin
+      FileName := HubLocalPath(Repo, csWebUIRetinaFaceWeightsFile);
+      ForceDirectories(ExtractFilePath(FileName));
+      CopyFixture(FixturesDir + WeightsFixture, FileName);
+    end;
+
+    // '' when Item's "detections" are the faces the library's own calls give for
+    // Item's input at each side of Sides, merged; else the first difference.
+    function RetinaFaceDifference(Item: TJSONObject; const Sides: array of
+      integer; MinScore: TNeuralFloat; out FaceCount: integer): string;
+    var
+      Color, Resized, Square: TNNetVolume;
+      NN: TNNet;
+      Config: TRetinaFaceConfig;
+      Wanted, Found: TRetinaFaceDetectionArray;
+      Lefts, Tops, Rights, Bottoms, Scores: array of TNeuralFloat;
+      ClassIds: array of integer;
+      Kept: TNeuralIntegerArray;
+      Got: TJSONArray;
+      SidePos, FacePos, FittedWidth, FittedHeight, X, Y, Left, Top: integer;
+      Scale: TNeuralFloat;
+    begin
+      FaceCount := 0;
+      Wanted := nil;
+      Lefts := nil;
+      Tops := nil;
+      Rights := nil;
+      Bottoms := nil;
+      Scores := nil;
+      ClassIds := nil;
+      Color := TNNetVolume.Create;
+      Resized := TNNetVolume.Create;
+      Square := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        for SidePos := 0 to High(Sides) do
+        begin
+          Scale := Sides[SidePos] / Max(Color.SizeX, Color.SizeY);
+          if SidePos > 0 then Scale := Min(Scale, 1);
+          FittedWidth := Max(1, Round(Color.SizeX * Scale));
+          FittedHeight := Max(1, Round(Color.SizeY * Scale));
+          ResizeImagePIL(Color, Resized, FittedWidth, FittedHeight, irfBilinear,
+            true);
+          Square.ReSize(Sides[SidePos], Sides[SidePos], 3);
+          for Y := 0 to Square.SizeY - 1 do
+            for X := 0 to Square.SizeX - 1 do
+              if (X < FittedWidth) and (Y < FittedHeight) then
+              begin
+                Square[X, Y, 0] := Resized[X, Y, 0];
+                Square[X, Y, 1] := Resized[X, Y, 1];
+                Square[X, Y, 2] := Resized[X, Y, 2];
+              end
+              else
+              begin
+                Square[X, Y, 0] := 123;
+                Square[X, Y, 1] := 117;
+                Square[X, Y, 2] := 104;
+              end;
+          NN := BuildRetinaFaceFromSafeTensors(FixturesDir +
+            'tiny_retinaface_mobilenet.pth', Sides[SidePos], Sides[SidePos],
+            Config, {pTrainable=}false);
+          try
+            NN.ShareHostOutputsByLiveness := true;
+            Found := DetectRetinaFaceFaces(NN, Config, Square, MinScore);
+          finally
+            NN.Free;
+          end;
+          for FacePos := 0 to High(Found) do
+            with Found[FacePos] do
+            begin
+              // The larger net counts only faces of up to 256 of its pixels.
+              if (SidePos > 0) and (Max(X2 - X1, Y2 - Y1) > 256) then continue;
+              X1 := X1 * Color.SizeX / FittedWidth;
+              X2 := X2 * Color.SizeX / FittedWidth;
+              Y1 := Y1 * Color.SizeY / FittedHeight;
+              Y2 := Y2 * Color.SizeY / FittedHeight;
+              if (X1 + X2 >= 0) and (X1 + X2 <= 2 * Color.SizeX) and
+                (Y1 + Y2 >= 0) and (Y1 + Y2 <= 2 * Color.SizeY) then
+              begin
+                SetLength(Wanted, Length(Wanted) + 1);
+                Wanted[High(Wanted)] := Found[FacePos];
+              end;
+            end;
+        end;
+        SetLength(Lefts, Length(Wanted));
+        SetLength(Tops, Length(Wanted));
+        SetLength(Rights, Length(Wanted));
+        SetLength(Bottoms, Length(Wanted));
+        SetLength(Scores, Length(Wanted));
+        SetLength(ClassIds, Length(Wanted));
+        for FacePos := 0 to High(Wanted) do
+        begin
+          Lefts[FacePos] := Wanted[FacePos].X1;
+          Tops[FacePos] := Wanted[FacePos].Y1;
+          Rights[FacePos] := Wanted[FacePos].X2;
+          Bottoms[FacePos] := Wanted[FacePos].Y2;
+          Scores[FacePos] := Wanted[FacePos].Score;
+        end;
+        Kept := NeuralGreedyNMS(Lefts, Tops, Rights, Bottoms, Scores, ClassIds,
+          Length(Wanted), 0.4);
+        FaceCount := Min(Length(Kept), 100);
+        Got := Item.Objects['info'].Arrays['detections'];
+        if FaceCount <> Got.Count then
+          Exit(Format('%d faces, expected %d', [Got.Count, FaceCount]));
+        for FacePos := 0 to FaceCount - 1 do
+          with Wanted[Kept[FacePos]], Got.Objects[FacePos] do
+          begin
+            Left := EnsureRange(Round(X1), 0, Color.SizeX - 1);
+            Top := EnsureRange(Round(Y1), 0, Color.SizeY - 1);
+            // Two ways to the same edge can round to neighbouring pixels.
+            if (Get('label', '') <> 'face') or
+              (Abs(Get('score', 0.0) - Score) > 1.0e-3) or
+              (Abs(Get('x', -9) - Left) > 1) or (Abs(Get('y', -9) - Top) > 1) or
+              (Abs(Get('x', 0) + Get('width', 0) - Max(Left + 1,
+              Min(Round(X2), Color.SizeX))) > 1) or
+              (Abs(Get('y', 0) + Get('height', 0) - Max(Top + 1,
+              Min(Round(Y2), Color.SizeY))) > 1) then
+              Exit(Format('face %d is %s, expected %g (%g, %g)-(%g, %g)',
+                [FacePos, AsJSON, Score, X1, Y1, X2, Y2]));
+            if (Get('x', -1) < 0) or (Get('y', -1) < 0) or
+              (Get('width', 0) < 1) or (Get('height', 0) < 1) or
+              (Get('x', 0) + Get('width', 0) > Color.SizeX) or
+              (Get('y', 0) + Get('height', 0) > Color.SizeY) then
+              Exit('a box leaves the picture: ' + AsJSON);
+          end;
+        Result := '';
+      finally
+        Square.Free;
+        Resized.Free;
+        Color.Free;
+      end;
+    end;
+
+    // The pico RetinaFace: its limits, one or two sizes of the net by the
+    // picture, hiding a face, the file of another model.
+    procedure RetinaFaceChecks();
+    var
+      Difference, OnePassDifference: string;
+      FaceCount, OtherCount: integer;
+
+      // A picture of low contrast, for which the pico net's scores differ.
+      procedure CheckFaces(W, H: integer; IsTwoPasses: boolean);
+      begin
+        UploadId := Server.PostUpload(SamplePng(W, H, false, 16));
+        IsDone := RunJob(csWebUIDetectPath, Format('{"upload": "%s", "name":' +
+          ' "street.png", "model": "pico-retinaface"}', [UploadId]), 'done');
+        Difference := 'not done';
+        OnePassDifference := '';
+        FaceCount := 0;
+        if IsDone then
+        begin
+          OnePassDifference := RetinaFaceDifference(Output, [640],
+            csWebUIDetectDefaultConfidence / 100, FaceCount);
+          Difference := OnePassDifference;
+          if IsTwoPasses then Difference := RetinaFaceDifference(Output,
+            [640, 1280], csWebUIDetectDefaultConfidence / 100, FaceCount);
+        end;
+        Check(IsDone and (Difference = '') and (FaceCount > 0) and
+          (IsTwoPasses = (OnePassDifference <> '')), Format('detect:' +
+          ' RetinaFace finds the %d faces of the library''s own calls in a %d' +
+          ' x %d picture, two sizes of the net: %s %s: %s', [FaceCount, W, H,
+          BoolToStr(IsTwoPasses, 'yes', 'no'), Difference, Phases]));
+      end;
+
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-retinaface', '');
+      Check((Pos('"min_confidence" : { "min" : 10, "max" : 90, "step" : 5,' +
+        ' "default" : 50 }', Body) > 0) and (Pos('"takes_words" : false', Body)
+        > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
+        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages,' +
+        ' takes no words, and the catalogue reply names its family');
+      CheckFaces(640, 200, false);
+      CheckFaces(900, 300, true);
+      CheckFaces(300, 900, true);
+      IsDone := IsDone and RunJob(csWebUIDetectHidePath, '{"id": "' +
+        Output.Get('id', '') + '", "objects": [0]}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['hidden'].Objects[0].Get(
+        'label', '') = 'face'), 'detect: hide takes a face: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-retinaface"}', 'failed');
+      Check(IsDone and (Pos('Wrong RetinaFace could not be loaded', Phases) > 0)
+        and UploadGone(UploadId), 'detect: the file of another model fails the' +
+        ' load of RetinaFace with its sentence: ' + Phases);
+    end;
+
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
     // model was deleted, first with its own objects, then with made-up boxes.
     procedure HideChecks(const MarkedId: string);
@@ -18414,6 +18618,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' config.json vocab.json merges.txt preprocessor_config.json'),
         'detect: webui/catalogue lists OWL-ViT, not recommended (family' +
         ' owlvit, the five files the loader reads, a pinned revision)');
+      Entry := DefaultCatalogue.FindById('retinaface-mobilenet0.25');
+      Check((Entry <> nil) and (Entry.Family = csWebUIRetinaFaceFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 1789735) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIRetinaFaceWeightsFile), 'detect: webui/catalogue lists' +
+        ' RetinaFace, not recommended (family retinaface, the file the loader' +
+        ' reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -18431,6 +18644,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     PlaceOwlViT('test/pico-owlvit', 'owlvit', 16);
     PlaceOwlViT('test/pico-owlv2', 'owlv2', 16);
     PlaceOwlViT('test/odd-owlvit', 'owlvit', 24);
+    PlaceRetinaFace('test/pico-retinaface', 'tiny_retinaface_mobilenet.pth');
+    PlaceRetinaFace('test/wrong-retinaface', 'tiny_ddcolor.pth');
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
     CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
@@ -18444,7 +18659,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
       'false']) + ', ' + Format(csOwlViTEntry, ['pico-owlvit']) + ', ' +
       Format(csOwlViTEntry, ['pico-owlv2']) + ', ' + Format(csOwlViTEntry,
-      ['odd-owlvit']), '', ''));
+      ['odd-owlvit']) + ', ' + Format(csRetinaFaceEntry, ['pico-retinaface',
+      'Pico RetinaFace']) + ', ' + Format(csRetinaFaceEntry,
+      ['wrong-retinaface', 'Wrong RetinaFace']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := nil;
@@ -18550,6 +18767,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' upload gone');
 
       OwlViTChecks();
+      RetinaFaceChecks();
       HideChecks(FirstId);
     finally
       Server.Free;

@@ -1434,15 +1434,15 @@ Cut Out's Picture mode with the prefix `detect`, without backgrounds and without
 a Video mode: choose a picture, press "Find objects", get it with a box and a name
 on each thing found. The server part is `POST /api/detect`
 ([`docs/API.md`](docs/API.md#find-objects)); the models are downloads: RT-DETR R18 (81 MB,
-recommended, for 80 kinds of things) and OWL-ViT (615 MB, for what the user names). The Home tile says "Mark and count the things in a photo.", the
+recommended, for 80 kinds of things), OWL-ViT (615 MB, for what the user names) and RetinaFace (2 MB, for faces). The Home tile says "Mark and count the things in a photo.", the
 navigation link "Objects". It differs in:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#detect-note` | What the chosen model finds, above the drop area. RT-DETR: "Finds 80 kinds of everyday things, for example people, cats and cars. To find other things, choose OWL-ViT in More models." (the endings of `#cutout-people-note`). OWL-ViT: "Finds what you name. It can also mark something that only looks similar." |
+| `#detect-note` | What the chosen model finds, above the drop area. RT-DETR: "Finds 80 kinds of everyday things, for example people, cats and cars. To find faces, choose RetinaFace in More models. To find other things, choose OWL-ViT in More models." (the endings of `#cutout-people-note`). OWL-ViT: "Finds what you name. It can also mark something that only looks similar." RetinaFace: "Finds faces. It can miss small, turned or covered faces, so check the picture." |
 | `#detect-checkpoint-choice`, `#detect-memory-warning`, `#detect-swap-note` | As on the other screens (see "Model choice"): the choice under the drop area, the two lines above the submit button |
 | `#detect-words-field`, `#detect-words` | Only while OWL-ViT is the chosen model, under the model choice: the text field "What to find" (at most 200 characters), hint "In English, separated by commas, for example: bicycle, traffic light". The words are kept in the browser, stay when another model is chosen, and serve every picture of a list. Without a word the submit button waits with "Type what to find." |
-| `#detect-confidence` | "Show objects at least this certain", in steps of 5%: RT-DETR 10% to 90%, 50% at first; OWL-ViT 5% to 90%, 10% at first, because its scores are lower. The browser keeps one value per model. Several pictures share it |
+| `#detect-confidence` | "Show objects at least this certain", in steps of 5%: RT-DETR and RetinaFace 10% to 90%, 50% at first; OWL-ViT 5% to 90%, 10% at first, because its scores are lower. The browser keeps one value per model. Several pictures share it |
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
 | `#detect-error` | "Find Objects did not make an image." and the server's sentence |
 | `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows, and goes back there when a hidden result opens |

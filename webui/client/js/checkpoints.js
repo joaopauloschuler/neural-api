@@ -121,7 +121,7 @@
   var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '',
     unusable_message: '', missing_files: [], missing_bytes: null, file_list_outdated: false };
   // The fields only GET /api/checkpoints/<id> gives.
-  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
+  var DETAIL_FIELDS = ['folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
 
   // What the details of an entry read on disk; they are dropped when it changes.
   function diskKey(entry) {

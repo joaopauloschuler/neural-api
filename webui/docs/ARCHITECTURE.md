@@ -903,7 +903,7 @@ with the background. The selftest compares the stored depth of the pico fixture 
 the library's own calls.
 
 **Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
-/api/detect` for the entries of task `detect` (families `rt_detr` and `owlvit`) on the
+/api/detect` for the entries of task `detect` (families `rt_detr`, `owlvit` and `retinaface`) on the
 same bases, with the request's `min_confidence` and `words` in `CheckOwnFields`.
 `CheckRequestWords` and `EncodeRequestWords` (`uwebuioutputs`) serve Cut Out and Find
 Objects. `TWebUIDetectJob` loads the entry into a `TWebUIObjectDetector` of its family,
@@ -918,10 +918,16 @@ the CPU, because `OwlViTQueryEmbedding` reads its output in RAM. `FindObjects` r
 vision net once; many of its patches find the same thing, so `NeuralGreedyNMS` keeps
 the surest of the boxes of one name that overlap by more than 0.3. OWLv2 is refused: its
 tensor names differ, and it pads a picture instead of stretching it.
+`TWebUIRetinaFaceDetector` fits a picture, without stretching it, into the top left of a
+fixed square, so no net is rebuilt per picture. The 640 × 640 net sees every picture and
+finds large faces. The 1280 × 1280 net, built when first needed, sees a picture with a
+longer side than 640 and finds small faces. It never enlarges, and its boxes over 256 net
+pixels are left out: of a close-up it finds only parts, which would replace the whole face.
+`ObjectsWithoutOverlaps`, shared with OWL-ViT, merges the faces of both (limit 0.4).
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
-and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` with the library's own
-calls.
+and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` and
+`tests/fixtures/tiny_retinaface_mobilenet.pth` with the library's own calls.
 `POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
 `HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
 opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks
