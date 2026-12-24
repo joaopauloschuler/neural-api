@@ -21873,6 +21873,8 @@ type
       FForceOpenCL: boolean;
       FReleaseUploadedWeightCaches: boolean;
       FReleaseUploadedHostWeights: boolean;
+      // Freed since the last ReturnReleasedHostBytes.
+      FReleasedHostBytes: int64;
       FShareOpenCLOutputsByLiveness: boolean;
       FFuseOpenCLResidualSums: boolean;
       // PlanOpenCLResidualFusion linked at least one linear to a sum.
@@ -23947,6 +23949,10 @@ type
       // Drops the retained context/program of EnableOpenCLInContextOf (no-op
       // otherwise); DisableOpenCL and Destroy call it after the root kernel.
       procedure ReleaseBorrowedOpenCLContext();
+      // ReleaseUploadedHostWeights: a layer counts what it freed; arming ends
+      // with ReturnReleasedHostBytes, which gives the rest to the system.
+      procedure CountReleasedHostBytes(Bytes: int64);
+      procedure ReturnReleasedHostBytes();
       // Returns the one net-wide helper kernel bound to the given neural.cl entry
       // point, building it lazily against FDotProductKernel's already-compiled
       // program on first request and caching it. Layers' *CL helpers borrow this
@@ -94737,8 +94743,8 @@ begin
   MaxNeuronPos := FNeurons.Count - 1;
   for NeuronPos := 0 to MaxNeuronPos do
     FNeurons[NeuronPos].FWeights.ReleaseData();
-  // Rows are small blocks: without this the process keeps their pages.
-  ReturnFreedHostMemory();
+  FNN.CountReleasedHostBytes(int64(MaxNeuronPos + 1) *
+    FNeurons[0].FWeights.GetMemSize());
 end;
 
 procedure TNNetConvolutionBase.EnsureHostWeights();
@@ -128902,7 +128908,7 @@ begin
   EnsureOpenCLTableResident();
   if not FEmbeddingCL.FTableWritten then exit;
   FNeurons[0].FWeights.ReleaseData();
-  ReturnFreedHostMemory();
+  FNN.CountReleasedHostBytes(FNeurons[0].FWeights.GetMemSize());
 end;
 
 procedure TNNetEmbedding.EnsureHostWeights();
@@ -152635,6 +152641,23 @@ begin
   ReleaseBorrowedOpenCLContext();
 end;
 
+// The rows are small blocks, whose pages the C library keeps. Returning them
+// walks its whole heap, so that is done once per csBytesPerReturn.
+procedure TNNet.CountReleasedHostBytes(Bytes: int64);
+const
+  csBytesPerReturn = 256 * 1024 * 1024;
+begin
+  Inc(FReleasedHostBytes, Bytes);
+  if FReleasedHostBytes >= csBytesPerReturn then ReturnReleasedHostBytes();
+end;
+
+procedure TNNet.ReturnReleasedHostBytes();
+begin
+  if FReleasedHostBytes = 0 then exit;
+  FReleasedHostBytes := 0;
+  ReturnFreedHostMemory();
+end;
+
 procedure TNNet.ReleaseBorrowedOpenCLContext();
 begin
   if Assigned(FBorrowedOpenCLProgram) then clReleaseProgram(FBorrowedOpenCLProgram);
@@ -152676,6 +152699,7 @@ begin
   begin
     FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
   end;
+  ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
 end;
@@ -152713,6 +152737,7 @@ begin
   begin
     FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
   end;
+  ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
 end;
