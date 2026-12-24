@@ -708,15 +708,29 @@ paragraph end (line break) that fits, else sentence end, else white space, else
 at the limit. A paragraph or sentence end counts only when it leaves the piece
 at least half full. Only white space at a cut and around the text is left out.
 `batchBodies` sends one body per piece, at most 10 (`MAX_CLIPS`), and
-`#speak-clip-count` shows the number. Until the limits arrive the text counts
+`#speak-clip-count` shows the number. The bodies of several pieces carry
+`series` (`id`, `part`, `part_count`). Until the limits arrive the text counts
 as one clip.
 
 `onBatchEnd` puts the clips of such a text in `seriesIds`, in memory only. The
 player's `ended` event shows and plays the next one (`playNextOfSeries`), and
-`showDetail` starts the detail line with "Clip 2 of 4". Showing another clip of
+`showDetail` starts the detail line with "Clip 2 of 4", the clip's part of the
+whole text, also when Stop ended the run. Showing another clip of
 the series goes on from there. The series ends (`endSeries`) when any other clip
 shows, a new job starts, one of its clips is no longer listed, or the user
 leaves Speak; the clip that plays then goes on to its end.
+
+`#speak-join` ("Make one file", `makeOneFile`) shows for a clip with
+`settings.series` and sends `POST /api/speech/join`. The whole result panel is
+hidden while clips are made, so the button needs no sentence for that. The page
+cannot tell whether every clip is still on the server, because its list is
+paged: the server's sentence goes to `#speak-join-error`. `showJoined` shows the
+new clip after `refreshRecent()`. When the server made the file earlier and it
+is not among the listed rows, `showJoined` opens it by its address
+(`#speak/<id>`). It only announces the end when a clip of another text shows or a
+job runs. A failure is also announced when `#speak-join-error` is out of view. After a
+lost connection or a timeout (60 s) the button works again; a second press gets the
+file if the server made it meanwhile. A joined clip has `settings.joined` (`joinedText`).
 
 ## Image
 

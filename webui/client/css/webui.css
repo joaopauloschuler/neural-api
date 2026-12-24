@@ -2064,6 +2064,12 @@ h4[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* The text of several clips in one file must not push the player far down. */
+#speak-result-text {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
 /* One plain line under a result or a recent list, and the small muted lines
    of the loading panels, the download panels and above the submit buttons. */
 .result-note,
