@@ -41543,8 +41543,9 @@ var
         SharedLayerCount, ' of ', Decoder.Net.CountLayers(),
         ' layers share ', SharedBytes, ' B in place of ', PrivateBytes, ' B');
       AssertTrue(pWhere + ': layers share', SharedLayerCount > 0);
-      AssertEquals(pWhere + ': host bytes saved', PrivateBytes - SharedBytes,
-        BytesOff - BytesOn);
+      // On the CPU the convolutions save their own second volumes too.
+      AssertTrue(pWhere + ': host bytes saved',
+        BytesOff - BytesOn >= PrivateBytes - SharedBytes);
       AssertEquals(pWhere + ': whole image byte-identical', 0,
         MaxAbsVolumeDiff(WholeOn, WholeOff), 0);
       AssertEquals(pWhere + ': tiled image byte-identical', 0,
@@ -46520,6 +46521,13 @@ begin
     AssertTrue('the shared storage (' + IntToStr(SharedBytes) + ' B) is below' +
       ' half of the outputs it holds (' + IntToStr(PrivateBytes) + ' B)',
       SharedBytes * 2 < PrivateBytes);
+    for LayerPos := 1 to Tower.Net.GetLastLayerIdx() do
+    begin
+      Layer := Tower.Net.Layers[LayerPos];
+      if Layer is TNNetPointwiseConvLinear then
+        AssertTrue('layer ' + IntToStr(LayerPos) + ' writes its output directly',
+          Layer.OutputRaw.DataPtr = Layer.Output.DataPtr);
+    end;
     Tower.ReleaseNet();
     Tower.ShareHostOutputs := false;
     Tower.EncodePatches(Patches, GridSide, GridSide, PrivateMerged, []);

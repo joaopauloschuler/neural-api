@@ -18167,13 +18167,21 @@ type
       procedure BackpropagateAtOutputPos(pCanBackpropOnPos: boolean; OutputRawPos, OutputX, OutputY, OutputD, PrevX, PrevY: integer); {$IFDEF Release} inline; {$ENDIF}
       procedure AfterWeightUpdate(); override;
       // Fills FNeuronBias only; PrepareHostOutput repeats it per position into
-      // FBiasOutput when a host forward needs it.
+      // FBiasOutput when a host forward needs it (never with WritesSharedOutput).
       procedure BuildBiasOutput(); override;
       function OpenCLBiasOperand(): TNNetVolume; override;
       function HostOutputRawOnDemand(): boolean; override;
       // Sizes FOutputRaw and rebuilds a stale FBiasOutput before a host forward
-      // writes them; the fused OpenCL forward reads neither. Serial callers only.
+      // writes them; the fused OpenCL forward reads neither. With
+      // WritesSharedOutput neither has storage of its own: FOutputRaw is FOutput
+      // when there is no activation function. Serial callers only.
       procedure PrepareHostOutput();
+      // The host forward writes an output TNNet.ShareHostOutputsByLiveness may
+      // share, so it keeps no second volume of the output's size.
+      function WritesSharedOutput(): boolean;
+      // FOutputRaw += bias, at every output position or at a range of them.
+      procedure AddBiasToHostOutput();
+      procedure AddNeuronBiasToRange(FirstPosition, LastPosition: integer);
     private
       // FNeuronBias changed since FBiasOutput was last built from it.
       FBiasOutputStale: boolean;
@@ -124582,11 +124590,21 @@ var
   NeuronCount, NeuronBytes, MaxPositionPos, PositionIdx: integer;
 begin
   NeuronCount := FNeurons.Count;
-  FOutputRaw.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
+  // Every forward: the liveness plan may have moved FOutput to other storage.
+  if WritesSharedOutput() and
+    ({$IFNDEF FPC}@{$ENDIF}FActivationFn = @Identity)
+    then FOutputRaw.ShareDataWith(FOutput, {pAdoptShape=}true)
+    else FOutputRaw.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
   if FSuppressBias <> 0 then exit;
   // A layer whose weights never went through AfterWeightUpdate has no
   // FNeuronBias yet; BuildBiasOutput reads the neurons' biases.
   if FNeuronBias.Size <> NeuronCount then BuildBiasOutput();
+  if WritesSharedOutput() then
+  begin
+    FBiasOutput.ReSize(1, 1, 1);
+    FBiasOutputStale := true;
+    exit;
+  end;
   if (not FBiasOutputStale) and (FBiasOutput.Size = FOutputRaw.Size) then exit;
   FBiasOutput.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
   NeuronBytes := NeuronCount * csNeuralFloatSize;
@@ -124595,6 +124613,31 @@ begin
     Move(FNeuronBias.FData[0], FBiasOutput.FData[PositionIdx * NeuronCount],
       NeuronBytes);
   FBiasOutputStale := false;
+end;
+
+function TNNetConvolution.WritesSharedOutput(): boolean;
+begin
+  Result := Assigned(FNN) and FNN.FShareHostOutputsByLiveness and
+    CanShareHostOutput();
+end;
+
+procedure TNNetConvolution.AddBiasToHostOutput();
+begin
+  if FSuppressBias <> 0 then exit;
+  if WritesSharedOutput()
+    then AddNeuronBiasToRange(0, FOutputSizeX * FOutputSizeY - 1)
+    else FOutputRaw.Add(FBiasOutput);
+end;
+
+procedure TNNetConvolution.AddNeuronBiasToRange(FirstPosition,
+  LastPosition: integer);
+var
+  PositionIdx, NeuronCount: integer;
+begin
+  NeuronCount := FNeurons.Count;
+  for PositionIdx := FirstPosition to LastPosition do
+    TNNetVolume.Add(FOutputRaw.GetRawPtr(PositionIdx * NeuronCount),
+      FNeuronBias.DataPtr, NeuronCount);
 end;
 
 procedure TNNetConvolutionAbstract.RefreshCalculatePrevLayerError();
@@ -124783,7 +124826,7 @@ begin
   end;
 
   FOutputRaw.InterleavedDotProduct(FConcatedWInter, FInputPrepared, FVectorSize);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -124918,7 +124961,7 @@ begin
       SliceLast  := base + FinRange;
       if FSuppressBias = 0 then
         TNNetVolume.Add(FOutputRaw.GetRawPtr(SliceFirst),
-          FBiasOutput.GetRawPtr(SliceFirst), SliceLast - SliceFirst + 1);
+          FNeuronBias.GetRawPtr(StartRange), SliceLast - SliceFirst + 1);
       ApplyActivationFunctionToOutputRange(SliceFirst, SliceLast);
     end;
     exit;
@@ -125002,7 +125045,8 @@ begin
   // the slice fully self-contained.
   if FSuppressBias = 0 then
   begin
-    TNNetVolume.Add(FOutputRaw.GetRawPtr(FirstElem),
+    if WritesSharedOutput() then AddNeuronBiasToRange(StartRange, FinRange)
+    else TNNetVolume.Add(FOutputRaw.GetRawPtr(FirstElem),
       FBiasOutput.GetRawPtr(FirstElem), LastElem - FirstElem + 1);
   end;
   ApplyActivationFunctionToOutputRange(FirstElem, LastElem);
@@ -125235,7 +125279,7 @@ begin
     FOutputOnRAM := true;
     PrepareHostOutput();
     FDotCL.FinishAndLoadResult(FOutputRaw, GetDotCLWaitBeta());
-    if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+    AddBiasToHostOutput();
     ApplyActivationFunctionToOutput();
   end;
 end;
@@ -125312,7 +125356,7 @@ begin
     FDotCL.FinishAndLoadResult(FOutputRaw, GetDotCLWaitBeta());
     FOutputOnOpenCL := false;
     FOutputOnRAM := true;
-    if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+    AddBiasToHostOutput();
     ApplyActivationFunctionToOutput();
   end;
 end;
@@ -125321,14 +125365,14 @@ end;
 procedure TNNetConvolution.ComputeCPU();
 begin
   FOutputRaw.DotProducts(FNeurons.Count, FOutputSizeX * FOutputSizeY, FVectorSize, FConcatedWeights, FInputPrepared);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
 procedure TNNetConvolution.ComputeTiledCPU();
 begin
   FOutputRaw.DotProductsTiled(FNeurons.Count, FOutputSizeX * FOutputSizeY, FVectorSize, FConcatedWeights, FInputPrepared, FTileSizeD, FTileSizeX);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -125407,7 +125451,7 @@ begin
   DotProductsQuantInt8Input({BStart}0,
     {BFinish}FOutputSizeX * FOutputSizeY - 1, {AStart}0,
     {AFinish}FNeurons.Count - 1);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -126029,7 +126073,7 @@ begin
     end;
   end;
 
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -126295,7 +126339,7 @@ begin
     end;
   end;
 
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
   // Only the M-stage ran on the device: the output transform, the bias-add and
   // the activation above all wrote FOutput on the host, so this pass publishes
@@ -126407,7 +126451,7 @@ procedure TNNetConvolution.Compute();
       FOutputRaw.DotProductsTiledInt8(FNeurons.Count,
         FOutputSizeX * FOutputSizeY, FVectorSize, FQuantTable,
         FInputPrepared, FTileSizeD, FTileSizeX);
-      if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+      AddBiasToHostOutput();
       ApplyActivationFunctionToOutput();
     end
     else if ActiveLowMemory() then
@@ -153411,6 +153455,10 @@ begin
   for LayerCnt := 0 to LastLayerIdx do
   begin
     LayerOutput := FLayers[LayerCnt].FOutput;
+    // A convolution's FOutputRaw may be this storage (PrepareHostOutput).
+    if LayerOutput.HasData() and
+      (FLayers[LayerCnt].FOutputRaw.DataPtr = LayerOutput.DataPtr) then
+      FLayers[LayerCnt].FOutputRaw.ReSize(0, 0, 0);
     if not KeepStorage then
     begin
       if IsHostOutputPlanned(FLayers[LayerCnt]) then LayerOutput.ReleaseData();
@@ -155548,8 +155596,10 @@ begin
   {$IFDEF FPC}
   if FActivationFn = @Identity then
   begin
-    Move(FOutputRaw.FData[pFirst], FOutput.FData[pFirst],
-      (pLast - pFirst + 1) * csNeuralFloatSize);
+    // One storage when TNNetConvolution.PrepareHostOutput shared it.
+    if FOutputRaw.DataPtr <> FOutput.DataPtr then
+      Move(FOutputRaw.FData[pFirst], FOutput.FData[pFirst],
+        (pLast - pFirst + 1) * csNeuralFloatSize);
   end
   else
   if FActivationFn = @RectifiedLinearUnit then
@@ -156630,8 +156680,10 @@ end;
 
 function TNNetLayer.NonWeightBytes(): int64;
 begin
-  Result := VolumeBytes(FOutput) + VolumeBytes(FOutputRaw) +
-    VolumeBytes(FOutputError) + VolumeBytes(FOutputErrorDeriv);
+  Result := VolumeBytes(FOutput) + VolumeBytes(FOutputError) +
+    VolumeBytes(FOutputErrorDeriv);
+  if FOutputRaw.DataPtr <> FOutput.DataPtr then
+    Result := Result + VolumeBytes(FOutputRaw);
 end;
 
 function TNNetLayer.OpenCLBufferBytes(): int64;
@@ -159657,7 +159709,7 @@ begin
     end;
     Inc(OutputCntX);
   end;
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -159679,7 +159731,7 @@ begin
   if DropsLowMemoryWeightCaches() and not WeightCachesSharedWithOwner() then
   begin
     // Release the persistent weight caches the per-neuron forward does not need.
-    // The biases stay - ComputeLowMemoryCPU adds FBiasOutput.
+    // The biases stay - ComputeLowMemoryCPU adds them.
     FConcatedWeights.ReSize(1, 1, 1);
     FConcatedWInter.ReSize(1, 1, 1);
   end;

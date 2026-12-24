@@ -1040,6 +1040,10 @@ type
     // The same net on OpenCL, with these layers on the host and the
     // convolutions on OpenCL, then the other way round.
     procedure TestOpenCLShareHostOutputsGELUFusedSDPA;
+    // With ShareHostOutputsByLiveness a convolution keeps no FBiasOutput and,
+    // without activation function, no FOutputRaw: serial and chunked, FP32,
+    // low-memory and int8 outputs as unshared; training afterwards too.
+    procedure TestShareHostOutputsConvolutionBuffers;
     // ShareHostOutputsByLiveness with outputs of several sizes: a slot grows to
     // its largest user, smaller outputs view its prefix; identical to unshared.
     procedure TestShareHostOutputsGrowingSlots;
@@ -87866,6 +87870,128 @@ begin
 end;
 {$ENDIF}
 
+procedure TTestNeuralNumerical.TestShareHostOutputsConvolutionBuffers;
+const
+  ReLULayerIdx = 2;
+  BiasFreeLayerIdx = 4;
+var
+  NetOff, NetOn: TNNet;
+  Input, Target: TNNetVolume;
+  Mode, PassPos, LayerPos: integer;
+  CopyBytes: int64;
+  WasPoisoned: boolean;
+  ModeName: string;
+
+  function BuildNet(): TNNet;
+  var
+    LayerCnt, NeuronCnt, WeightCnt: integer;
+    Neuron: TNNetNeuron;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(6, 5, 8));
+    Result.AddLayer(TNNetConvolutionLinear.Create(32, 3, 1, 1, 0));
+    Result.AddLayer(TNNetConvolutionReLU.Create(16, 3, 1, 1, 0));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(12));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(8, {pSuppressBias=}1));
+    // 2x1 output positions: chunks split the neurons, not the positions.
+    Result.AddLayer(TNNetConvolutionLinear.Create(24, 5, 0, 1, 0));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(4));
+    for LayerCnt := 1 to Result.GetLastLayerIdx() do
+    begin
+      for NeuronCnt := 0 to Result.Layers[LayerCnt].Neurons.Count - 1 do
+      begin
+        Neuron := Result.Layers[LayerCnt].Neurons[NeuronCnt];
+        for WeightCnt := 0 to Neuron.Weights.Size - 1 do
+          Neuron.Weights.Raw[WeightCnt] :=
+            0.02 + 0.1 * Sin(LayerCnt * 1.7 + NeuronCnt * 0.9 + WeightCnt * 0.23);
+        if LayerCnt <> BiasFreeLayerIdx then
+          Neuron.BiasWeight := 0.1 * Cos(LayerCnt + NeuronCnt * 0.17);
+      end;
+      Result.Layers[LayerCnt].FlushWeightCache();
+    end;
+    Result.SetTrainable(false, {pLowMemory=}Mode = 1);
+    if Mode = 2 then Result.QuantizeWeightsInt8();
+  end;
+
+  procedure CheckOutput(const What: string);
+  begin
+    AssertEquals(ModeName + What, 0,
+      MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+      NetOff.GetLastLayer().Output), 0);
+  end;
+
+begin
+  Input := TNNetVolume.Create(6, 5, 8);
+  Target := TNNetVolume.Create(2, 1, 4);
+  NetOff := nil;
+  NetOn := nil;
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    for Mode := 0 to 2 do
+    begin
+      ModeName := 'mode ' + IntToStr(Mode) + ', ';
+      NetOff := BuildNet();
+      NetOn := BuildNet();
+      NetOn.ShareHostOutputsByLiveness := true;
+      for PassPos := 0 to 3 do
+      begin
+        for LayerPos := 0 to Input.Size - 1 do
+          Input.Raw[LayerPos] := 0.7 * Sin(LayerPos * 0.037 + PassPos) + 0.05;
+        NetOff.Compute(Input, 0, {pParallel=}PassPos >= 2);
+        NetOn.Compute(Input, 0, {pParallel=}PassPos >= 2);
+        CheckOutput('pass ' + IntToStr(PassPos));
+      end;
+      AssertTrue(ModeName + 'the output is not trivial',
+        NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+      CopyBytes := 0;
+      for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+      begin
+        AssertEquals(ModeName + 'layer ' + IntToStr(LayerPos) +
+          ' writes its output directly', LayerPos <> ReLULayerIdx,
+          NetOn.Layers[LayerPos].OutputRaw.DataPtr =
+          NetOn.Layers[LayerPos].Output.DataPtr);
+        if LayerPos <> ReLULayerIdx then
+          Inc(CopyBytes, NetOn.Layers[LayerPos].Output.GetMemSize());
+        if LayerPos <> BiasFreeLayerIdx then
+          Inc(CopyBytes, NetOn.Layers[LayerPos].Output.GetMemSize() -
+            csNeuralFloatSize);
+      end;
+      AssertEquals(ModeName + 'host bytes saved', CopyBytes +
+        NetOn.HostSharedOutputPrivateBytes() - NetOn.HostSharedOutputBytes(),
+        NetOff.NonWeightBytes() - NetOn.NonWeightBytes());
+      if Mode < 2 then
+      begin
+        // Training needs private outputs again; the switch stays on.
+        NetOff.SetTrainable(true);
+        NetOn.SetTrainable(true);
+        Target.Fill(0.5);
+        for PassPos := 0 to 2 do
+        begin
+          NetOff.Compute(Input);
+          NetOn.Compute(Input);
+          CheckOutput('training pass ' + IntToStr(PassPos));
+          NetOff.Backpropagate(Target);
+          NetOn.Backpropagate(Target);
+        end;
+        for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+          AssertTrue(ModeName + 'trainable layer ' + IntToStr(LayerPos) +
+            ' has its own FOutputRaw', NetOn.Layers[LayerPos].OutputRaw.DataPtr <>
+            NetOn.Layers[LayerPos].Output.DataPtr);
+      end;
+      FreeAndNil(NetOn);
+      FreeAndNil(NetOff);
+    end;
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    NetOn.Free;
+    NetOff.Free;
+    Target.Free;
+    Input.Free;
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestShareHostOutputsByLiveness;
 var
   NetOff, NetOn, NetTrainable: TNNet;
@@ -87923,8 +88049,10 @@ begin
       NetOn.HostSharedOutputLayerCount() > 0);
     AssertTrue('the shared storage is smaller than the outputs it holds',
       SharedBytes < PrivateBytes);
-    AssertEquals('host bytes saved', PrivateBytes - SharedBytes,
-      BytesOff - BytesOn);
+    // The convolutions also drop their FOutputRaw and FBiasOutput volumes
+    // (TestShareHostOutputsConvolutionBuffers counts them).
+    AssertTrue('host bytes saved',
+      BytesOff - BytesOn > PrivateBytes - SharedBytes);
     // A suffix forward would read outputs the last pass overwrote.
     SuffixRefused := false;
     try
@@ -87958,9 +88086,9 @@ begin
     // Switching it off gives every layer its own storage back at once.
     NetOn.ShareHostOutputsByLiveness := false;
     AssertEquals('off: no shared layers', 0, NetOn.HostSharedOutputLayerCount());
-    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     Parallel := false;
     CheckPass('off');
+    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     NetOn.ShareHostOutputsByLiveness := true;
     Parallel := true;
     CheckPass('on again');
@@ -88021,7 +88149,7 @@ var
   NetOff, NetOn: TNNet;
   Input: TNNetVolume;
   PassPos, ElementPos, MaxElementPos, ChainPos: integer;
-  UnsharedBytes, BytesOff, BytesOn: int64;
+  UnsharedBytes, CopyBytes, BytesOff, BytesOn: int64;
   SlotStorage: array[0..1] of Pointer;
 
   procedure CheckPass(const pWhen: string; pParallel: boolean);
@@ -88086,7 +88214,11 @@ begin
       NetOn.HostSharedOutputBytes());
     AssertEquals('the outputs on their own', UnsharedBytes,
       NetOn.HostSharedOutputPrivateBytes());
-    AssertEquals('host bytes saved', UnsharedBytes - 2 * SlotBytes,
+    // Every convolution also saves its FOutputRaw and its FBiasOutput, which
+    // keeps one element.
+    CopyBytes := 2 * (UnsharedBytes + NetOn.GetLastLayer().Output.GetMemSize())
+      - 10 * csNeuralFloatSize;
+    AssertEquals('host bytes saved', UnsharedBytes - 2 * SlotBytes + CopyBytes,
       BytesOff - BytesOn);
     // Freed between uses (the last layer's own output too), planned and
     // allocated again by the next forward.
@@ -88098,12 +88230,12 @@ begin
     AssertEquals('replanned', BytesOn, NetOn.NonWeightBytes());
     // Off: every layer gets its own storage of its own size.
     NetOn.ShareHostOutputsByLiveness := false;
-    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     for ChainPos := Low(cGrowingSlotChannels) to High(cGrowingSlotChannels) do
       AssertEquals('off: layer ' + IntToStr(ChainPos) + ' storage',
         NetOn.Layers[ChainPos].Output.Size,
         Length(NetOn.Layers[ChainPos].Output.FData));
     CheckPass('off', true);
+    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
   finally
     Input.Free;
     NetOn.Free;
@@ -88356,8 +88488,9 @@ begin
       NetOn.HostSharedOutputLayerCount() > 0);
     AssertTrue('layers share OpenCL buffers',
       NetOn.OpenCLSharedOutputLayerCount() > 0);
-    AssertEquals('host bytes saved', NetOn.HostSharedOutputPrivateBytes() -
-      NetOn.HostSharedOutputBytes(), BytesOff - BytesOn);
+    // A host-computed convolution saves its own second volumes too.
+    AssertTrue('host bytes saved', BytesOff - BytesOn >=
+      NetOn.HostSharedOutputPrivateBytes() - NetOn.HostSharedOutputBytes());
     // Per-layer queues order nothing between layers: host sharing stays off.
     NetQueues.ShareHostOutputsByLiveness := true;
     ArmNet(NetQueues, {pHasSharedKernel=}false);

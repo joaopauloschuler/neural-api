@@ -359,7 +359,7 @@ program's own notices and `--stats` lines, three runs each; peak RSS is
 | 1024x768 picture at the checkpoint's limits (`--image-tokens 0`): 768 image rows; tower time as the second image | 25.5 s, 26.1 s, 25.7 s | 5.1 s, 5.1 s, 5.1 s |
 | 640x480 photo with `--image-tokens 256`: 234 image rows; tower time as the only image | 9.4 s (`--fp32`), 9.9 s (int8), 10.2 s (`--int4`), one run each | 5.9 s in each weight mode, one run each |
 | peak RSS, text-only one-shot ("Describe the picture in detail.", 32 new tokens) | 2.43 GB; with `--no-vision` 2.43 GB (the tower loads at the first image only) | not measured |
-| peak RSS, the same one-shot with the 640x480 photo (`--image-tokens 256`) | 6.85 GB | not measured |
+| peak RSS, one-shot with a 1600x1000 picture (1550 image rows, 60 new tokens) | 3.4 GB | 2.8 GB |
 | text-only prefill, 1733-token prompt, multimodal build (M-RoPE, no image) vs `--no-vision` | 68.8, 68.8, 68.8 vs 70.8, 69.4, 69.2 tokens/s | not repeated here (decode 160.1 vs 160.4 tokens/s, measured for commit 0d4f7b65) |
 | text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8 (one-run outlier, not repeated), 41.7, 39.8 tokens/s | |
 | greedy ids of the photo prompt equal to `--fp32` (CPU, 32 new tokens) | int8 32 of 32; `--int4` 24 of 32 (the first 22 equal) | |

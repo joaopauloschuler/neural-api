@@ -5765,12 +5765,6 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC18 — Vision tower on OpenCL: `TQwen3VLVisionTower.WeightOwner` keeps
-      the FP32 weights in host memory (1.26 GB on Qwen3.5-4B) for the CPU
-      fallback of `TChatEngine`. Free them once uploaded and read them again
-      from the checkpoint on that fallback.
-      Also on the CPU: the tower's convolutions keep a second set of outputs
-      (2.0 GB for Qwen3.5-0.8B at 1600x1000).
 - [ ] NC21 — Small loop and report changes (measured with a strong API
       model). (a) A reply without tags that follows an executed step: the
       reminder offers a short confirmation that the previous text was the
