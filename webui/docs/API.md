@@ -662,6 +662,35 @@ this body to `POST /v1/chat/completions`.
   default the titles are `Chat · <start of the last user message>` and
   `Complete · <prompt>`, respectively.
 
+`POST /v1/chat/completions` accepts the optional WebUI field `answer_format`.
+The reply then holds only text of that format. Without the field the reply is
+free text.
+
+| `answer_format` | The reply |
+| --- | --- |
+| `"yes_no"` | `Yes` or `No` |
+| `"choices"` | One text of `answer_choices`, for example `"answer_choices": ["Red", "Blue"]` |
+| `"list"` | 1 to 50 lines that start with `- `, without a line break at the end |
+| `"json"` | One JSON object or array |
+
+- `answer_choices` holds 2 to 20 different texts of 1 to 100 UTF-8 bytes. A
+  choice has no space at either end, line break, control character or
+  text-direction mark.
+- `max_tokens`, the context length or a stop can still cut the reply. JSON is
+  whole only when `finish_reason` is `stop`.
+- The prompt turns reasoning off, because the format holds from the first token.
+- The server does not tell the model about the format: name the format or the
+  choices in the last message.
+
+| Status and `error.code` | When |
+| --- | --- |
+| 400 `answer_format_unknown` | `answer_format` is another value, `null` included |
+| 400 `answer_choices_unused` | `answer_choices` without `"answer_format": "choices"` |
+| 400 `answer_choices_count` | `answer_choices` is missing, not a list, or not 2 to 20 long |
+| 400 `answer_choice_invalid` | A choice breaks the rule above; the sentence gives its number |
+| 400 `answer_choice_repeated` | A choice repeats an earlier one |
+| 400 `answer_format_not_supported` | Either field sent to `/v1/completions`, or the tokenizer of the model has no single token that ends a reply (the job then fails) |
+
 Both routes use job kind `chat` and detail `N tokens` while generating.
 As in ChatServer, whole replies and the `stream_options.include_usage`
 chunk include `usage.time_to_first_token_ms` and `usage.tokens_per_second`.

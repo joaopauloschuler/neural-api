@@ -49,11 +49,23 @@ uses
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
-  neuralvolume, neuralnetwork, neuraldatasets, FPImage,
+  neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
 
 type
+  // Hands out the engine of the loaded chat checkpoint, which only the compute
+  // lane may ask for. The caller uses it while no job runs.
+  TChatEngineProbeJob = class(TWebUIJob)
+  private
+    FSlot: TWebUICheckpointSlot;
+  protected
+    procedure Execute(); override;
+  public
+    Engine: TChatEngine;
+    constructor Create(ASlot: TWebUICheckpointSlot);
+  end;
+
   // Records how many probe jobs of each lane run at the same moment.
   TProbeJob = class(TWebUIJob)
   private
@@ -241,6 +253,17 @@ begin
   {$IFDEF UNIX}
   fpChmod(Path, Mode);
   {$ENDIF}
+end;
+
+constructor TChatEngineProbeJob.Create(ASlot: TWebUICheckpointSlot);
+begin
+  inherited Create('probe', 'Engine probe', wjlCompute);
+  FSlot := ASlot;
+end;
+
+procedure TChatEngineProbeJob.Execute();
+begin
+  Engine := (FSlot.Current as TWebUIChatCheckpoint).Engine;
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -4801,6 +4824,109 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   // The chat feature end to end on tests/fixtures' tiny random-weight
   // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
+  // The grammars of the answer formats, on whole texts, without a model.
+  procedure AnswerFormatChecks();
+  var
+    AcceptedText: string;     // of the choice under test, for the report
+
+    // Whether the grammar that ReadAnswerFormat makes of Fields takes all of Text.
+    function Accepts(const Fields, Text: string): boolean;
+    var
+      RequestObject: TJSONObject;
+      GBNFText, ErrorCode, ErrMsg: string;
+      Grammar: TNNetGrammar;
+      Machine: TNNetGrammarMachine;
+    begin
+      Result := false;
+      RequestObject := TJSONObject(GetJSON('{' + Fields + '}'));
+      Grammar := nil;
+      Machine := nil;
+      try
+        if not ReadAnswerFormat(RequestObject, GBNFText, ErrorCode, ErrMsg) then
+          raise Exception.Create(ErrMsg);
+        Grammar := TNNetGrammar.Create(GBNFText);
+        Machine := TNNetGrammarMachine.Create(Grammar);
+        Result := Machine.FeedString(Text) and Machine.IsComplete();
+      finally
+        Machine.Free;
+        Grammar.Free;
+        RequestObject.Free;
+      end;
+    end;
+
+    function AcceptsJSON(const Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "json"', Text);
+    end;
+
+    function AcceptsList(const Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "list"', Text);
+    end;
+
+    // Each printable ASCII character and some longer ones, alone and in a
+    // text, as one of two choices: exactly the choices are accepted.
+    function AreChoicesExact(): boolean;
+    const
+      csTexts: array[0..5] of string = ('root ::= "a" | [b]* # c',
+        '\\"\n', '# x', #$E6#$97#$A5#$E6#$9C#$AC, #$F0#$9F#$98#$80'"',
+        '::= {2} (.)?');
+    var
+      CharCode: integer;
+      Choice: string;
+      Choices: TJSONArray;
+      Fields: string;
+    begin
+      Result := true;
+      for CharCode := 33 to 126 + Length(csTexts) do
+      begin
+        if CharCode <= 126 then Choice := Chr(CharCode)
+        else Choice := csTexts[CharCode - 127];
+        AcceptedText := Choice;
+        Choices := TJSONArray.Create([Choice, 'a' + Choice + ' b']);
+        try
+          Fields := '"answer_format": "choices", "answer_choices": ' +
+            Choices.AsJSON;
+        finally
+          Choices.Free;
+        end;
+        Result := Accepts(Fields, Choice) and
+          Accepts(Fields, 'a' + Choice + ' b') and
+          not Accepts(Fields, 'a' + Choice) and
+          not Accepts(Fields, Choice + 'b') and not Accepts(Fields, '');
+        if not Result then exit;
+      end;
+    end;
+
+  begin
+    Check(AreChoicesExact(), 'chat: the grammar of "answer_choices" accepts' +
+      ' exactly the choices, whatever characters they hold: ' + AcceptedText);
+    Check(Accepts('"answer_format": "yes_no"', 'Yes') and
+      Accepts('"answer_format": "yes_no"', 'No') and
+      not Accepts('"answer_format": "yes_no"', 'yes') and
+      not Accepts('"answer_format": "yes_no"', 'Yes.'),
+      'chat: the yes_no grammar accepts Yes and No only');
+    Check(AcceptsList('- a') and AcceptsList('- a b'#10'- '#$C3#$A9' # "x"') and
+      AcceptsList(DupeString('- a'#10, 49) + '- a') and
+      not AcceptsList(DupeString('- a'#10, 50) + '- a') and
+      not AcceptsList('- ') and not AcceptsList('- a'#10) and
+      not AcceptsList('a') and not AcceptsList('- a'#9'b') and
+      not AcceptsList('- '#$C3),
+      'chat: the list grammar accepts 1 to 50 "- " lines');
+    Check(AcceptsJSON('{}') and AcceptsJSON('[]') and
+      AcceptsJSON('{"a": [1, -0.5e+10, true, false, null], "'#$C3#$A9'": {'#10 +
+      '  "#[\\\"\u00e9\n]": "'#$F0#$9F#$98#$80'"'#10'}}') and
+      not AcceptsJSON('1') and not AcceptsJSON('{"a": 01}') and
+      not AcceptsJSON('{"a"}') and not AcceptsJSON('[1,]') and
+      not AcceptsJSON('["'#10'"]') and not AcceptsJSON('["'#0'"]') and
+      not AcceptsJSON('["'#127'"]') and not AcceptsJSON('["\x"]') and
+      not AcceptsJSON('["\u12"]') and not AcceptsJSON('["'#$FF'"]') and
+      not AcceptsJSON('["'#$C3'"]') and not AcceptsJSON('[] ') and
+      not AcceptsJSON('[' + StringOfChar(' ', 17) + ']'),
+      'chat: the JSON grammar accepts an object or a list and refuses control' +
+      ' characters, bytes that are not UTF-8, bad escapes and loose commas');
+  end;
+
   procedure ChatLoopbackChecks(const ClientDir: string);
   const
     csTinyFiles: array[0..2] of string = ('tiny_qwen3_5_w32.safetensors',
@@ -5018,6 +5144,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := false;
     end;
 
+    function ReplyFinishReason(const ReplyBody: string): string;
+    var
+      ReplyObject: TJSONObject;
+    begin
+      Result := '';
+      ReplyObject := ParseJSONObject(ReplyBody);
+      try
+        if (ReplyObject <> nil) and (ReplyObject.Find('choices') is TJSONArray) then
+          Result := ReplyObject.Arrays['choices'].Objects[0].Get(
+            'finish_reason', '');
+      finally
+        ReplyObject.Free;
+      end;
+    end;
+
     // The message content of a non-streamed chat reply, or '' on failure.
     function ReplyContent(const ReplyBody: string): string;
     var
@@ -5076,6 +5217,162 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ReplyCall.Free;
         FreeAndNil(JobObject);
       end;
+    end;
+
+    function LoadedEngine(): TChatEngine;
+    var
+      EngineJob: TChatEngineProbeJob;
+    begin
+      EngineJob := TChatEngineProbeJob.Create(JobSystem.CheckpointSlot);
+      JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Result := EngineJob.Engine;
+      EngineJob.Release();
+    end;
+
+    // The engine is as it was loaded, and a free greedy reply too.
+    procedure CheckFreeAfterFormat(const Event: string);
+    var
+      Engine: TChatEngine;
+    begin
+      Engine := LoadedEngine();
+      Check((Engine.Grammar = nil) and
+        (Engine.Opt.ReasoningEffort = reDefault) and
+        (Engine.OnDecodeStep = nil),
+        'chat: ' + Event + ' leaves no grammar or reasoning choice in the engine');
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      Check((Code = 200) and (ReplyContent(Body) = FreshReply),
+        'chat: after ' + Event + ' the greedy reply equals the fresh engine''s: ' +
+        Body);
+    end;
+
+    // One reply under Fields is Expected, or OtherExpected, and ends by itself.
+    procedure CheckChoiceReply(const Fields, Expected, OtherExpected: string);
+    begin
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 100, ' + Fields, 'Is it so?'));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+        ((ReplyContent(Body) = Expected) or (ReplyContent(Body) = OtherExpected)),
+        'chat: the reply is one of the allowed texts with ' + Fields + ' ' + Body);
+    end;
+
+    procedure CheckBadFormat(const Path, Fields, ErrorCode: string);
+    var
+      JobCount: integer;
+      Extra: string;
+    begin
+      JobCount := JobSystem.Jobs.Count();
+      Extra := '"model": "tiny-chat",' + Fields + ', "max_tokens": 2,';
+      if Path = '/v1/completions' then Body := '{' + Extra + '"prompt": "a"}'
+      else Body := ChatBody(Extra, 'Hi');
+      Body := PostJSON(Path, Body);
+      Check((Code = 400) and (JobCount = JobSystem.Jobs.Count()) and
+        (Pos('"code" : "' + ErrorCode + '"', Body) > 0),
+        'chat: ' + Path + ' with ' + Fields + ' is 400 ' + ErrorCode +
+        ' without a job: ' + Body);
+    end;
+
+    procedure AnswerFormatReplyChecks();
+    const
+      csChatPath = '/v1/chat/completions';
+      csChoicesFormat = '"answer_format": "choices"';
+      // As JSON: a quote and backslash, and two characters above ASCII.
+      csOddChoices = csChoicesFormat + ', "answer_choices":' +
+        ' ["C# \"x\\y\" [z]", "'#$C3#$A9#$E6#$97#$A5'"],';
+      csGreedy = ' "top_k": 1,';
+      // The random tiny model writes on: these are the longest free parts.
+      csListStream = '"model": "tiny-chat", "stream": true,' +
+        ' "answer_format": "list",';
+    var
+      Finish, Content: string;
+      Parsed: TJSONData;
+      ReplyPos, StopCount: integer;
+    begin
+      CheckChoiceReply('"answer_format": "yes_no",' + csGreedy, 'Yes', 'No');
+      CheckChoiceReply('"answer_format": "yes_no",', 'Yes', 'No');
+      CheckChoiceReply(csOddChoices + csGreedy, 'C# "x\y" [z]',
+        #$C3#$A9#$E6#$97#$A5);
+      CheckChoiceReply(csOddChoices + ' "repetition_penalty": 1.5,',
+        'C# "x\y" [z]', #$C3#$A9#$E6#$97#$A5);
+      CheckChoiceReply(csChoicesFormat + ', "answer_choices": ["'#$C3#$A9 +
+        '", "'#$E6#$97#$A5'"],', #$C3#$A9, #$E6#$97#$A5);
+      CheckFreeAfterFormat('an answer that ended');
+
+      StopCount := 0;
+      for ReplyPos := 1 to 6 do
+      begin
+        Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+          ' "max_tokens": 40, "answer_format": "json",', 'A record, please'));
+        Finish := ReplyFinishReason(Body);
+        Content := ReplyContent(Body);
+        Parsed := nil;
+        if Finish = 'stop' then
+        try
+          Inc(StopCount);
+          Parsed := GetJSON(Content);
+        except
+          on E: Exception do Finish := E.Message;
+        end;
+        Check((Code = 200) and (Content <> '') and (Content[1] in ['{', '[']) and
+          ((Finish = 'length') or ((Finish = 'stop') and (Parsed <> nil))),
+          'chat: a JSON answer that ends by itself parses: ' + Body);
+        Parsed.Free;
+      end;
+      WriteLn(Format('chat: %d of 6 JSON answers ended by themselves', [StopCount]));
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 2, "answer_format": "json",' + csGreedy, 'Cut'));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'length'),
+        'chat: "max_tokens" cuts a JSON answer: ' + Body);
+      CheckFreeAfterFormat('an answer cut by its length');
+
+      CheckReplyStop(csListStream, 'Tell me a story', 'EWebUIJobCancelled', 200);
+      CheckFreeAfterFormat('a stopped answer');
+
+      ReadCount := 0;
+      RequestText := RawPostText(Port, csChatPath, ChatBody(csListStream +
+        ' "max_tokens": 400,' + csGreedy, 'Leaving'));
+      Socket := TInetSocket.Create('127.0.0.1', Port);
+      try
+        Socket.IOTimeout := 5000;
+        Socket.WriteBuffer(RequestText[1], Length(RequestText));
+        ReadCount := Socket.Read(Buffer, SizeOf(Buffer));
+      finally
+        Socket.Free;
+      end;
+      Check((ReadCount > 0) and WaitChatJob('Leaving', 'done', '', 1, 5000) and
+        (DetailTokens(JobObject) < 400),
+        'chat: a client that leaves ends its list answer early');
+      FreeAndNil(JobObject);
+      CheckFreeAfterFormat('a client that left');
+
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "answer_format": "yes_no",', LongText));
+      Check((Code = 400) and (Pos('context_length_exceeded', Body) > 0),
+        'chat: a too long conversation with a format is refused: ' + Body);
+      CheckFreeAfterFormat('a refused answer');
+
+      CheckBadFormat(csChatPath, '"answer_format": "xml"', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_format": null', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_format": ""', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_choices": ["a", "b"]',
+        'answer_choices_unused');
+      CheckBadFormat(csChatPath, csChoicesFormat, 'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a"]',
+        'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["0"' +
+        DupeString(', "x"', 20) + ']', 'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a", 1]',
+        'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", "b\n"]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", ""]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a", "' +
+        StringOfChar('b', 101) + '"]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", "b", "a"]', 'answer_choice_repeated');
+      CheckBadFormat('/v1/completions', '"answer_format": "yes_no"',
+        'answer_format_not_supported');
     end;
 
     // The probe holds the lane while a model switch waits ahead of this
@@ -5769,6 +6066,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Code = 200) and (ReplyContent(Body) = FreshReply),
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
         ReplyContent(Body) + '" vs "' + FreshReply + '"');
+      AnswerFormatReplyChecks();
 
       // A changed engine setting: the model in memory loads again before
       // the next job, through the same unload/load path.
@@ -18994,6 +19292,7 @@ begin
     if (ClientDir <> '') and IsAsked('models') then CheckpointLoopbackChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('added-models') then AddedModelsChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('settings') then EngineSettingsChecks(ClientDir);
+    if IsAsked('chat') then AnswerFormatChecks();
     if (ClientDir <> '') and IsAsked('chat') then ChatLoopbackChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('coder') then CoderChecks(ClientDir);
     if IsAsked('outputs') then OutputStoreChecks();

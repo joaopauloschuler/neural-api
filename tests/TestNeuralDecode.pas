@@ -370,6 +370,7 @@ type
     procedure TestGrammarConstraintMasksViolationsAndGatesEOS;
     procedure TestGrammarAlternationGroupingRepetitionOptional;
     procedure TestGrammarBoundedRepetition;
+    procedure TestGrammarHashInLiteralAndClass;
     procedure TestGrammarConstraintGreedyDrivenWalkStaysValid;
     procedure TestGrammarConstraintSampledDrivenWalkStaysValid;
     procedure TestGrammarConstraintMaskMatchesUnguardedReference;
@@ -9060,6 +9061,25 @@ begin
   Refused('root ::= "a"{2001}');
   Refused('root ::= "a"{99999999999}');
   Refused('root ::= {2}');
+end;
+
+// '#' starts a comment outside literals and classes only.
+procedure TTestNeuralDecode.TestGrammarHashInLiteralAndClass;
+var
+  G: TNNetGrammar;
+  M: TNNetGrammarMachine;
+begin
+  G := TNNetGrammar.Create('# "not [ closed'#10 +
+    'root ::= "C#" x "\"#" # a "comment"'#10'x ::= [\]#"]+ # [');
+  M := TNNetGrammarMachine.Create(G);
+  try
+    AssertTrue('all', M.FeedString('C##"]"#') and M.IsComplete());
+    M.Reset();
+    AssertFalse('no other character', M.FeedString('C#c'));
+  finally
+    M.Free;
+    G.Free;
+  end;
 end;
 
 // Greedy decode driven by the constraint: at every step pick the highest-prob

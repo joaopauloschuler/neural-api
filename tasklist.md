@@ -1956,6 +1956,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Chat with an answer format: measure how long
+      `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
+      tokens or more. It decodes the whole vocabulary for each reply; the job
+      log shows the time ("Prepared the answer format in N ms").
+- [ ] A request body with `\uXXXX` escapes above ASCII loses those characters
+      (`?`, or a byte that is not UTF-8): `ParseJSONObjectBody`
+      (`neural/neuralchathttp.pas`) needs `joUTF8`, or the program a UTF-8
+      widestring manager. The page sends plain UTF-8, so it is not affected.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence

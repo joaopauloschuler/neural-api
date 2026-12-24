@@ -4169,9 +4169,32 @@ procedure TNNetGrammar.Compile();
 // each body, then resolves 'root'.
 var
   Lines, Defs: TStringList;
-  I, J, ArrowPos, R, LineCnt, DefCnt, LineCntM1, DefCntM1: integer;
+  I, ArrowPos, R, LineCnt, DefCnt, LineCntM1, DefCntM1: integer;
   RawLine, Name, Body, FullBody: string;
   LocalBody: TNNetGrammarElemArray;
+
+  // Line up to its '#' comment; a '#' inside a literal or a class stays.
+  function WithoutComment(const Line: string): string;
+  var
+    CharPos: integer;
+    Closer: char; // what ends the literal or class around CharPos, else #0
+  begin
+    Closer := #0;
+    CharPos := 1;
+    while CharPos <= Length(Line) do
+    begin
+      if Closer = #0 then
+        case Line[CharPos] of
+          '#': exit(Copy(Line, 1, CharPos - 1));
+          '"': Closer := '"';
+          '[': Closer := ']';
+        end
+      else if Line[CharPos] = '\' then Inc(CharPos)
+      else if Line[CharPos] = Closer then Closer := #0;
+      Inc(CharPos);
+    end;
+    Result := Line;
+  end;
 
   function IsDefLine(const S: string): boolean;
   var
@@ -4199,9 +4222,7 @@ begin
     LineCntM1 := LineCnt - 1;
     for I := 0 to LineCntM1 do
     begin
-      RawLine := Lines[I];
-      J := Pos('#', RawLine);
-      if J > 0 then RawLine := Copy(RawLine, 1, J - 1);
+      RawLine := WithoutComment(Lines[I]);
       if IsDefLine(RawLine) then
       begin
         if FullBody <> '' then Defs.Add(FullBody);
