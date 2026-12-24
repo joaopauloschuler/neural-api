@@ -55,6 +55,9 @@ type
       Bytes: int64; Uploaded: boolean): TJSONObject;
     // False again once the finished dataset or model was removed.
     function IsFinishedUpload(const Id: string): boolean;
+    procedure SendUploadStart(Response: TFPHTTPConnectionResponse);
+    // Refuses a new upload while FUpload is active, and says which one that is.
+    procedure SendUploadInProgress(Response: TFPHTTPConnectionResponse);
     procedure SendUploadState(Response: TFPHTTPConnectionResponse; const Id: string);
     procedure CancelUnfinished(const Id: string);
     // Writes at FOffset; after a failure the file is cut back to FOffset.
@@ -79,7 +82,8 @@ type
     procedure DeleteItem(const Id: string); virtual;
     procedure BeginImport(Request: TJSONObject;
       Response: TFPHTTPConnectionResponse); virtual;
-    // Opens the upload of Request.files once CheckManifest accepted them.
+    // Opens the upload of Request.files once CheckManifest accepted them; the
+    // active upload_id again gets the first reply again.
     procedure BeginUpload(const Name, Kind: string; Request: TJSONObject;
       Response: TFPHTTPConnectionResponse);
     // Refuses names, types or counts; each entry has a name and a size above 0.
@@ -112,7 +116,9 @@ function ListExternalPictures(const Dataset: TWebUIDataset;
 function DatasetImportsRoot(const DataDir: string): string;
 // Writes a record and publishes Stage under the record id. Caller owns RecordData.
 procedure PublishDatasetImport(const Root, Stage: string; RecordData: TJSONObject);
-function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
+// Id '': a new id.
+function NewDatasetImport(const Name, Kind, Source: string;
+  const Id: string = ''): TJSONObject;
 
 implementation
 
@@ -343,14 +349,16 @@ begin
   Result := IncludeTrailingPathDelimiter(ExpandFileName(DataDir)) + 'imported-datasets';
 end;
 
-function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
+function NewDatasetImport(const Name, Kind, Source: string;
+  const Id: string): TJSONObject;
 var
   Guid: TGUID;
 begin
   Require(DatasetNameProblem(Name) = '', DatasetNameProblem(Name));
   Require((Kind = 'text') or (Kind = 'chat'), 'Choose Text or Chat.');
   CreateGUID(Guid);
-  Result := TJSONObject.Create(['id', LowerCase(Copy(GUIDToString(Guid), 2, 36)),
+  Result := TJSONObject.Create(['id', IfThen(Id <> '', Id,
+    LowerCase(Copy(GUIDToString(Guid), 2, 36))),
     'name', Trim(Name), 'kind', Kind, 'source', Source, 'external', Source = 'server',
     'added_ms', WebUIUnixMs()]);
 end;
@@ -836,16 +844,51 @@ begin
   end;
 end;
 
+procedure TWebUIFolderImports.SendUploadStart(Response: TFPHTTPConnectionResponse);
+begin
+  FLastContactMs := WebUIUnixMs();
+  SendJSONWithTime(Response, 200, 'upload', TJSONObject.Create([
+    'id', FUpload.Get('id', ''), 'chunk_bytes', csChunkBytes]));
+end;
+
+procedure TWebUIFolderImports.SendUploadInProgress(Response: TFPHTTPConnectionResponse);
+begin
+  SendRefusalWithDetails(Response, 409,
+    'Another upload is in progress. Finish or cancel it first.',
+    'upload_in_progress', TJSONObject.Create(['upload', TJSONObject.Create([
+    'id', FUpload.Get('id', ''), 'name', FUpload.Get('name', ''),
+    'idle_seconds', (WebUIUnixMs() - FLastContactMs) div 1000])]));
+end;
+
 procedure TWebUIFolderImports.BeginUpload(const Name, Kind: string;
   Request: TJSONObject; Response: TFPHTTPConnectionResponse);
 var
   Manifest: TJSONArray;
   InputFile: TJSONObject;
+  Id: string;
   FilePos: integer;
   Bytes, FileBytes: int64;
 begin
   Require(ForceDirectories(FRoot), 'Cannot create the import folder.');
-  Require(FUpload = nil, 'Another upload is in progress. Finish or cancel it first.');
+  Id := '';
+  if Request.Find('upload_id') <> nil then
+  begin
+    if Request.Find('upload_id') is TJSONString then Id := Request.Get('upload_id', '');
+    Require(IsImportId(Id), 'Invalid upload id.');
+    if IsActiveUpload(Id) then
+    begin
+      SendUploadStart(Response);
+      exit;
+    end;
+    if (Id = FFinishedId) or DirectoryExists(FRoot + PathDelim + Id) then
+      raise EWebUIDatasetRefused.Create(409, 'upload_id_taken',
+        'This upload id was used before. Start the upload again.');
+  end;
+  if FUpload <> nil then
+  begin
+    SendUploadInProgress(Response);
+    exit;
+  end;
   Require(Request.Find('files') is TJSONArray, 'Select files to upload.');
   Manifest := Request.Arrays['files'];
   Require((Manifest.Count > 0) and (Manifest.Count <= csWebUIMaxDatasetPictures),
@@ -864,7 +907,7 @@ begin
   end;
   CheckManifest(Manifest, Kind, Bytes);
   RequireDiskSpace(FRoot, Bytes);
-  FUpload := NewDatasetImport(Name, Kind, 'client');
+  FUpload := NewDatasetImport(Name, Kind, 'client', Id);
   try
     Require(CreateDir(FStage), 'Cannot create the upload folder.');
     FUpload.Add('files', Manifest.Clone);
@@ -872,9 +915,7 @@ begin
     FUpload.Add('stored_bytes', Bytes);
     FFileIndex := 0;
     FOffset := 0;
-    FLastContactMs := WebUIUnixMs();
-    SendJSONWithTime(Response, 200, 'upload', TJSONObject.Create([
-      'id', FUpload.Get('id', ''), 'chunk_bytes', csChunkBytes]));
+    SendUploadStart(Response);
   except
     ClearUpload();
     raise;

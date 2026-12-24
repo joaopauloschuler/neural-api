@@ -481,8 +481,8 @@ each file name, no leading dot. Include at most 4096 nonempty files. The
 reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
 as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
 using zero-based file indexes and byte offsets. Each intermediate reply
-includes `received: true`. The position query, the repeated chunks and both
-forms of cancel work as for [folder imports](#folder-imports) at
+includes `received: true`. `upload_id`, `upload_in_progress`, the position
+query, the repeated chunks and both forms of cancel work as for [folder imports](#folder-imports) at
 `/api/model-imports/<id>`, with `checkpoint` in place of `dataset`. A plain
 `DELETE /api/model-imports/<id>` removes only an unfinished upload.
 The server discards unfinished uploads on restart or after one hour of
@@ -1462,7 +1462,8 @@ A style is a LoRA file for Stable Diffusion 1.x or 2.x that the user uploaded.
 
 To add one, POST `{"name": "Watercolour", "files": [{"name":
 "any.safetensors", "size": 151112}]}`: one `.safetensors` file of at most
-1 GiB, and a name of 1 to 80 characters. The `upload` reply, the chunks to
+1 GiB, and a name of 1 to 80 characters. `upload_id`, the `upload` reply,
+`upload_in_progress`, the chunks to
 `/api/image-styles/<id>?index=0&offset=N`, the position query, the repeated
 chunks and `DELETE /api/image-styles/<id>?unfinished=1` work as for
 [folder imports](#folder-imports), with `style` in place of `dataset`. The
@@ -2432,12 +2433,19 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   For a client folder, POST `{"name":"Example","kind":"text","files":[{"name":"sample.txt","size":12}]}`
   to `/api/dataset-imports` (manifest up to 1 MiB, positive sizes).
   The response includes `upload.id` and `upload.chunk_bytes` (8 MiB).
+  An optional `upload_id` chooses the id: 36 characters of a-z, 0-9 and `-`.
+  The same `upload_id` while that upload is receiving gives the same reply and
+  changes nothing, so a client that lost the reply can send the request again
+  or cancel the upload. The id of a finished upload is 409 `upload_id_taken`.
   POST the file bytes in manifest order as `application/octet-stream` to
   `/api/dataset-imports/<id>?index=0&offset=0`, with zero-based file index
   and byte offset within that file. The server returns `received:true`
   until the last byte, then `dataset`. The server stores files by index
   and extension under `<data>/imported-datasets/<id>/`. One upload at a
-  time. The server drops unfinished uploads on restart or after one idle
+  time: another one is 409 `upload_in_progress`, and the error object adds
+  `"upload":{"id":"...","name":"Example","idle_seconds":720}`, the active upload
+  and the seconds since its client last sent data or asked for its position.
+  The server drops unfinished uploads on restart or after one idle
   hour at the next request.
 - `GET /api/dataset-imports/<id>` tells where to continue an upload:
   `{"now_ms":...,"upload":{"id":"...","state":"receiving","index":0,"offset":8388608,"chunk_bytes":8388608}}`.

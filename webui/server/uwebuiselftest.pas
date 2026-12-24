@@ -16788,6 +16788,56 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Copy(Bytes, ChunkPos * ChunkBytes + 1, ChunkBytes));
     end;
 
+    // Uploads that name their own id: the reply repeated, the refusals and a
+    // cancel before the first chunk.
+    procedure UploadIdChecks();
+    const
+      csOwnId = '01234567-89ab-cdef-0123-456789abcdef';
+      csOtherId = 'fedcba98-7654-3210-fedc-ba9876543210';
+
+      function Start(const IdValue: string): string;
+      begin
+        Result := Server.Call('POST', csDatasets, '{"name":"Own id","kind":"text",' +
+          '"upload_id":' + IdValue + ',"files":[{"name":"a.txt","size":3}]}');
+      end;
+
+    begin
+      Answer := Summary(Start('"short"')) + ',' + Summary(Start('7')) + ',' +
+        Summary(Start('"..' + Copy(csOwnId, 3, 34) + '"'));
+      Check(Answer = '400 dataset_import_invalid,400 dataset_import_invalid,' +
+        '400 dataset_import_invalid', 'folder uploads: a malformed upload_id is' +
+        ' refused: ' + Answer);
+
+      Answer := Start('"' + csOwnId + '"');
+      Check((Server.Code = 200) and (Pos('"id":"' + csOwnId + '"',
+        StringReplace(Answer, ' ', '', [rfReplaceAll])) > 0),
+        'folder uploads: the upload gets the id of the request: ' + Answer);
+      Answer := Send(csDatasets, csOwnId, 0, 0, 'ab') + ',' +
+        Summary(Start('"' + csOwnId + '"')) + ',' + State(csDatasets, csOwnId);
+      Check(Answer = '200 received,200 ,200 receiving 0:2',
+        'folder uploads: the same upload_id again changes nothing: ' + Answer);
+
+      Answer := StringReplace(Start('"' + csOtherId + '"'), ' ', '', [rfReplaceAll]);
+      Check((Server.Code = 409) and (Pos('"code":"upload_in_progress"', Answer) > 0)
+        and (Pos('"upload":{"id":"' + csOwnId + '","name":"Ownid",' +
+        '"idle_seconds":',
+        Answer) > 0), 'folder uploads: another upload is refused with the active' +
+        ' one: ' + Answer);
+
+      Answer := Send(csDatasets, csOwnId, 0, 2, 'c') + ',' +
+        Summary(Start('"' + csOwnId + '"')) + ',' + Cancel(csDatasets, csOwnId, '') +
+        ',' + Summary(Start('"' + csOwnId + '"'));
+      Check(Answer = '200 dataset Own id,409 upload_id_taken,200 deleted,' +
+        '409 upload_id_taken', 'folder uploads: a finished upload_id is not used' +
+        ' again: ' + Answer);
+
+      Answer := Summary(Start('"' + csOtherId + '"')) + ',' +
+        Cancel(csDatasets, csOtherId, '?unfinished=1') + ',' +
+        State(csDatasets, csOtherId);
+      Check(Answer = '200 ,200 deleted,404 upload_unknown',
+        'folder uploads: a cancel before the first chunk ends the upload: ' + Answer);
+    end;
+
     // A .gguf model from the upload to its removal, and the refused files.
     procedure GGUFChecks();
     const
@@ -17010,6 +17060,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Answer = '200 deleted,404 upload_unknown,200 deleted,404 upload_unknown')
         and not DirectoryExists(FinishedFolder), 'folder uploads: a plain DELETE' +
         ' removes an active upload and a finished dataset: ' + Answer);
+      UploadIdChecks();
 
       Id := StartUpload(csModels, 'Model', ModelFiles(csConfig));
       Answer := Send(csModels, Id, 0, 0, csConfig) + ',' + State(csModels, Id) + ',' +

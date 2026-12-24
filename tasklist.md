@@ -2111,10 +2111,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
-      `webui/client/js/webui.js`): when the reply to the first POST or the
-      cancel is lost, the unfinished upload blocks new ones ("Another upload is
-      in progress") until its idle hour ends or the server restarts.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).

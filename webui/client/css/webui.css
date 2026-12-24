@@ -2547,6 +2547,15 @@ h4[tabindex="-1"]:focus {
   font-size: 0.875rem;
 }
 
+/* The confirm dialog opens above another dialog, and dims it. */
+#confirm-dialog {
+  --bs-modal-zindex: 1070;
+}
+
+.modal-backdrop ~ .modal-backdrop {
+  --bs-backdrop-zindex: 1065;
+}
+
 /* The name of a style can be 80 characters without a space. */
 #confirm-dialog .modal-body,
 #image-reuse-note,
