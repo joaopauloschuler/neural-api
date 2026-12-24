@@ -2025,10 +2025,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
-- [ ] Removing a model that the user added takes it off the list before its
-      files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
-      delete leaves files that the page no longer lists. Read in the code.
-      `RemoveOwnedEntry` (trained and uploaded models) has the same order.
 - [ ] Activity: after a successful Stop pressed by keyboard in a row, the
       focus falls out of the panel, so Escape does not close it
       (`createJobRow`, `webui/client/js/webui.js`).
@@ -2046,9 +2042,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       it opens; the panel then does not take the focus the next time it opens,
       so Escape does not close it (Bootstrap leaves its focus trap on;
       `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
-- [ ] Deleting a model answers 200 also when a file could not be deleted:
-      `DeleteEntryFiles` (`uwebuicheckpoints.pas`) ignores a failed
-      `DeleteFile`, so the page says "Deleted" while files remain.
 - [ ] After a restart of the server so fast that no poll fails, a followed
       task ends with the server's 404 text instead of the sentence about the
       restart (`watchJob`, `webui/client/js/webui.js`).

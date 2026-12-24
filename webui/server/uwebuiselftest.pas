@@ -3358,7 +3358,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     BytesOnDisk: int64;
     Local: TWebUICheckpointLocal;
     IsSeen: boolean;
-    CutFile: string;
+    CutFile, LockedFile: string;
     PartBytes, InfoBytes, FolderBytes, FolderBytesAfter, ScannedMs: int64;
 
     function FakePath(const Repo, FileName: string): string;
@@ -3808,6 +3808,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         JobId := Reply.Objects['job'].Get('id', -1);
       Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-a') = 'on_disk'),
         'models: POST /api/unload empties the slot');
+      if CanDenyFileAccess('models: DELETE with a file that cannot be deleted' +
+        ' is 500 files_not_deleted') then
+      begin
+        LockedFile := FakePath('test/fake', 'misaki/dict.json');
+        SetFileMode(ExtractFileDir(LockedFile), &555);
+        Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+        SetFileMode(ExtractFileDir(LockedFile), &755);
+        Check((Code = 500) and (Pos('files_not_deleted', Body) > 0) and
+          (Pos('Fake A was not deleted completely: ' + LockedFile +
+          ' could not be deleted.', Body) > 0) and FileExists(LockedFile) and
+          not FileExists(FakePath('test/fake', 'a.bin')) and
+          (EntryState('fake-a') = 'partial'), 'models: DELETE with a file that' +
+          ' cannot be deleted is 500 files_not_deleted, names the file and' +
+          ' deletes the others; the next DELETE works: ' + Body);
+      end;
       Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
       Check((Code = 200) and not FileExists(FakePath('test/fake', 'a.bin')) and
         FileExists(FakePath('test/fake', 'config.json')) and
@@ -4588,6 +4603,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'added models: when added-models.json cannot be saved, a remove is' +
           ' 500 added_models_not_saved and nothing changes: the entry is' +
           ' listed and its files are still there: ' + Body);
+        SetFileMode(ExtractFileDir(OtherFile), &555);
+        Call('DELETE', '/api/added-models/' + OpenId, '');
+        SetFileMode(ExtractFileDir(OtherFile), &755);
+        Notes := Body;
+        IsSeen := (Code = 500) and (ErrorCodeOf() = 'files_not_deleted') and
+          (Pos('was not removed: ' + OtherFile + ' could not be deleted.',
+          ErrorMessageOf()) > 0) and (Catalogue.FindById(OpenId) <> nil) and
+          FileExists(OtherFile) and (SystemVersion() = VersionBefore);
+        Call('DELETE', '/api/added-models/' + OpenId, '');
+        Check(IsSeen and (Code = 200) and (Catalogue.FindById(OpenId) = nil) and
+          not FileExists(OtherFile), 'added models: a remove with a file that' +
+          ' cannot be deleted is 500 files_not_deleted and the entry stays' +
+          ' listed; a second remove then works: ' + Notes);
       end;
     finally
       FreeAndNil(Reply);
@@ -18805,7 +18833,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
       UnlistedCount: integer;
     FreedBytes: int64;
-    IsSeenProgress, IsRefusedWhileRunning: boolean;
+    IsSeenProgress, IsSeen, IsRefusedWhileRunning: boolean;
     StartTick: QWord;
 
     // The sorted names below Folder, one level, joined by ','.
@@ -21014,6 +21042,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ErrorCode, ErrorText) and (ErrorCode = 'trained_by_user') and
         DirectoryExists(ClassifiersDir + FolderName), 'classifiers: remove with' +
         ' keep_files is refused: ' + ErrorText);
+      if CanDenyFileAccess('classifiers: a remove with a file that cannot be' +
+        ' deleted keeps the entry') then
+      begin
+        SetFileMode(ClassifiersDir + FolderName, &555);
+        IsSeen := Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        SetFileMode(ClassifiersDir + FolderName, &755);
+        Check(not IsSeen and (Status = 500) and (ErrorCode = 'files_not_deleted') and
+          (Pos(' was not removed: ' + ClassifiersDir + FolderName + PathDelim,
+          ErrorText) > 0) and (Catalogue.FindById(EntryId) <> nil),
+          'classifiers: a remove with a file that cannot be deleted keeps the' +
+          ' entry and names the file: ' + ErrorText);
+      end;
       Check(Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
         ErrorCode, ErrorText) and (FreedBytes > 0) and
         not DirectoryExists(ClassifiersDir + FolderName) and

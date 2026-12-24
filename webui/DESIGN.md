@@ -2458,7 +2458,8 @@ screen opens from another screen, not on a move inside it.
     checks run already), `name_invalid` (400: 1 to 80 characters, no control
     characters or text-direction marks), `licence_not_accepted` (400), `already_listed` (409),
     `not_added_by_user` (409), `in_use` (409), `downloading` (409),
-    `unsafe_path` (409), `added_models_not_saved` (500), `unknown_field` and
+    `unsafe_path` (409), `added_models_not_saved` (500),
+    `files_not_deleted` (500), `unknown_field` and
     `invalid_field` (400). An inspect takes up to a few seconds (three Hub
     requests at most, 15 s per read before `hub_unreachable`), so the dialog
     shows that it is reading.

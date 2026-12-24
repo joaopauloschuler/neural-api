@@ -642,7 +642,7 @@
     },
 
     // Unloads the model first when it is in memory, then deletes its files; resolves the
-    // DELETE reply. It announces nothing and does not read the states again.
+    // DELETE reply. It announces nothing; it reads the states again only when it fails.
     deleteFiles: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
@@ -655,8 +655,15 @@
         checkpointStore.notes[id] = '';
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
+        checkpointStore.readAfterFailedDeletion();
         throw error;
       });
+    },
+
+    // The server may have deleted some of the files before it failed.
+    readAfterFailedDeletion: function () {
+      webui.refreshSystem().catch(function () {});
+      this.fetch().catch(function () {});
     },
 
     // deleteFiles, announced; then the system line and the states are read again.
@@ -731,6 +738,7 @@
         return checkpointStore.applyListChange(reply);
       }, function (error) {
         checkpointStore.setNote(id, '');
+        checkpointStore.readAfterFailedDeletion();
         throw error;
       });
     },

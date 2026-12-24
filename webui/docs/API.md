@@ -403,7 +403,12 @@ only for a running download), then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
 outside the checkpoint folder or behind a symbolic link inside it (on Windows
 any reparse point, junctions too), nothing is deleted and the answer is 409
-with a sentence that names the link or path.
+with a sentence that names the link or path (`unsafe_path`; the other two are
+`in_use` and `downloading`). When a file cannot be deleted, the others still
+are, and the answer is 500 `files_not_deleted` ("<name> was not deleted
+completely: <path> could not be deleted. Check that no other program uses it
+and the rights of its folder, then try again."): a second DELETE deletes the
+rest.
 404 for an unknown id. The server expands the checkpoint folder to an
 absolute path at start, so these comparisons hold for a relative
 `--checkpoint-dir`. 409 `trained_by_user` for a classifier trained here
@@ -544,10 +549,13 @@ id. Reply `{"now_ms", "catalogue_version", "checkpoint"}`.
 
 `DELETE`, with an optional body `{"keep_files": true}`, unlists the model.
 Under the files lock and the checkpoint feature's lock it finds the entry by
-id again, checks it (below; with files to delete also every path), saves the
-list without it, and only then deletes its files under the rules of
-`DELETE /api/checkpoints/<id>` (files another entry lists stay). So when the
-list cannot be saved, the entry stays listed and its files stay. It is refused
+id again and checks it (below; with files to delete also every path). With
+files to delete it then saves the unchanged list, so a list that cannot be
+saved keeps the entry and its files, and deletes the files under the rules of
+`DELETE /api/checkpoints/<id>` (files another entry lists stay). Last it saves
+the list without the entry. When a file cannot be deleted, the entry stays
+listed and the answer is 500 `files_not_deleted` ("<name> was not removed:
+<path> could not be deleted. …"), so the remove can be repeated. It is refused
 like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
 removed. Wait until it is no longer busy (see Activity), then press Remove
 from list again.") while a load reserves it, loads it or holds it (the page unloads
@@ -556,9 +564,9 @@ Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
 "catalogue_version", "removed", "freed_bytes"}`.
 
 A classifier trained here (`trained_by_user`) is removed with its folder
-`<data>/classifiers/<folder>/`: the list is saved first, then the folder is
-deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
-409 `trained_by_user` ("<name> is a classifier trained here: its files go with
+`<data>/classifiers/<folder>/`, and an uploaded chat model with its folder, in
+the same order (`freed_bytes`: the folder's bytes). For a classifier
+`{"keep_files": true}` is refused with 409 `trained_by_user` ("<name> is a classifier trained here: its files go with
 it, so they cannot be kept."); 409 `unsafe_path` when a folder between
 `<data>` and its network file is a link.
 
