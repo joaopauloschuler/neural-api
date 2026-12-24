@@ -65,6 +65,9 @@ function ReadTextFile(const FileName: string;
   MaxBytes: longint = High(longint) - 1): string;
 // The bytes of stdin up to its end.
 function ReadStdin(): string;
+// A new temporary folder that only this user can enter, with a path delimiter; ''
+// when there can be none.
+function CreatePrivateFolder(const Prefix: string): string;
 // Deletes Folder, which ends with a path delimiter, and what it holds; a symbolic
 // link is deleted, not followed.
 procedure DeleteFolder(const Folder: string);
@@ -312,6 +315,24 @@ begin
     Text.Free;
     Source.Free;
   end;
+end;
+
+function CreatePrivateFolder(const Prefix: string): string;
+const
+  csMaxTries = 100; // another program may take the name first
+var
+  TryCnt: integer;
+begin
+  for TryCnt := 1 to csMaxTries do
+  begin
+    Result := GetTempFileName('', Prefix);
+    {$IFDEF UNIX}
+    if FpMkdir(Result, &700) = 0 then exit(Result + PathDelim);
+    {$ELSE}
+    if CreateDir(Result) then exit(Result + PathDelim);
+    {$ENDIF}
+  end;
+  Result := '';
 end;
 
 procedure DeleteFolder(const Folder: string);

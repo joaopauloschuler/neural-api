@@ -50,6 +50,13 @@ const
   // csMinReducedBytes is more than a short context can save: this share limits it.
   csMinReducedFraction = 0.04;
 
+  // Bytes of one command output: a share of the context length, between a floor that
+  // still shows something and a ceiling, because each request sends it again.
+  csOutputFraction = 0.1;
+  csMinOutputBytes = 4000;
+  csMaxOutputBytes = 40000;
+  csDefaultOutputBytes = 20000;  // with an unknown context length
+
   // Each request sends all pictures again. Above csMaxPictures the oldest ones go,
   // several at once so that the prompt cache is lost once, and those of one whole
   // command block (csMaxBlockPictures) stay.
@@ -105,6 +112,11 @@ procedure LeaveOutOldSteps(var Conversation: TNCConversation; FirstKept: integer
 // Takes out the oldest pictures but KeptCount and names them in the text. Returns how
 // many; the arrays of other copies of Conversation stay as they are.
 function DropPictures(var Conversation: TNCConversation; KeptCount: integer): integer;
+// Where the text names an output file that is gone, it says so instead; other copies of
+// Conversation stay as they are.
+procedure ForgetRemovedOutputs(var Conversation: TNCConversation);
+// The bytes to which a command output is cut. ContextLength is 0 when unknown.
+function OutputLimit(ContextLength: integer): integer;
 // Tokens as a percentage of ContextLength, which is above 0.
 function ContextPercent(Tokens, ContextLength: integer): integer;
 // The task that starts the conversation; needs a second step.
@@ -115,7 +127,7 @@ function IsSummary(const StepText: string): boolean;
 implementation
 
 uses
-  SysUtils, StrUtils, nctags, nccommand;
+  SysUtils, StrUtils, Math, nctags, nccommand, ncoutput;
 
 const
   csSeparator = LineEnding + LineEnding; // as TNCAgentLoop.AddMessage
@@ -123,6 +135,13 @@ const
 function ContextPercent(Tokens, ContextLength: integer): integer;
 begin
   Result := Round(100 * Tokens / ContextLength);
+end;
+
+function OutputLimit(ContextLength: integer): integer;
+begin
+  if ContextLength <= 0 then exit(csDefaultOutputBytes);
+  Result := EnsureRange(Round(ContextLength * csOutputFraction * csBytesPerToken),
+    csMinOutputBytes, csMaxOutputBytes);
 end;
 
 type
@@ -314,11 +333,66 @@ begin
   Result := AnsiStartsStr(csSummaryOpen, TrimLeft(StepText));
 end;
 
-// A text that was shortened to MaxBytes before stays as it is.
+// A text that was shortened to MaxBytes before stays as it is. The name of an output
+// file moves to the new cut: the old one may lie in what is left out.
 function Shortened(const S, What: string; MaxBytes: integer): string;
+var
+  NotePos, NoteLength: integer;
+  FileName, Text, Note: string;
 begin
-  if Length(S) <= MaxBytes + csShortenedBytes then Result := S
-  else Result := CutHeadAndTail(S, MaxBytes, What);
+  if Length(S) <= MaxBytes + csShortenedBytes then exit(S);
+  Text := S;
+  Note := '';
+  if FindOutputFileNote(S, 1, NotePos, NoteLength, FileName) then
+  begin
+    if FileExists(FileName) then Note := Copy(S, NotePos, NoteLength);
+    Delete(Text, NotePos, NoteLength);
+  end;
+  Result := CutHeadAndTail(Text, MaxBytes, What, Note);
+end;
+
+// S with csRemovedNote for each output file that is gone, or for all of them.
+function WithoutOutputFiles(const S: string; OnlyRemoved: boolean): string;
+const
+  csRemovedNote = '; the file of the whole output is removed';
+var
+  NotePos, NoteLength: integer;
+  FileName: string;
+begin
+  Result := S;
+  NotePos := 1;
+  while FindOutputFileNote(Result, NotePos, NotePos, NoteLength, FileName) do
+    if OnlyRemoved and FileExists(FileName) then Inc(NotePos, NoteLength)
+    else Result := StuffString(Result, NotePos, NoteLength, csRemovedNote);
+end;
+
+procedure ForgetRemovedOutputs(var Conversation: TNCConversation);
+var
+  MessagePos, StepPos: integer;
+  Text, NewText, Start: string;
+begin
+  Conversation.PendingReport := WithoutOutputFiles(Conversation.PendingReport,
+    {OnlyRemoved=}true);
+  Conversation.Messages := Copy(Conversation.Messages);
+  Conversation.Steps := Copy(Conversation.Steps);
+  for MessagePos := 1 to High(Conversation.Messages) do
+  begin
+    if Conversation.Messages[MessagePos].Role <> nrUser then continue;
+    Text := Conversation.Messages[MessagePos].Content;
+    NewText := WithoutOutputFiles(Text, {OnlyRemoved=}true);
+    if NewText = Text then continue;
+    Conversation.Messages[MessagePos].Content := NewText;
+    for StepPos := 0 to High(Conversation.Steps) do
+      with Conversation.Steps[StepPos] do
+        if MessageCount = MessagePos + 1 then
+        begin
+          Start := Copy(Text, 1, LastLength);
+          LastLength := Length(WithoutOutputFiles(Start, {OnlyRemoved=}true));
+        end;
+  end;
+  for StepPos := 0 to High(Conversation.Steps) do
+    with Conversation.Steps[StepPos] do
+      PendingReport := WithoutOutputFiles(PendingReport, {OnlyRemoved=}true);
 end;
 
 function ShortenFiles(const Reply: string): string;
@@ -449,7 +523,8 @@ begin
       else Text := Trim(Copy(Text, AnswerStart(Text), MaxInt));
       Add('model_output', Text);
       Report := ReportText(Conversation, StepPos);
-      if Report <> '' then Add('result', Report);
+      // The files do not last as long as the summary.
+      if Report <> '' then Add('result', WithoutOutputFiles(Report, {OnlyRemoved=}false));
       Inc(StepCount);
     end
     else

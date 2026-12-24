@@ -32,6 +32,8 @@ const
   // bpsa writes it into a message as the escape of that surrogate.
   csLoneByteSurrogate = $DC00;
 
+// Whether C is a byte of a UTF-8 character behind its first one.
+function IsUtf8Continuation(C: char): boolean;
 // The bytes of the UTF-8 character at Position, 0 when there is no valid one.
 function ValidCharacterLength(const S: string; Position: integer): integer;
 // Characters of S; each byte that is not part of a valid one counts as one.
@@ -112,6 +114,11 @@ begin
   if Similar <> '' then Result := Result + '; did you mean ' + Similar + '?'
   else Result := Result + '.';
   Result := Result + ' Usage: ' + Usage;
+end;
+
+function IsUtf8Continuation(C: char): boolean;
+begin
+  Result := (Ord(C) and $C0) = $80;
 end;
 
 function ValidCharacterLength(const S: string; Position: integer): integer;

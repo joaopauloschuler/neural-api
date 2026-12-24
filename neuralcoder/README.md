@@ -77,6 +77,27 @@ old steps. A local model has the length of
 `--ctx`; for a provider give `--context-length N`. Without it nothing is reduced
 unless you type `/compress`, which then keeps the last 40 steps.
 
+## Long outputs
+
+The model gets at most 10% of the context length of one command output, counted with 3
+bytes per token: from 4000 to 40000 bytes, and 20000 when the context length is
+unknown. Of a longer output it gets the head and the tail. Between them stand the range
+of the lines left out and up to 20 lines from it that look like failures, with their
+line numbers and up to an eighth of the limit. A line looks like a failure when it has:
+
+- a word such as error, failed, fatal, exception, panic or traceback, without a count
+  of zero (`0 errors`) and not as a part of a file name or an option;
+- `not ok` or a cross at its start, or a segmentation fault;
+- a place in a file with a message, `main.go:12:5: ...` or `a.c(12): ...`, that is no
+  warning, note or hint.
+
+The whole output goes to a file that the cut names, so that the model can search it.
+It is in a temporary folder that only your user can enter and has everything the command
+printed, secrets too. Each agent keeps up to 20 such files of up to 32 MB each and 128 MB
+together; above that the oldest go until half is left, and the conversation no longer
+names them. `/clear`, `/session-load` and the end of NeuralCoder, also by Ctrl-C or
+SIGTERM, remove the files; SIGKILL leaves them.
+
 ## Tools
 
 - `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory

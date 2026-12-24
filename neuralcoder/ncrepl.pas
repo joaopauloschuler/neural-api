@@ -87,7 +87,8 @@ type
     function ReadInput(out Text: string): boolean;
     // Runs a command of the user; returns the text that reports it to the model, and
     // the pictures that go with it.
-    function RunUserCommand(const Command: string; out Pictures: TNCPictures): string;
+    function RunUserCommand(const Command: string; IsForModel: boolean;
+      out Pictures: TNCPictures): string;
     procedure RunTask(const Task: string; const Pictures: TNCPictures = nil);
     procedure ChangeDirectory(const Directory: string);
     procedure ChangeModel(const Name: string);
@@ -143,7 +144,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
-  SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
+  SysUtils, StrUtils, nccommand, ncoutput, ncfiles, ncprompt, nctools, nchttpbackend,
   ncproviders, ncconversation, ncmessages, ncmemberstart, ncstartrequest;
 
 type
@@ -489,6 +490,8 @@ begin
   PrintSetting('Pictures', IfThen(FBackend.TakesPictures(),
     'sent to the model (' + csShowToolName + ')', 'not sent'));
   PrintSetting('Context length', ContextLengthText());
+  PrintSetting('Command output', 'up to ' + WithThousands(FAgentLoop.MaxOutputChars()) +
+    ' bytes');
   PrintSetting('Max steps', IntToStr(FAgentLoop.MaxSteps));
   PrintSetting('Command timeout', IntToStr(FAgentLoop.CommandTimeoutSeconds) + 's');
   PrintSetting('Auto-approve', OnOff(FApproval.AutoApprove));
@@ -508,18 +511,21 @@ begin
     ' | Auto-approve: ' + OnOff(FApproval.AutoApprove) + ' | Context: ', ContextUse());
 end;
 
-function TNCRepl.RunUserCommand(const Command: string;
+function TNCRepl.RunUserCommand(const Command: string; IsForModel: boolean;
   out Pictures: TNCPictures): string;
 var
   CommandResult: TNCCommandResult;
+  OutputFiles: TNCOutputFiles;
   Note: string;
 begin
+  OutputFiles := nil;
+  if IsForModel then OutputFiles := FAgentLoop.OutputFiles;
   BeginInterruptible(FAgentLoop);
   try
     CommandResult := RunCommandBlock(Command, FBackend.TakesPictures(),
-      FAgentLoop.CommandTimeoutSeconds, FAgentLoop.MaxOutputChars,
+      FAgentLoop.CommandTimeoutSeconds, FAgentLoop.MaxOutputChars(),
       FAgentLoop.WorkingDirectory, @FAgentLoop.StopRequested, Pictures,
-      @FTerminal.PrintModelText);
+      @FTerminal.PrintModelText, OutputFiles);
   finally
     EndInterruptible();
   end;
@@ -792,7 +798,7 @@ begin
       (Text[MarkCount + 1] = '!') do Inc(MarkCount);
     ShellCommand := Trim(Copy(Text, MarkCount + 1, MaxInt));
     if ShellCommand = '' then exit;
-    Arguments := RunUserCommand(ShellCommand, Pictures);
+    Arguments := RunUserCommand(ShellCommand, {IsForModel=}MarkCount > 1, Pictures);
     if MarkCount = 2 then
     begin
       FShellReports := FShellReports + LineEnding + Arguments;

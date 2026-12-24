@@ -33,7 +33,7 @@ implementation
 
 uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
-  ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
   ncmemberstart, nclisten, ncrepl, neuralvolume, neuraldatasets, base64;
@@ -438,29 +438,285 @@ begin
   end;
 end;
 
-procedure TestOutputCut();
+// Text as TNCCommandOutput shows it when it arrives in chunks.
+function ShownOutput(const Text: string; MaxBytes, ChunkBytes: integer;
+  Files: TNCOutputFiles = nil): string;
 var
-  OutputCut: TNCOutputCut;
-  LineCnt: integer;
+  CommandOutput: TNCCommandOutput;
+  Position: integer;
 begin
-  Check(CutHeadAndTail('0123456789', 10) = '0123456789', 'output at the limit');
-  Check(CutHeadAndTail('0123456789abcdef', 10) = '01234' + LineEnding +
-    '... [6 bytes of output left out here] ...' + LineEnding + 'bcdef',
-    'output cut to head and tail');
-  // Two-byte characters: the cut falls inside one on both sides.
-  Check(CutHeadAndTail('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4) = 'a' + LineEnding +
-    '... [6 bytes of output left out here] ...' + LineEnding + 'bc',
-    'cut keeps UTF-8 characters whole');
-  OutputCut := TNCOutputCut.Create(20);
+  CommandOutput := TNCCommandOutput.Create(MaxBytes, Files);
   try
-    for LineCnt := 100 to 999 do OutputCut.Add(IntToStr(LineCnt) + ' ');
-    Check(AnsiStartsStr('100 101 10' + LineEnding, OutputCut.Text()) and
-      AnsiEndsStr(LineEnding + '7 998 999 ', OutputCut.Text()) and
-      (Pos('[3580 bytes', OutputCut.Text()) > 0), 'output cut over many chunks');
+    Position := 1;
+    while Position <= Length(Text) do
+    begin
+      CommandOutput.Add(Copy(Text, Position, ChunkBytes));
+      Inc(Position, ChunkBytes);
+    end;
+    Result := CommandOutput.Text();
   finally
-    OutputCut.Free;
+    CommandOutput.Free;
   end;
 end;
+
+// The output file that Text names, '' for none.
+function NamedOutputFile(const Text: string): string;
+var
+  NotePos, NoteLength: integer;
+begin
+  FindOutputFileNote(Text, 1, NotePos, NoteLength, Result);
+end;
+
+procedure TestOutputCut();
+const
+  csNumbers = '1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'9'#10;
+var
+  Text: string;
+  LineCnt, ChunkBytes: integer;
+  IsSame: boolean;
+begin
+  Check(CutHeadAndTail('0123456789', 10, 'text') = '0123456789', 'text at the limit');
+  Check(CutHeadAndTail('0123456789abcdef', 10, 'text', '; x') = '01234' + LineEnding +
+    '... [6 bytes of text left out here; x] ...' + LineEnding + 'bcdef',
+    'text cut to head and tail');
+  // Two-byte characters: the cut falls inside one on both sides.
+  Check(CutHeadAndTail('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4, 'text') = 'a' + LineEnding +
+    '... [6 bytes of text left out here] ...' + LineEnding + 'bc',
+    'cut keeps UTF-8 characters whole');
+
+  Check(ShownOutput(csNumbers, 18, 1) = csNumbers, 'output at the limit');
+  // Half of 8 bytes, less an eighth, is 3: '1', and '9' at the end.
+  Check(ShownOutput(csNumbers, 8, 1) = '1'#10'... [lines 2-8 of 9 left out, 14 bytes]' +
+    ' ...' + LineEnding + '9'#10, 'output cut to whole lines: ' +
+    ShownOutput(csNumbers, 8, 1));
+  Check(ShownOutput('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4, 9) = 'a' + LineEnding +
+    '... [a part of line 1 of 1 left out, 6 bytes] ...' + LineEnding + 'bc',
+    'output of one long line');
+  Text := '';
+  for LineCnt := 1 to 900 do
+    Text := Text + 'é' + StringOfChar('x', LineCnt mod 17) + IfThen(LineCnt mod 90 = 0,
+      ' error: é') + #10;
+  IsSame := true;
+  for ChunkBytes := 1 to 50 do
+    IsSame := IsSame and
+      (ShownOutput(Text, 1000, ChunkBytes) = ShownOutput(Text, 1000, MaxInt div 2));
+  Check(IsSame, 'the cut does not depend on the pieces the output arrives in');
+  Check((Pos(#10'180: éxxxxxxxxxx error: é'#10, ShownOutput(Text, 1000, 7)) > 0) and
+    (Pos(#10'[9 of these lines look like failures; the first ', ShownOutput(Text, 1000, 7)) > 0),
+    'failures with their line numbers: ' + ShownOutput(Text, 1000, 7));
+  Check((OutputLimit(0) = 20000) and (OutputLimit(4096) = 4000) and
+    (OutputLimit(32768) = 9830) and (OutputLimit(100000) = 30000) and
+    (OutputLimit(1000000) = 40000), 'output limits');
+end;
+
+procedure TestFailureLines();
+const
+  csFailures: array[0..26] of string = ('Error: x', '2 errors', 'ERROR x', '[error] x',
+    'x.pas(12,5) Fatal: Syntax error', 'TypeError: x is not a function',
+    'java.lang.NullPointerException', 'Caused by: a.b.IOException: x', '--- FAIL: TestX',
+    'test a ... FAILED', 'FAILED tests/a_test.py::test_b', 'not ok 3 - x',
+    '  '#$E2#$9C#$95' x', 'Segmentation fault (core dumped)', './main.go:12:5: undefined: y',
+    'a.c(12): cannot open y', 'thread ''main'' panicked at x', '3 failed, 97 passed',
+    'error[E0308]: mismatched types', 'Traceback (most recent call last):',
+    '0 warnings, 10 errors', '1 error(s)', 'error: 0x80070005', 'error: null pointer',
+    'no warnings, tests failed: 2', 'level=error msg=x', 'Aborted (core dumped)');
+  csOthers: array[0..23] of string = ('', 'ok 3 - an error is reported',
+    'test parse_error ... ok', 'error recovery ... ok', '0 errors, 0 failures',
+    'Failures: 0', '{"error": null, "x": 1}', 'errors=0', '0 error(s)', 'No errors found',
+    'gcc -Werror -c error_handler.c', 'src/error.c', 'errors/a.pas', 'terror mirror',
+    'failover', '=== RUN   TestParseError', '--- PASS: TestParseError (0.00s)',
+    'raise TypeError(x)', 'a.c:12:5: warning: unused y', 'x.pas(12,5) Hint: y',
+    'error-handling', 'http://a.b.c:80:12', '12:30:15: started', 'try { fail(); }');
+var
+  Line: string;
+begin
+  for Line in csFailures do Check(FailurePos(Line) > 0, 'a failure: ' + Line);
+  for Line in csOthers do Check(FailurePos(Line) = 0, 'no failure: ' + Line);
+end;
+
+{$IFDEF UNIX}
+procedure TestOutputFiles();
+const
+  csLimit = 4000;
+var
+  Files: TNCOutputFiles;
+  Text, Shown, FirstFile, FileName, Folder: string;
+  Info: Stat;
+  LineCnt, FileCnt: integer;
+  IsWhole: boolean;
+begin
+  Files := TNCOutputFiles.Create();
+  try
+    Shown := RunShellCommands('seq -f "ok %g - case" 3000 | sed "1500s/.*/not ok 1500 -' +
+      ' empty input/"', 10, csLimit, '', nil, nil, nil, Files).Output;
+    FirstFile := NamedOutputFile(Shown);
+    Folder := ExtractFilePath(FirstFile);
+    Check((Pos(' ...'#10'[1 of these lines looks like a failure:]'#10'1500: not ok 1500 -' +
+      ' empty input'#10'...'#10, Shown) > 0) and AnsiStartsStr('ok 1 - case'#10, Shown) and
+      AnsiEndsStr(#10'ok 3000 - case'#10, Shown) and (Length(Shown) < csLimit),
+      'one failure in 3000 lines: ' + Shown);
+    Check((Pos(' of 3000 left out, ', Shown) > 0) and
+      (Pos(': grep -n PATTERN, or sed -n ''', Shown) > 0), 'the cut tells how to read on');
+    Check((LineCount(FileText(FirstFile)) = 3000) and
+      (RunShellCommands('grep -n "not ok" ' + FirstFile, 10, csLimit).Output =
+      '1500:not ok 1500 - empty input'#10), 'the file holds the whole output');
+    Check((FpStat(FirstFile, Info) = 0) and (Info.st_mode and &777 = &600) and
+      (FpStat(Folder, Info) = 0) and (Info.st_mode and &777 = &700),
+      'only this user can read the file');
+
+    Shown := RunShellCommands('seq -f "%g error: x" 5000', 10, csLimit, '', nil, nil, nil,
+      Files).Output;
+    Check((Pos('look like failures; the first 20:]'#10, Shown) > 0) and
+      (LineCount(Copy(Shown, Pos('[lines', Shown), Pos(#10'...'#10, Shown) -
+      Pos('[lines', Shown))) = 22) and (Length(Shown) < csLimit + 300),
+      'every line is an error: ' + Shown);
+
+    // NUL, all bytes in turn and errors between them.
+    Text := '';
+    for LineCnt := 1 to 20000 do Text := Text + Chr(LineCnt mod 256);
+    Text := Text + #10#0'error: hidden'#10#27'[31merror:'#27'[0m '#$FF' shown'#13#10 + Text;
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check(FileText(NamedOutputFile(Shown)) = Text, 'the file holds the bytes of the output');
+    Check((Pos(': error: '#$FF' shown'#10, Shown) > 0) and (Pos('hidden', Shown) = 0),
+      'a binary line is no failure');
+
+    // Two of the three files so far are above the smaller limit.
+    Files.MaxFolderBytes := Length(Text) + 1;
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((Files.FileCount() = 1) and not FileExists(FirstFile) and
+      FileExists(NamedOutputFile(Shown)), 'the size of all files has a limit');
+    Files.MaxFolderBytes := csMaxOutputFolderBytes;
+    FirstFile := NamedOutputFile(Shown);
+    for FileCnt := 2 to csMaxOutputFiles do
+    begin
+      Files.StartFile();
+      Files.WriteText('x');
+      Files.EndFile(IsWhole);
+    end;
+    Check((Files.FileCount() = csMaxOutputFiles) and FileExists(FirstFile),
+      'as many files as allowed');
+    Files.StartFile();
+    Files.WriteText('y');
+    FileName := Files.EndFile(IsWhole);
+    Check((Files.FileCount() = csMaxOutputFiles div 2) and not FileExists(FirstFile) and
+      (FileText(FileName) = 'y') and IsWhole, 'the oldest files go');
+    Files.MaxFileBytes := 1 shl 20;
+    Shown := ShownOutput(StringOfChar('z', 3000000), csLimit, 65536, Files);
+    Check((Length(FileText(NamedOutputFile(Shown))) = 1 shl 20) and
+      (Pos(' (its first 1 MB)] ...', Shown) > 0), 'a file has a largest size: ' +
+      Copy(Shown, 1700, 300));
+
+    DeleteFolder(Folder);
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((Files.FileCount() = 1) and (FileText(NamedOutputFile(Shown)) = Text) and
+      (ExtractFilePath(NamedOutputFile(Shown)) <> Folder),
+      'a new folder with a new name for one that was deleted');
+    Folder := ExtractFilePath(NamedOutputFile(Shown));
+  finally
+    Files.Free;
+  end;
+  Check(not DirectoryExists(Folder), 'the folder is removed with its owner');
+end;
+
+// A child process with an output file that ends by Signal, or by Halt for 0.
+procedure TestOutputFilesAtExit(const Folder: string);
+var
+  Files: TNCOutputFiles;
+  Child: TPid;
+  Status: cint;
+  Signal: cint;
+  OutputFile: string;
+begin
+  for Signal in [0, SIGINT, SIGTERM, SIGHUP] do
+  begin
+    Flush(Output);
+    Child := FpFork();
+    if Child = 0 then
+    begin
+      Files := TNCOutputFiles.Create();
+      OutputFile := NamedOutputFile(RunShellCommands('seq 5000', 10, 4000, '', nil, nil, nil,
+        Files).Output);
+      if FileExists(OutputFile) then
+        WriteTextFile(Folder + IntToStr(Signal), OutputFile, {IsAppend=}false);
+      if Signal = 0 then Halt(0);
+      FpKill(FpGetPid(), Signal);
+      Sleep(5000);
+      FpExit(1);
+    end;
+    Status := 0;
+    FpWaitPid(Child, Status, 0);
+    OutputFile := FileText(Folder + IntToStr(Signal));
+    Check((OutputFile <> '(no file)') and not DirectoryExists(ExtractFileDir(OutputFile)) and
+      ((Signal = 0) or (WIfSignaled(Status) and (WTermSig(Status) = Signal))),
+      Format('the end by signal %d removes the files', [Signal]));
+  end;
+end;
+
+// What the conversation says about files that are gone.
+procedure TestRemovedOutputs();
+const
+  csSequence = '<runcode>seq 9000</runcode>';
+var
+  Session: TNCScriptedSession;
+  Conversation: TNCConversation;
+  Requests: array of TNCMessages;
+  FileName, Before: string;
+  IsWhole: boolean;
+  FileCnt, StepCount: integer;
+begin
+  Session := TNCScriptedSession.Create([csSequence, '<final_answer>a</final_answer>',
+    '<final_answer>b</final_answer>']);
+  try
+    Session.Take('first');
+    FileName := NamedOutputFile(Session.Content(3));
+    Check(FileExists(FileName), 'a cut output names its file');
+
+    Conversation := Session.FLoop.Conversation();
+    ShortenSteps(Conversation, 2, High(Int64), 1);
+    Check((NamedOutputFile(Conversation.Messages[3].Content) = FileName) and
+      (Length(Conversation.Messages[3].Content) < 700), 'a shortened step names its file');
+    Check(Pos(FileName, OldStepsText(Session.FLoop.Conversation(), 2, StepCount)) = 0,
+      'a summary does not learn the file');
+
+    Session.FLoop.MaxSteps := 1;
+    Session.Take('!!seq 9000');
+    for FileCnt := 1 to csMaxOutputFiles do
+    begin
+      Session.FLoop.OutputFiles.StartFile();
+      Session.FLoop.OutputFiles.EndFile(IsWhole);
+    end;
+    Check(not FileExists(FileName), 'the file is one of the oldest');
+    Session.Take('second');
+    Requests := TNCScriptedBackend(Session.FBackend).FRequests;
+    Before := Requests[High(Requests)][3].Content;
+    Check((NamedOutputFile(Before) = '') and
+      (Pos('; the file of the whole output is removed] ...', Before) > 0),
+      'no request names a removed file');
+    Check(NamedOutputFile(Requests[High(Requests)][5].Content) = '',
+      'also not in a task');
+
+    // A task that joined a message with such a note leaves it as it was.
+    Conversation := Session.FLoop.Conversation();
+    SetLength(Conversation.Messages, 4);
+    SetLength(Conversation.Steps, 3);
+    Conversation.Messages[3].Content := 'x; whole output in /nowhere/ncoutput1/1.txt] ...';
+    Conversation.Steps[2].MessageCount := 4;
+    Conversation.Steps[2].LastLength := Length(Conversation.Messages[3].Content);
+    Conversation.Messages[3].Content := Conversation.Messages[3].Content + #10#10'joined';
+    ForgetRemovedOutputs(Conversation);
+    Check(Copy(Conversation.Messages[3].Content, Conversation.Steps[2].LastLength + 1,
+      MaxInt) = #10#10'joined', 'the steps move with the text');
+
+    Session.Take('!!seq 9000');
+    Session.Take('/clear');
+    Check(Session.FLoop.OutputFiles.FileCount() = 0, '/clear removes the files');
+    Session.Take('!seq 9000');
+    Check(Session.FLoop.OutputFiles.FileCount() = 0, '!cmd keeps no file');
+  finally
+    Session.Free;
+  end;
+end;
+{$ENDIF}
 
 {$IFDEF UNIX}
 type
@@ -2674,7 +2930,7 @@ end;
 procedure TestShortContext();
 const
   csAnswer = '<final_answer>ok</final_answer>';
-  csLongOutput = '<runcode>printf "%0*d" 19000 7; echo END</runcode>';
+  csLongOutput = '<runcode>printf "%0*d" 9800 7; echo END</runcode>';
   csShortOutput = '<runcode>printf "%0*d" 2600 7</runcode>';
   csSummary = '<summary>S</summary>';
 var
@@ -2711,7 +2967,7 @@ var
       IsValid := IsValid and Alternates(Request) and
         (Pos('task', Request[1].Content) = 1);
       if Length(Request) > 2 then
-        IsLastWhole := IsLastWhole and (Length(Request[High(Request)].Content) > 19000);
+        IsLastWhole := IsLastWhole and (Length(Request[High(Request)].Content) > 9800);
     end;
     Check((Session.FLoop.FinalAnswer = 'ok') and (Pos('|reduction:', Observer.FEvents) > 0),
       Name + ': reduced and answered');
@@ -2736,15 +2992,16 @@ begin
     Check(Pos('|reduction:' + IntToStr(Ord(nrsSummarized)), Observer.FEvents) > 0,
       'summaries on a short context');
 
-    // One output that is larger than the share of the recent steps.
-    Start([csLongOutput, csAnswer], 0);
-    Backend.FContextLength := Session.FLoop.ContextTokens() + 6000;
+    // One output that, with the text before it, exceeds the share of the recent steps.
+    Start([StringOfChar('p', 3000) + csLongOutput, csAnswer], 0);
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 3000;
     Session.Take('task');
     CheckRequests('one long output');
     Check((Pos('bytes of output left out here', Session.Content(3)) > 0) and
       (Length(Session.Content(3)) > 2 * csShortenedBytes) and
-      AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)),
-      'the last output is cut to the share');
+      AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)) and
+      FileExists(NamedOutputFile(Session.Content(3))),
+      'the last output is cut to the share and names its file');
 
     // A context too short to save csMinReducedBytes.
     Start([csShortOutput, csShortOutput, csShortOutput, csShortOutput, csShortOutput,
@@ -2757,7 +3014,8 @@ begin
 
     // A reduction between an answer without its tag and its confirmation.
     Prose := StringOfChar('p', 30000);
-    Start([csLongOutput, csLongOutput, csLongOutput, Prose, csPreviousAnswerTag], 32768);
+    Start([csLongOutput, csLongOutput, csLongOutput, csLongOutput, csLongOutput, Prose,
+      csPreviousAnswerTag], 32768);
     Shown := Session.Take('task');
     Check((Session.FLoop.FinalAnswer = Prose) and
       (Pos('[context: ', Copy(Shown, Pos(Prose, Shown), Length(Prose) + 300)) > 0) and
@@ -4200,6 +4458,12 @@ begin
   TestFileTagParser();
   TestStopScanner();
   TestOutputCut();
+  TestFailureLines();
+  {$IFDEF UNIX}
+  TestOutputFiles();
+  TestInTemporaryFolder(@TestOutputFilesAtExit);
+  TestRemovedOutputs();
+  {$ENDIF}
   TestCommandRunner();
   TestTemplateMessages();
   TestAutoApproveOrder();

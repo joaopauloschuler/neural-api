@@ -28,11 +28,11 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctags, ncbackend, nccommand, ncapproval, nctools, ncconversation, ncmessages;
+  nctags, ncbackend, nccommand, ncoutput, ncapproval, nctools, ncconversation,
+  ncmessages;
 
 const
   csDefaultMaxSteps = 50;
-  csDefaultMaxOutputChars = 20000;
   csMaxSameReplies = 3; // in a row and without a tag; then the turn ends
 
 type
@@ -121,7 +121,7 @@ type
     FTurnInputTokens, FTurnOutputTokens: Int64;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
-    FMaxOutputChars: integer;
+    FOutputFiles: TNCOutputFiles;
     FFinalAnswer: string;
     FEndedOnSameReply: boolean;
     FNextReductionStep: integer; // StepCount from which ReduceIfNeeded acts again
@@ -170,6 +170,8 @@ type
     // Above csMaxPictures, takes all but the last csKeptPictures out.
     procedure DropOldPictures();
     procedure AddArrivedText();
+    // No request names an output file that is gone.
+    procedure DropRemovedOutputs();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
       const WriteTarget: string = ''): boolean;
@@ -193,6 +195,8 @@ type
     // the streamed replies and the command output as text to show.
     constructor Create(Backend: TNCBackend; Approval: TNCApproval;
       const ExtraInstructions: string; OnText: TNCTextEvent);
+    // Removes the output files.
+    destructor Destroy(); override;
     // Works on Task until the model gives its final answer, a limit is reached
     // or RequestStop is called. Pictures belong to Task.
     function RunTurn(const Task: string;
@@ -210,7 +214,7 @@ type
     function UndoStep(out Removed: TNCMessage): boolean;
     function StepCount(): integer;
     // The system prompt stays the one of this loop. Default(TNCConversation)
-    // starts a new conversation.
+    // starts a new conversation. The output files of the old one are removed.
     procedure RestoreConversation(const Conversation: TNCConversation);
     function Conversation(): TNCConversation;
     // Puts a summary in the place of all but the tasks and the recent steps, also
@@ -255,7 +259,10 @@ type
     // The system prompt names it. Set it between turns.
     property CommandTimeoutSeconds: integer read FCommandTimeoutSeconds
       write SetCommandTimeoutSeconds;
-    property MaxOutputChars: integer read FMaxOutputChars write FMaxOutputChars;
+    // The bytes to which the output of commands is cut; see OutputLimit.
+    function MaxOutputChars(): integer;
+    // Keeps the whole outputs of the commands. Owned.
+    property OutputFiles: TNCOutputFiles read FOutputFiles;
   end;
 
 // The user message that reports a command run to the model.
@@ -300,11 +307,17 @@ begin
   FOnText := OnText;
   FMaxSteps := csDefaultMaxSteps;
   FCommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
-  FMaxOutputChars := csDefaultMaxOutputChars;
+  FOutputFiles := TNCOutputFiles.Create();
   FExtraInstructions := ExtraInstructions;
   FWorkingDirectory := GetCurrentDir();
   AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
     FCommandTimeoutSeconds));
+end;
+
+destructor TNCAgentLoop.Destroy();
+begin
+  FOutputFiles.Free;
+  inherited Destroy();
 end;
 
 procedure TNCAgentLoop.UpdateSystemPrompt();
@@ -407,6 +420,7 @@ var
   SystemPrompt: TNCMessage;
 begin
   SystemPrompt := FMessages[0];
+  FOutputFiles.Clear();
   FMessages := Copy(Conversation.Messages);
   FSteps := Copy(Conversation.Steps);
   FPendingReport := Conversation.PendingReport;
@@ -485,6 +499,11 @@ end;
 function TNCAgentLoop.ContextLength(): integer;
 begin
   Result := FBackend.ContextLength();
+end;
+
+function TNCAgentLoop.MaxOutputChars(): integer;
+begin
+  Result := OutputLimit(ContextLength());
 end;
 
 function TNCAgentLoop.MinReducedBytes(): integer;
@@ -703,6 +722,16 @@ begin
     [DroppedCount]) + LineEnding);
 end;
 
+procedure TNCAgentLoop.DropRemovedOutputs();
+var
+  Current: TNCConversation;
+begin
+  Current := Conversation();
+  ForgetRemovedOutputs(Current);
+  FMessages := Current.Messages;
+  FSteps := Current.Steps;
+end;
+
 procedure TNCAgentLoop.AddArrivedText();
 var
   ArrivedText: string;
@@ -822,8 +851,8 @@ var
 begin
   Event := NewEvent(nakCommandOutput);
   Event.CommandResult := RunCommandBlock(Commands, FBackend.TakesPictures(),
-    FCommandTimeoutSeconds, FMaxOutputChars, FWorkingDirectory, @StopRequested,
-    Pictures);
+    FCommandTimeoutSeconds, MaxOutputChars(), FWorkingDirectory, @StopRequested,
+    Pictures, nil, FOutputFiles);
   // TakeSteps drops the message of a turn that was stopped after the commands ended.
   if StopRequested() then Pictures := nil;
   Event.Pictures := Copy(Pictures);
@@ -997,6 +1026,7 @@ begin
     FStep := StepCnt;
     AddArrivedText();
     DropOldPictures();
+    DropRemovedOutputs();
     ReduceIfNeeded();
     if StopRequested() then exit(StopTurn(''));
     if Assigned(FOnReplyRequest) then FOnReplyRequest();
