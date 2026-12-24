@@ -16,7 +16,7 @@ paid for crumbs that its eye can recognise. Nobody tells it to hold still, and i
 PigeonHeadBobbing [SEED [GENERATIONS]]
 ```
 
-About five minutes on 4 cores. It prints half a second of a walk (`b` is the body, `H` the head, a line every 15 ms) and a comparison on new walks:
+About six minutes on 4 cores. It prints half a second of a walk (`b` is the body, `H` the head, a line every 15 ms) and a comparison on new walks:
 
 ```
                     b H
@@ -44,7 +44,7 @@ hears its legs, on a treadmill          90 %            19 %           4.9      
 hears its legs, pushed                   0 %             0 %           0.0           0.0 cm/s
 ```
 
-**The treadmill** tells the two kinds apart; neither has met one in its training. The legs walk, but the world stands still. The first kind stops bobbing, like the pigeons that B. J. Frost put on a treadmill. It must: it hears
+**The treadmill** tells the two kinds apart; neither has met one in its training. The legs walk, but the world stands still. The first kind stops bobbing or, with other seeds, does much less of it, like the pigeons that B. J. Frost put on a treadmill. That is no surprise: it hears
 nothing from its legs. The second kind bobs once per step, and goes on with it on the treadmill. Pushed along with resting legs, the first one bobs as if it walked, and the second one hardly finds a crumb.
 
 In the seeds 1 to 3 the necks of the first kind make strokes of 16 to 19 cm/s on the walk and 0.5 to 5.7 cm/s on the treadmill, those of the second kind 13 to 15 and 10 to 12 cm/s. When pushed, the second kind finds
