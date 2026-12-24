@@ -647,6 +647,8 @@ type
       FHasOpenCL: boolean;
       FShouldOpenCL: boolean;
       FForceOpenCL: boolean; // test/diagnostic override: bypass the size verdict
+      // This arming of the net (TNNet.BeginOpenCLArming) has reached this layer.
+      FReachedByOpenCLArming: boolean;
     protected
       FDotCL: TDotProductSharedKernel; // a test puts its own in
     private
@@ -21899,6 +21901,8 @@ type
       FReleasedHostBytes: int64;
       // The strip buffer of the layers' weight uploads, nil outside arming.
       FWeightUploadStrip: TNNetVolume;
+      // Between BeginOpenCLArming and the end of FinishOpenCLArming.
+      FOpenCLArmingUnfinished: boolean;
       FShareOpenCLOutputsByLiveness: boolean;
       FFuseOpenCLResidualSums: boolean;
       // PlanOpenCLResidualFusion linked at least one linear to a sum.
@@ -21911,6 +21915,12 @@ type
       // The running forward pass, unique across nets, while its FP16
       // consumers share half source copies; 0 otherwise (see PrepareForwardPass).
       FOpenCLHalfCopyPass: Int64;
+      // Marks every layer as not armed; FDotProductKernel is ready.
+      procedure StartOpenCLArming();
+      // Arms the layers of the range this arming has not reached yet.
+      procedure ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+      // Raises between BeginOpenCLArming and FinishOpenCLArming.
+      procedure RefuseUnfinishedOpenCLArming(const Caller: string);
       // Gives each layer that CanShareOpenCLOutput a net-owned buffer reused by
       // liveness when ShareOpenCLOutputsByLiveness; the arming routines call it.
       procedure PlanOpenCLOutputSharing();
@@ -23963,7 +23973,40 @@ type
 
       {$IFDEF OpenCL}
       procedure DisableOpenCL();
+      // Arms the whole net: BeginOpenCLArming, ArmOpenCLLayers over every layer,
+      // FinishOpenCLArming.
       procedure EnableOpenCL(platform_id: cl_platform_id; device_id: cl_device_id; pHasSharedKernel:boolean = true);
+      // EnableOpenCL in steps, for a net whose later layers have no weights yet:
+      // begin, any number of layer ranges, finish, all from one thread and never
+      // inside a pool job. Set every property that is "read when armed" before
+      // the begin and leave it alone until the finish. In between a forward
+      // raises, and so does EnableOpenCLInContextOf with this net as the owner.
+      // DisableOpenCL and Destroy end an arming at any point.
+      //
+      // Makes the context and the kernels; a net already armed, wholly or in
+      // part, is disarmed first (DisableOpenCL). False, after a message, when
+      // OpenCL is not available: the net stays on the CPU.
+      function BeginOpenCLArming(platform_id: cl_platform_id;
+        device_id: cl_device_id; pHasSharedKernel: boolean = true): boolean;
+      // Arms layers FirstLayerIdx..LastLayerIdx, whose weights must be final: it
+      // uploads them (an FP32 layer that keeps its host weights may leave that
+      // to its first forward) and frees what ReleaseUploadedHostWeights says. It
+      // reads no weights of other layers, except those a layer borrows.
+      // Give the ranges in increasing order. A range before an armed one works
+      // too, but a layer that borrows weights (LinkWeightsFrom) from an earlier
+      // layer of this net must not come before it. That, an armed layer in the
+      // range and an index outside the net raise before anything is armed.
+      // A failed upload is counted (OpenCLFailureCount) and does not raise.
+      // After an exception from a layer the layers before it are armed, and
+      // FinishOpenCLArming tries that layer again.
+      procedure ArmOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+      // Arms the layers no range had, then plans what needs all of them armed
+      // (FuseOpenCLResidualSums, ShareOpenCLOutputsByLiveness). Does nothing
+      // without an unfinished arming.
+      procedure FinishOpenCLArming();
+      // True from BeginOpenCLArming until FinishOpenCLArming succeeded.
+      property OpenCLArmingUnfinished: boolean read FOpenCLArmingUnfinished;
+      // True from BeginOpenCLArming on.
       function OpenCLEnabled(): boolean; override;
       // EnableOpenCL inside Owner's armed context/program (own command queue),
       // so layers linked to Owner's retain its resident weights instead of
@@ -151108,6 +151151,8 @@ var
 {$ENDIF}
 begin
   {$IFDEF OpenCL}
+  // Before the input layer keeps a copy for the next forward.
+  RefuseUnfinishedOpenCLArming('TNNet.ComputeFromLayerOutput');
   // An EndLayerIdx before FromLayerIdx takes the host route, which reports it
   // without leaving a copy armed for the next forward.
   if (FLayers.Count > FromLayerIdx + 1) and
@@ -152807,8 +152852,13 @@ begin
   PlanOpenCLResidualFusion({pPlan=}false);
   for LayerCnt := 0 to LastLayerIdx do
   begin
+    // A layer an unfinished arming never came to may have no weights yet, which
+    // its DisableOpenCL would try to read back.
+    if FOpenCLArmingUnfinished and (not FLayers[LayerCnt].FHasOpenCL)
+      then continue;
     FLayers[LayerCnt].DisableOpenCL();
   end;
+  FreeAndNil(FWeightUploadStrip);
   // Every helper the layer loop released has deregistered itself by now, so a
   // survivor means its owning layer has no DisableOpenCL override. Report it
   // rather than free it: the owner's field would keep pointing at freed memory
@@ -152832,6 +152882,7 @@ begin
   end;
   if Assigned(FDotProductKernel) then FreeAndNil(FDotProductKernel);
   ReleaseBorrowedOpenCLContext();
+  FOpenCLArmingUnfinished := false;
 end;
 
 // The rows are small blocks, whose pages the C library keeps. Returning them
@@ -152873,9 +152924,6 @@ end;
 
 procedure TNNet.EnableOpenCLInContextOf(Owner: TNNet;
   pHasSharedKernel: boolean = true);
-var
-  LayerCnt: integer;
-  LastLayerIdx: integer;
 begin
   if (not Assigned(Owner)) or (Owner = Self) or
     (not Assigned(Owner.FDotProductKernel)) or
@@ -152886,6 +152934,7 @@ begin
       'call its EnableOpenCL first.');
     exit;
   end;
+  Owner.RefuseUnfinishedOpenCLArming('EnableOpenCLInContextOf(Owner)');
   if Assigned(FDotProductKernel) then DisableOpenCL();
   FHasSharedKernel := pHasSharedKernel;
   // Own command queue (pSharedQueue false): the two nets enqueue independently.
@@ -152899,26 +152948,14 @@ begin
   clRetainProgram(Owner.FDotProductKernel.Prog);
   FBorrowedOpenCLContext := Owner.FDotProductKernel.Context;
   FBorrowedOpenCLProgram := Owner.FDotProductKernel.Prog;
-  LastLayerIdx := GetLastLayerIdx();
-  try
-    for LayerCnt := 0 to LastLayerIdx do
-    begin
-      FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
-    end;
-  finally
-    FreeAndNil(FWeightUploadStrip);
-  end;
-  ReturnReleasedHostBytes();
-  PlanOpenCLResidualFusion({pPlan=}true);
-  PlanOpenCLOutputSharing();
+  StartOpenCLArming();
+  FinishOpenCLArming();
 end;
 
-procedure TNNet.EnableOpenCL(platform_id: cl_platform_id;
-  device_id: cl_device_id; pHasSharedKernel:boolean = true);
-var
-  LayerCnt: integer;
-  LastLayerIdx: integer;
+function TNNet.BeginOpenCLArming(platform_id: cl_platform_id;
+  device_id: cl_device_id; pHasSharedKernel: boolean = true): boolean;
 begin
+  Result := false;
   // Arming twice without a DisableOpenCL in between could get a SECOND context
   // while FSharedKernels still handed out handles bound to the first one, and
   // every enqueue mixing the two fails with CL_INVALID_CONTEXT. Undo the first
@@ -152941,18 +152978,97 @@ begin
     FreeAndNil(FDotProductKernel);
     exit;
   end;
+  StartOpenCLArming();
+  Result := true;
+end;
+
+procedure TNNet.StartOpenCLArming();
+var
+  LayerCnt, LastLayerIdx: integer;
+begin
   LastLayerIdx := GetLastLayerIdx();
-  try
-    for LayerCnt := 0 to LastLayerIdx do
-    begin
-      FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
-    end;
-  finally
-    FreeAndNil(FWeightUploadStrip);
+  for LayerCnt := 0 to LastLayerIdx do
+    FLayers[LayerCnt].FReachedByOpenCLArming := false;
+  FOpenCLArmingUnfinished := true;
+end;
+
+procedure TNNet.ArmOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+var
+  LayerCnt: integer;
+  Layer, Owner: TNNetLayer;
+
+  procedure Refuse(const Reason: string);
+  begin
+    raise Exception.Create('TNNet.ArmOpenCLLayers(' + IntToStr(FirstLayerIdx) +
+      ', ' + IntToStr(LastLayerIdx) + '): ' + Reason);
   end;
+
+begin
+  if not FOpenCLArmingUnfinished then
+    Refuse('call BeginOpenCLArming first.');
+  // LastLayerIdx = FirstLayerIdx - 1 is the empty range, as in a net without layers.
+  if (FirstLayerIdx < 0) or (LastLayerIdx > GetLastLayerIdx()) or
+    (LastLayerIdx < FirstLayerIdx - 1) then
+    Refuse('not a range of layers 0 to ' + IntToStr(GetLastLayerIdx()) + '.');
+  for LayerCnt := FirstLayerIdx to LastLayerIdx do
+  begin
+    Layer := FLayers[LayerCnt];
+    if Layer.FReachedByOpenCLArming then
+      Refuse('layer ' + IntToStr(LayerCnt) + ' is already armed.');
+    // Armed before its owner it would upload a second copy of the weights.
+    Owner := Layer.FWeightOwner;
+    if Assigned(Owner) and (Owner.FNN = Self) and
+      (Owner.FLayerIdx < FirstLayerIdx) and
+      (not Owner.FReachedByOpenCLArming) then
+      Refuse('layer ' + IntToStr(LayerCnt) + ' borrows the weights of layer ' +
+        IntToStr(Owner.FLayerIdx) + ', which must be armed first.');
+  end;
+  ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx);
+end;
+
+procedure TNNet.ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+var
+  LayerCnt: integer;
+  Layer: TNNetLayer;
+begin
+  try
+    for LayerCnt := FirstLayerIdx to LastLayerIdx do
+    begin
+      Layer := FLayers[LayerCnt];
+      if Layer.FReachedByOpenCLArming then continue;
+      Layer.EnableOpenCL(FDotProductKernel);
+      Layer.FReachedByOpenCLArming := true;
+    end;
+  except
+    FreeAndNil(FWeightUploadStrip);
+    raise;
+  end;
+end;
+
+procedure TNNet.FinishOpenCLArming();
+begin
+  if not FOpenCLArmingUnfinished then exit;
+  ArmRemainingOpenCLLayers(0, GetLastLayerIdx());
+  FreeAndNil(FWeightUploadStrip);
   ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
+  FOpenCLArmingUnfinished := false;
+end;
+
+procedure TNNet.RefuseUnfinishedOpenCLArming(const Caller: string);
+begin
+  if FOpenCLArmingUnfinished then
+    raise Exception.Create(Caller + ': the arming of this net for OpenCL is ' +
+      'not finished; call FinishOpenCLArming or DisableOpenCL first.');
+end;
+
+procedure TNNet.EnableOpenCL(platform_id: cl_platform_id;
+  device_id: cl_device_id; pHasSharedKernel:boolean = true);
+begin
+  if not BeginOpenCLArming(platform_id, device_id, pHasSharedKernel) then exit;
+  ArmOpenCLLayers(0, GetLastLayerIdx());
+  FinishOpenCLArming();
 end;
 
 function TNNet.OpenCLEnabled(): boolean;
@@ -153753,6 +153869,9 @@ procedure TNNet.PrepareForwardPass(FromLayerIdx: integer);
 var
   HasSharedOutputs: boolean;
 begin
+  {$IFDEF OpenCL}
+  RefuseUnfinishedOpenCLArming('TNNet.Compute');
+  {$ENDIF}
   if FShareHostOutputsByLiveness or (FHostOutputPlanLayerCount >= 0) then
     PlanHostOutputSharing();
   if FromLayerIdx > 0 then

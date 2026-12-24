@@ -5770,8 +5770,6 @@ reviewer.
       of 16 MB. Scope: the Llama builder as used by `TChatEngine` for FP32,
       `--gpu`, low memory, inference; every other path stays as it is. Each
       step keeps greedy replies identical.
-      (d) `TNNet.EnableOpenCL` in steps: begin, arm a range of layers,
-      finish; the existing call becomes those three.
       (e) Streaming load: rows of a block are released right after the build,
       then each block is filled, armed and released in turn (table and LM
       head first, the head in row slices). Target peak: the largest tensor
