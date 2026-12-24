@@ -39,16 +39,40 @@ static inline float cai_erf(const float x)
   return erf(clamp(x, -10.0f, 10.0f));
 }
 
-// sin/cos with the argument clamped to +-1e8, past which float spacing exceeds
-// 2*pi and the result is noise anyway: PoCL's range reduction traps on huge ones.
+// x minus the nearest multiple of 2*pi. The relaxed-math sin/cos are specified
+// on [-pi, pi] only and may reduce a larger x with an error of |x| * 2^-24. The
+// first fma is exact and the second subtracts the rounding error of the float
+// 2*pi, so this error stays near 1e-7 up to the cap; fma() is never reassociated.
+// Past 1e8 float spacing exceeds 2*pi and the result is noise anyway: x is
+// clamped there because PoCL's own range reduction traps on huge arguments.
+// Adding 2^23 rounds to an integer held in the low mantissa bits; rint() would
+// trap on PoCL, whose float to int conversion also reads stale vector lanes.
 #define CAI_TRIG_ARG_CAP 1e8f
+static inline float cai_reduce_angle(const float x)
+{
+  const float a = fmin(fabs(x), CAI_TRIG_ARG_CAP);
+  const float q = a * 0.15915494f;
+  const float Rounded = (float)(as_int(q + 8388608.0f) - 0x4B000000);
+  const float Turns = (q < 8388608.0f) ? Rounded : q;
+  const float r = fma(-Turns, -1.7484556e-7f, fma(-Turns, 6.2831855f, a));
+  return (x < 0.0f) ? -r : r;
+}
 static inline float cai_sin(const float x)
 {
-  return sin(clamp(x, -CAI_TRIG_ARG_CAP, CAI_TRIG_ARG_CAP));
+  return sin(cai_reduce_angle(x));
 }
 static inline float cai_cos(const float x)
 {
-  return cos(clamp(x, -CAI_TRIG_ARG_CAP, CAI_TRIG_ARG_CAP));
+  return cos(cai_reduce_angle(x));
+}
+
+// The lower of the two pixels a bilinear sample at coordinate x reads. floor()
+// would trap on PoCL, whose scalar floor and rint convert all four lanes of the
+// vector register, stale ones included. A negative integer gives x - 1, which
+// moves the whole weight to the other pixel: the same sample.
+static inline int cai_lower_pixel(const float x)
+{
+  return (int)x - (x < 0.0f);
 }
 
 // log of a positive x; above 1e18 it is taken of x*2^-64 plus 64*ln(2), since
@@ -3940,21 +3964,20 @@ __kernel void cai_roi_align
   for (int iy = 0; iy < FRatioY; iy++)
   {
     const float sy = FRoiStartY + py * FBinH + (iy + 0.5f) * FBinH / FRatioY;
-    const float y0f = floor(sy);
-    const int y0 = (int)y0f;
+    const int y0 = cai_lower_pixel(sy);
     const int y1 = y0 + 1;
-    const float fy = sy - y0f;
-    const int InY0 = (y0 >= 0) && (y0 < FInH);
-    const int InY1 = (y1 >= 0) && (y1 < FInH);
+    const float fy = sy - (float)y0;
+    // As unsigned, a negative pixel is past every size.
+    const int InY0 = (uint)y0 < (uint)FInH;
+    const int InY1 = (uint)y1 < (uint)FInH;
     for (int ix = 0; ix < FRatioX; ix++)
     {
       const float sx = FRoiStartX + px * FBinW + (ix + 0.5f) * FBinW / FRatioX;
-      const float x0f = floor(sx);
-      const int x0 = (int)x0f;
+      const int x0 = cai_lower_pixel(sx);
       const int x1 = x0 + 1;
-      const float fx = sx - x0f;
-      const int InX0 = (x0 >= 0) && (x0 < FInW);
-      const int InX1 = (x1 >= 0) && (x1 < FInW);
+      const float fx = sx - (float)x0;
+      const int InX0 = (uint)x0 < (uint)FInW;
+      const int InX1 = (uint)x1 < (uint)FInW;
       float v = 0.0f;
       if (InX0 && InY0) v += (1.0f - fx) * (1.0f - fy) * FSrc[(y0 * FInW + x0) * FDepth + d];
       if (InX1 && InY0) v += fx * (1.0f - fy) * FSrc[(y0 * FInW + x1) * FDepth + d];
@@ -5362,12 +5385,10 @@ __kernel void cai_triplane_sample
   // conversions below are bounded.
   if ((px > -1.0f) && (px < (float)FWidth) && (py > -1.0f) && (py < (float)FHeight))
   {
-    const float x0f = floor(px);
-    const float y0f = floor(py);
-    const int x0 = (int)x0f;
-    const int y0 = (int)y0f;
-    const float fx = px - x0f;
-    const float fy = py - y0f;
+    const int x0 = cai_lower_pixel(px);
+    const int y0 = cai_lower_pixel(py);
+    const float fx = px - (float)x0;
+    const float fy = py - (float)y0;
     const int InX0 = x0 >= 0;
     const int InX1 = x0 + 1 < FWidth;
     const int InY0 = y0 >= 0;
@@ -5382,9 +5403,18 @@ __kernel void cai_triplane_sample
   FDst[g_id] = acc;
 }
 
+// The pixel nearest to x in (-1, 2^22), a half going to the even one: adding
+// 1.5 * 2^23 leaves the integer in the low mantissa bits (rint() may trap, see
+// cai_lower_pixel). The fmax changes no value: it keeps relaxed math from
+// merging that constant into the arithmetic that formed x.
+static inline int cai_nearest_pixel(const float x)
+{
+  return as_int(fmax(x, -1.0f) + 12582912.0f) - 0x4B400000;
+}
+
 // CAI 3-D grid sample (TNNetGridSample3D forward, torch F.grid_sample on 5-D
-// input): FDst[point*FChannels + c] = the trilinear (FNearest: nearest, rint is
-// half-to-even like torch nearbyint) sample of channel c at the point's
+// input): FDst[point*FChannels + c] = the trilinear (FNearest: nearest, a half
+// rounds to even like torch nearbyint) sample of channel c at the point's
 // normalized (x, y, z) in FGrid[point*3..]. FFeatures is (FWidth, FHeight,
 // FFrames*FChannels), frame z on depth [z*FChannels, (z+1)*FChannels).
 // FBorderPad != 0 clips the coordinate, else zero padding. One work-item per
@@ -5423,24 +5453,22 @@ __kernel void cai_grid_sample_3d
   {
     if (FNearest)
     {
-      const int nx = (int)rint(px);
-      const int ny = (int)rint(py);
-      const int nz = (int)rint(pz);
-      if ((nx >= 0) && (nx < FWidth) && (ny >= 0) && (ny < FHeight) &&
-          (nz >= 0) && (nz < FFrames))
+      const int nx = cai_nearest_pixel(px);
+      const int ny = cai_nearest_pixel(py);
+      const int nz = cai_nearest_pixel(pz);
+      // As unsigned, a negative pixel is past every size.
+      if (((uint)nx < (uint)FWidth) && ((uint)ny < (uint)FHeight) &&
+          ((uint)nz < (uint)FFrames))
         acc = FFeatures[ny * RowStride + nx * ColumnStride + nz * FrameStride + Channel];
     }
     else
     {
-      const float x0f = floor(px);
-      const float y0f = floor(py);
-      const float z0f = floor(pz);
-      const int x0 = (int)x0f;
-      const int y0 = (int)y0f;
-      const int z0 = (int)z0f;
-      const float fx = px - x0f;
-      const float fy = py - y0f;
-      const float fz = pz - z0f;
+      const int x0 = cai_lower_pixel(px);
+      const int y0 = cai_lower_pixel(py);
+      const int z0 = cai_lower_pixel(pz);
+      const float fx = px - (float)x0;
+      const float fy = py - (float)y0;
+      const float fz = pz - (float)z0;
       const int InX0 = x0 >= 0;
       const int InX1 = x0 + 1 < FWidth;
       const int InY0 = y0 >= 0;
@@ -7775,17 +7803,26 @@ __kernel void cai_sam_window_merge(
 // TNNetScaledDotProductAttention.QuantizeCacheRow writes them, so the cache
 // stays byte-comparable with FKCacheQ/FVCacheQ.
 //
-// Three deliberate choices:
-//   - rint, not round: OpenCL's round is half-away-from-zero while FPC's Round
-//     is half-to-even, and rint is half-to-even under the default rounding mode.
-//   - multiply by 1/maxabs FIRST and by 127 second, like TNNetVolume.QuantizeInt8:
-//     forming 127/maxabs overflows single precision for a tiny row.
-//   - a denormal row maximum (below MinSingle) emits zero codes and unit scale.
-//     The host scales in double there; a kernel cannot, and the values involved
-//     are below 1e-38.
-// Finiteness is tested on the bit pattern rather than with isnan, because
-// -cl-fast-relaxed-math implies -cl-finite-math-only and may fold isnan away.
-// FScratch is LocalSize floats. Coded by Claude (AI).
+// Four deliberate choices:
+//   - magnitudes are compared as integers, on the bits: -cl-fast-relaxed-math
+//     implies -cl-finite-math-only and may fold isnan away, and no NaN or
+//     infinity reaches a floating point instruction, where PoCL would trap. As
+//     on the host, NaN gets code 0, an infinity +/-127, and a row without a
+//     finite nonzero value unit scale and zero codes.
+//   - a row maximum below CAI_INT8_MIN_ROW_MAX_BITS (128 * FLT_MIN) emits zero
+//     codes and unit scale: its scale would be denormal, which devices may flush
+//     to zero. The host still codes such a row; the values involved are below
+//     2e-36.
+//   - v * 127 / maxabs is formed as v * (128 / maxabs) * (127 / 128), which stays
+//     finite in every order relaxed math may pick. The powers of two are applied
+//     on the exponent bits, since relaxed division may return 0 for a divisor
+//     above 2^126.
+//   - adding 2^23 rounds half to even like FPC's Round and leaves the integer in
+//     the low mantissa bits; OpenCL's round is half-away-from-zero, and PoCL's
+//     rint traps on stale vector lanes. The fmin before the addition keeps the
+//     product from fusing with it, which would round once instead of twice.
+// FScratch is LocalSize 4-byte words. Coded by Claude (AI).
+#define CAI_INT8_MIN_ROW_MAX_BITS 0x04000000u
 __kernel void cai_sdpa_append_kv_int8
 (
   const int FKVHeads,
@@ -7801,7 +7838,7 @@ __kernel void cai_sdpa_append_kv_int8
   __global float* FKScales,
   __global char* FVCodes,
   __global float* FVScales,
-  __local float* FScratch
+  __local uint* FScratch
 )
 {
   const int gid = get_group_id(1);
@@ -7818,38 +7855,43 @@ __kernel void cai_sdpa_append_kv_int8
   for (part = 0; part < 2; part++)
   {
     const int base = (part == 0) ? kBase : (kBase + FKW);
+    __global const uint* RowBits = (__global const uint*)(FX + base);
     __global char* codes = (part == 0) ? FKCodes : FVCodes;
     __global float* scales = (part == 0) ? FKScales : FVScales;
 
     // ---- the row maximum over finite magnitudes, MaxAbsFinite's rule ----
-    float m = 0.0f;
+    uint m = 0u;
     for (d = lid; d < FDk; d += lsize)
     {
-      const float a = fabs(FX[base + d]);
-      if (as_uint(a) <= 0x7F7FFFFFu) m = fmax(m, a);
+      const uint a = RowBits[d] & 0x7FFFFFFFu;
+      if (a <= 0x7F7FFFFFu) m = max(m, a);
     }
     FScratch[lid] = m;
     barrier(CLK_LOCAL_MEM_FENCE);
     for (s = lsize >> 1; s > 0; s >>= 1)
     {
-      if (lid < s) FScratch[lid] = fmax(FScratch[lid], FScratch[lid + s]);
+      if (lid < s) FScratch[lid] = max(FScratch[lid], FScratch[lid + s]);
       barrier(CLK_LOCAL_MEM_FENCE);
     }
-    const float MaxAbs = FScratch[0];
+    const uint MaxBits = FScratch[0];
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    const int Usable = (as_uint(MaxAbs) >= 0x00800000u);
-    const float RowScale = Usable ? (MaxAbs / 127.0f) : 1.0f;
-    const float Recip = Usable ? (1.0f / MaxAbs) : 0.0f;
-    if (lid == 0) scales[slot] = RowScale;
+    const int Usable = (MaxBits >= CAI_INT8_MIN_ROW_MAX_BITS);
+    const uint SafeBits = max(MaxBits, CAI_INT8_MIN_ROW_MAX_BITS);
+    // 128 / maximum.
+    const float Recip = as_float(
+      as_uint(1.0f / as_float(SafeBits - 0x01800000u)) + 0x02000000u);
+    // An unusable row has every magnitude capped at 0.
+    const uint CapBits = Usable ? MaxBits : 0u;
+    if (lid == 0) scales[slot] = Usable ? (as_float(SafeBits) / 127.0f) : 1.0f;
     for (d = lid; d < FDk; d += lsize)
     {
-      const float v = FX[base + d];
-      float scaled = v * Recip * 127.0f;
-      // NaN maps to code 0 and an infinity clamps to +/-127, both matching the
-      // host quantizer.
-      if (as_uint(fabs(v)) > 0x7F800000u) scaled = 0.0f;
-      codes[dst + d] = (char)clamp(rint(scaled), -127.0f, 127.0f);
+      const uint Bits = RowBits[d];
+      const uint a = Bits & 0x7FFFFFFFu;
+      const uint Kept = (a > 0x7F800000u) ? 0u : min(a, CapBits);
+      const float Scaled = fmin(as_float(Kept) * Recip * 0.9921875f, 127.0f);
+      const int Code = as_int(Scaled + 8388608.0f) - 0x4B000000;
+      codes[dst + d] = (char)((Bits >> 31) ? -Code : Code);
     }
   }
 }

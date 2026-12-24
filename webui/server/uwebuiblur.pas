@@ -169,7 +169,7 @@ procedure BlurByDepth(Color, Alpha, Depth: TNNetVolume; MaxSigma,
 implementation
 
 uses
-  Math, neuraldatasets, neuralimageresize;
+  Math, neuraldatasets, neuralhostmemory, neuralimageresize;
 
 const
   csBlurTitlePrefix = 'Blur Background';

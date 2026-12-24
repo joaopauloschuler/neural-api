@@ -708,14 +708,32 @@ the page part is in `chat.js`. A model reads the kinds in `attachments` of
   kind the model does not read: "Gemma 4 E2B cannot read sounds. Choose a
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
-  about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
-  when no such model is on the server). Announced: "Sending <name>…",
+  about a picture." ("… a sound." for a sound; "Download Gemma 4 E2B on the
+  Models screen …" when no such model is on the server); a model that
+  lacks a file it needs for them: the offer below. Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Shared files.** "Continue in a new chat" keeps the same upload ids in the
   copy; the question's files that are still on the server become cards. An
   upload is deleted only when no conversation, no card and no version that
   `#chat-undo` can bring back names it in this tab any more; this holds for
   every deletion named in this section.
+- **A model that lacks a file.** The paper clip shows as usual. A picture that
+  is chosen, dropped or pasted opens `#chat-missing` above the message box:
+  "Qwen3.5 4B needs one more file to read pictures (390 bytes)." with "Get it
+  and add the picture" and Close. While the file comes: "Getting what Qwen3.5
+  4B needs to read pictures…" and Send waits; Close cancels the download. Then
+  the kept picture becomes a card, and the box goes, or says "Qwen3.5 4B can
+  read pictures now. It is loaded again with your next message, so that reply
+  starts later." when the model is in memory. A failure shows the server's
+  sentence with "Try again". A conversation that already has pictures opens the
+  same box with "Get it". Send stays off while the box holds a picture: "The
+  picture is not added. Close the box above to send without it." When no file is
+  known to be missing: "Qwen3.5 4B cannot read pictures with its files on the
+  server. Hugging Face may have a file now that it did not have before." with
+  "Check again and add the picture". When that finds nothing the button goes:
+  "Qwen3.5 4B cannot read pictures with its files on the server, and Hugging
+  Face has no other file for it now. If a file is damaged, delete the model on
+  the Models screen and download it again."
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -873,9 +891,9 @@ The coding agent, with the header, the message column and the composer of Chat.
 | `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
 | `#coder-new` | "New task": forgets the conversation; disabled during a turn |
 | `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
-| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
-| `.coder-card-target` | Under the path of a waiting file: "New file.", "Replaces existing file, 4,198 bytes.", "Adds to the end of the existing file, 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
-| `.coder-diff` | The changes line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
+| `.coder-card` | "Command", "Save file", "Append to file" or "Change file" with the target path, the whole content with long lines wrapped (of a changed file the removed lines in red and the added ones in green, each with its "-" or "+"), then the result. Above the buttons of a file, whether it is created or replaced, with its line counts. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
+| `.coder-card-target` | Under the path of a waiting file: "The existing file has 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end; hidden for a new file. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
+| `.coder-diff` | The changes of a save line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
 | `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
 | `#coder-no-model` | Without a chat model on disk: a link to Models |
 | `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
@@ -2280,11 +2298,17 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `not-downloaded` | "Not downloaded" | Download |
 | `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte) | Continue download, plus a secondary "Delete files" |
 | `downloading` | "Downloading · 42%", plus bar, bytes, ETA, current file and the download note | Cancel download |
-| `on-disk` | "Downloaded" | Delete |
+| `on-disk` | "Downloaded", or "Downloaded · 1 file missing" | Get the missing file (only when one is missing), Delete |
 | `loading` | "Loading into memory" | Delete |
-| `loaded` | "Downloaded · in memory now" | Delete |
+| `loaded` | "Downloaded · in memory now", also with " · 1 file missing" | as `on-disk` |
 | `bundled` | “Ready”, “Loading into memory” or “Ready · in memory now” for built-in models, trained classifiers and folder imports | none |
 | `unusable` | “Model file missing” for built-in models or “Damaged: cannot be used” for trained classifiers and folder imports. The error field explains the problem. | none |
+
+`missing` stands above the buttons: "One file of this model is not on the
+server (390 bytes). It works, but may not do everything it can." A model added
+by an earlier version of the program, whose file list may lack a file, says
+that and has "Check for missing files", which also gets what it finds; when
+nothing is missing `note` says "No file is missing."
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of

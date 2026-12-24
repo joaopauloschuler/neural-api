@@ -258,7 +258,10 @@ function ChatPromptOpensReasoning(
 // request, else the prompt; '' when there is none.
 function ChatRequestTopic(RequestObject: TJSONObject): string;
 // The csWebUIAttachmentKindNames the checkpoint in ModelDir reads, by the
-// engine's own test of its files (ReadChatAttachmentConfig).
+// engine's own test of its files (ReadChatAttachmentConfig). Problem: why a
+// checkpoint with a picture or sound part reads none ('' when it has none).
+function ChatAttachmentKindsOnDisk(const ModelDir: string;
+  out Problem: string): TStringArray;
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 // {"start", "end"}: the marks of a thinking block the chat format of the model
 // may write inside a reply (Gemma 4); null for other formats.
@@ -280,8 +283,7 @@ function ReadAnswerFormat(RequestObject: TJSONObject;
 implementation
 
 uses
-  neuralvolume, neuraldatasets, neuralpretrained, neuraldecode,
-  neuralgemma4mm;
+  neuralvolume, neuraldatasets, neuralpretrained, neuraldecode;
 
 const
   // A cancel from the jobs list or the program stopping; also before the reply started.
@@ -462,13 +464,20 @@ end;
 
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 var
-  Config: TGemma4MultimodalConfig;
-  WeightsFile, Problem: string;
+  Problem: string;
+begin
+  Result := ChatAttachmentKindsOnDisk(ModelDir, Problem);
+end;
+
+function ChatAttachmentKindsOnDisk(const ModelDir: string;
+  out Problem: string): TStringArray;
+var
+  Config: TChatAttachmentConfig;
 begin
   Result := nil;
   if not ReadChatAttachmentConfig(ModelDir, ReadModelType(
     IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config,
-    WeightsFile, Problem) then exit;
+    Problem) then exit;
   if Config.HasVision then
     Result := Concat(Result, [csWebUIAttachmentKindNames[wukImage]]);
   if Config.HasAudio then
@@ -1007,7 +1016,7 @@ begin
         Engine.GpuCL.PlatformNames[Engine.Opt.GpuPlatform] + ' / ' +
         Engine.GpuCL.DeviceNames[Engine.Opt.GpuDevice])
     else
-      FEngineSettings.NoteOpenCLOutcome(false, 'no OpenCL device could be used');
+      FEngineSettings.NoteOpenCLOutcome(false, Engine.OpenCLProblem);
   end;
   {$ENDIF}
   Loaded := TWebUIChatCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
@@ -1022,6 +1031,9 @@ var
 begin
   Values := FEngineSettings.Values();
   FChatOptions := FEngineSettings.ChatLaunchOptions(Values);
+  // An engine whose reply OpenCL stopped takes no more calls: load it again.
+  if (FSlot.Current is TWebUIChatCheckpoint) and
+    not TWebUIChatCheckpoint(FSlot.Current).Engine.Loaded then FSlot.Unload();
   Result := (BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
     @LoadChatCheckpoint, Values, csWebUIChatEngineSettings) as
     TWebUIChatCheckpoint).Engine;
@@ -1378,7 +1390,7 @@ procedure TWebUIChatFeature.HandleDefaults(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Entry: TWebUICheckpointEntry;
-  ModelId: string;
+  ModelId, Problem: string;
   Settings: TWebUIChatModelSettings;
   Reply: TJSONObject;
   Kinds: TStringArray;
@@ -1399,8 +1411,9 @@ begin
     Reply.Add('reasoning', ChatFormatHasReasoning(Settings));
     Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(Settings));
     Reply.Add('reasoning_marks', ChatReasoningMarksJSON(Settings));
-    Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
+    Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0), Problem);
     Reply.Add('attachments', StringArrayJSON(Kinds));
+    Reply.Add('attachments_incomplete', (Length(Kinds) = 0) and (Problem <> ''));
     if Length(Kinds) > 0 then
       Reply.Add('attachment_limits', TJSONObject.Create([
         'attachments_max', csWebUIChatMaxAttachments,

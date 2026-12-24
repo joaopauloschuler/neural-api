@@ -35,7 +35,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  ncbackend, nccommand, ncmemberstart;
+  ncbackend, nccommand, ncoutput, ncmemberstart;
 
 const
   csStartRequestsVariable = 'NEURALCODER_MEMBER_REQUESTS';
@@ -56,7 +56,8 @@ procedure ServeStartRequests(const AgentName, KeyVariable, Key: string;
 function RunCommandBlock(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent = nil): TNCCommandResult;
+  OnOutput: TNCTextEvent = nil;
+  OutputFiles: TNCOutputFiles = nil): TNCCommandResult;
 // For ncmsg: puts a request into Folder and waits for its answer. A problem is an
 // answer too.
 function RequestStart(const Folder: string; const Options: TNCStartOptions;
@@ -419,7 +420,7 @@ end;
 function RunCommandBlock(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent): TNCCommandResult;
+  OnOutput: TNCTextEvent; OutputFiles: TNCOutputFiles): TNCCommandResult;
 var
   Folder: string;
   Requests: TNCStartRequests;
@@ -428,7 +429,7 @@ begin
   Folder := '';
   Requests := nil;
   OnWait := nil;
-  if ServedKey <> '' then Folder := CreateBlockFolder('ncrequests');
+  if ServedKey <> '' then Folder := CreatePrivateFolder('ncrequests');
   // Also without a folder: this program may itself be a command of a NeuralCoder.
   SetCommandVariable(csStartRequestsVariable, Folder);
   try
@@ -438,7 +439,7 @@ begin
       OnWait := @Requests.Serve;
     end;
     Result := RunWithPictures(Commands, TakesPictures, TimeoutSeconds, MaxOutputChars,
-      WorkingDirectory, StopCheck, Pictures, OnOutput, OnWait);
+      WorkingDirectory, StopCheck, Pictures, OnOutput, OnWait, OutputFiles);
   finally
     Requests.Free;
     SetCommandVariable(csStartRequestsVariable, '');
@@ -531,11 +532,11 @@ end;
 function RunCommandBlock(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent): TNCCommandResult;
+  OnOutput: TNCTextEvent; OutputFiles: TNCOutputFiles): TNCCommandResult;
 begin
   SetCommandVariable(csStartRequestsVariable, '');
   Result := RunWithPictures(Commands, TakesPictures, TimeoutSeconds, MaxOutputChars,
-    WorkingDirectory, StopCheck, Pictures, OnOutput);
+    WorkingDirectory, StopCheck, Pictures, OnOutput, nil, OutputFiles);
 end;
 
 function RequestStart(const Folder: string; const Options: TNCStartOptions;
