@@ -18067,9 +18067,9 @@ type
       // Arms FDotCL on FWeightOwner's lent weights (no upload); re-arming the
       // owner with changed weights leaves this layer on the old buffers.
       function BorrowOwnerOpenCLWeights(pNumBs: integer): boolean;
-      // Uploads the FP32 weights, then frees the storage of FConcatedWeights and
-      // FConcatedWInter (their sizes stay) when no host forward reads them, and
-      // that of the neurons' weights under TNNet.ReleaseUploadedHostWeights.
+      // TNNet.ReleaseUploadedHostWeights: uploads the FP32 weights, then frees the
+      // storage of FConcatedWeights, FConcatedWInter (their sizes stay) and the
+      // neurons' weights.
       procedure UploadAndReleaseWeightCaches();
       // True when the device gathers the column matrix of this armed layer, so
       // the host FInputPrepared needs no storage. False here.
@@ -21871,7 +21871,6 @@ type
       // on destroy. DisableOpenCL audits what is left. Coded by Claude (AI).
       FOpenCLOwned: TList;
       FForceOpenCL: boolean;
-      FReleaseUploadedWeightCaches: boolean;
       FReleaseUploadedHostWeights: boolean;
       // Freed since the last ReturnReleasedHostBytes.
       FReleasedHostBytes: int64;
@@ -23981,14 +23980,9 @@ type
       // Layer LayerIdx writes its OpenCL output into one of this net's slots now.
       function OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
       // Read when armed (default false): a low-memory pointwise convolution with
-      // FP32 weights uploads them at once and frees both host copies it made for
-      // the upload; its neurons keep the weights for a host forward, so the
-      // layer must stay low-memory while it is armed.
-      property ReleaseUploadedWeightCaches: boolean
-        read FReleaseUploadedWeightCaches write FReleaseUploadedWeightCaches;
-      // Read when armed (default false): as ReleaseUploadedWeightCaches, and the
-      // neurons' weights and the FP32 table of an inference-only embedding are
-      // freed too, so OpenCL memory holds the only copy.
+      // FP32 weights uploads them at once and frees its neurons' weights and both
+      // host copies it made for the upload. The FP32 table of an inference-only
+      // embedding is freed too, so OpenCL memory holds the only copy.
       // They come back (EnsureHostWeights) for a host forward, a weight update,
       // SetTrainable(true), DisableOpenCL, and the savers, copies, weight
       // statistics and reports of this library; other code that reads
@@ -94722,8 +94716,7 @@ begin
   // PrepareInputForConvolutionFast also gives storage if the host builds it.
   if (FQuantInt8 or FQuantInt4) and (not FPointwise) and
     (not ColumnMatrixBuiltOnDevice()) then FInputPrepared.UnshareData();
-  if FNN.FReleaseUploadedWeightCaches or FNN.FReleaseUploadedHostWeights then
-    UploadAndReleaseWeightCaches();
+  if FNN.FReleaseUploadedHostWeights then UploadAndReleaseWeightCaches();
 end;
 
 procedure TNNetConvolutionBase.UploadAndReleaseWeightCaches();
@@ -94739,7 +94732,7 @@ begin
   FConcatedWeights.ReleaseData();
   FConcatedWInter.ReleaseData();
   // Borrowed neurons are the owner's to free.
-  if (not FNN.FReleaseUploadedHostWeights) or FLinkedNeurons then exit;
+  if FLinkedNeurons then exit;
   MaxNeuronPos := FNeurons.Count - 1;
   for NeuronPos := 0 to MaxNeuronPos do
     FNeurons[NeuronPos].FWeights.ReleaseData();

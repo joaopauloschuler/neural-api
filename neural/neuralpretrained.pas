@@ -19527,6 +19527,7 @@ var
 implementation
 
 uses
+  {$IFDEF OpenCL} neuralhostmemory, {$ENDIF}
   RegExpr, // diffusers' re.search over the UNet module names (SDUNetPAGLayerIndices)
   neuraldecode; // DecodeSeq2SeqForcedPrefixCached (TrOCR KV-cache decode)
 
@@ -118610,6 +118611,17 @@ begin
   if Assigned(FNet) and (GridH = FNetGridH) and (GridW = FNetGridW) then
     exit;
   ReleaseNet();
+  {$IFDEF OpenCL}
+  // Before Net is built: its build buffers and the host weights, which leave
+  // for OpenCL memory here, are then never held at once.
+  if Assigned(FOpenCLContextNet) and not FWeightOwnerOnOpenCL then
+  begin
+    FWeightOwner.ReleaseUploadedHostWeights := true;
+    ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
+      FOpenCLHasSharedKernel);
+    FWeightOwnerOnOpenCL := true;
+  end;
+  {$ENDIF}
   BuildQwen3VLVisionPositions(GridH, GridW, FConfig.SpatialMergeSize, PosH,
     PosW);
   FNet := TNNet.Create();
@@ -118632,15 +118644,10 @@ begin
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
-    if not FWeightOwnerOnOpenCL then
-    begin
-      FWeightOwner.ReleaseUploadedWeightCaches := true;
-      ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
-        FOpenCLHasSharedKernel);
-      FWeightOwnerOnOpenCL := true;
-    end;
     FNet.ShareOpenCLOutputsByLiveness := DefaultShareOpenCLOutputs();
     FNet.EnableOpenCLInContextOf(FOpenCLContextNet, FOpenCLHasSharedKernel);
+    // Net's build buffers: the OpenCL forward has no use for their memory.
+    ReturnFreedHostMemory();
   end;
   {$ENDIF}
   FNetGridH := GridH;

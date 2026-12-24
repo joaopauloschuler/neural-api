@@ -1442,13 +1442,14 @@ type
     procedure TestQwen35VLVisionTowerParity;
     // Merged of both fixture images with Net on OpenCL (every layer forced)
     // equals the CPU tower's within 1e-4; every layer class reached OpenCL.
+    // WeightOwner then holds no host weights; the CPU fallback is bit-identical.
     procedure TestQwen35VLVisionTowerOpenCLParity;
     // PrepareNet leaves every activation unallocated and no layer trainable;
     // the shared outputs give the same Merged as unshared ones.
     procedure TestQwen35VLVisionTowerHostMemory;
-    // ReleaseUploadedWeightCaches frees both host weight copies of an armed
-    // owner; borrowers, a new arming and the CPU forward give the same output.
-    procedure TestReleaseUploadedWeightCaches;
+    // ReleaseUploadedHostWeights on an armed owner frees its host weights and
+    // both copies; borrowers, a new arming and the CPU forward give the same output.
+    procedure TestReleaseUploadedHostWeightsBorrowers;
     // ReleaseUploadedHostWeights leaves the only copy in OpenCL memory; every
     // reader of the weights gets them back bit for bit, or an exception.
     procedure TestReleaseUploadedHostWeights;
@@ -46438,7 +46439,17 @@ begin
       AssertEquals(ImageName + ' rows', CPUMerged.SizeX, OpenCLMerged.SizeX);
       AssertTrue(ImageName + ': max |diff| = ' + FloatToStr(MaxDiff) +
         ' must be < 1e-4', MaxDiff < 1e-4);
+      for LayerPos := 0 to Tower.WeightOwner.GetLastLayerIdx() do
+      begin
+        Layer := Tower.WeightOwner.Layers[LayerPos];
+        if Layer is TNNetPointwiseConvLinear then
+          AssertFalse(ImageName + ': WeightOwner layer ' + IntToStr(LayerPos) +
+            ' has host weights', Layer.Neurons[0].Weights.HasData());
+      end;
       Tower.DisableOpenCL();
+      Tower.EncodePatches(Patches, GridH, GridW, OpenCLMerged, []);
+      AssertEquals(ImageName + ': CPU fallback', 0,
+        MaxAbsVolumeDiff(CPUMerged, OpenCLMerged), 0);
     end;
   finally
     Reader.Free;
@@ -46527,7 +46538,7 @@ begin
   end;
 end;
 
-procedure TTestNeuralPretrained.TestReleaseUploadedWeightCaches;
+procedure TTestNeuralPretrained.TestReleaseUploadedHostWeightsBorrowers;
 {$IFDEF OpenCL}
 const
   InputDepth = 16;
@@ -46607,11 +46618,14 @@ begin
       KeepingOwner.Layers[LayerPos].FlushWeightCache();
     end;
     ReleasingOwner.CopyWeights(KeepingOwner);
-    ReleasingOwner.ReleaseUploadedWeightCaches := true;
+    ReleasingOwner.ReleaseUploadedHostWeights := true;
     for ArmingPos := 0 to 1 do
     begin
       ArmWeightOwnerInOpenCLContext(KeepingOwner, ContextNet, true);
       ArmWeightOwnerInOpenCLContext(ReleasingOwner, ContextNet, true);
+      for LayerPos := 1 to 2 do
+        AssertFalse('layer ' + IntToStr(LayerPos) + ': no host weights',
+          ReleasingOwner.Layers[LayerPos].Neurons[0].Weights.HasData());
       for LayerPos := 1 to 2 do
         AssertEquals('layer ' + IntToStr(LayerPos) +
           ': two weight copies fewer in host memory',
