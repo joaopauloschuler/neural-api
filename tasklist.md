@@ -5780,3 +5780,6 @@ reviewer.
       then each block is filled, armed and released in turn (table and LM
       head first, the head in row slices). Target peak: the largest tensor
       plus one strip. A failed upload loads again on the CPU.
+- [ ] NC29 — With `-dAVX2`, `TestQwenImage21ParallelMatchesSerial` and
+      `TestQwenImage21GuidanceOffBitIdentical` fail by about 3e-7 where they
+      expect 0. Give both a tolerance of 1e-6.
