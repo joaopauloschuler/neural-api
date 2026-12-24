@@ -441,7 +441,8 @@ The routes are in [`API.md`](API.md#classifier-training).
 - **Delete**: removing the model deletes `<data>/classifiers/<folder>/` with
   `RemoveFolderTree`, only after `IsSafeCheckpointPath` found no link between
   `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
-  failed or stopped training deletes its `.partial` folder. Start-up
+  training that ends without a saved epoch deletes its `.partial` folder; one
+  that cannot be listed renames its folder to `<folder>.kept/`. Start-up
   (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
   deletes every `<time id>.partial` folder and, only when `added-models.json`
   was read whole and listed every item, every `<time id>` folder no item

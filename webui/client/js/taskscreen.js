@@ -2510,7 +2510,7 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect' | 'erase', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }
@@ -2549,7 +2549,7 @@
     var labels = ((output.info || {}).detections || []).map(function (detection) {
       return detection.label;
     });
-    return [output.name_by_user, settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
+    return [output.name_by_user, settings.text, settings.prompt, settings.title, settings.sound, settings.words, outputSource(output).name,
       labels.join('\n'), (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }

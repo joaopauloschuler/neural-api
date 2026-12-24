@@ -13,6 +13,7 @@
   // One key per conversation, so two tabs never overwrite each other's conversations.
   var CONVERSATION_KEY_PREFIX = 'webui.chat.conversation.v1.';
   var DRAFT_KEY_PREFIX = 'webui.chat.draft.v1.';
+  var LOAD_PANEL_DELAY_MS = 300;    // a faster answer of the server shows no loading panel
   var INSTRUCTIONS_KEY_PREFIX = 'webui.chat.instructions.v1.';
   var DEFAULT_INSTRUCTIONS_KEY = 'webui.chat.instructionsDefault.v1';
   var OPEN_KEY = 'webui.chat.open.v1';
@@ -181,6 +182,7 @@
   var isAskingToDelete = false;     // the question of askToDelete is open
   var listedDayMs = 0;            // the start of the day the list's groups were made for
   var isStorageBroken = false;
+  var isStorageReset = false;       // the page reloads after "Reset chat storage"
   // The cards above the message box: {kind, name, state ('reading', 'sending', 'ready'),
   // upload, thumbnail, seconds, isRemoved, element}.
   var pendingAttachments = [];
@@ -2748,6 +2750,7 @@
         [OPEN_KEY, LEGACY_CONVERSATIONS_KEY, SETTINGS_KEY]).forEach(function (key) {
         window.localStorage.removeItem(key);
       });
+      isStorageReset = true;
       window.location.reload();
     });
   }
@@ -3253,15 +3256,29 @@
     webui.renderPhaseLog(byId('chat-phase-log'), byId('chat-phase-details'), job, PLAIN_PHASES);
   }
 
+  // The lines of the loading panel around its phases; '' hides the wait line.
+  function renderLoadingLines(entryName, waitText, elapsedText) {
+    var waitLine = byId('chat-loading-wait');
+    webui.setTextIfChanged(byId('chat-loading-name'), entryName);
+    webui.setTextIfChanged(waitLine, waitText);
+    waitLine.hidden = !waitText;
+    webui.setTextIfChanged(byId('chat-loading-elapsed'), elapsedText);
+  }
+
   // The loading panel of a load job, or of a reply job that loads the model again: what it
   // waits for while queued, the phases, the time so far. The caller shows the panel first.
   function renderLoading(job, entryName) {
-    var waitLine = byId('chat-loading-wait');
-    webui.setTextIfChanged(byId('chat-loading-name'), entryName);
-    webui.setTextIfChanged(waitLine, job.state === 'queued' ? webui.jobProgressText(job) : '');
-    waitLine.hidden = job.state !== 'queued';
-    webui.setTextIfChanged(byId('chat-loading-elapsed'), job.state === 'running' ? webui.jobElapsedText(job) : '');
+    renderLoadingLines(entryName, job.state === 'queued' ? webui.jobProgressText(job) : '',
+      job.state === 'running' ? webui.jobElapsedText(job) : '');
     renderPhases(job);
+    scrollToEndIfStuck();
+  }
+
+  // The loading panel while the server has not yet answered with a job.
+  function renderLoadAsked(entryName) {
+    webui.setScreenState(screen, 'loading');
+    renderLoadingLines(entryName, 'Asking the server to load the model', '');
+    renderPhases({ phases: [] });
     scrollToEndIfStuck();
   }
 
@@ -3317,11 +3334,33 @@
     });
   }
 
+  // The answer of the load POST, or null as soon as Stop is pressed. The POST goes on, so that a job
+  // it still starts is known and cancelled, unless the reply asked for since needs the same model.
+  function loadAnswerOrStop(request, posted) {
+    posted.then(function (reply) {
+      var isModelNeeded = activeRequest && activeRequest !== request && activeRequest.entry.id === request.entry.id;
+      if (request.isStopped && reply.job && !isModelNeeded) {
+        webui.jobs.cancel(reply.job.id).catch(function () {});
+      }
+    }).catch(function () {});
+    var panelTimer = window.setTimeout(renderLoadAsked, LOAD_PANEL_DELAY_MS, request.entry.name);
+    return new Promise(function (resolve, reject) {
+      request.stopWaiting = function () {
+        resolve(null);
+      };
+      posted.then(resolve, reject);
+    }).finally(function () {
+      window.clearTimeout(panelTimer);
+      request.stopWaiting = null;
+    });
+  }
+
   // POST /api/chat/load, then the phase log until the model is in memory.
   function ensureLoaded(request, showInChat) {
     var options = { timeoutMs: 0, signal: request.signal };
-    return webui.api.post('/api/chat/load', { model: request.entry.id }, options).then(function (reply) {
-      if (reply.loaded || request.isStopped) {
+    var posted = webui.api.post('/api/chat/load', { model: request.entry.id }, options);
+    return (showInChat ? loadAnswerOrStop(request, posted) : posted).then(function (reply) {
+      if (request.isStopped || reply.loaded) {
         return !request.isStopped;
       }
       request.loadJobId = reply.job.id;
@@ -3726,6 +3765,7 @@
       renderTimer: null,
       unsubscribeJobs: null,
       abandonLoad: null,
+      stopWaiting: null,
       waitText: '',
       lastSaveMs: 0,
       pendingError: null,
@@ -3789,6 +3829,9 @@
       stopCompletion(request.requestId);
     }
     request.controller.abort();
+    if (request.stopWaiting) {
+      request.stopWaiting();
+    }
     if (request.loadJobId !== null) {
       var job = webui.jobs.find(request.loadJobId);
       if (!job || webui.isActiveJob(job)) {
@@ -4925,6 +4968,20 @@
     });
   }
 
+  // True while closing the page loses text or ends a reply: only this page holds the text.
+  function hasUnsavedWork() {
+    // Loading drops a draft whose conversation is not stored.
+    var hasUnsavedDraft = data.conversations.some(function (conversation) {
+      var draft = drafts[conversation.id];
+      return Boolean(draft) && (webui.storage.get(DRAFT_KEY_PREFIX + conversation.id) !== draft ||
+        webui.storage.get(conversationKey(conversation.id)) === null);
+    });
+    // Another tab deleted the open conversation, and the message box kept its text.
+    var hasUnownedText = !openConversation() && input.value.trim() !== '';
+    return !isStorageReset && (activeRequest !== null || unsavedIds.size > 0 || unsavedDetailIds.size > 0 ||
+      hasUnsavedDraft || hasUnownedText || hasChangedEdit());
+  }
+
   function onMessageAction(event) {
     var button = event.target.closest('button[data-action]');
     if (!button || !messageList.contains(button)) {
@@ -5447,7 +5504,7 @@
     messageList.addEventListener('submit', onEditSubmit);
     messageList.addEventListener('keydown', onEditKey);
     messageList.addEventListener('input', onEditInput);
-    webui.askBeforeUnload(hasChangedEdit);
+    webui.askBeforeUnload(hasUnsavedWork);
     // The restarted program forgot the load job a reply waits for.
     document.addEventListener('webui:server-restart', function () {
       if (activeRequest && activeRequest.abandonLoad) {

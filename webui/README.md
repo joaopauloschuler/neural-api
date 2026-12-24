@@ -75,7 +75,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
-  BiRefNet lite, which is slower and needs about 6 GB of memory; the result is a transparent PNG. Up to 20 pictures
+  BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut
+  out, in English ("the red car"); its edges are softer, and it can pick something that only looks
+  similar. The result is a transparent PNG. Up to 20 pictures
   chosen at once are cut out one after another. **Background** puts
   a colour or a picture of yours behind it in the view and in the saved image. Its
   Video mode always uses Robust Video Matting. It cuts out every frame of an MP4 or MOV video, carrying the
@@ -99,6 +101,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   everyday things, for example people, animals, vehicles and furniture, and can
   miss small ones. A slider sets how certain the model must be. Up to 20 pictures
   chosen at once are searched one after another.
+- **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
+  what should go, and the model fills that part from what is around it; the rest of
+  the photo stays as it is. Small things give the best result, a large gap can look
+  soft. **Erase more** on a result takes away the next thing.
+- **Crop**, **Turn left**, **Turn right** and **Mirror** change a picture you chose on these screens before it is used.
 - **Save image** on a result of these picture screens saves a PNG, **Save as JPEG** a smaller
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new

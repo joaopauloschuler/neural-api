@@ -1,10 +1,10 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
  * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js), Blur
- * Background (blur.js) and Find Objects (detect.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
+ * Background (blur.js), Find Objects (detect.js) and Erase (erase.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
  * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects to one of these screens,
+ * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase to one of these screens,
  * to Chat or to Classify.
  * See docs/CLIENT.md "Picture screens".
  */
@@ -14,13 +14,13 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button).
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button; only Erase's own have "Erase more").
   var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
     { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' },
-    { kind: 'detect', action: 'detect' }];
+    { kind: 'detect', action: 'detect' }, { kind: 'erase', action: 'erase' }];
   // The caption of a result made from a result of another screen, by that result's kind.
   var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out',
-    colorize: 'From Colorize', blur: 'From Blur Background', detect: 'From Find Objects' };
+    colorize: 'From Colorize', blur: 'From Blur Background', detect: 'From Find Objects', erase: 'From Erase' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var NO_CLASSIFIER_TEXT = 'Train a classifier first on the Train Image Classifiers screen.';
@@ -264,14 +264,19 @@
       return config.requestFields ? config.requestFields(hasPicture) : {};
     }
 
+    // What the screen's own fields still need (Cut Out's words), or ''.
+    function formProblem() {
+      return config.formProblem ? config.formProblem() : '';
+    }
+
     // Why no picture can be taken now, or ''.
     function busyText() {
       return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
         : taskScreen.isSending() || choice.isUploading() ? 'Wait until the image has been sent.' : '';
     }
 
-    // Several pictures at once, only on a screen that makes a picture.
-    var several = ownPictureAction ? webui.createPictureSeveral({
+    // Several pictures at once, only on a screen that makes a picture and has no config.isSinglePicture.
+    var several = ownPictureAction && !config.isSinglePicture ? webui.createPictureSeveral({
       prefix: prefix,
       words: words,
       limits: inputLimits,
@@ -305,6 +310,10 @@
       canMakeSmaller: config.canMakeSmaller,
       onMadeSmaller: config.onMadeSmaller,
       canCrop: config.canCrop,
+      waitingButtons: config.waitingButtons,
+      secondUpload: config.secondUpload,
+      onRestored: config.onRestored,
+      onPictureChanged: config.onPictureChanged,
       onChange: function () {
         if (config.onChoice) {
           config.onChoice(choice.chosen());
@@ -313,15 +322,16 @@
       },
       // The Choose button went away with the choice: the focus goes on.
       focusAfterChoice: function () {
-        return submitButton.disabled ? chooseOtherButton : submitButton;
+        return config.focusAfterChoice && config.focusAfterChoice() ||
+          (submitButton.disabled ? chooseOtherButton : submitButton);
       }
     });
 
     function validate() {
       if (isSeveral()) {
-        return several.reason();
+        return several.reason() || formProblem();
       }
-      return choice.chosen() ? choice.reason() : words.chooseFirst || 'Choose an image first.';
+      return choice.chosen() ? choice.reason() || formProblem() : words.chooseFirst || 'Choose an image first.';
     }
 
     function sourceName(output) {
@@ -344,7 +354,7 @@
     }
 
     // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
-    // config.showsModelName: "640 × 480 · BiRefNet lite · took 45 s".
+    // config.detailWords and showsModelName: '640 × 480 · "the red car" · CLIPSeg · took 12 s'.
     function detailText(output) {
       var info = output.info || {};
       var parts = [];
@@ -352,6 +362,9 @@
         // Classify keeps the original picture and shows the network input beside the model.
         parts.push(ownPictureAction && info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
           sizeText(info.width, info.height) : sizeText(info.width, info.height));
+      }
+      if (config.detailWords && config.detailWords(output)) {
+        parts.push('"' + config.detailWords(output) + '"');
       }
       if (config.showsModelName && output.checkpoint && output.checkpoint.name) {
         parts.push(output.checkpoint.name);
@@ -375,8 +388,8 @@
         : sourceTooLargeText(output);
     }
 
-    // A result sent here: the job starts while the model is on disk; otherwise the
-    // result waits in the drop area beside the model's download. Each refusal is said.
+    // A result sent here: the job starts while the model is on disk; otherwise, and always with config.onOutputChosen,
+    // the result waits in the drop area beside the model's download, or for a field to fill. Each refusal is said.
     function takeOutput(sourceKind, output, name) {
       if (taskScreen.isSending() || choice.isUploading()) {
         webui.announce('Wait until the image has been sent.');
@@ -384,6 +397,13 @@
       }
       if (taskScreen.isBatchRunning()) {
         webui.announce('Wait until the images are finished, or press Stop.');
+        return;
+      }
+      if (config.onOutputChosen) {
+        webui.openScreen(prefix, function () {
+          choice.chooseOutput(sourceKind, output, name);
+          config.onOutputChosen();
+        });
         return;
       }
       if (window.location.hash !== '#' + prefix) {
@@ -407,6 +427,11 @@
         webui.announce(problem);
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
+      } else if (formProblem() && isSeveral()) {
+        several.refuseOutput();
+      } else if (formProblem()) {
+        choice.chooseOutput(sourceKind, output, name);
+        webui.announce('The image is in the drop area. ' + formProblem());
       } else {
         // A list of pictures chosen but not started stays.
         taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));

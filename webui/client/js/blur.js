@@ -105,10 +105,10 @@
   var formControls = createBlurControls('blur');
   var focusSource = null;         // the File, or the earlier result, whose point formControls holds
 
-  // Crop, or another picture, clears the point; a picture made smaller keeps it.
+  // Crop, a turn, or another picture, clears the point; a picture made smaller keeps it.
   function onChoice(item) {
     var source = item && (item.file || item.result);
-    // While the smaller or cropped file is being made, the item holds no file yet.
+    // While the smaller, cropped or turned file is being made, the item holds no file yet.
     formControls.pad.hidden = !source || item.isReading || item.problem !== '';
     if (source !== focusSource && (source || !item)) {
       focusSource = source;

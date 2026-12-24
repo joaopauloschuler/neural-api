@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -69,12 +69,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur and detect
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect and erase
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize, blur and detect are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect and erase are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -83,7 +83,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize, blur and detect: none, or one when they have entries). A version 1 file
+cutout, colorize, blur, detect and erase: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | erase | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -216,9 +216,11 @@ the program at start with a sentence that names the allowed ones:
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
 | `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
+| `cutout` | `clipseg` | `server/uwebuicutout.pas` (`TWebUIWordsMatter`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of a CLIPSeg repository, read by `BuildCLIPSegFromSafeTensors`. Pictures only; the request names what to cut out (`takes_words`) |
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
+| `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
@@ -255,7 +257,7 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none, except `rvm-mobilenetv3` and `birefnet-lite` below.
+Apache 2.0 and have none, except `rvm-mobilenetv3`, `birefnet-lite` and `big-lama` below.
 `facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
 licence on its Hub page.
 
@@ -280,10 +282,23 @@ the commit `2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc`; its `model.safetensors`
 has 177,634,392 bytes and the SHA-256
 `4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815`.
 
+`clipseg-rd64-refined` (Cut Out) comes from `CIDAS/clipseg-rd64-refined`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`999e0328d9e10b484360c477313983f9afdd7050`; its `model.safetensors` has
+603,049,496 bytes and the SHA-256
+`d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
+
+`big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
+weights whose page states no licence; the original LaMa project is Apache 2.0. The
+entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
+commit `77454256cf9ba493b3ddda9cc62afdc575872c65`; its `big-lama.safetensors` has
+496,800,380 bytes and the SHA-256
+`f8fcaae73ca8a96e463bf29c7583ea84a3c99075cb58ff90ceed6816243a1f09`.
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
 entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
-rules are neither). `maker` is who made the model, in plain words: `Meta` for
+rules are neither; Big LaMa, whose copy states none). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
 Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
 mirror), `ByteDance` for Robust Video Matting (where its authors made it, as
@@ -339,6 +354,7 @@ for memory. Where the two image numbers come from:
 | `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
 | `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
+| `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

@@ -89371,6 +89371,8 @@ begin
   MaxBlockPos := Config.BlockCount - 1;
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := not pTrainable;
     NN.AddLayer(TNNetInput.Create(Config.InputWidth, Config.InputHeight,
       Config.InChannels));
     NN.AddLayer(TNNetPad.Create(3, pmReflect));

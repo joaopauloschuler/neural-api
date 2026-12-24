@@ -1,7 +1,7 @@
 /*
- * mask-dialog.js -- the dialog "Change only a part" of the Image screen: the user
- * paints over the part of the picture to make again, with the mouse, a finger or
- * the keyboard. See docs/CLIENT.md "Marking dialog".
+ * mask-dialog.js -- the marking dialog of the Image screen ("Change only a part") and of
+ * Erase ("Mark what to erase"): the user paints over a part of the picture with the
+ * mouse, a finger or the keyboard. See docs/CLIENT.md "Marking dialog".
  */
 (function () {
   'use strict';
@@ -24,7 +24,7 @@
   // Read after every stroke, so the browser keeps the pixels in main memory.
   var context = canvas.getContext('2d', { willReadFrequently: true });
   var cursorElement = byId('mask-cursor');
-  var eraseRadio = byId('mask-erase');
+  var unmarkRadio = byId('mask-unmark');
   var sizeSlider = byId('mask-size');
   var undoButton = byId('mask-undo');
   var clearButton = byId('mask-clear');
@@ -32,9 +32,10 @@
   var openerButton = null;
   var onClosed = null;
   var picture = null;           // {width, height, previewUrl}, upright and in full size
+  var words = null;             // {title, hint, markFirst} of the screen that opened the dialog
   var usedPart = null;          // {left, top, width, height}: what the centred crop of the chosen size keeps
   var baseCanvas = null;        // the marking before the first of operations; null = nothing marked
-  var operations = [];          // {kind: 'stroke', isErasing, size, points}, {kind: 'clear'} or {kind: 'invert'}
+  var operations = [];          // {kind: 'stroke', isUnmarking, size, points}, {kind: 'clear'} or {kind: 'invert'}
   var stroke = null;            // the stroke being painted, with pointerId (null: the Space key)
   var cursor = null;            // {x, y} of the brush, in picture pixels
   var acceptedFile = null;
@@ -55,9 +56,9 @@
 
   // ------------------------------------------------------------ painting
 
-  function drawStroke(target, points, size, isErasing) {
+  function drawStroke(target, points, size, isUnmarking) {
     target.save();
-    target.globalCompositeOperation = isErasing ? 'destination-out' : 'source-over';
+    target.globalCompositeOperation = isUnmarking ? 'destination-out' : 'source-over';
     target.fillStyle = MARK_COLOR;
     target.strokeStyle = MARK_COLOR;
     target.lineWidth = size;
@@ -79,7 +80,7 @@
 
   function drawOperation(target, operation) {
     if (operation.kind === 'stroke') {
-      drawStroke(target, operation.points, operation.size, operation.isErasing);
+      drawStroke(target, operation.points, operation.size, operation.isUnmarking);
     } else if (operation.kind === 'clear') {
       target.clearRect(0, 0, picture.width, picture.height);
     } else {
@@ -145,7 +146,7 @@
     var isMarkedOutside = markedCount === 0 && isCut() &&
       countMarked({ left: 0, top: 0, width: picture.width, height: picture.height }) > 0;
     var reason = markedCount > 0 ? '' : isMarkedOutside
-      ? 'Mark something in the bright part; the dark part of the image is cut off.' : 'Mark what to change first.';
+      ? 'Mark something in the bright part; the dark part of the image is cut off.' : words.markFirst;
     var stateText = markedCount > 0 ? markedText(markedCount) : '';
     webui.setTextIfChanged(byId('mask-state'), stateText);
     webui.setDisabledReason(submitButton, 'marking', reason || null);
@@ -169,8 +170,8 @@
   }
 
   function startStroke(place, pointerId) {
-    stroke = { kind: 'stroke', isErasing: eraseRadio.checked, size: brushSize(), points: [place], pointerId: pointerId };
-    drawStroke(context, stroke.points, stroke.size, stroke.isErasing);
+    stroke = { kind: 'stroke', isUnmarking: unmarkRadio.checked, size: brushSize(), points: [place], pointerId: pointerId };
+    drawStroke(context, stroke.points, stroke.size, stroke.isUnmarking);
   }
 
   function extendStroke(place) {
@@ -179,7 +180,7 @@
     if (last.x === place.x && last.y === place.y) {
       return;
     }
-    drawStroke(context, [last, place], stroke.size, stroke.isErasing);
+    drawStroke(context, [last, place], stroke.size, stroke.isUnmarking);
     stroke.points.push(place);
   }
 
@@ -190,7 +191,7 @@
     var ended = stroke;
     stroke = null;
     remember(ended);
-    showState(ended.isErasing ? 'Erased.' : 'Painted.');
+    showState(ended.isUnmarking ? 'Unmarked.' : 'Painted.');
   }
 
   function applyOperation(kind, word) {
@@ -433,6 +434,8 @@
     frame.style.setProperty('--crop-top', part.top / picture.height * 100 + '%');
     frame.style.setProperty('--crop-width', part.width / picture.width * 100 + '%');
     frame.style.setProperty('--crop-height', part.height / picture.height * 100 + '%');
+    byId('mask-title').textContent = words.title;
+    byId('mask-hint').textContent = words.hint;
     byId('mask-cut-note').hidden = !isCut();
     byId('mask-brush').checked = true;
     cursor = { x: picture.width / 2, y: picture.height / 2 };
@@ -441,9 +444,9 @@
   }
 
   // opener: the button that gets the focus back. startFile: an earlier marking, or null. part: the area of
-  // original the image is made from. onClose(file) runs once the dialog has closed, with null when it was
+  // original the image is made from. dialogWords: {title, hint, markFirst}. onClose(file) runs once the dialog has closed, with null when it was
   // cancelled. A promise, rejected when startFile cannot be read.
-  function open(opener, original, startFile, part, onClose) {
+  function open(opener, original, startFile, part, dialogWords, onClose) {
     openSerial += 1;
     var serial = openSerial;
     return (startFile ? window.createImageBitmap(startFile) : Promise.resolve(null)).then(function (bitmap) {
@@ -455,6 +458,7 @@
       }
       openerButton = opener;
       onClosed = onClose;
+      words = dialogWords;
       acceptedFile = null;
       show(original, part);
       if (bitmap) {

@@ -24,7 +24,7 @@ Coded by Claude (AI).
 // uwebuiblur -- the Blur Background feature of WebUIServer:
 //   POST /api/blur  {"upload": "<id>", "name"?, "model"?, "strength"?, "focus"?}
 //                or {"output": {"kind": "image"|"upscale"|"cutout"|
-//                    "colorize"|"blur"|"detect", "id"}, "model"?, "strength"?, "focus"?}
+//                    "colorize"|"blur"|"detect"|"erase", "id"}, "model"?, "strength"?, "focus"?}
 //   POST /api/blur/adjust  {"id", "strength", "focus"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIBlurJob (a
 // TWebUIGenerateJob of kind "blur") loads the catalogue entry of task "blur"

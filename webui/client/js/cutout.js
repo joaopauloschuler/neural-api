@@ -3,7 +3,8 @@
  * (picture-screen.js): POST /api/cutout removes the background of the chosen
  * picture (an RGBA PNG of its size), which the page shows and saves over a chosen
  * colour or picture (background-choice.js); the limits come from "limits" of the cutout
- * model in GET /api/checkpoints/<id>. Results: GET /api/outputs/cutout. Its
+ * model in GET /api/checkpoints/<id>. A model with "takes_words" cuts out what the
+ * user names in #cutout-words. Results: GET /api/outputs/cutout. Its
  * Video mode (#cutout/video) is video-mode.js with POST /api/cutout/video: an MP4
  * over the chosen colour and, when ffmpeg can, a see-through WebM.
  */
@@ -12,6 +13,8 @@
 
   var webui = window.webui;
   var saveError = webui.byId('cutout-save-error');
+  var wordsInput = webui.byId('cutout-words');
+  var takesWords = false;       // the chosen model cuts out what the words name
   var shownOutputId = '';
 
   // Saves output over the chosen background as "photo-cutout-white.png" or "photo-cutout-picture.png"; false leaves "See-through" to the link.
@@ -43,6 +46,22 @@
     canMakeSmaller: true,
     canCrop: true,
     showsModelName: true,
+    // The words stay typed while a model without words is chosen, but are not sent.
+    requestFields: function () {
+      return takesWords ? { words: wordsInput.value.trim() } : {};
+    },
+    formProblem: function () {
+      return takesWords && !wordsInput.value.trim() ? 'Type what to cut out.' : '';
+    },
+    readForm: function () {
+      return { words: wordsInput.value };
+    },
+    writeForm: function (values) {
+      wordsInput.value = typeof values.words === 'string' ? values.words : '';
+    },
+    detailWords: function (output) {
+      return (output.settings || {}).words;
+    },
     saveResult: saveOverBackground,
     background: function () {
       return backgroundChoice.chosen();
@@ -80,26 +99,40 @@
     }
   });
 
-  // What the model is good at: one that also takes videos is made for people, the others for any main subject.
+  // " <purpose>, choose <the first model that isWanted> under Model.", or '' without such a model.
+  function pointerTo(purpose, isWanted) {
+    var store = webui.checkpoints;
+    var other = store.byTask('cutout').filter(isWanted)[0];
+    // "More models" shows with the model choice, so not before a model is on disk.
+    return !other ? '' : ' ' + purpose + ', choose ' + other.name + (other.disk_state === 'on_disk' ? ' under Model.'
+      : store.onDisk('cutout').length ? ' in More models.' : ' in Models.');
+  }
+
+  // What the model is good at: the words' target; people (the one that also takes videos); or any main subject.
   function modelNote(entry) {
+    if (entry.takes_words) {
+      return 'Cuts out what you name. Edges are softer than with the other models.' +
+        ' It can also pick something that only looks similar.';
+    }
+    var wordsPointer = pointerTo('To cut out what you name', function (candidate) {
+      return candidate.takes_words;
+    });
     if (!entry.takes_video) {
       return 'Cuts out the main subject: a person, an animal or a thing. Slower' +
-        (entry.ram_bytes ? ', and needs about ' + webui.formatBytes(entry.ram_bytes) + ' of memory.' : '.');
+        (entry.ram_bytes ? ', and needs about ' + webui.formatBytes(entry.ram_bytes) + ' of memory.' : '.') + wordsPointer;
     }
-    var store = webui.checkpoints;
-    var other = store.byTask('cutout').filter(function (candidate) {
-      return !candidate.takes_video;
-    })[0];
-    // "More models" shows with the model choice, so not before a model is on disk.
-    return 'Works best on pictures of people.' + (!other ? '' : ' For animals and things, choose ' + other.name +
-      (other.disk_state === 'on_disk' ? ' under Model.'
-        : store.onDisk('cutout').length ? ' in More models.' : ' in Models.'));
+    return 'Works best on pictures of people.' + pointerTo('For animals and things', function (candidate) {
+      return !candidate.takes_video && !candidate.takes_words;
+    }) + wordsPointer;
   }
 
   webui.byId('screen-cutout').addEventListener('webui:checkpoint', function (event) {
     var entry = event.detail.entry;
     if (entry) {
       webui.setTextIfChanged(webui.byId('cutout-people-note'), modelNote(entry));
+      takesWords = Boolean(entry.takes_words);
+      webui.byId('cutout-words-field').hidden = !takesWords;
+      pictureScreen.taskScreen.validate();
     }
     if (entry && entry.limits) {
       backgroundChoice.renderColours(entry.limits.backgrounds);

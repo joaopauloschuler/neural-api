@@ -26,6 +26,7 @@ them too. The request checks every route passes are in
 - [Colorize](#colorize)
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
+- [Erase](#erase)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -204,7 +205,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -257,7 +258,7 @@ body stays the same.
    "licence_kind": "non-commercial", "recommended": false,
    "added_by_user": false, "bundled": false, "trained_by_user": false,
    "repo": "Qwen/Qwen2.5-3B-Instruct",
-   "can_edit": false, "takes_video": false}]}
+   "can_edit": false, "takes_video": false, "takes_words": false}]}
 ```
 
 `catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
@@ -281,7 +282,9 @@ the catalogue's `can_edit` (false when absent): true for an image model that
 changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
 /api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
-and Robust Video Matting, not BiRefNet.
+and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
+(`IsWebUIWordsEntry`) is true for a model of `POST /api/cutout` that needs
+`words`: CLIPSeg.
 
 ### `GET /api/checkpoint-states`
 
@@ -345,9 +348,9 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
-`rvm` and `birefnet`) carry the picture limits and `backgrounds`, and `rvm`
+`rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Find Objects entries (family `rt_detr`) carry the picture limits. Transcribe entries
+Background entries (family `depth_anything_v2`), Find Objects entries (family `rt_detr`) and Erase entries (family `lama`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -357,7 +360,7 @@ Background entries (family `depth_anything_v2`) and Find Objects entries (family
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -944,7 +947,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -1010,7 +1013,8 @@ Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
 marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out,
 Colorize and Find Objects inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
-Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the score of a Synth
+Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the Erase
+input and its `mask_url`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
@@ -1752,7 +1756,7 @@ the next request). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1761,7 +1765,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image", "Enlarge · blurred image" and "Enlarge · image with marked objects" for an output source). Refusals
+colorized image", "Enlarge · blurred image", "Enlarge · image with marked objects" and "Enlarge · image with an erased part" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1769,7 +1773,7 @@ colorized image", "Enlarge · blurred image" and "Enlarge · image with marked o
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize", "blur" or "detect", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize", "blur", "detect" or "erase", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1820,7 +1824,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}` (an output enlarged again, or a Cut Out
+"upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}` (an output enlarged again, or a Cut Out
 result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
@@ -1934,7 +1938,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -2013,7 +2017,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`). A record with `source` and
+`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}`). A record with `source` and
 `strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -2314,7 +2318,8 @@ deleted. The `result.output` of the job does not follow. Refusals:
 ### `POST /api/cutout`
 
 Cut Out: removes the background of a picture (`server/uwebuicutout.pas`), on
-the graphics card or the CPU as `use_graphics_card` says. The model's family
+the graphics card or the CPU as `use_graphics_card` says (CLIPSeg always on the
+CPU). The model's family
 decides how:
 
 - `rvm`, Robust Video Matting (RVM): trained on people; other subjects may
@@ -2322,27 +2327,36 @@ decides how:
 - `birefnet`, BiRefNet: the main subject, also an animal or a thing. It needs
   more memory and time ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)),
   and takes pictures only.
+- `clipseg`, CLIPSeg: what the request's `words` name, with softer edges, in
+  pictures only. For something that is not in the picture it can select
+  something similar.
 
-Body, one source, exactly as Image Enlarge:
+Body, one source as Image Enlarge, and `words` for CLIPSeg:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
+{"upload": "...", "model": "clipseg-rd64-refined", "words": "the red car"}  // words: CLIPSeg only
 ```
 
-`model` absent or null: the recommended `cutout` entry. No other setting.
+`model` absent or null: the recommended `cutout` entry. `words`: English,
+at most 200 characters (`csWebUICutoutMaxWordsChars`), stored without the
+spaces around them in `settings.words`. No other setting.
 Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
 · <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
 Out · cut-out image" for an output source). Refusals (`error.code`), in this
 order: the model (`invalid_model`, `unknown_model`, `wrong_model`,
-`model_not_downloaded`, with "cut out model"), then the source as Image
+`model_not_downloaded`, with "cut out model"), then `words` (below), then the source as Image
 Enlarge (`name_invalid`, `source_missing`, `source_invalid`,
 `source_unknown`, `upload_unknown`, `image_too_large`), then:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `image_shape_not_supported` | RVM only (BiRefNet takes every shape): a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
+| 400 | `words_missing` | A CLIPSeg model without `words`, or with nothing but spaces: "Type what to cut out." |
+| 400 | `words_invalid` | `words` is not a text, or has more than 200 characters |
+| 400 | `words_not_supported` | `words` with another model |
+| 400 | `image_shape_not_supported` | RVM only (the others take every shape): a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
 
 `limits` of `GET /api/checkpoints/<id>`: `{"side_max": 4096, "pixels_max":
 4194304, "upload_bytes_max": 33554432}` (the upload store's picture limits,
@@ -2359,7 +2373,7 @@ parsing it again), and `Saving the image`. With the graphics card asked,
 first `Preparing the model for this size` instead, when the first net shows
 whether the OpenCL program took it. BiRefNet's net has one size, so `Reading
 the model` builds it, `Running on ...` always comes with the load, and
-`Preparing the model for this size` never comes. Progress: one pass of the net, so `detail`
+`Preparing the model for this size` never comes; the same holds for CLIPSeg. Progress: one pass of the net, so `detail`
 "Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
 until it ends; `generating_started_ms` is set when the pass starts. Stop is
 checked before the image is read, before the net is built and before the
@@ -2381,6 +2395,15 @@ back to the picture's size; `BiRefNetComposeRGBA` stores the mask as the alpha
 of the picture's own colours. An input alpha multiplies the mask. The colours
 of soft edges stay mixed with the old background (RVM estimates foreground
 colours instead), so a thin rim of it can show over another colour.
+
+How CLIPSeg computes (as `examples/CLIPSegPrompt`): `TWebUIWordsMatter` resizes
+the picture to 352 × 352 (`preprocessor_config.json`), whatever its aspect,
+and `RunCLIPSeg` gives the probability per pixel that it shows what the words
+name. Resized to the picture's size, a probability up to 0.3 becomes alpha 0,
+one from 0.5 alpha 255, with a straight line between
+(`csWebUIWordsTransparentUpTo`, `csWebUIWordsOpaqueFrom`). The colours are the
+picture's own; an input alpha multiplies the mask. A typed `<|endoftext|>` is
+plain text. The three nets and the tokenizer stay in memory between requests.
 
 Memory between requests with BiRefNet (`TWebUIBiRefNetMatter`): the net's
 weights, the working buffers of its convolutions and the outputs that cannot
@@ -2412,14 +2435,17 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`. `has_alpha` is always true; `input_has_alpha`
+"upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
 backbone (`swin_v1_t` for BiRefNet lite); `downsample_ratio` is only in RVM's
 records. The server keeps up to 200 and deletes the oldest not marked Keep.
 A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
 read; "The server ran out of memory while cutting out the image. Choose a
-smaller image." (BiRefNet: "Choose a smaller model."); another failure of the pass "The image could not be cut out
+smaller image." (BiRefNet and CLIPSeg: "Choose a smaller model."); with CLIPSeg 'Nothing in this
+image matches "the red car". Try other words.' when no visible pixel gets at least half
+the full alpha (nothing is stored), and "There are too many words for this model. Name what
+to cut out in fewer words." above the model's 77 tokens; another failure of the pass "The image could not be cut out
 (<reason>). Choose another image and try again."; a damaged or other model
 file, also when it fails while the net is built for a new size, "<name> could
 not be loaded (<reason>). ..." as the other features.
@@ -2473,7 +2499,7 @@ the user chooses. Body:
 absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
 `video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
 `ffmpeg_missing`; the model refusals of `POST /api/cutout`, with
-`wrong_model` also for a BiRefNet model ("BiRefNet lite can cut out images, not
+`wrong_model` also for a BiRefNet or CLIPSeg model ("BiRefNet lite can cut out images, not
 videos. Choose Robust Video Matting MobileNetV3."; without `model` the first
 Cut Out model with `takes_video` serves, the recommended one before others); 429
 `video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
@@ -2545,7 +2571,7 @@ colours are replaced. The body, the answer and the refusals are those of
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "ddcolor-paper-tiny"}                                 // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
 ```
 
 The job has the kind `colorize` and the title "Colorize · <name>". `limits` of
@@ -2579,7 +2605,7 @@ with two more fields:
  "model": "<entry id>",                  // optional
  "strength": 50,                         // optional, 1 to 100
  "focus": {"x": 0.45, "y": 0.8}}         // optional: a point, 0 to 1 from the top left
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "strength": 50}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "strength": 50}
 ```
 
 | Status | `error.code` | When |
@@ -2636,7 +2662,7 @@ Finds things in a picture and marks each with a labelled box
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "<entry id>",                  // optional
  "min_confidence": 50}                   // optional: percent, 1 to 99
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "min_confidence": 50}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "min_confidence": 50}
 ```
 
 | Status | `error.code` | When |
@@ -2663,6 +2689,53 @@ it. A class without a name in the model's `config.json` is "class N". An empty l
 a successful result: nothing was sure enough. `settings` holds
 `min_confidence` (the default when none was sent) and `source` as Image
 Enlarge's. The result is a source for the other picture routes too.
+
+## Erase
+
+### `POST /api/erase`
+
+Removes what the user marked from a picture (`server/uwebuierase.pas`): LaMa
+fills the marked pixels from what is around them, and every other pixel and the
+alpha of the picture stay as they are. The net always runs on the CPU. The body
+is that of [`POST /api/colorize`](#colorize) with a marking, which is required:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "mask_upload": "<id from POST /api/uploads>",
+ "model": "<entry id>"}                  // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "mask_upload": "..."}
+```
+
+`mask_upload` is a picture of exactly the source's size: a pixel is marked from
+gray 128 up, and alpha is ignored. The model and source refusals of Colorize come
+first, then:
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `mask_empty` | No `mask_upload`, or no pixel is marked: "Nothing is marked. Mark what to erase, then press Erase." |
+| 400 | `mask_invalid` | `mask_upload` is not text, or is the id in `upload` |
+| 404 | `mask_unknown` | The mask upload is gone: "The marking is no longer on the server. Mark the part again." |
+| 400 | `mask_size_mismatch` | The mask and the source differ in size |
+
+A refusal leaves both uploads waiting; the job deletes both when it ends.
+
+The job has the kind `erase` and the title "Erase · <name>". Its phases are
+`Reading the image`, `Erasing` and `Saving the image`; Stop does not interrupt
+the one pass of the net.
+
+How it computes (`TWebUILaMaEraser.Erase`): the net has one fixed input of
+224 × 224 (`csWebUIEraseNetSide`). It sees a square part of the picture around the
+marking: twice the longer side of the marking, at least 224 pixels, moved inside the
+picture and mirrored where the picture is smaller. A larger part is made smaller, and
+what the net drew is enlarged again, so a marking longer than 112 pixels is filled
+with less detail than the picture has. Marks far apart share one part: one thing at a
+time gives the best result.
+
+Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
+`<id>.input.png` (`input_url`) and the marking `<id>.mask.png` (`mask_url`, gray, 0 or
+255). `info` is `{"width", "height", "has_alpha", "elapsed_seconds"}`, and
+`settings.source` is Image Enlarge's. The result is a source for the other picture
+routes and for Erase itself.
 
 ## Datasets
 
@@ -3492,8 +3565,7 @@ estimate leaves no room for one worker. The job rounds `batch_size` down
 to a multiple of `threads`. An epoch is `training pictures div batch` batches. The result
 gives `threads` and the batch used (`settings.batch_size`). A thread that
 fails (a picture file that cannot be opened, for example) ends the fit with
-its error; the job then fails with "The training failed (<the error>), so nothing
-was kept.".
+its error; **A failure** below says what the job then keeps.
 
 **Counted held-out pictures.** The library's held-out pass
 (`TNeuralDataLoadingFit.TestNNThread`) splits the held-out list into one block
@@ -3521,7 +3593,7 @@ This example abbreviates the layer list.
  "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
- "classifier": null, "stopped": false}
+ "classifier": null, "stopped": false, "ended_early": null}
 ```
 
 `name` gives the full model name from the request or the dataset. The job
@@ -3530,7 +3602,7 @@ title cuts it at 48 bytes. `network` contains
 default so **Train from scratch** can resubmit custom layers with the
 recorded input size and no `start_from`. At submission the job reports
 `input_width`, `input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
-`classifier` and `stopped`. Each completed held-out pass adds an item to
+`classifier`, `stopped` and `ended_early`. Each completed held-out pass adds an item to
 `epochs`, up to 500 new items per run.
 
 `training_accuracy` is the share of the epoch's training
@@ -3583,8 +3655,8 @@ some accuracy before it gains. Picture size and class count are the model's.
 
 **The starting model is never written.** The job reads its folder only; it
 trains into a new `<folder>.partial/` and publishes a new folder and a new
-list item as any training, and Stop or a failure deletes only that partial
-folder. At its start (also after waiting in the queue) the job reserves the
+list item as any training, and Stop or a failure before the first epoch ended
+deletes only that partial folder. At its start (also after waiting in the queue) the job reserves the
 model as a load does (`TWebUICheckpointCatalogue.Reserve` under `FilesLock`:
 a removal meanwhile answers 409 `in_use`), reads its name (a rename while it
 waited is taken), record, class names and network, then lets it go. A model
@@ -3623,15 +3695,24 @@ already finished. Nothing was stopped." **The program's stop** (Ctrl+C)
 cancels every job, so a training then acts as Stop: the best network of the
 ended epochs is kept and listed before the program ends. Before the
 first epoch ended nothing is kept ("Stopped before the first epoch ended, so
-nothing was kept."). A failure ends `failed` with one sentence ("The training
-failed (<reason>), so nothing was kept."; "There was not enough memory to
-train this classifier, so nothing was kept. Choose a smaller batch size or
-close other programs, then train again.") and nothing is listed.
+nothing was kept.").
+
+**A failure** before an epoch's network was saved ends `failed` with one
+sentence ("The training failed (<reason>), so nothing was kept."; "There was
+not enough memory to train this classifier, so nothing was kept. Choose a
+smaller batch size or close other programs, then train again.") and nothing is
+listed. After that the job keeps and lists the best network and ends `done`,
+also when saving a better network fails: "Training ended early after 3 of 6
+epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
+of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
 (`<folder>` a time id) and, when it keeps a network, writes the files below,
 renames the folder to `<data>/classifiers/<folder>/` and only then adds the
-item to `added-models.json`; when that fails the folder is deleted. At start,
+item to `added-models.json`. When that fails the job ends `failed` and renames
+the folder to `<folder>.kept/`; the error names it (or, when the rename fails
+too, the folder to copy before a restart). The server never lists, reads or
+deletes a `.kept` folder. At start,
 after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
 `<folder>.partial/` (a program killed while training) is deleted, and so is a
 `<folder>/` that no `added-models.json` item lists (an item removed by hand,
@@ -3646,7 +3727,7 @@ folder alone). The start prints how many of each it deleted.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:
@@ -3844,7 +3925,7 @@ optional.
 ```
 
 For an existing output, use `output` with its `kind` (`image`, `upscale`,
-`cutout`, `colorize`, `blur` or `detect`) and `id`.
+`cutout`, `colorize`, `blur`, `detect` or `erase`) and `id`.
 
 ```json
 {"model": "added.trained-20261215-141500-500",

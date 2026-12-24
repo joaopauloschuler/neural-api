@@ -22,9 +22,9 @@ Coded by Claude (AI).
 *)
 
 // uwebuicutout -- the Cut Out feature of WebUIServer:
-//   POST /api/cutout  {"upload": "<id>", "name"?, "model"?}
+//   POST /api/cutout  {"upload": "<id>", "name"?, "model"?, "words"?}
 //                  or {"output": {"kind": "image"|"upscale"|"cutout"|
-//                      "colorize"|"blur"|"detect", "id"}, "model"?}
+//                      "colorize"|"blur"|"detect"|"erase", "id"}, "model"?, "words"?}
 // The HTTP thread checks the request and takes the upload; a TWebUICutoutJob
 // (a TWebUIGenerateJob of kind "cutout") loads the catalogue entry of task
 // "cutout" into a kept TWebUIMatter of its family when needed, runs it once on
@@ -33,7 +33,10 @@ Coded by Claude (AI).
 //               with one frame), its foreground colours with its alpha;
 //   "birefnet"  TWebUIBiRefNetMatter: BiRefNet at 512 x 512
 //               (examples/BackgroundRemoval), the picture's own colours with
-//               the net's mask as alpha.
+//               the net's mask as alpha;
+//   "clipseg"   TWebUIWordsMatter: CLIPSeg (examples/CLIPSegPrompt), the
+//               picture's own colours, opaque where the picture shows what the
+//               request's "words" (this family only) name.
 // The input stays beside it (<id>.input.png, "input_url"); the upload is
 // deleted when the job ends (TWebUIImageSourceJob). Videos (uwebuivideo,
 // TWebUIVideoCutoutJob; "rvm" only) call TWebUIMatter.CutOut per frame with the
@@ -46,7 +49,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralsafetensors,
-  neuralpretrained, uwebuioptions, uwebuijobs, uwebuicheckpoints,
+  neuralpretrained, neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints,
   uwebuioutputs, uwebuiuploads;
 
 const
@@ -54,6 +57,12 @@ const
   // The sides of BiRefNet's input: 1024, its training size, needs about 4 times
   // the memory and the time.
   csWebUIBiRefNetInputSize = 512;
+  // The most characters of a request's "words".
+  csWebUICutoutMaxWordsChars = 200;
+  // CLIPSeg's probability per pixel becomes alpha: 0 up to the first, 1 from
+  // the second, a straight line between them.
+  csWebUIWordsTransparentUpTo = 0.3;
+  csWebUIWordsOpaqueFrom = 0.5;
 
 type
   // A plain colour a cut-out video is put over (MP4 has no transparency).
@@ -134,7 +143,30 @@ type
     procedure AddInfo(Info: TJSONObject); override;
   end;
 
-  // A loaded Cut Out checkpoint of either family: owns its matter.
+  // The three CLIPSeg nets and their tokenizer: cuts out what SetWords names,
+  // from pictures of any size and shape. Always on the CPU.
+  TWebUIWordsMatter = class(TWebUIMatter)
+  private
+    FConfig: TCLIPSegConfig;
+    FProcessor: TClipImageProcessorConfig;
+    FTokenizer: TNeuralHFTokenizer;
+    FVisionNet, FTextNet, FDecoderNet: TNNet;
+    FTokenIds: TNNetVolume;
+  public
+    // Reads the model.safetensors, config.json, vocab.json, merges.txt and
+    // preprocessor_config.json of Folder; raises when one is not CLIPSeg's.
+    constructor Create(const Folder: string);
+    destructor Destroy; override;
+    // What the next CutOut looks for; raises EWebUIOutputError with a sentence
+    // when Words has more tokens than the model reads.
+    procedure SetWords(const Words: string);
+    // Color is kept: its RGB with the words' mask as alpha.
+    procedure CutOut(Color, CutoutImage: TNNetVolume); override;
+    procedure ReleaseOutputs(); override;
+    procedure AddInfo(Info: TJSONObject); override;
+  end;
+
+  // A loaded Cut Out checkpoint of any family: owns its matter.
   TWebUICutoutCheckpoint = specialize TWebUISessionCheckpoint<TWebUIMatter>;
 
   // Cuts the subject of the source picture out into an RGBA PNG.
@@ -155,6 +187,10 @@ type
   // POST /api/cutout. The catalogue and the stores are not owned.
   TWebUICutoutFeature = class(TWebUIImageSourceFeature)
   protected
+    // "words": needed by an IsWebUIWordsEntry, refused with any other entry.
+    function CheckOwnFields(RequestObject: TJSONObject;
+      Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean; override;
     // image_shape_not_supported when IsRVMFrameTooNarrow for an RVM entry.
     function CheckSourceShape(Entry: TWebUICheckpointEntry; Width,
       Height: int64; out Status: integer;
@@ -187,7 +223,7 @@ function CreateMatterSession(const Local: TWebUICheckpointLocal;
 implementation
 
 uses
-  neuraldatasets;
+  Math, neuraldatasets, neuralimageresize;
 
 function CutoutShapeText(const Noun: string; Width, Height, CutWidth,
   CutHeight: int64): string;
@@ -378,6 +414,82 @@ begin
   Info.Add('variant', FConfig.Backbone);
 end;
 
+{ TWebUIWordsMatter }
+
+constructor TWebUIWordsMatter.Create(const Folder: string);
+begin
+  // RunCLIPSeg reads the nets' outputs in RAM, so no net is armed for OpenCL.
+  inherited Create(Default(TWebUIOpenCLChoice));
+  // Not reported: a report from the CPU would mark the graphics card unusable.
+  IsComputeReported := true;
+  FTokenIds := TNNetVolume.Create;
+  FTokenizer := TNeuralHFTokenizer.Create;
+  FTokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json', Folder +
+    'merges.txt');
+  FProcessor := ReadClipImageProcessorConfig(Folder +
+    'preprocessor_config.json');
+  // The text net has the config's full length: SetWords fills up to it.
+  BuildCLIPSegFromSafeTensors(Folder + 'model.safetensors', FVisionNet,
+    FTextNet, FDecoderNet, FConfig, {TextSeqLen=}0, {pTrainable=}false, '',
+    {pImageSize=}FProcessor.CropWidth);
+end;
+
+destructor TWebUIWordsMatter.Destroy;
+begin
+  FDecoderNet.Free;
+  FTextNet.Free;
+  FVisionNet.Free;
+  FTokenizer.Free;
+  FTokenIds.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIWordsMatter.SetWords(const Words: string);
+begin
+  // Split, so that a typed "<|endoftext|>" is text and not the end token.
+  if FTokenizer.EncodeCLIPText(StringReplace(Words, '<|', '< |',
+    [rfReplaceAll]), FTokenIds, FConfig.TextMaxPositions) >
+    FConfig.TextMaxPositions then
+    raise EWebUIOutputError.Create('There are too many words for this model.' +
+      ' Name what to cut out in fewer words.');
+end;
+
+procedure TWebUIWordsMatter.CutOut(Color, CutoutImage: TNNetVolume);
+var
+  Pixels, Logits, Mask: TNNetVolume;
+  PixelPos, MaxPixelPos: integer;
+begin
+  Pixels := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Mask := TNNetVolume.Create;
+  try
+    ClipPreprocessImage(Color, Pixels, FProcessor);
+    RunCLIPSeg(FVisionNet, FTextNet, FDecoderNet, FConfig, Pixels, FTokenIds,
+      Logits);
+    TNNetVolume.Sigmoid(Logits.DataPtr, Logits.DataPtr, Logits.Size);
+    ResizeImagePIL(Logits, Mask, Color.SizeX, Color.SizeY, irfBilinear);
+    MaxPixelPos := Mask.Size - 1;
+    for PixelPos := 0 to MaxPixelPos do
+      Mask.FData[PixelPos] := 255 * EnsureRange((Mask.FData[PixelPos] -
+        csWebUIWordsTransparentUpTo) / (csWebUIWordsOpaqueFrom -
+        csWebUIWordsTransparentUpTo), 0, 1);
+    BiRefNetComposeRGBA(Color, Mask, CutoutImage);
+  finally
+    Mask.Free;
+    Logits.Free;
+    Pixels.Free;
+  end;
+end;
+
+procedure TWebUIWordsMatter.ReleaseOutputs();
+begin
+  // The decoder reads outputs from inside the vision net, so none are shared.
+end;
+
+procedure TWebUIWordsMatter.AddInfo(Info: TJSONObject);
+begin
+end;
+
 { TWebUICutoutJob }
 
 constructor TWebUICutoutJob.CreateForSource(const ATitle: string;
@@ -388,28 +500,33 @@ begin
   inherited Create('cutout', ATitle, TWebUICutoutCheckpoint, ACatalogue, ASlot,
     AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'cutting out the image';
-  // The size of the image hardly changes what BiRefNet's fixed input needs.
-  if AEntry.Family = csWebUIBiRefNetFamily then
-    FSmallerText := 'Choose a smaller model.'
-  else FSmallerText := 'Choose a smaller image.';
+  // The size of the image hardly changes what a net of a fixed input needs.
+  if AEntry.Family = csWebUIRVMFamily then
+    FSmallerText := 'Choose a smaller image.'
+  else FSmallerText := 'Choose a smaller model.';
 end;
 
 function TWebUICutoutJob.CreateSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
   Result := CreateMatterSession(Local, OpenCL);
+  if Result is TWebUIWordsMatter then
+    AddPhase('Running on ' + Result.ComputeDescription);
 end;
 
 function CreateMatterSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 var
-  FileName: string;
+  Folder, FileName: string;
 begin
-  if (Length(Local.Entry.Sources) <> 1) or
-    (Length(Local.Entry.Sources[0].FileNames) <> 1) then
-    raise Exception.Create('a cutout entry needs one source with one file');
-  FileName := IncludeTrailingPathDelimiter(Local.SourceDirs[0]) +
-    Local.Entry.Sources[0].FileNames[0];
+  if Length(Local.Entry.Sources) <> 1 then
+    raise Exception.Create('a cutout entry needs one source');
+  Folder := IncludeTrailingPathDelimiter(Local.SourceDirs[0]);
+  if Local.Entry.Family = csWebUICLIPSegFamily then
+    Exit(TWebUIWordsMatter.Create(Folder));
+  if Length(Local.Entry.Sources[0].FileNames) <> 1 then
+    raise Exception.Create('this cutout entry needs a source with one file');
+  FileName := Folder + Local.Entry.Sources[0].FileNames[0];
   if Local.Entry.Family = csWebUIBiRefNetFamily then
     Result := TWebUIBiRefNetMatter.Create(FileName, OpenCL)
   else Result := TWebUIRVMMatter.Create(FileName, OpenCL);
@@ -423,9 +540,25 @@ var
   PixelPos, MaxPixelPos: integer;
   HasInputAlpha: boolean;
   StartTick: QWord;
+  Words: string;
+
+  // True when a pixel is at least half opaque and visible in the source.
+  function HasFoundWords(): boolean;
+  var
+    FoundPos, MaxFoundPos: integer;
+  begin
+    MaxFoundPos := InputAlpha.Size - 1;
+    for FoundPos := 0 to MaxFoundPos do
+      if (CutoutImage.FData[FoundPos * 4 + 3] >= 127.5) and
+        (InputAlpha.FData[FoundPos] > 0) then Exit(true);
+    Result := false;
+  end;
+
 begin
   StartTick := GetTickCount64();
   Matter := (Loaded as TWebUICutoutCheckpoint).Session;
+  Words := Settings.Get('words', '');
+  if Matter is TWebUIWordsMatter then TWebUIWordsMatter(Matter).SetWords(Words);
   AddPhase('Reading the image');
   ReportStep(-1, 0, 0, 'Reading the image');
   Color := TNNetVolume.Create;
@@ -446,6 +579,9 @@ begin
       Matter.ReleaseOutputs();
     end;
     FreeAndNil(Color);
+    if (Matter is TWebUIWordsMatter) and not HasFoundWords() then
+      raise EWebUIOutputError.Create('Nothing in this image matches "' + Words +
+        '". Try other words.');
     AddPhase('Saving the image');
     ReportProgress(1, 1, 1, 'Saving the image');
     // An input alpha multiplies the model's.
@@ -486,6 +622,42 @@ begin
     'Cut Out');
 end;
 
+function TWebUICutoutFeature.CheckOwnFields(RequestObject: TJSONObject;
+  Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  WordsNode: TJSONData;
+  Words: string;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
+  WordsNode := FindRequestValue(RequestObject, 'words');
+  if not IsWebUIWordsEntry(Entry) then
+  begin
+    if WordsNode <> nil then
+      Result := WebUIRefuse(400, 'words_not_supported', Entry.Name + ' does' +
+        ' not take words. Leave out "words", or choose a model that cuts out' +
+        ' what you name.', Status, ErrorCode, ErrorText);
+    exit;
+  end;
+  if (WordsNode <> nil) and not (WordsNode is TJSONString) then
+    Exit(WebUIRefuse(400, 'words_invalid', '"words" must be a text.', Status,
+      ErrorCode, ErrorText));
+  Words := '';
+  if WordsNode <> nil then Words := Trim(WordsNode.AsString);
+  if Words = '' then
+    Exit(WebUIRefuse(400, 'words_missing', 'Type what to cut out.', Status,
+      ErrorCode, ErrorText));
+  if CodePointCount(Words) > csWebUICutoutMaxWordsChars then
+    Exit(WebUIRefuse(400, 'words_invalid', Format('The words have %d' +
+      ' characters; the limit is %d. Name what to cut out in fewer words.',
+      [CodePointCount(Words), csWebUICutoutMaxWordsChars]), Status, ErrorCode,
+      ErrorText));
+  Settings.Add('words', Words);
+end;
+
 function TWebUICutoutFeature.CheckSourceShape(Entry: TWebUICheckpointEntry;
   Width, Height: int64; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
@@ -506,4 +678,5 @@ end;
 initialization
   RegisterWebUIEntryLimits(csWebUIRVMFamily, @CutoutLimitsJSON);
   RegisterWebUIEntryLimits(csWebUIBiRefNetFamily, @CutoutLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUICLIPSegFamily, @CutoutLimitsJSON);
 end.
