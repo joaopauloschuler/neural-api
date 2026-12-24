@@ -1303,10 +1303,10 @@ corrected somewhere else meanwhile, Save stays disabled and the sentence says to
 ## Cut Out (`#screen-cutout`)
 
 One screen like Image Enlarge, with the model as its only setting (one model also asks what to
-cut out): choose a picture, press Cut out, get the same picture with its background removed. A colour or a picture can then go
-behind the cut-out, in the page and in the saved file. The server part is
+cut out): choose a picture, press Cut out, get the same picture with its background removed.
+A colour or a picture can then go behind the cut-out, in the page and in the saved file. The server part is
 `POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the models are
-downloads: Robust Video Matting MobileNetV3 (15 MB, recommended, for people) and
+downloads: Robust Video Matting MobileNetV3 (15 MB, recommended, for people),
 BiRefNet lite (178 MB, for any main subject, pictures only) and CLIPSeg (605 MB, for what
 the user names, pictures only). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image or a

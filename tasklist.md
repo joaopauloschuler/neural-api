@@ -2141,6 +2141,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GET /api/chat/defaults/<id>` answers with the technical reason of the
       reader, not the plain sentence of the import (`HandleDefaults`,
       `uwebuichat.pas`).
+- [ ] Cut Out by words (CLIPSeg) sees the whole picture squeezed to 352 × 352
+      pixels: small things and very long or narrow pictures can end with "Nothing
+      in this image matches". Cropping first helps; reading the picture in square
+      parts would remove the limit.
 
 ### Features to add in `webui/`
 
