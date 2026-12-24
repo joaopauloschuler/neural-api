@@ -18,7 +18,7 @@ uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math, neuralnetwork, neur
 const
   WAVES = 81; INKS = 8;
   {$I cie1931.inc}
-  PEAKS: array[0..1, 0..2] of double = ((440, 520, 600), (480, 560, 640));   // nm
+  PEAKS: array[0..1, 0..2] of double = ((442, 506, 596), (474, 542, 638));   // nm
   BAND = 14;                                   // nm, width of a lamp's band at half its height
   WHITE: array[0..2] of double = (0.96422, 1.0, 0.82521);                    // the white of both lamps (D50)
   PAPER = 0.9; LIMIT = 4.5;                    // what the paper reflects; the most of one ink
@@ -66,7 +66,7 @@ begin
       for j := 0 to 2 do Seen[l, i, j] := f * EYE[i, j];
     end;
   end;
-  for k := 0 to INKS - 1 do for i := 0 to WAVES - 1 do Ink[k, i] := Bell(380 + 5 * i, 420 + 36 * k, InkWidth);
+  for k := 0 to INKS - 1 do for i := 0 to WAVES - 1 do Ink[k, i] := Bell(380 + 5 * i, 436 + 36 * k, InkWidth);
 end;
 
 // Through the inks to the paper and back (Beer-Lambert).
