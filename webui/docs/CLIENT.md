@@ -413,7 +413,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe screens. Ele
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `unsentText(unsentCount)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
@@ -854,7 +854,7 @@ image), so both count alike. The result goes through
 `settings.strength` makes the caption start with "Edited from photo.jpg" and
 the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
-Image Enlarge and Cut Out) chooses a model that edits when the selected one does not, puts the
+Image Enlarge, Cut Out and Colorize) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
 focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
@@ -1179,8 +1179,8 @@ can open is drawn into a canvas and sent as PNG, then `POST /api/upscale`
 gets the `upload` id and the file `name`. The page refuses an image above
 `limits.pixels_max` or `side_max`, or a file above `upload_bytes_max`, before
 any upload, with a sentence in pixels (and MB of file), never memory.
-"Enlarge" on a result of Image or Cut Out and "Enlarge again" on its own
-result post `{"output": {"kind": "image" | "cutout" | "upscale", "id"}}`. The
+"Enlarge" on a result of Image, Cut Out or Colorize and "Enlarge again" on its own
+result post `{"output": {"kind": "image" | "cutout" | "colorize" | "upscale", "id"}}`. The
 input from `input_url` lies over the result with a slider that wipes between
 them (`--compare-wipe` cuts the input with `clip-path`), and the sizes come
 from `info`. A saved file is named after the chosen file ("photo-enlarged.png").
@@ -1682,7 +1682,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Image edit) and Transcribe's sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -1700,7 +1700,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
 | Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
-| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
+| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
@@ -1742,7 +1742,7 @@ the drag rule; Chat uses both.
 ## Picture choice (`client/js/image-choice.js`)
 
 Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
-Enlarge, Cut Out and Image edit, on the file choice above, whose picture functions Chat
+Enlarge, Cut Out, Colorize and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -1753,8 +1753,8 @@ the preview `<prefix>-choice-image` besides its ids:
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Colorize, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 

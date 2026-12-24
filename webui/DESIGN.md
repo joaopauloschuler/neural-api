@@ -1055,8 +1055,8 @@ shows only in the modes it names (CSS).
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
-| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge and Cut Out card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason` | The same on Image Enlarge's, Cut Out's and Colorize's result (`"kind": "upscale"`, `"cutout"`, `"colorize"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image" |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out and Colorize card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
 | Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from the server.' |
@@ -1075,7 +1075,7 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
 | `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
 | `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
-| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out"); the card shows the description alone |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
@@ -1131,7 +1131,7 @@ comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 sends upright PNG and JPEG files directly. It draws other pictures it can
 open (WebP, GIF, AVIF, BMP, ...) into a canvas and sends them as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
-again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
+again", and the "Enlarge" of Image, Cut Out and Colorize (to the screen's heading when
 the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
