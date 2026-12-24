@@ -1984,6 +1984,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
+- [ ] "Enlarge", "Cut out" and "Edit" on a result show nothing when the target
+      screen is busy: `takeOutput` (`webui/client/js/picture-screen.js`) and
+      `editOutput` (`webui/client/js/image.js`) only call `webui.announce`,
+      which writes text for screen readers. Show the sentence by the button,
+      as Classify does.
+- [ ] A result named like a Windows device ("CON") is saved as `CON.png`:
+      `savedBase` (`webui/client/js/taskscreen.js`) has no guard for these names.
 - [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
       draws all rows at once, so replacing a file of about 100,000 lines
       freezes the page for several seconds. A line whose only change is a
@@ -5874,8 +5881,7 @@ Open points:
   checkpoints feature's lock; a `classify` output is not a source for
   Enlarge or Cut Out.
 - The Classify view: no "show more classes" control; Delete of a loaded
-  but idle model stays enabled (the page unloads it first); "Several pictures at
-  once" is not built and has no task number.
+  but idle model stays enabled (the page unloads it first).
 
 ## Qwen Image memory and time
 
