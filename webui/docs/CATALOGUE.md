@@ -537,7 +537,7 @@ way (the first stays), but saved back with `"duplicate_id"` in place of
 `"id"`: it stays left out after the first is removed. A file that is not JSON,
 nests deeper than 64, is not an object, not `"version": 1` or has no `models`
 list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
-never over an earlier one) with one line, and the next add starts a new file;
+never over an earlier one) with one line, and the next change starts a new file;
 when even the rename fails, changes answer `added_models_not_saved`. A file
 that cannot be read (rights, another program holding it) or is larger than
 32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;

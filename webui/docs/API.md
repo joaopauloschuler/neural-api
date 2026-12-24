@@ -3749,6 +3749,7 @@ At start, after it read `added-models.json`, the server
 | --- | --- |
 | `<folder>/` that no item lists, with a network and a usable record | Lists it again with its id. The name is the one given to the training (a later rename is lost), else the dataset's |
 | `<folder>/` that no item lists, with a network but without a usable record or class names | Renames it to `<folder>.kept/` |
+| `<folder>/` that no item lists, with a network, but one of its files cannot be read now (rights, a disk error) | Leaves it; the next start tries again |
 | `<folder>.partial/` with a network | Renames it to `<folder>.kept/` |
 | Either without a network (`classifier.nn` missing or empty) | Deletes it |
 
@@ -3756,8 +3757,8 @@ It leaves every `<folder>/` alone while `added-models.json` may name a model
 that is not listed (`MayHideAddedModels`: the file could not be read and is
 still in its place, or an item of it was refused). When the list cannot be
 saved, the unlisted folders stay where they are. It never replaces an existing
-`.kept` folder. The start prints one line per listed or kept folder, and how
-many it deleted.
+`.kept` folder. The start prints one line per listed, kept or left folder, and
+how many it deleted. A file it cannot look at counts as present.
 
 | File | Holds |
 | --- | --- |

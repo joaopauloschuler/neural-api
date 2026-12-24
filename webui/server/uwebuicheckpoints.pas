@@ -682,6 +682,9 @@ function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// True only when the system answers that nothing has this name; false when it
+// could not look (rights, a disk error) and for a link whose target is gone.
+function IsFileMissing(const FileName: string): boolean;
 // Deletes Folder (absolute, not a root) and everything below it; a link is
 // removed, never followed. True when nothing is left at Folder.
 function RemoveFolderTree(const Folder: string): boolean;
@@ -1705,6 +1708,19 @@ var
 begin
   PathAttr := FileGetAttr(Path);
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
+end;
+
+function IsFileMissing(const FileName: string): boolean;
+const
+  csNoSuchFile = 2; // ENOENT, and ERROR_FILE_NOT_FOUND on Windows
+  csNoSuchPath = 3; // ERROR_PATH_NOT_FOUND
+var
+  ErrorCode: integer;
+begin
+  Result := FileGetAttr(FileName) = -1;
+  if not Result then exit;
+  ErrorCode := GetLastOSError();
+  Result := (ErrorCode = csNoSuchFile) or (ErrorCode = csNoSuchPath);
 end;
 
 function RemoveFolderTree(const Folder: string): boolean;
@@ -4009,7 +4025,7 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
-    if FileExists(FileName) then
+    if not IsFileMissing(FileName) then
     begin
       ReadProblem := '';
       ParseProblem := '';
@@ -4078,9 +4094,10 @@ begin
         end;
         if not FileExists(UnreadableName) and
           RenameFile(FileName, UnreadableName) then
-          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
-            ' are not listed. It is kept as %s; the next model you add starts' +
-            ' a new file.', [FileName, ParseProblem, UnreadableName]))
+          Lines.Add(Format('%s cannot be read (%s). It is kept as %s; the' +
+            ' next change starts a new one. The models you added from Hugging' +
+            ' Face or a folder are not listed.', [FileName, ParseProblem,
+            UnreadableName]))
         else
         begin
           FAddedSaveProblem := Format('The models you add cannot be saved:' +

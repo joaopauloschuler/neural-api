@@ -447,7 +447,7 @@ The routes are in [`API.md`](API.md#classifier-training).
   (`RestoreClassifierFolders`, below a plain `classifiers` folder) deletes a
   `<time id>.partial` folder, or a `<time id>` folder no item names, only when
   its `classifier.nn` is missing or empty, after the same
-  `IsSafeCheckpointPath` check; it lists or renames the ones with a network.
+  `IsSafeCheckpointPath` check; it lists, renames or leaves the ones with a network.
   While `added-models.json` may name a model that is not listed, it leaves
   every `<time id>` folder alone. It never touches a folder of any other name
   or a link.

@@ -21340,7 +21340,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure RestoreChecks();
     var
       RestoreDir, Folders, AddedFile, SomeFolder, Expected, Lines, Before,
-        Loaded: string;
+        Loaded, Notes: string;
       Started: TWebUICheckpointCatalogue;
       Entry: TWebUICheckpointEntry;
       TrainingRecord: TJSONObject;
@@ -21361,7 +21361,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         FreeAndNil(Started);
         Started := TWebUICheckpointCatalogue.Create;
         Started.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
-        Started.LoadAddedModels(AddedFile);
+        Notes := Started.LoadAddedModels(AddedFile);
         Loaded := TrainedText(Started);
         Lines := RestoreClassifierFolders(RestoreDir, Started, RemovedCount);
       end;
@@ -21396,7 +21396,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Start();
         Check((Loaded = '') and (TrainedText(Started) = Expected) and
           FileExists(AddedFile + '.unreadable'), 'classifiers: a start with a' +
-          ' damaged file keeps it as .unreadable and lists them: ' + Lines);
+          ' damaged file keeps it as .unreadable and lists them: ' + Notes +
+          Lines);
         Start();
         Check((Loaded = Expected) and (Lines = '') and (FolderNames(Folders) =
           Before), 'classifiers: a second start after it changes nothing');
@@ -21422,6 +21423,33 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         RemoveDir(AddedFile + '.tmp');
 
         Start();
+        // A folder in place of a file: there, but it cannot be read.
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-008');
+        DeleteFile(Folders + '20200101-000000-008' + PathDelim +
+          csWebUIClassifierRecordFile);
+        ForceDirectories(Folders + '20200101-000000-008' + PathDelim +
+          csWebUIClassifierRecordFile);
+        ForceDirectories(Folders + '20200101-000000-009' + PathDelim +
+          csWebUIClassifierModelFile);
+        Before := FolderNames(Folders);
+        Start();
+        Check((RemovedCount = 0) and (FolderNames(Folders) = Before) and
+          (Pos('000-008 is not listed', Lines) > 0) and
+          (Pos('000-009 is not listed', Lines) > 0) and
+          (TrainedText(Started) = Expected), 'classifiers: a record or a' +
+          ' network that cannot be read leaves its folder as it is: ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-008');
+        RemoveFolderTree(Folders + '20200101-000000-009');
+        {$IFDEF UNIX}
+        ForceDirectories(Folders + '20200101-000000-008');
+        fpSymlink('/no-such-disk/classifier.nn', PChar(Folders +
+          '20200101-000000-008' + PathDelim + csWebUIClassifierModelFile));
+        Start();
+        Check((RemovedCount = 0) and DirectoryExists(Folders +
+          '20200101-000000-008'), 'classifiers: a link to a network that is' +
+          ' away is not deleted: ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-008');
+        {$ENDIF}
         ForceDirectories(Folders + 'mine');
         ForceDirectories(Folders + '20200101-000000-001.partial');
         WriteTextFile(Folders + '20200101-000000-002' + PathDelim +

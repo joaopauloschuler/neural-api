@@ -191,7 +191,7 @@ function CheckClassifierSettings(RequestObject: TJSONObject;
 // The defaults and limits shared by all GET /api/classifier-training replies.
 function ClassifierTrainingLimitsJSON(): TJSONObject;
 // At start: lists the unlisted trained classifiers of <DataDir>/classifiers or
-// keeps them as .kept, deletes folders without a network; the lines to print.
+// keeps them, deletes only folders without a network; the lines to print.
 function RestoreClassifierFolders(const DataDir: string;
   Catalogue: TWebUICheckpointCatalogue; out RemovedCount: integer): string;
 
@@ -208,6 +208,8 @@ const
 type
   // Raised with the sentence a failed training shows.
   EWebUITrainingError = class(Exception);
+  // A file is there but could not be read, perhaps only for now.
+  EWebUIFileReadError = class(EWebUITrainingError);
 
   // The library's loading fit with the hits of the batch that just ended (its
   // TrainingAccuracy is a running average over batches that trails the network).
@@ -319,15 +321,21 @@ const
   csFitFileBase = 'fit';
 
 // The JSON of FileName; raises EWebUITrainingError with a sentence when it
-// cannot be read.
+// cannot be read (EWebUIFileReadError when its content is not the reason).
 function ReadJSONFile(const FileName: string): TJSONData;
 begin
   try
     Result := uwebuioutputs.ReadJSONFile(FileName);
   except
     on E: Exception do
+    begin
+      if (E is EOutOfMemory) or
+        ((E is EStreamError) and not IsFileMissing(FileName)) then
+        raise EWebUIFileReadError.CreateFmt('%s could not be read (%s).',
+          [FileName, E.Message]);
       raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
         [FileName, E.Message]);
+    end;
   end;
 end;
 
@@ -807,16 +815,15 @@ var
   Entry: TWebUICheckpointEntry;
   Info: TSearchRec;
   ItemPos: integer;
-  Root, Folder, UnsafePath, Path, Id: string;
+  Root, Folder, UnsafePath, Path, Id, ModelFile: string;
   IsRestoring: boolean;
 
   // An unreadable file counts as a network too.
   function HasNetwork(): boolean;
-  var
-    FileName: string;
   begin
-    FileName := Path + PathDelim + csWebUIClassifierModelFile;
-    Result := FileExists(FileName) and (HubLocalFileSize(FileName) <> 0);
+    ModelFile := Path + PathDelim + csWebUIClassifierModelFile;
+    Result := not IsFileMissing(ModelFile) and
+      (HubLocalFileSize(ModelFile) <> 0);
   end;
 
   procedure Keep(const KeptText: string);
@@ -837,6 +844,8 @@ var
     Item: TJSONObject;
     Name, ErrorText: string;
   begin
+    if HubLocalFileSize(ModelFile) < 0 then
+      raise EWebUIFileReadError.CreateFmt('%s could not be opened.', [ModelFile]);
     Facts := ReadTrainedClassifierFacts(Path);
     Name := Facts.Name;
     if not CheckAddedModelName(Name, ErrorText) then Name := Facts.DatasetName;
@@ -910,8 +919,15 @@ begin
               csWebUIAddedModelsFile, E.Message]));
           end;
           on E: Exception do
-            Keep(Format('a trained classifier that cannot be listed (%s)',
-              [WithoutFullStop(E.Message)]));
+            // Only invalid content: any other failure may be gone next time.
+            if ((E is EWebUITrainingError) or (E is EWebUICatalogueError)) and
+              not (E is EWebUIFileReadError) then
+              Keep(Format('a trained classifier that cannot be listed (%s)',
+                [WithoutFullStop(E.Message)]))
+            else
+              Lines.Add(Format('Classifiers:       the trained classifier in' +
+                ' %s is not listed (%s). The next start tries again.', [Path,
+                WithoutFullStop(E.Message)]));
         end;
       end;
     end;
