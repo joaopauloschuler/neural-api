@@ -2037,6 +2037,7 @@ type
     procedure TestCLIPSegConfigFromJSONFile;
     procedure TestCLIPSegParity;
     procedure TestCLIPSegComplexUpsampleParity;
+    procedure TestCLIPSegResizedParity;
     procedure TestStyleGAN2ConfigFromJSONFile;
     procedure TestStyleGAN2GeneratorParity;
     procedure TestStyleGAN2BroadcastNoiseMatchesTiled;
@@ -75362,6 +75363,60 @@ begin
     TokenIds.Free;
     Logits.Free;
     RefJson.Free;
+    VisionNet.Free;
+    TextNet.Free;
+    DecoderNet.Free;
+  end;
+end;
+
+// tiny_clipseg_complex at pImageSize 40 (native 24): the 3x3 position grid is
+// resized to 5x5 as transformers' interpolate_pos_encoding does; < 1e-4.
+procedure TTestNeuralPretrained.TestCLIPSegResizedParity;
+var
+  VisionNet, TextNet, DecoderNet: TNNet;
+  Config: TCLIPSegConfig;
+  Oracle: TJSONObject;
+  IdArr: TJSONArray;
+  Pixels, TokenIds, Logits, Expected: TNNetVolume;
+  ImageSize, TokenPos, MaxTokenPos: integer;
+  MaxDiff: double;
+begin
+  VisionNet := nil;
+  TextNet := nil;
+  DecoderNet := nil;
+  Pixels := TNNetVolume.Create;
+  TokenIds := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Oracle := TJSONObject(LoadSD15Fixture('tiny_clipseg_complex_resized_io.json'));
+  try
+    ImageSize := Oracle.Get('image_size', 0);
+    IdArr := TJSONArray(Oracle.Find('input_ids'));
+    LoadNestedOracleVolume(Oracle.Find('pixel'), {ChannelsFirst=}true, Pixels);
+    LoadNestedOracleVolume(Oracle.Find('logits'), {ChannelsFirst=}true, Expected);
+    TokenIds.ReSize(IdArr.Count, 1, 1);
+    MaxTokenPos := IdArr.Count - 1;
+    for TokenPos := 0 to MaxTokenPos do
+      TokenIds.FData[TokenPos] := IdArr.Integers[TokenPos];
+    BuildCLIPSegFromSafeTensors(
+      FixturePath('tiny_clipseg_complex.safetensors'),
+      VisionNet, TextNet, DecoderNet, Config, IdArr.Count,
+      {pTrainable=}false, FixturePath('tiny_clipseg_complex_config.json'),
+      ImageSize);
+    AssertEquals('pImageSize replaces image_size', 40, Config.ImageSize);
+    RunCLIPSeg(VisionNet, TextNet, DecoderNet, Config, Pixels, TokenIds, Logits);
+    AssertEquals('mask width = 5 * 2 * 2', 20, Logits.SizeX);
+    AssertEquals('mask height = 5 * 2 * 2', 20, Logits.SizeY);
+    MaxDiff := MaxAbsVolumeDiff(Expected, Logits);
+    WriteLn('  CLIPSeg resized logits max|diff| = ', MaxDiff:0:9);
+    AssertTrue('resized mask logits: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Oracle.Free;
+    Expected.Free;
+    Logits.Free;
+    TokenIds.Free;
+    Pixels.Free;
     VisionNet.Free;
     TextNet.Free;
     DecoderNet.Free;

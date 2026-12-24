@@ -16397,12 +16397,12 @@ procedure BuildCLIPSegFromSafeTensorsWithConfig(const FileName: string;
   var Config: TCLIPSegConfig; out VisionNet, TextNet, DecoderNet: TNNet;
   TextSeqLen: integer = 0; pTrainable: boolean = true);
 
-// Same, reading the config from ConfigFileName ('' = "config.json" beside
-// FileName) and returning it in Config.
+// Same, with the config of ConfigFileName ('' = "config.json" beside FileName).
+// pImageSize > 0 replaces its image_size: rd64 has 224 but wants 352 pictures.
 procedure BuildCLIPSegFromSafeTensors(const FileName: string;
   out VisionNet, TextNet, DecoderNet: TNNet; out Config: TCLIPSegConfig;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = '');
+  const ConfigFileName: string = ''; pImageSize: integer = 0);
 
 // Runs the full CLIPSeg pipeline: VisionNet.Compute(ImageInput), reads the
 // tapped hidden states at Config.TapLayerIdx, TextNet.Compute(TokenIds) and
@@ -91000,6 +91000,55 @@ begin
   end;
 end;
 
+procedure CopyViTPositionGrid(PositionTable, Weights: TNNetVolume;
+  WeightsStart, NativeGrid, GridX, GridY, Hidden, ResizeMode: integer); forward;
+
+// Loads the CLIPSeg vision position table into PosEmb, its square grid resized
+// (bicubic) to Grid x Grid, with class_embedding added to the cls row 0.
+procedure LoadCLIPSegVisionPositionTable(Reader: TNNetSafeTensorsReader;
+  PosEmb: TNNetLayer; Grid, Hidden: integer);
+const
+  csEmbeddings = 'clip.vision_model.embeddings.';
+  csPositionName = csEmbeddings + 'position_embedding.weight';
+  csClassName = csEmbeddings + 'class_embedding';
+var
+  Table, Weights: TNNetVolume;
+  GridRows, NativeGrid: integer;
+begin
+  if not Reader.HasTensor(csPositionName) then
+    ImportError('CLIPSeg import: missing tensor "' + csPositionName + '".');
+  if not Reader.HasTensor(csClassName) then
+    ImportError('CLIPSeg import: missing tensor "' + csClassName + '".');
+  EnsureWritableImportWeights(PosEmb);
+  Weights := PosEmb.FArrNeurons[0].Weights;
+  Table := TNNetVolume.Create;
+  try
+    Reader.LoadTensorFlat(csPositionName, Table);
+    GridRows := Table.Size div Hidden - 1;
+    NativeGrid := Round(Sqrt(Max(GridRows, 0)));
+    if (GridRows < 1) or (Table.Size <> (GridRows + 1) * Hidden) or
+       (NativeGrid * NativeGrid <> GridRows) then
+      ImportError('CLIPSeg import: "' + csPositionName + '" must hold a cls ' +
+        'row plus a square grid of ' + IntToStr(Hidden) + '-wide rows, got ' +
+        Reader.ShapeAsString(csPositionName));
+    if Weights.Size <> (Grid * Grid + 1) * Hidden then
+      ImportError('CLIPSeg import: internal error - the position layer does ' +
+        'not hold a cls row and a ' + IntToStr(Grid) + 'x' + IntToStr(Grid) +
+        ' grid.');
+    Move(Table.FData[0], Weights.FData[0], Hidden * csNeuralFloatSize);
+    CopyViTPositionGrid(Table, Weights, Hidden, NativeGrid, Grid, Grid, Hidden,
+      {bicubic}2);
+    Reader.LoadTensorFlat(csClassName, Table);
+    if Table.Size <> Hidden then
+      ImportError('CLIPSeg import: "' + csClassName + '" must have ' +
+        IntToStr(Hidden) + ' elements, got ' + IntToStr(Table.Size) + '.');
+    TNNetVolume.Add(Weights.GetRawPtr(0), Table.GetRawPtr(0), Hidden);
+  finally
+    Table.Free;
+  end;
+  PosEmb.FlushWeightCache();
+end;
+
 procedure BuildCLIPSegFromSafeTensorsWithConfig(const FileName: string;
   var Config: TCLIPSegConfig; out VisionNet, TextNet, DecoderNet: TNNet;
   TextSeqLen: integer = 0; pTrainable: boolean = true);
@@ -91012,7 +91061,6 @@ var
   // vision tower
   PatchConv, VPosEmb, VPreLN: TNNetLayer;
   VBlocks: TClipBlockLayersArray;
-  Tbl, WVol: TNNetVolume;
   // decoder
   TapInputs, ReduceLayers: array of TNNetLayer;
   CondInput, FilmMul, FilmAdd, FilmCond, Acc, Reduced, FilmOut: TNNetLayer;
@@ -91097,21 +91145,8 @@ begin
       LoadClipPatchConv(Reader, PatchConv,
         'clip.vision_model.embeddings.patch_embedding.weight',
         Config.NumChannels, Config.PatchSize, Config.Vision.HiddenSize);
-      LoadClipEmbeddingTable(Reader, VPosEmb,
-        'clip.vision_model.embeddings.position_embedding.weight',
-        NumTokens, Config.Vision.HiddenSize);
-      // class_embedding folded into position row 0.
-      Tbl := TNNetVolume.Create;
-      try
-        Reader.LoadTensorFlat(
-          'clip.vision_model.embeddings.class_embedding', Tbl);
-        WVol := VPosEmb.FArrNeurons[0].Weights;
-        TNNetVolume.Add(WVol.GetRawPtr(0), Tbl.GetRawPtr(0),
-          Config.Vision.HiddenSize);
-        VPosEmb.FlushWeightCache();
-      finally
-        Tbl.Free;
-      end;
+      LoadCLIPSegVisionPositionTable(Reader, VPosEmb, Grid,
+        Config.Vision.HiddenSize);
       PreLNName := 'clip.vision_model.pre_layrnorm';
       if not Reader.HasTensor(PreLNName + '.weight') then
         PreLNName := 'clip.vision_model.pre_layernorm';
@@ -91299,13 +91334,14 @@ end;
 procedure BuildCLIPSegFromSafeTensors(const FileName: string;
   out VisionNet, TextNet, DecoderNet: TNNet; out Config: TCLIPSegConfig;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = '');
+  const ConfigFileName: string = ''; pImageSize: integer = 0);
 var
   ConfigPath: string;
 begin
   if ConfigFileName <> '' then ConfigPath := ConfigFileName
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadCLIPSegConfigFromJSONFile(ConfigPath);
+  if pImageSize > 0 then Config.ImageSize := pImageSize;
   BuildCLIPSegFromSafeTensorsWithConfig(FileName, Config,
     VisionNet, TextNet, DecoderNet, TextSeqLen, pTrainable);
 end;
@@ -93256,13 +93292,41 @@ begin
   end;
 end;
 
+// Writes the NativeGrid^2 rows after the cls row of PositionTable to Weights from
+// element WeightsStart, resized to GridX x GridY by ResizeMode when they differ.
+procedure CopyViTPositionGrid(PositionTable, Weights: TNNetVolume;
+  WeightsStart, NativeGrid, GridX, GridY, Hidden, ResizeMode: integer);
+var
+  NativeGridTable, ResizedGridTable: TNNetVolume;
+begin
+  if (GridX = NativeGrid) and (GridY = NativeGrid) then
+  begin
+    Move(PositionTable.FData[Hidden], Weights.FData[WeightsStart],
+      NativeGrid * NativeGrid * Hidden * csNeuralFloatSize);
+    exit;
+  end;
+  NativeGridTable := TNNetVolume.Create(NativeGrid, NativeGrid, Hidden);
+  ResizedGridTable := TNNetVolume.Create;
+  try
+    Move(PositionTable.FData[Hidden], NativeGridTable.FData[0],
+      NativeGridTable.Size * csNeuralFloatSize);
+    InterpolateVolume2D(NativeGridTable, ResizedGridTable, GridX, GridY,
+      ResizeMode, {AlignCorners=}0);
+    Move(ResizedGridTable.FData[0], Weights.FData[WeightsStart],
+      ResizedGridTable.Size * csNeuralFloatSize);
+  finally
+    ResizedGridTable.Free;
+    NativeGridTable.Free;
+  end;
+end;
+
 // Loads <EmbPfx>position_embeddings (cls row + NativeGrid^2 grid, the grid
 // resized to GridX x GridY by ResizeMode) and the cls/register tokens into PosEmb.
 procedure LoadViTPositionTable(Reader: TNNetSafeTensorsReader;
   PosEmb: TNNetLayer; const EmbPfx: string; NativeGrid, GridX, GridY, Hidden,
   ResizeMode, NumRegisterTokens: integer; const Ctx: string);
 var
-  Table, NativeGridTable, ResizedGridTable, Weights: TNNetVolume;
+  Table, Weights: TNNetVolume;
   GridBase: integer;
 begin
   // Registers carry no position: their rows hold only the register token.
@@ -93286,25 +93350,8 @@ begin
     if NumRegisterTokens > 0 then
       FillChar(Weights.FData[Hidden], NumRegisterTokens * Hidden *
         csNeuralFloatSize, 0);
-    if (GridX = NativeGrid) and (GridY = NativeGrid) then
-      Move(Table.FData[Hidden], Weights.FData[GridBase],
-        NativeGrid * NativeGrid * Hidden * csNeuralFloatSize)
-    else
-    begin
-      NativeGridTable := TNNetVolume.Create(NativeGrid, NativeGrid, Hidden);
-      ResizedGridTable := TNNetVolume.Create;
-      try
-        Move(Table.FData[Hidden], NativeGridTable.FData[0],
-          NativeGridTable.Size * csNeuralFloatSize);
-        InterpolateVolume2D(NativeGridTable, ResizedGridTable, GridX, GridY,
-          ResizeMode, {AlignCorners=}0);
-        Move(ResizedGridTable.FData[0], Weights.FData[GridBase],
-          ResizedGridTable.Size * csNeuralFloatSize);
-      finally
-        ResizedGridTable.Free;
-        NativeGridTable.Free;
-      end;
-    end;
+    CopyViTPositionGrid(Table, Weights, GridBase, NativeGrid, GridX, GridY,
+      Hidden, ResizeMode);
   finally
     Table.Free;
   end;
