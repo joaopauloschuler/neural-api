@@ -162,6 +162,10 @@
     webui.setDisabledReason(applyButton, 'sending', true);
     pictureScreen.taskScreen.sendBody(Object.assign({ id: changedId }, changeControls.fields()), true).finally(function () {
       webui.setDisabledReason(applyButton, 'sending', null);
+      // Refused: the button lost the focus while it was disabled.
+      if (changedId && document.activeElement === document.body) {
+        applyButton.focus();
+      }
     });
   }
 
