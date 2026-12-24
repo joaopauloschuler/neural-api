@@ -55,8 +55,9 @@ const
   csWebUIClassifyDefaultTop = 5;
   csWebUIClassifyExplanationPath = '/api/classify-explanation';
   csWebUIClassifyExplanationJobKind = 'classify_explanation';
-  // A larger map is averaged down to this many cells on that side.
-  csWebUIExplanationMaxMapSide = 64;
+  // A larger map is averaged down to this many cells on that side: the map is
+  // coarse, and GET /api/jobs sends the map of every kept job.
+  csWebUIExplanationMaxMapSide = 32;
 
 type
   // A trained classifier ready to answer: its network, its category names and

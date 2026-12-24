@@ -16534,8 +16534,7 @@ function RunWebUISelfTest(): integer;
           (JobResult() <> nil);
       end;
 
-      // The map of the class NamePos in this process, 0..1, before any
-      // reduction in size.
+      // The map of the class NamePos in this process, reduced in size, 0..1.
       procedure ExpectMap(const Model, Png: string; IsAveraged: boolean);
       var
         NN: TNNet;
@@ -16569,6 +16568,9 @@ function RunWebUISelfTest(): integer;
             ViewMap.FlipX();
             Expected.Add(ViewMap);
           end;
+          ResizeImagePIL(Expected, Expected, Min(Expected.SizeX,
+            csWebUIExplanationMaxMapSide), Min(Expected.SizeY,
+            csWebUIExplanationMaxMapSide), irfBox);
           if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
         finally
           Input.Free;
@@ -16639,7 +16641,7 @@ function RunWebUISelfTest(): integer;
           ExpectMap(LateId, SidesPng(false), true);
           if not Explain(OutputId, CategoryNames[NamePos], 'done') then
             Problem := 'not done';
-          Problem := Problem + MapProblem(Expected, 64, 64, 2);
+          Problem := Problem + MapProblem(Expected, 32, 32, 2);
           Check((Problem = '') and (Server.JobObject.Get('kind', '') =
             csWebUIClassifyExplanationJobKind) and (JobResult().Get('output_id',
             '') = OutputId) and (JobResult().Get('category', '') =
@@ -16653,7 +16655,7 @@ function RunWebUISelfTest(): integer;
           Problem := '';
           if not Explain(MirroredId, CategoryNames[NamePos], 'done') then
             Problem := 'not done';
-          Problem := Problem + MapProblem(Mirrored, 64, 64, 2);
+          Problem := Problem + MapProblem(Mirrored, 32, 32, 2);
           Check(Problem = '', 'explanation: a mirrored picture gives the' +
             ' mirrored map of ' + CategoryNames[NamePos] + ': ' + Problem);
         end;
@@ -16664,8 +16666,8 @@ function RunWebUISelfTest(): integer;
           FirstAnswer) and (Pos('Loading', Phases) = 0), 'explanation: the' +
           ' model in the slot stays loaded and answers as before: ' + Phases);
 
-        // Not averaged, not square, and a map wider than the limit.
-        WideId := SmallDataset('Wide', ['red', 'blue'], 100, 40);
+        // Not averaged, not square, and only the width is above the limit.
+        WideId := SmallDataset('Wide', ['red', 'blue'], 100, 24);
         WideModelId := TrainedOn(WideId, ', "batch_size": 2, "flip": false,' +
           ' "layers": [{"kind": "convolution", "filters": 2},' +
           ' {"kind": "max_pool", "size": 4}]');
@@ -16674,12 +16676,9 @@ function RunWebUISelfTest(): integer;
         if not Explain(WideOutputId, 'blue', 'done') then Problem := 'not done';
         NamePos := 1;
         ExpectMap(WideModelId, SidesPng(false), false);
-        ResizeImagePIL(Expected, Expected, csWebUIExplanationMaxMapSide, 40, irfBox);
-        if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
-        Problem := Problem + MapProblem(Expected, csWebUIExplanationMaxMapSide,
-          40, 1);
-        Check(Problem = '', 'explanation: a map of 100 x 40 is averaged down to' +
-          ' 64 x 40, from one view: ' + Problem);
+        Problem := Problem + MapProblem(Expected, 32, 24, 1);
+        Check(Problem = '', 'explanation: a map of 100 x 24 is averaged down to' +
+          ' 32 x 24, from one view: ' + Problem);
 
         // The training holds the compute lane while the image is deleted.
         DeletedId := Classified(WideModelId, SidesPng(false));

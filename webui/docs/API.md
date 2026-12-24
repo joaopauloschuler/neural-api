@@ -3483,7 +3483,7 @@ The job writes no file. Its `result`:
 | Field | Meaning |
 | --- | --- |
 | `output_id`, `checkpoint` (`{id, name}`), `category` | From the submit on |
-| `map_width`, `map_height` | The size of that layer's output; a side above 64 is averaged down to 64 |
+| `map_width`, `map_height` | The size of that layer's output; a side above 32 is averaged down to 32 |
 | `map` | `map_width` × `map_height` numbers, row by row from the top left, 0 to 1 with 3 decimals; the largest is 1. The map covers the whole picture, stretched as the network's input is |
 | `view_count` | 2 when the model averages the picture and its flip: the map is then the average of both, the flipped one mirrored back. Else 1. The centre crop some older models also average is left out |
 | `has_evidence` | false when no area raised the score: every number is 0 |
