@@ -73,10 +73,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
+  Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
+  BiRefNet lite, which is slower and needs about 6 GB of memory; the result is a transparent PNG. Up to 20 pictures
   chosen at once are cut out one after another. **Background** puts
   a colour or a picture of yours behind it in the view and in the saved image. Its
-  Video mode cuts out every frame of an MP4 or MOV video, carrying the
+  Video mode always uses Robust Video Matting. It cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its

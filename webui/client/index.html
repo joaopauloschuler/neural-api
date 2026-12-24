@@ -1730,6 +1730,17 @@
               </div>
               <ul class="picture-several-list" id="cutout-several-list" tabindex="0" aria-labelledby="cutout-several-heading"></ul>
             </div>
+            <div class="mb-3 checkpoint-choice" id="cutout-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="cutout-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/cutout">More models</a>
+              </div>
+              <select class="form-select" id="cutout-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+            <div class="alert alert-warning memory-warning" id="cutout-memory-warning" hidden></div>
+            <p class="swap-note" id="cutout-swap-note" hidden></p>
             <p class="file-choice-status" id="cutout-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="cutout-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="cutout-submit-reason">
               <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> <span data-field="label">Cut out</span>

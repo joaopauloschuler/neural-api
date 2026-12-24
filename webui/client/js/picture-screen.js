@@ -338,7 +338,8 @@
       return (base ? base + '-' + words.file : words.file + '-' + output.id) + '.png';
     }
 
-    // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width.
+    // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
+    // config.showsModelName: "640 × 480 · BiRefNet lite · took 45 s".
     function detailText(output) {
       var info = output.info || {};
       var parts = [];
@@ -346,6 +347,9 @@
         // Classify keeps the original picture and shows the network input beside the model.
         parts.push(ownPictureAction && info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
           sizeText(info.width, info.height) : sizeText(info.width, info.height));
+      }
+      if (config.showsModelName && output.checkpoint && output.checkpoint.name) {
+        parts.push(output.checkpoint.name);
       }
       if (typeof info.elapsed_seconds === 'number') {
         parts.push(webui.taskScreen.tookText(info.elapsed_seconds));

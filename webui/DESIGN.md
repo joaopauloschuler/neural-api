@@ -468,9 +468,9 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-**Model choice.** Chat, Speak, Music, Image, Transcribe and Classify use
+**Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Cut Out, Colorize and Blur Background have no
+hides the choice when no model is on disk. Image Enlarge, Colorize and Blur Background have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -482,7 +482,7 @@ link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
 beside it. Classify uses "All trained models" (`#classifiers`) for this link.
 Chat keeps the choice in its header. Speak, Music and Image show it above
 Advanced. Speak labels it "Voice model" below Speed. Transcribe shows it
-below Language. Below 576 px the Chat settings panel also shows
+below Language, Cut Out's Picture mode above the submit button. Below 576 px the Chat settings panel also shows
 `#chat-settings-checkpoint-choice` with the same options and the
 "More models" link. The link closes the panel.
 
@@ -1255,11 +1255,12 @@ corrected somewhere else meanwhile, Save stays disabled and the sentence says to
 
 ## Cut Out (`#screen-cutout`)
 
-One screen like Image Enlarge, with no settings: choose a picture, press Cut
+One screen like Image Enlarge, with the model as its only setting: choose a picture, press Cut
 out, get the same picture with its background removed. A colour or a picture can then go
 behind the cut-out, in the page and in the saved file. The server part is
-`POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
-download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
+`POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the models are
+downloads: Robust Video Matting MobileNetV3 (15 MB, recommended, for people) and
+BiRefNet lite (178 MB, for any main subject, pictures only). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image or a
 video."). The navigation link says "Cut" with a scissors icon. The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
@@ -1269,14 +1270,15 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-checkpoint-panel` | The checkpoint panel while no model is on disk; missing title "Cut Out needs a model", link "Choose another cut out model" |
 | `#cutout-drop` | As `#enlarge-drop`; the size line is the picture's size alone ("640 × 480"), the announcement "photo.jpg: 640 × 480 pixels." For a file above the pixel or side limit the text button `#cutout-choice-shrink` "Use it at 2508 × 1672" stands before "Choose another image". After a press ("Reading the image…" meanwhile) the size line reads "2508 × 1672 · made smaller from 6000 × 4000", the announcement "photo.jpg: 2508 × 1672 pixels, made smaller from 6000 × 4000." |
 | `#cutout-several` | As `#enlarge-several`; the size alone ("640 × 480"), and an image above the limits is not refused: "2508 × 1672 · made smaller from 6000 × 4000" |
-| `#cutout-people-note` | "Works best on pictures of people." above the drop area, read before choosing |
+| `#cutout-people-note` | What the chosen model is good at, above the drop area, read before choosing. Robust Video Matting: "Works best on pictures of people. For animals and things, choose BiRefNet lite in More models." ("under Model." when it is on disk, "in Models." while no model is). BiRefNet: "Cuts out the main subject: a person, an animal or a thing. Slower, and needs about 6.1 GB of memory." (its `ram_bytes`) |
+| `#cutout-checkpoint-choice`, `#cutout-memory-warning`, `#cutout-swap-note` | As on the other screens (see "Model choice"), between the drop area and the submit button; the chosen model also cuts out several pictures and the results sent here with "Cut out" |
 | `#cutout-submit`, `#cutout-stop`, `#cutout-submit-reason` | "Cut out" / "Stop". Reasons: "Choose an image first."; the Image Enlarge sentences with "Cut Out" for "Image Enlarge"; "Download the model first." / "Cut out turns on when the download finishes." while the model is missing |
 | `#cutout-progress-text`, `#cutout-progress-bar` | The job's detail: "Reading the image", "Preparing the model for this size", "Cutting out", "Saving the image"; the bar is a busy bar (the server gives no fraction for the one pass); Stop ends the job before the pass, not during it |
 | `#cutout-error` | "The background was not removed." and the server's sentence, `image_shape_not_supported` included ("This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first.") |
 | `#cutout-result-empty` | "Your cut-out appears here." |
 | `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result") or the chosen background; the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
 | `#cutout-backgrounds` | "Background" under the compare slider: the radio buttons "See-through" (chosen first, a checkerboard swatch), Green, Blue, White, Black and Grey with swatches; only "See-through" until the model's limits arrive. After them the text button `#cutout-background-choose` "Picture…" (hidden `#cutout-background-file`) opens the file window; a readable picture becomes the last radio button, with its file name and itself as the swatch, and is chosen ("Background: beach.jpg." is announced), and the button reads "Another picture…", which replaces it. The picture fills the frame, cropped at its centre. An unreadable file leaves the choice as it is and shows "This browser cannot open "beach.png" as an image. Choose a PNG or JPEG image." (`#cutout-background-error`, until the next choice). Under them 'Only this view, "Save image" and "Save as JPEG" use the background. A JPEG has no see-through parts: with See-through it gets a white background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.' A choice changes the view and "Actual size" at once and holds for later results until the page is reloaded |
-| `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
+| `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · BiRefNet lite · took 45 s" |
 | `#cutout-download`, `#cutout-save-jpeg`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"; over a background "<name>-cutout-white.png", else "cutout-<id>-white.png"; over a picture "-picture" for "-white"), "Save as JPEG (white background)" with "See-through", else "Save as JPEG", over the chosen background, "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-save-error` | "The image could not be saved with this background. Choose See-through, then press Save image again." It goes with the next press, choice or result |
 | `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
@@ -1297,7 +1299,7 @@ with the prefix `cutout-video`, except:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#cutout-video-checkpoint-place` | The page's one Cut Out checkpoint panel is moved here while the Video mode shows: "Cut Out needs a model" and Download, as in the Picture mode. Start's reason meanwhile: "Download the model first." / "Cut out video turns on when the download finishes." |
+| `#cutout-video-checkpoint-place` | The page's one Cut Out checkpoint panel is moved here while the Video mode shows: "Cut Out needs a model" and Download, as in the Picture mode. It is always about a model that takes videos: with only BiRefNet on disk it offers Robust Video Matting, and the model chosen for pictures stays. Start's reason meanwhile: "Download the model first." / "Cut out video turns on when the download finishes." |
 | (above the drop area) | "Works best on videos of people." |
 | `#cutout-video-backgrounds` | "Background colour": five radio buttons, each with a round swatch of its colour: Green, Blue, White, Black, Grey (Green chosen first; the last choice is kept as the other screens' settings), under them "An MP4 video has no see-through parts, so the cut-out is put over this colour." |
 | `#cutout-video-time-note` | "A video takes long: each of its 24 frames is cut out as one picture of 320 × 134, so it takes about 24 times as long as Cut Out takes for one such picture." |

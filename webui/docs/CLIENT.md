@@ -119,8 +119,10 @@ catalogue entry, in catalogue order:
 | `.applyListChange(reply)` | After an add, rename or removal, the store waits for any pending fetch, then requests the catalogue for `reply.catalogue_version` and the model states. It applies `reply.checkpoint` and refreshes `webui.jobs` when the reply includes a job. If the refresh fails, the store logs the error and returns the server’s reply. The next system poll retries the refresh. Models also calls `checkRoute()` for an unknown id. `.recent` and `.selected` skip removed ids even if `localStorage` still holds them. |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.refreshList()` | Requests current system information after any pending request. Waits for the matching catalogue, including a queued fetch. Models and Classify use this when a training run or import may have just added a model. |
-| `.selected(task)`, `.select(task, id)` | A pinned model takes priority. Otherwise the task uses the remembered model on disk, then the recommended one, then the first available model, or `null` if none exists. If the browser refuses to save `webui.checkpoint.<task>` in local storage, `unsavedSelections` keeps the choice for this page. |
-| `.availability(task)` | Returns `{state, entry}` with state `ready`, `downloading`, `missing` or `unusable`. If `.selected(task)` returns `null` and `.offered(task)` is a built-in model or a folder import, the state is `unusable`. For `missing` the entry is `.offered(task)`. |
+| `.selected(task)`, `.select(task, id)` | A pinned model takes priority (`null` when it is not on disk). Otherwise the task uses the remembered model on disk, then the recommended one, then the first available model, or `null` if none exists. If the browser refuses to save `webui.checkpoint.<task>` in local storage, `unsavedSelections` keeps the choice for this page. |
+| `.availability(task)` | Returns `{state, entry}` with state `ready`, `downloading`, `missing` or `unusable`. If `.selected(task)` returns `null` and `.offered(task)` is a built-in model or a folder import, the state is `unusable`. For `missing` the entry is `.offered(task)`. A pinned model answers for itself (`.availabilityOf(entry)`), except one trained here. |
+| `.pin(task, id, onChoose)` | This page's model of the task, whatever is remembered or another tab chooses; `null` ends it. The model choice then calls `onChoose(id)`, when given, in place of `select` |
+| `.videoEntry(task)` | The model of the task's Video mode among those with `takes_video`: of those on disk the remembered, the recommended or the first one; else the one downloading; else the one to download |
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
@@ -131,7 +133,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 The store renders the Home tiles and the model choice
-`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe and
+`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe, Cut Out and
 Classify. See [`DESIGN.md`](../DESIGN.md) for the order and layout.
 Classify links to “All trained models” on Train. The other choices link to
 “More models” on Models. The store also renders
@@ -1125,6 +1127,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js` and `blur.js` configure it:
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; the others have none) |
 | Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
+| Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
 | Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
@@ -1279,8 +1282,9 @@ Cut Out (`client/js/cutout.js`, [`DESIGN.md`](../DESIGN.md) "Cut Out"): a tile
 picture screen (above) for `task` and output `kind` `cutout` and
 `POST /api/cutout`. Unlike Image Enlarge its model is a download: the
 checkpoint panel `#cutout-checkpoint-panel` offers it while none is on disk
-(`checkpoints.js` has `cutout` in `TASKS`, `SCREEN_OF_TASK` and `SUBMIT`, not
-in `CHOICE_TASKS`: no model choice and no swap note). The result is an RGBA
+(`cutout` is in `CHOICE_TASKS` of `checkpoints.js`, so the Picture mode has the
+model choice, the memory warning and the swap note). `modelNote` words
+`#cutout-people-note` from the entry's `takes_video` and `ram_bytes`. The result is an RGBA
 PNG of the input's size. Every compare view (`.compare`), card picture
 (`.image-card-open`) and chosen-picture preview (`.image-choice-figure img`)
 lies on a CSS checkerboard (a `conic-gradient` of `--bs-secondary-bg` over
@@ -1307,6 +1311,10 @@ keeps driving) and `#screen-cutout-video`, made by `webui.createVideoMode`
 (prefix `cutout-video`, task `cutout`, kind `video_cutout`,
 `POST /api/cutout/video`; no "becomes" size). No navigation entry or Home
 tile is added; the tile says "Remove the background of an image or a video."
+While a Video mode shows, `pinVideoModel` pins `store.videoEntry(task)`, again at
+each store change, and ends the pin when the mode is left: the remembered
+Picture choice stays. Home's "Cut Out video" button asks the same entry for its
+"Needs a download".
 While the Video mode shows, the checkpoint panel `#cutout-checkpoint-panel`
 is moved into `#cutout-video-checkpoint-place` (and back for the Picture
 mode), so the download is offered in both with the same words; the video

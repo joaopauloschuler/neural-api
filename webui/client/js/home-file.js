@@ -50,11 +50,13 @@
     toolButtons.forEach(function (button) {
       var target = webui.fileTargets[button.getAttribute('data-file-target')];
       var task = button.getAttribute('data-task');
+      var videoEntry = /\/video$/.test(button.getAttribute('data-file-target')) ? webui.checkpoints.videoEntry(task) : null;
       button.hidden = button.getAttribute('data-file-kind').split(' ').indexOf(kind) < 0 ||
         Boolean(target.isOffered && !target.isOffered());
       if (task) {
         button.querySelector('.home-file-hint').hidden = !webui.checkpoints.reply ||
-          webui.checkpoints.availability(task).state !== 'missing';
+          (videoEntry ? webui.checkpoints.availabilityOf(videoEntry)
+            : webui.checkpoints.availability(task)).state !== 'missing';
       }
     });
   }
