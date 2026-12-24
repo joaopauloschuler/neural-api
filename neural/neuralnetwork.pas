@@ -94948,6 +94948,9 @@ begin
   if (not Assigned(FWeightOwner)) or (FWeightOwner.ClassType <> ClassType) or
     (not OpenCLWeightsShareable()) then exit;
   OwnerDotCL := TNNetConvolutionBase(FWeightOwner).LendOpenCLWeights();
+  // The owner's net is not arming: a strip upload now left its buffer there.
+  if Assigned(FWeightOwner.FNN) and (FWeightOwner.FNN <> FNN) then
+    FreeAndNil(FWeightOwner.FNN.FWeightUploadStrip);
   if not Assigned(OwnerDotCL) then exit;
   Result := FDotCL.PrepareForComputeBorrowingWeights(OwnerDotCL, pNumBs,
     FVectorSize, FFP16Active);
@@ -152897,11 +152900,14 @@ begin
   FBorrowedOpenCLContext := Owner.FDotProductKernel.Context;
   FBorrowedOpenCLProgram := Owner.FDotProductKernel.Prog;
   LastLayerIdx := GetLastLayerIdx();
-  for LayerCnt := 0 to LastLayerIdx do
-  begin
-    FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
+  try
+    for LayerCnt := 0 to LastLayerIdx do
+    begin
+      FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
+    end;
+  finally
+    FreeAndNil(FWeightUploadStrip);
   end;
-  FreeAndNil(FWeightUploadStrip);
   ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
@@ -152936,11 +152942,14 @@ begin
     exit;
   end;
   LastLayerIdx := GetLastLayerIdx();
-  for LayerCnt := 0 to LastLayerIdx do
-  begin
-    FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
+  try
+    for LayerCnt := 0 to LastLayerIdx do
+    begin
+      FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
+    end;
+  finally
+    FreeAndNil(FWeightUploadStrip);
   end;
-  FreeAndNil(FWeightUploadStrip);
   ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
