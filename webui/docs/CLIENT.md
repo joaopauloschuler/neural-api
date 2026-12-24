@@ -73,6 +73,7 @@ scripts loaded after it.
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll); while the tab is hidden they wait until it shows |
 | `webui.askBeforeUnload(isNeeded)` | The browser asks before the page closes or reloads while any registered `isNeeded()` is true; a route change never asks |
 | `webui.guardUpload(dialogElement)` | Asks above the dialog's footer before an upload is thrown away. The upload code calls `.setSending(isSending)`; while true, closing the dialog shows “Keep sending” and “Stop and close”, and `askBeforeUnload` asks too. `.ask(stopLabel, onStop)` asks for another way out, or calls `onStop` at once when nothing is being sent. `.hide()` closes without asking (route changes) |
+| `webui.uploadFileProblem(file, extension, noun)`, `webui.nameSuggestion(field)`, `webui.cancelUpload(operation)` | For the upload dialogs: the sentence that refuses a missing, wrongly named or empty file, else `''`; `.suggest(name)` fills a name field the user has not typed in, `.forget()` starts anew; stops an upload of `webui.uploadFolder` |
 | `webui.copyText(button, text, manualCopy, feedbackSignal)` | On success, announces “Copied” and changes the button label for 1.5 s. Aborting the optional `feedbackSignal` suppresses late success and restores the label. On clipboard refusal, calls the optional `manualCopy` callback or tries `execCommand('copy')` with a hidden text box. |
 | `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
@@ -896,6 +897,27 @@ fits only that cropped copy; when either is missing or cannot be read, the choic
 fails with a sentence and Generate stays disabled. The marking also comes back
 with Undo of Reuse settings.
 
+**Style** (`client/js/image-styles.js`): for a model with `limits.styles`
+(Stable Diffusion), `#image-style-box` under Advanced holds the select
+`#image-style` ("None" first), "Style strength" (shown only with a style), "Add
+a style", "Delete style" and the reason a request failed, with "Try again" when
+the list could not be read. `webui.createImageStyles(onChange, onGone)` reads
+[`GET /api/image-styles`](API.md#get-apiimage-styles-post-apiimage-styles-delete-apiimage-stylesid)
+when the box first shows, when the tab shows again and when contact is back. The
+form remembers `style` (`{id, name}` or null) and `styleStrength`. A chosen style
+the list lacks is looked up again before it counts as deleted; until then, also
+while the list cannot be read, it stays chosen and is sent. Then Style becomes
+None and `#image-reuse-note` says so: "This image was made with the style Ink,
+which was deleted; Style was set to None." after Reuse settings, else "The style
+Ink was deleted; Style was set to None." Undo of Reuse settings stays. A refused
+`style_unknown` on Generate also sets None. A model without styles hides the box,
+sends no style and keeps the choice. The caption adds "style Ink (0.8)".
+
+The dialog `#add-style-dialog` sends one file with `webui.uploadFolder` and
+shares `webui.uploadFileProblem`, `webui.nameSuggestion` and
+`webui.cancelUpload` with "Add a chat model". An error stays in the dialog; the
+new style is chosen.
+
 ## Music
 
 Music (`client/js/music.js`): the slider range and default length, the
@@ -1418,7 +1440,7 @@ controls, form state and download watcher. The dialogs use the shared
 `tpl-image-import-controls` template.
 
 **Folder uploads.** `webui.uploadFolder` (`client/js/webui.js`) sends the
-chunks for Datasets and for "Add a chat model". Each chunk has 150 s. After no
+chunks for Datasets, "Add a chat model" and "Add a style". Each chunk has 150 s. After no
 answer, 408, 429 `busy`, 502, 503, 504 or 409 `upload_position` it waits, reads
 the [upload's position](API.md#folder-imports) and continues there. The waits
 are 1, 2, 4, 8, 15 and then 30 s, at most 10 in a row; an accepted chunk starts

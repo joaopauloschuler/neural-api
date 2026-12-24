@@ -55,6 +55,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   refines it. Stable Diffusion can also start from a picture you choose: "How
   much to change" sets whether the result stays close to it or follows the
   description, and "Change only a part" changes only what you paint over.
+  **Add a style** under Advanced uploads a LoRA file for Stable Diffusion 1.5
+  (`.safetensors`, at most 1 GB); then choose it and its strength.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video
@@ -554,6 +556,8 @@ another address on a network you do not trust. The details are in
   files until no conversation uses them, the program stops, or the limit of
   kept files pushes out the least recently used; then the page asks to add
   them again. Other chat models are text only.
+- An image uses at most one style, and only Stable Diffusion takes one. LCM
+  styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10
