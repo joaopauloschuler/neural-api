@@ -4885,6 +4885,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' [{"name": "a", "type": "' + FieldType + '"}]', '{"a": ' + Text + '}');
     end;
 
+    // The most fields, each a list of texts that may be left out: f1 to f20.
+    function TwentyListFields(): string;
+    var
+      FieldPos: integer;
+    begin
+      Result := '';
+      for FieldPos := 1 to 20 do
+      begin
+        if FieldPos > 1 then Result := Result + ', ';
+        Result := Result + Format('{"name": "f%d", "type": "text_list",' +
+          ' "required": false}', [FieldPos]);
+      end;
+      Result := '"answer_format": "fields", "answer_fields": [' + Result + ']';
+    end;
+
     // Each printable ASCII character and some longer ones, alone and in a
     // text, as one of two choices: exactly the choices are accepted.
     function AreChoicesExact(): boolean;
@@ -4966,6 +4981,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       not Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7, "c": "x"}') and
       not Accepts(csTwoFields, '{}'),
       'chat: only a field that is not required may be left out');
+    Check(Accepts(TwentyListFields(), '{}') and
+      Accepts(TwentyListFields(), '{"f1": ["x"], "f20": []}') and
+      not Accepts(TwentyListFields(), '{"f20": [], "f1": []}'),
+      'chat: 20 fields that may all be left out keep their order');
     Check(Accepts('"response_format": null, "answer_format": "yes_no"', 'Yes'),
       'chat: "response_format": null counts as absent');
     Check(Accepts(csObjectFormat, '{"a": [1]}') and Accepts(csObjectFormat, '{}')

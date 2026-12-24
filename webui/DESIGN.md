@@ -594,8 +594,8 @@ Answer format, under the instructions:
   has no name.", "Field 3 in Chat settings repeats an earlier name.", "The name
   of field 2 in Chat settings is too long. …" or "… has a tab or an invisible
   character. …".
-- An answer with a format has no reasoning block. JSON and Fields show in a code block; a
-  choice shows exactly as typed, not as Markdown.
+- An answer with a format has no reasoning block. JSON and Fields show in a code
+  block; a choice shows exactly as typed, not as Markdown.
 
 Saved instructions, under `#chat-system-prompt`:
 

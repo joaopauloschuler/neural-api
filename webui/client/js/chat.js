@@ -2907,6 +2907,16 @@
     return format === 'fields' ? readAnswerFields(conversation.answerFields || []).reason : '';
   }
 
+  // Puts an answer field in the controls of a row, except in a name box with the focus.
+  function fillAnswerField(row, answerField) {
+    var nameInput = webui.field(row, 'name');
+    if (nameInput !== document.activeElement) {
+      nameInput.value = answerField.name;
+    }
+    webui.field(row, 'type').value = answerField.type;
+    webui.field(row, 'required').checked = answerField.required;
+  }
+
   // A row of the settings panel for an answer field.
   function buildAnswerField(answerField) {
     var row = webui.cloneTemplate('tpl-chat-answer-field');
@@ -2918,9 +2928,7 @@
     var title = webui.field(row, 'title');
     title.id = newId('answer-field-');
     row.setAttribute('aria-labelledby', title.id);
-    webui.field(row, 'name').value = answerField.name;
-    webui.field(row, 'type').value = answerField.type;
-    webui.field(row, 'required').checked = answerField.required;
+    fillAnswerField(row, answerField);
     return row;
   }
 
@@ -2935,13 +2943,45 @@
     });
   }
 
-  // The rows of the conversation's answer fields. A change from another tab waits while the focus is in a row.
+  // Shows these answer fields without replacing the row with the focus: the user may be typing in it.
+  function replaceOtherAnswerFields(focusedRow, fields) {
+    var rows = Array.from(answerFieldList.children);
+    var rowPos = rows.indexOf(focusedRow);
+    var focusedText = JSON.stringify(shownAnswerFields()[rowPos]);
+    var fieldTexts = fields.map(function (answerField) {
+      return JSON.stringify(answerField);
+    });
+    var fieldPos = fieldTexts[rowPos] === focusedText ? rowPos : fieldTexts.indexOf(focusedText);
+    var isInFields = fieldPos >= 0;
+    if (!isInFields) {
+      // Another tab changed this field, or removed it when the count differs.
+      isInFields = fields.length === rows.length;
+      fieldPos = Math.min(rowPos, fields.length);
+      if (isInFields) {
+        fillAnswerField(focusedRow, fields[fieldPos]);
+      }
+    }
+    rows.forEach(function (row) {
+      if (row !== focusedRow) {
+        row.remove();
+      }
+    });
+    focusedRow.before.apply(focusedRow, fields.slice(0, fieldPos).map(buildAnswerField));
+    focusedRow.after.apply(focusedRow, fields.slice(isInFields ? fieldPos + 1 : fieldPos).map(buildAnswerField));
+  }
+
+  // The rows of the conversation's answer fields. A name box with the focus keeps its text.
   function renderAnswerFields(conversation) {
     var fields = conversation && conversation.answerFields || [];
     var conversationId = conversation ? conversation.id : null;
-    var hasFocus = answerFieldList.contains(document.activeElement) && answerFieldsConversationId === conversationId;
-    if (!hasFocus && JSON.stringify(shownAnswerFields()) !== JSON.stringify(fields)) {
-      answerFieldList.replaceChildren.apply(answerFieldList, fields.map(buildAnswerField));
+    var focusedRow = answerFieldsConversationId === conversationId && answerFieldList.contains(document.activeElement)
+      ? document.activeElement.closest('.chat-answer-field') : null;
+    if (JSON.stringify(shownAnswerFields()) !== JSON.stringify(fields)) {
+      if (focusedRow) {
+        replaceOtherAnswerFields(focusedRow, fields);
+      } else {
+        answerFieldList.replaceChildren.apply(answerFieldList, fields.map(buildAnswerField));
+      }
     }
     answerFieldsConversationId = conversationId;
     var invalidPos = answerFormatSelect.value === 'fields' ? readAnswerFields(shownAnswerFields()).invalidPos : -1;
@@ -5263,11 +5303,9 @@
     answerChoicesBox.addEventListener('input', chooseAnswerFormat);
     answerFieldList.addEventListener('input', chooseAnswerFormat);
     answerFieldList.addEventListener('click', onAnswerFieldClick);
-    // Shows what another tab changed while the focus was in a row.
-    answerFieldList.addEventListener('focusout', function (event) {
-      if (event.relatedTarget && !answerFieldList.contains(event.relatedTarget)) {
-        window.setTimeout(renderAnswerFormat);
-      }
+    // Shows what another tab did to the name or the row that had the focus.
+    answerFieldList.addEventListener('focusout', function () {
+      window.setTimeout(renderAnswerFormat);
     });
     addAnswerFieldButton.addEventListener('click', addAnswerField);
     byId('chat-creativity').addEventListener('input', function (event) {
