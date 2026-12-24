@@ -135,6 +135,7 @@ type
     procedure TestRestartThroughRedirectKeepsTokenHome;
     procedure TestResumeNeedsSameURLAndValidInfo;
     procedure TestPartKeptAfterCancelAndErrors;
+    procedure TestCancelBeforeResumedBodyKeepsPart;
     procedure TestForceDownloadIgnoresPart;
     procedure TestPartInUseIsRefused;
   end;
@@ -1630,6 +1631,36 @@ begin
   finally
     Fetcher.Free;
   end;
+end;
+
+// fphttpclient stops in the middle of the headers and still writes its buffer.
+procedure TTestNeuralHFHub.TestCancelBeforeResumedBodyKeepsPart;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    FServerThread.WeightsETag := '"v1"';
+    FetchCutWeights(Fetcher, 100000);
+    FServerThread.CancelFetcherOnGet := Fetcher;
+    try
+      Fetcher.FetchFile(TestRepoId, 'weights.bin');
+      Fail('cancel must raise');
+    except
+      on EHubCancelled do ;
+    end;
+    FServerThread.CancelFetcherOnGet := nil;
+    AssertTrue('the part is unchanged', ReadWholeFile(PartFileName) =
+      Copy(TestWeightsBody('a'), 1, 100000));
+    Fetcher.Free;
+    Fetcher := THubFetcher.Create;
+    Fetcher.Endpoint := FEndpoint;
+    Fetcher.FetchFile(TestRepoId, 'weights.bin');
+  finally
+    Fetcher.Free;
+  end;
+  CheckWeights('after the cancel', 'a');
+  AssertEquals('bytes=100000-|"v1" []', FServerThread.RangeLog[2]);
 end;
 
 procedure TTestNeuralHFHub.TestForceDownloadIgnoresPart;

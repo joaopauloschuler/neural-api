@@ -624,7 +624,10 @@ end;
 function THubHTTPClient.ReadResponseHeaders: integer;
 begin
   Result := inherited ReadResponseHeaders;
-  if Assigned(FOnResponseHead) and not Terminated then
+  // fphttpclient would write its buffer, header lines too, at the stream's start
+  if Terminated then
+    raise EHTTPClient.Create('stopped while reading the response headers');
+  if Assigned(FOnResponseHead) then
     FOnResponseHead(Self, Result);
 end;
 
