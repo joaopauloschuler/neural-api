@@ -65,6 +65,9 @@ type
     StartLine, EndLine: integer;
     Content: string;   // exactly the text between the tags
     HasClosingTag: boolean;
+    // A <replaceinfile> without its two texts, or whose texts seem to hold its own tags,
+    // so that it may have ended too early. The reply is not read behind it.
+    IsUnclear: boolean;
   end;
   TNCFileTags = array of TNCFileTag;
 
@@ -98,7 +101,7 @@ function FindClosingTag(Kind: TNCTagKind; const Reply: string;
 // Each ends at its first closing tag. False when anything but blanks is beside them.
 function ReadReplacedTexts(const Content: string; out OldText, NewText: string): boolean;
 // The first <runcode> or <final_answer> outside the file tags decides the kind.
-// Text inside a tag, or after an unclosed file tag, is never read as tags.
+// Text inside a tag, or after an unclosed or unclear file tag, is never read as tags.
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
 // The next <Name> or <Name Arguments> at the start of a line of Prose, from FromPos
 // on, which moves behind it. False when there is none.
@@ -314,12 +317,32 @@ begin
     (Trim(Copy(Content, Position, MaxInt)) = '');
 end;
 
+// Whether Prose, which follows a <replaceinfile>, holds a closing tag of one that is not
+// quoted in backticks.
+function HasStrayClosingTag(const Prose: string): boolean;
+var
+  CloseTag, LowerProse: string;
+  ClosePos: integer;
+begin
+  LowerProse := LowerCase(Prose);
+  for CloseTag in TStringArray.Create('</old>', '</new>', ClosingTag(ntkReplaceInFile)) do
+  begin
+    ClosePos := Pos(CloseTag, LowerProse);
+    while ClosePos > 0 do
+    begin
+      if (ClosePos = 1) or (Prose[ClosePos - 1] <> '`') then exit(true);
+      ClosePos := PosEx(CloseTag, LowerProse, ClosePos + 1);
+    end;
+  end;
+  Result := false;
+end;
+
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
 var
-  Position, ClosePos: integer;
+  Position, ClosePos, FirstReplacement: integer;
   Tag: TNCOpeningTag;
-  TagBody: string;
-  IsClosed: boolean;
+  TagBody, OldText, NewText: string;
+  IsClosed, EndedEarly: boolean;
 
   // <savetofile> and <savetofile></savetofile> name the tag in a sentence.
   function IsMention(): boolean;
@@ -339,7 +362,24 @@ var
       EndLine := Tag.EndLine;
       Content := TagBody;
       HasClosingTag := IsClosed;
+      IsUnclear := false;
+      if (Kind <> ntkReplaceInFile) or not IsClosed then exit;
+      if FirstReplacement < 0 then FirstReplacement := High(Result.Files);
+      // Without any text it only fails: there is no text that could hold tags.
+      IsUnclear := (Trim(TagBody) <> '') and
+        (not ReadReplacedTexts(TagBody, OldText, NewText) or (Pos('</old>', NewText) > 0)
+        or (Pos('<' + csTagNames[Kind], LowerCase(TagBody)) > 0));
     end;
+  end;
+
+  // EndedEarly: it shows that a <replaceinfile> before it ended at a tag in its text.
+  procedure TakeProse(const Text: string; out EndedEarly: boolean);
+  begin
+    Result.Prose := Result.Prose + Text;
+    EndedEarly := (FirstReplacement >= 0) and HasStrayClosingTag(Text);
+    if not EndedEarly then exit;
+    SetLength(Result.Files, FirstReplacement + 1);
+    Result.Files[FirstReplacement].IsUnclear := true;
   end;
 
   procedure TakeBlock();
@@ -361,6 +401,7 @@ begin
   Result.HasClosingTag := false;
   Result.Files := nil;
   Result.Prose := '';
+  FirstReplacement := -1;
   Position := AnswerStart(Reply);
   if Position = 0 then exit;
   while NextOpeningTag(Reply, Position, {MayContinue=}false, Tag) = otsWhole do
@@ -369,7 +410,8 @@ begin
     IsClosed := ClosePos > 0;
     if not IsClosed then ClosePos := Length(Reply) + 1;
     TagBody := Copy(Reply, Tag.BodyStart, ClosePos - Tag.BodyStart);
-    Result.Prose := Result.Prose + Copy(Reply, Position, Tag.TagStart - Position);
+    TakeProse(Copy(Reply, Position, Tag.TagStart - Position), EndedEarly);
+    if EndedEarly then exit;
     if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then
     begin
       TakeBlock();
@@ -381,10 +423,10 @@ begin
       continue;
     end;
     AddFile();
-    if not IsClosed then exit;
+    if not IsClosed or Result.Files[High(Result.Files)].IsUnclear then exit;
     Position := ClosePos + Length(ClosingTag(Tag.Kind));
   end;
-  Result.Prose := Result.Prose + Copy(Reply, Position, MaxInt);
+  TakeProse(Copy(Reply, Position, MaxInt), EndedEarly);
 end;
 
 function NextOtherTag(const Prose: string; var FromPos: integer;

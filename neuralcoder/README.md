@@ -43,19 +43,28 @@ starts. `--help` lists all options.
 | `<final_answer>` | ends the turn with the answer |
 
 The texts between the tags are taken as they are, line breaks included, up to the first
-closing tag. A reply runs its `<savetofile>` tags first, then the other file tags in
-their order, then the commands. After a file tag that fails, nothing else of the reply
-runs; what was written before it stays.
+closing tag; only `<replaceinfile>` has a rule for line breaks, see below. A reply runs
+its `<savetofile>` tags first, then the other file tags in their order, then the
+commands. After a file tag that fails, nothing else of the reply runs; what was written
+before it stays.
 
 `<replaceinfile>` changes a file only when the old text occurs in it exactly once. The
 match is exact; only in a file with CRLF line breaks, those of both texts count as CRLF.
 Otherwise the model is told how often and at which lines the text occurs, or which line
 comes closest. `startline="N"` says in which line the old text starts, and `endline="N"`
-which line it may not pass: a match elsewhere does not count. The lines are those of the
-file when the tag runs, after the tags before it. An empty `<new></new>`
+which line it may not pass: a match elsewhere does not count. The lines are those that
+the file had before the first `<replaceinfile>` of the reply. An empty `<new></new>`
 deletes. The tag refuses a file with a NUL byte or more than 64 MB, and texts that would
-join two lines only because a line break is missing in the new one. A text that holds
-`</old>`, `</new>` or `</replaceinfile>` itself needs a command instead.
+join two lines only because a line break is missing in the new one.
+
+One line break right after `<old>` or `<new>` is not part of the text, so the tags may
+stand on lines of their own; the old text then matches only from the start of a line. When
+only one of the two texts is written this way, the line break before its closing tag makes
+no difference. The last line break of the old text also matches the end of a file that has
+none there, and the file keeps its end.
+
+A text that holds `</old>`, `</new>` or a `<replaceinfile>` tag itself needs a command
+instead: the tag fails, and nothing behind it in the reply is read.
 
 The new content goes to a temporary file in the same folder, which then takes the place of
 the old one, so a full disk leaves the old file. A file with several hard links, of another
@@ -74,8 +83,8 @@ NeuralCoder shows each command block and each file write and asks before it
 acts. For a file it says whether it is created or replaced, with the line counts. For a
 `<replaceinfile>` it shows the removed (`-`) and added (`+`) lines, up to 40 before `f`
 shows all, and says so when they differ only in blanks. Control characters, invisible ones
-and blanks other than the space, tab and line break are shown as escapes. When the file changes before the answer, nothing is written.
-`--auto-approve on` or `/auto-approve on` stops the questions.
+and blanks other than the space, tab and line break are shown as escapes. When the file
+changes before the answer, nothing is written. `--auto-approve on` or `/auto-approve on` stops the questions.
 
 ## Interactive session
 

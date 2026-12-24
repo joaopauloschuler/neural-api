@@ -39,6 +39,11 @@ type
     // Lines from 1, 0 for none: the first line of the old text is at StartLine, and
     // its last line not behind EndLine. Other matches do not count.
     StartLine, EndLine: integer;
+    // The old text matches only from the start of a line.
+    StartsLine: boolean;
+    // The last line break of the old text also matches the end of a file without one,
+    // and a change that would join two lines is refused.
+    KeepsLines: boolean;
     Advice: string;              // ends the message about several matches
   end;
 
@@ -57,9 +62,9 @@ function ReadEditedFile(const FileName: string;
 // Content with CRLF line breaks, those of both texts are taken as CRLF.
 function PlanReplacement(const Content: string;
   const Request: TNCReplaceRequest): TNCReplacement;
-// Whether two lines would become one only because OldText starts or ends with a line
-// break and NewText does not.
-function JoinsLines(const OldText, NewText: string): boolean;
+// The request of a <replaceinfile>: without the line breaks that only put its tags on
+// lines of their own.
+function TagReplaceRequest(const OldText, NewText: string): TNCReplaceRequest;
 // Writes a new file beside Target, gives it the owner and permissions of Target and
 // renames it to Target. Where that cannot be, or Target has other hard links, Target
 // itself is written. It keeps its content when a step fails.
@@ -130,16 +135,21 @@ begin
   SetLength(Result, MatchCount);
 end;
 
-// The line of the first character of OldText at each of Matches; a line break at the
-// start of OldText ends the line before.
-function MatchLines(const Matches: TIntegers; const OldText, Content: string): TIntegers;
-var
-  MatchPos, CharPos, Line, FirstOffset: integer;
+// How many line breaks OldText starts with; 0 when it has nothing else.
+function LeadingBreakBytes(const OldText: string): integer;
 begin
-  FirstOffset := 0;
-  while (FirstOffset < Length(OldText)) and (OldText[FirstOffset + 1] in csLineBreaks) do
-    Inc(FirstOffset);
-  if FirstOffset = Length(OldText) then FirstOffset := 0;
+  Result := 0;
+  while (Result < Length(OldText)) and (OldText[Result + 1] in csLineBreaks) do
+    Inc(Result);
+  if Result = Length(OldText) then Result := 0;
+end;
+
+// The line of the character FirstOffset bytes behind each of Matches.
+function MatchLines(const Matches: TIntegers; FirstOffset: integer;
+  const Content: string): TIntegers;
+var
+  MatchPos, CharPos, Line: integer;
+begin
   SetLength(Result, Length(Matches));
   Line := 1;
   CharPos := 1;
@@ -351,12 +361,50 @@ begin
     QuotedLine(OldLines[OldPos], DifferencePos)]);
 end;
 
+function TagReplaceRequest(const OldText, NewText: string): TNCReplaceRequest;
+var
+  IsNewOnOwnLines, OldEndsLine, NewEndsLine: boolean;
+
+  // Takes one line break from the start of Text.
+  function TakeFirstBreak(var Text: string): boolean;
+  begin
+    Result := AnsiStartsStr(#10, Text) or AnsiStartsStr(#13#10, Text);
+    if Result then Delete(Text, 1, Pos(#10, Text));
+  end;
+
+begin
+  Result := Default(TNCReplaceRequest);
+  Result.OldText := OldText;
+  Result.NewText := NewText;
+  Result.KeepsLines := true;
+  Result.StartsLine := TakeFirstBreak(Result.OldText);
+  IsNewOnOwnLines := TakeFirstBreak(Result.NewText);
+  OldEndsLine := AnsiEndsStr(#10, Result.OldText);
+  NewEndsLine := AnsiEndsStr(#10, Result.NewText);
+  // Only one of the texts has its closing tag on a line of its own.
+  if Result.StartsLine and OldEndsLine and not NewEndsLine and (Result.NewText <> '') then
+    Result.NewText := Result.NewText + #10
+  else if IsNewOnOwnLines and NewEndsLine and not OldEndsLine then
+    SetLength(Result.NewText, Length(Result.NewText) - 1 -
+      Ord(AnsiEndsStr(#13#10, Result.NewText)));
+end;
+
+// Whether a line of Content starts at Position; a byte order mark is not part of it.
+function IsLineStart(const Content: string; Position: integer): boolean;
+const
+  csByteOrderMark = #$EF#$BB#$BF;
+begin
+  Result := (Position = 1) or (Content[Position - 1] = #10) or
+    ((Position = 4) and AnsiStartsStr(csByteOrderMark, Content));
+end;
+
 function PlanReplacement(const Content: string;
   const Request: TNCReplaceRequest): TNCReplacement;
 var
   OldText, NewText, InnerText, Hint: string;
+  Searched, AddedBreak: string; // Content, with AddedBreak at its end
   Matches, Lines: TIntegers;
-  MatchPos, MatchCount, InnerBreaks: integer;
+  MatchPos, MatchCount, InnerBreaks, FirstOffset: integer;
 
   function WithCRLF(const S: string): string;
   begin
@@ -374,21 +422,51 @@ begin
   end;
   if OldText = NewText then
     raise EEditError.Create('the old text and the new text are the same');
+  AddedBreak := '';
+  if Request.KeepsLines and AnsiEndsStr(#10, OldText) then
+  begin
+    if (NewText <> '') and not AnsiEndsStr(#10, NewText) then
+      raise EEditError.Create('the old text ends with a line break and the new text does' +
+        ' not, which would join two lines. End both with a line break or neither');
+    if (Content <> '') and not AnsiEndsStr(#10, Content) then
+      AddedBreak := IfThen(UsesCRLF(Content), #13#10, #10);
+  end;
+  Searched := Content + AddedBreak;
   InnerText := TrimSet(OldText, csLineBreaks);
-  Matches := FindMatches(OldText, Content, not Request.ReplacesAll);
+  // Without StartsLine, line breaks at the start of the old text end the line before.
+  FirstOffset := 0;
+  if not Request.StartsLine then FirstOffset := LeadingBreakBytes(OldText);
+  Matches := FindMatches(OldText, Searched, not Request.ReplacesAll);
+  Hint := '';
+  if Request.StartsLine and (Length(Matches) > 0) then
+  begin
+    MatchCount := 0;
+    for MatchPos := 0 to High(Matches) do
+      if IsLineStart(Searched, Matches[MatchPos]) then
+      begin
+        Matches[MatchCount] := Matches[MatchPos];
+        Inc(MatchCount);
+      end;
+    if MatchCount = 0 then Hint := '. It occurs at ' + LinesText(MatchLines(Matches,
+      FirstOffset, Searched)) + ', but not from the start of the line: give the whole' +
+      ' line with its indentation';
+    SetLength(Matches, MatchCount);
+  end;
   if Length(Matches) = 0 then
   begin
-    if (InnerText <> '') and (InnerText <> OldText) then
+    if (Hint = '') and (InnerText <> '') and (InnerText <> OldText) then
+    begin
       Matches := FindMatches(InnerText, Content, true);
-    if Length(Matches) > 0 then
-      Hint := '. Without the line breaks at its start and end it occurs at ' +
-        LinesText(MatchLines(Matches, InnerText, Content))
-    else Hint := ClosestPlaceText(Content, OldText, Request.StartLine);
+      if Length(Matches) > 0 then
+        Hint := '. Without the line breaks at its start and end it occurs at ' +
+          LinesText(MatchLines(Matches, 0, Content));
+    end;
+    if Hint = '' then Hint := ClosestPlaceText(Content, OldText, Request.StartLine);
     raise EEditError.Create('the old text occurs 0 times; the file is unchanged' + Hint);
   end;
-  Lines := MatchLines(Matches, OldText, Content);
-  if InnerText = '' then InnerBreaks := Max(0, LineBreakCount(OldText) - 1)
-  else InnerBreaks := LineBreakCount(InnerText);
+  Lines := MatchLines(Matches, FirstOffset, Searched);
+  InnerBreaks := Max(0, LineBreakCount(Copy(OldText, FirstOffset + 1, MaxInt)) -
+    Ord(AnsiEndsStr(#10, OldText)));
   Hint := Format('the old text starts at %s, not at startline %d', [LinesText(Lines),
     Request.StartLine]);
   MatchCount := 0;
@@ -412,26 +490,22 @@ begin
     raise EEditError.CreateFmt('the old text occurs %d times, at %s; the file is' +
       ' unchanged. Give a longer old text%s', [MatchCount, LinesText(Lines),
       Request.Advice]);
+  if Request.KeepsLines and (NewText = '') and AnsiEndsStr(#10, OldText) and
+    not IsLineStart(Searched, Matches[0]) then
+    raise EEditError.CreateFmt('the old text starts inside line %d and ends with a line' +
+      ' break: without it two lines would be joined. Give the whole line, or leave the' +
+      ' line break out', [Lines[0]]);
   if Length(Content) + Int64(MatchCount) * (Length(NewText) - Length(OldText)) >=
     High(longint) then raise EEditError.Create('the new content is too large (2 GB or more)');
   Result.OldContent := Content;
-  Result.NewContent := Replaced(Content, NewText, Matches, Length(OldText));
+  Result.NewContent := Replaced(Searched, NewText, Matches, Length(OldText));
+  if (AddedBreak <> '') and AnsiEndsStr(AddedBreak, Result.NewContent) then
+    SetLength(Result.NewContent, Length(Result.NewContent) - Length(AddedBreak));
   Result.Places := LinesText(Lines);
   Result.FirstLine := Lines[0];
   Result.LastLine := Lines[0] + InnerBreaks;
   Result.NewLines := Max(0, InnerBreaks + 1 + LineCount(Result.NewContent) -
     LineCount(Content));
-end;
-
-function JoinsLines(const OldText, NewText: string): boolean;
-var
-  StartsWithBreak, EndsWithBreak: boolean;
-begin
-  StartsWithBreak := (OldText <> '') and (OldText[1] in csLineBreaks);
-  EndsWithBreak := AnsiEndsStr(#10, OldText);
-  if NewText = '' then exit(StartsWithBreak and EndsWithBreak);
-  Result := (StartsWithBreak and not (NewText[1] in csLineBreaks)) or
-    (EndsWithBreak and not AnsiEndsStr(#10, NewText));
 end;
 
 {$IFDEF UNIX}

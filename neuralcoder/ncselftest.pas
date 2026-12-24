@@ -361,6 +361,12 @@ begin
     (ParsedReply.Body = Body), Name);
 end;
 
+procedure CheckUnclear(const Rest: string; IsUnclear: boolean);
+begin
+  Check(ParseReply('<replaceinfile filename="a">' + Rest, false).Files[0].IsUnclear =
+    IsUnclear, 'unclear texts: ' + Rest);
+end;
+
 procedure TestFileTagParser();
 begin
   CheckFiles('<appendtofile filename="b">2'#10'</appendtofile> and' +
@@ -406,6 +412,19 @@ begin
     '<savetofile filename="a" startline="1"></savetofile>', 'replaceinfile|||closed;' +
     'replaceinfile|||closed;replaceinfile|||closed;replaceinfile|||closed;' +
     'savetofile|||closed;', nrkNoTag, '', 'wrong attributes of a file tag');
+  // The first tag may have ended at a tag inside its text: nothing behind it counts.
+  CheckFiles('<replaceinfile filename="a"><old>x</old><new>y</replaceinfile>' +
+    '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
+    'replaceinfile|a|<old>x</old><new>y|closed;', nrkNoTag, '', 'no text ends');
+  CheckFiles('<replaceinfile filename="a"><old>x</old><new>y</new></replaceinfile>' +
+    '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
+    'replaceinfile|a|<old>x</old><new>y</new>|closed;', nrkNoTag, '', 'a stray closing tag');
+  CheckUnclear('<old>x</old><new>y</new></replaceinfile> `</new>` is there', false);
+  CheckUnclear('<old>mv <old> <new></old><new>y</new></replaceinfile>', false);
+  CheckUnclear('<old>x</old><new>y</new></replaceinfile>z</new>', true);
+  CheckUnclear('<old><replaceinfile filename="b"><old>x</old><new>y</new></replaceinfile>' +
+    '</old><new>z</new></replaceinfile>', true);
+  CheckUnclear('<old>x</old><new>y</old><new>z</new></replaceinfile>', true);
 end;
 
 procedure CheckReplacedTexts(const Content, Expected, Name: string);
@@ -1873,6 +1892,45 @@ begin
     'x'#10'b'#10'end;'#10,
     'Replaced line 1 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
 
+  // Tags on lines of their own, in one text or both.
+  CheckChange('a'#10'b'#10, ReplaceTag(#10'a'#10, #10'x'#10'y'#10), 'x'#10'y'#10'b'#10,
+    'Replaced line 1 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, ''), 'a'#10'c'#10,
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, #10), 'a'#10'c'#10,
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, 'x'), 'a'#10'x'#10'c'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('a'#10'  b;'#10, ReplaceTag('b;', #10'b;'#10'  c;'#10), 'a'#10'  b;'#10'  c;'#10,
+    'Replaced line 2 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#10#10'b'#10, ReplaceTag(#10#10'b'#10, #10'b'#10, ' startline="2"'),
+    'a'#10'b'#10,
+    'Replaced lines 2-3 of ''a.txt'' with 1 line: it had 3 lines and has 2 now.');
+  CheckChange(#$EF#$BB#$BF'a'#13#10'b', ReplaceTag(#13#10'a'#13#10, #13#10'x'#13#10),
+    #$EF#$BB#$BF'x'#13#10'b',
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.');
+  // The last line without a line break.
+  CheckChange('a'#10'b', ReplaceTag('b'#10, 'x'#10'y'#10), 'a'#10'x'#10'y',
+    'Replaced line 2 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#13#10'b', ReplaceTag(#10'b'#10, ''), 'a',
+    'Deleted line 2 of ''a.txt'': it had 2 lines and has 1 now.');
+  CheckRefusal('a'#10'b'#10'a', ReplaceTag(#10'a'#10, #10'x'#10), 'occurs 2 times, at' +
+    ' lines 1, 3');
+  CheckRefusal('a'#10'  b'#10, ReplaceTag(#10'b'#10, #10'x'#10), 'occurs 0 times; the file' +
+    ' is unchanged. It occurs at line 2, but not from the start of the line');
+
+  // Both line numbers count from before the first tag.
+  CheckChange('a'#10'e'#10'b'#10'e'#10, ReplaceTag('a'#10, 'a'#10'a'#10'a'#10) +
+    ReplaceTag('e', 'x', ' startline="2"') + ReplaceTag('e', 'y',
+    ' startline="4" endline="4"'), 'a'#10'a'#10'a'#10'x'#10'b'#10'y'#10,
+    'Replaced line 1 of ''a.txt'' with 3 lines: it had 4 lines and has 6 now.'#10 +
+    'Replaced line 4 of ''a.txt'' with 1 line: it had 6 lines and has 6 now.'#10 +
+    'Replaced line 6 of ''a.txt'' with 1 line: it had 6 lines and has 6 now.');
+  Run('a'#10'b'#10'c'#10, ReplaceTag('a'#10, '') + ReplaceTag('c', 'x', ' startline="2"'));
+  Check(Pos('the old text starts at line 2, not at startline 1; the file is unchanged.' +
+    ' The changes before it in this response moved line 2 to line 1', Report) > 0,
+    'a wrong line behind a change: ' + Report);
+
   CheckRefusal('a'#10'b'#10'a'#10, ReplaceTag('a', 'x'), 'the old text occurs 2 times,' +
     ' at lines 1, 3; the file is unchanged. Give a longer old text, or add startline="N"');
   CheckRefusal('aa'#10, ReplaceTag('a', 'x', ' startline="1"'), 'occurs 2 times');
@@ -1886,7 +1944,7 @@ begin
   CheckRefusal('a'#10, ReplaceTag('', 'x'), 'the old text is empty');
   CheckRefusal('a'#10, ReplaceTag('a', 'a'), 'are the same');
   CheckRefusal('a'#10'b'#10, ReplaceTag('a'#10, 'x'), 'would join two lines');
-  CheckRefusal('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, ''), 'would join two lines');
+  CheckRefusal('a'#10'x b'#10'c'#10, ReplaceTag('b'#10, ''), 'inside line 2');
   CheckRefusal('a'#10, ReplaceTag('a', 'x</new>'), 'once each and nothing else');
   CheckRefusal('a'#10, ReplaceTag('a', 'x</replaceinfile>'), 'once each and nothing else');
   CheckRefusal('a'#10, ReplaceTag('a', 'x', ' startline="one"'), 'startline="N"');

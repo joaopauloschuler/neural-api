@@ -101,6 +101,12 @@ type
   TNCArrivedTextSource = function(): string of object;
   TNCReplyRequestEvent = procedure() of object;
 
+  // The lines behind LastLine of a file moved by AddedLines.
+  TNCLineShift = record
+    WriteTarget: string;
+    LastLine, AddedLines: integer;
+  end;
+
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
   TNCAgentLoop = class(TObject)
@@ -125,6 +131,7 @@ type
     FOutputFiles: TNCOutputFiles;
     FFinalAnswer: string;
     FEndedOnSameReply: boolean;
+    FLineShifts: array of TNCLineShift; // by the <replaceinfile> tags of this reply
     FNextReductionStep: integer; // StepCount from which ReduceIfNeeded acts again
     procedure UpdateSystemPrompt();
     procedure SetWorkingDirectory(const Directory: string);
@@ -176,6 +183,9 @@ type
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
       const WriteTarget: string = ''; const Change: string = ''): boolean;
+    // Where Line of the file, counted before the first <replaceinfile> of the reply, is
+    // now. 0 stays 0.
+    function LineNow(const WriteTarget: string; Line: integer): integer;
     // Fills the file fields of Event; returns the line about the file for the model.
     function WriteFile(const FileTag: TNCFileTag; var Event: TNCAgentEvent): string;
     // A reminder when Prose names a program as a tag, else ''. OnlyTools leaves the
@@ -763,34 +773,41 @@ begin
 end;
 
 // The change of a <replaceinfile>, which is not written yet. Raises an exception with
-// the reason when there is none.
-function PlanReplaceTag(const FileTag: TNCFileTag;
-  const WriteTarget: string): TNCReplacement;
+// the reason when there is none. StartLine and EndLine take the place of those of FileTag.
+function PlanReplaceTag(const FileTag: TNCFileTag; const WriteTarget: string;
+  StartLine, EndLine: integer): TNCReplacement;
 var
   Request: TNCReplaceRequest;
-  Content: string;
+  Content, OldText, NewText: string;
 begin
-  Request := Default(TNCReplaceRequest);
-  if not ReadReplacedTexts(FileTag.Content, Request.OldText, Request.NewText) then
+  if FileTag.IsUnclear or not ReadReplacedTexts(FileTag.Content, OldText, NewText) then
     raise EEditError.Create('write <old>the old text</old><new>the new text</new>' +
-      ' between its tags, once each and nothing else. A text that holds one of these' +
-      ' closing tags itself needs a command instead.');
+      ' between its tags, once each and nothing else. A text that holds </old>, </new>' +
+      ' or a <replaceinfile> tag itself needs a command instead.' + IfThen(
+      FileTag.IsUnclear, ' Nothing behind this tag was read.'));
+  Request := TagReplaceRequest(OldText, NewText);
   if Request.OldText = '' then
     raise EEditError.Create('the old text is empty. Use <appendtofile> to add to the' +
       ' end of a file.');
-  if JoinsLines(Request.OldText, Request.NewText) then
-    raise EEditError.Create('the old text starts or ends with a line break and the new' +
-      ' text does not, which would join two lines. Start both texts right after their' +
-      ' opening tags, and end both with a line break or neither.');
   if Pos(#0, Request.NewText) > 0 then
     raise EEditError.Create('the new text holds a NUL byte.');
-  Request.StartLine := FileTag.StartLine;
-  Request.EndLine := FileTag.EndLine;
+  Request.StartLine := StartLine;
+  Request.EndLine := EndLine;
   if FileTag.StartLine = 0 then Request.Advice := ', or add startline="N" to the tag';
   Content := ReadEditedFile(WriteTarget, csMaxEditedBytes);
   if Pos(#0, Content) > 0 then
     raise EEditError.Create('the file is not text: it holds a NUL byte.');
   Result := PlanReplacement(Content, Request);
+end;
+
+function TNCAgentLoop.LineNow(const WriteTarget: string; Line: integer): integer;
+var
+  Shift: TNCLineShift;
+begin
+  Result := Line;
+  for Shift in FLineShifts do
+    if (Shift.WriteTarget = WriteTarget) and (Result > Shift.LastLine) then
+      Inc(Result, Shift.AddedLines);
 end;
 
 function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
@@ -800,6 +817,7 @@ var
   Change: TNCWriteChange;
   Replacement: TNCReplacement;
   IsReplacement: boolean;
+  StartLine: integer;
 
   function Failure(const Reason: string): string;
   begin
@@ -826,10 +844,14 @@ begin
   Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
   if IsReplacement then
   begin
+    StartLine := LineNow(Event.WriteTarget, FileTag.StartLine);
     try
-      Replacement := PlanReplaceTag(FileTag, Event.WriteTarget);
+      Replacement := PlanReplaceTag(FileTag, Event.WriteTarget, StartLine,
+        LineNow(Event.WriteTarget, FileTag.EndLine));
     except
-      on E: Exception do exit(Failure(E.Message));
+      on E: Exception do exit(Failure(E.Message + IfThen(StartLine <> FileTag.StartLine,
+        Format('. The changes before it in this response moved line %d to line %d',
+        [FileTag.StartLine, StartLine]))));
     end;
     ShownContent := ReplacementDiff(Replacement);
     Question := ReplacementQuestionText(Replacement);
@@ -855,6 +877,14 @@ begin
         Replacement.OldContent then raise EEditError.Create('the file was changed by' +
         ' something else before this change was approved. Look at it again.');
       ReplaceFile(Event.WriteTarget, Replacement.NewContent);
+      SetLength(FLineShifts, Length(FLineShifts) + 1);
+      with FLineShifts[High(FLineShifts)] do
+      begin
+        WriteTarget := Event.WriteTarget;
+        LastLine := Replacement.LastLine;
+        AddedLines := LineCount(Replacement.NewContent) -
+          LineCount(Replacement.OldContent);
+      end;
       Event.FileSize := Length(Replacement.NewContent);
       Event.WriteResult := nwrDone;
       exit(ReplacementOutcomeText(Replacement, ShownName));
@@ -881,6 +911,7 @@ var
 begin
   Result := nwrDone;
   Report := '';
+  FLineShifts := nil;
   for IsAfterSaving := false to true do
     for FilePos := 0 to High(Files) do
     begin
