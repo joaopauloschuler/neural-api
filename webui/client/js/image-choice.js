@@ -718,6 +718,12 @@
       setWipe();
     }
 
+    // Moves the range to the result's end: nothing of the original shows.
+    function showWholeResult() {
+      range.value = 0;
+      setWipe();
+    }
+
     // Takes another view's comparison ({resultWord, resultEnd, wipe, background}).
     function setComparison(comparison) {
       setResultWords(comparison.resultWord, comparison.resultEnd);
@@ -739,7 +745,8 @@
         });
       });
     }
-    return { show: show, setResultWords: setResultWords, setComparison: setComparison, setBackground: setBackground };
+    return { show: show, setResultWords: setResultWords, setComparison: setComparison, setBackground: setBackground,
+      showWholeResult: showWholeResult };
   }
 
   // ------------------------------------------------------------ actual size

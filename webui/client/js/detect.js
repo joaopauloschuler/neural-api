@@ -122,6 +122,9 @@
       : detections.length ? countsText(detections)
       : 'No objects found.' + (canLower ? ' Try a lower percentage.' : ''));
     byId('detect-check-note').hidden = !hidden;
+    if (hidden) {
+      pictureScreen.compareView.showWholeResult();
+    }
     byId('detect-most-note').hidden = detections.length < OBJECTS_MAX;
     list.hidden = !detections.length;
     list.replaceChildren.apply(list, detections.map(function (detection, position) {

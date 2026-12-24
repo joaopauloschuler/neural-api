@@ -1443,13 +1443,13 @@ navigation link "Objects". It differs in:
 | `#detect-confidence` | "Show objects at least this certain", 10% to 90% in steps of 5%, 50% at first; kept in the browser. Several pictures share it |
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
 | `#detect-error` | "Find Objects did not make an image." and the server's sentence |
-| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows |
+| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows, and goes back there when a hidden result opens |
 | `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found."; "Hidden: car × 2, person × 1." for a result of "Hide selected" |
 | `#detect-list` | "cat · 95%", one line per object, the surest first, each with a checkbox. A ticked object has a white and black outline in the picture (`#detect-marks`). A result without its input has no checkboxes and no "Hide" |
 | `#detect-select-all`, `#detect-select-none` | "Select all" and "Clear selection", above the list |
 | `#detect-hide` | "Hide": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised." |
 | `#detect-hide-apply` | "Hide selected" makes a new result with the ticked objects covered and no boxes drawn, and keeps this one; it needs no model. Disabled with "Select an object first." (`#detect-hide-reason`) |
-| `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result until you delete the result." |
+| `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both." |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
 | `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
 | `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects |

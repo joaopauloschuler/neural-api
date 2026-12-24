@@ -2018,7 +2018,8 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
 result's end (Image: "Edited" or "New"). `show(output, word)` sets both from `word`; the
 dialog "Actual size" gets it from `pictures.resultWord(output)`, when given (Find Objects:
-"Marked" or "Hidden").
+"Marked" or "Hidden"). `showWholeResult()` moves the range to the result's end (Find
+Objects: when a hidden result opens, so the covered parts do not show).
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.
