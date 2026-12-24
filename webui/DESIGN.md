@@ -25,18 +25,18 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
-| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize and Blur Background (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
-| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
 | `client/js/mask-dialog.js` | The dialog "Change only a part" (`#mask-dialog`) of the Image screen; see "Change only a part" and `docs/CLIENT.md` "Marking dialog" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
@@ -66,7 +66,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -86,7 +86,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
@@ -104,8 +104,8 @@ The item id goes in the attribute named in the table.
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery` | `data-image-id` |
-| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery` | `data-image-id` |
+| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
@@ -126,15 +126,15 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
 `#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
-`#blur-enlarge-reason` and `#blur-cutout-reason`, their Classify buttons
+`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason` and `#detect-cutout-reason`, their Classify buttons
 `#<prefix>-classify-reason`, the
 "Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
-`#cutout-edit-reason`, `#colorize-edit-reason` and `#blur-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
+`#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason` and `#detect-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
 Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
@@ -247,7 +247,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image with marked objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -266,7 +266,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 
 | File | Tools |
 | --- | --- |
-| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background" and, while a model on the server edits images, "Edit in Image" |
+| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects" and, while a model on the server edits images, "Edit in Image" |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
 | Sound or WebM | "Transcribe" |
 
@@ -278,7 +278,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -290,7 +290,7 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
 Speak, Transcribe, Music; Image, Cut Out, Colorize, Blur Background;
-Train Image Classifiers, Models, Datasets, System Dependencies). From 1200 px the Home container
+Find Objects, Train Image Classifiers, Models, Datasets; System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -321,7 +321,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background and Transcribe, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects and Transcribe, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -338,8 +338,8 @@ The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px. The link
 
 "All results", reached from the navigation link "Results", Home and "All
 screens": the results of the tools of `#home-results`, newest first. Each row looks
-like one on Home and opens the result on its screen. Keep, Delete and Save are
-on those screens. Synth Music (its Library) and Classify are not listed.
+like one on Home and opens the result on its screen. Keep, Save and Delete work
+here on selected results. Synth Music (its Library) and Classify are not listed.
 
 | Part | Shows |
 | --- | --- |
@@ -347,6 +347,7 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 | `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts could not be searched completely; only their start was searched." ("1 transcript could … only its start was searched.") for texts too large or not readable; "The transcripts could not be read; only the start of each was searched." when no text is known. After a failed reading the next typed character tries again. Otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
+| `#results-select` | "Select": Keep, Save and Delete for several results, see below |
 | `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
 | `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
 | `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
@@ -358,10 +359,23 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 Back returns to the same filters, rows and scroll position, with the focus on
 the row that was opened. The navigation link opens the list without filters.
 
+"Select" works as in [Select several results](#select-several-results), across
+the tools, with these differences:
+
+- The bar also has "Keep" (`data-action="keep-selected"`). It turns Keep on for
+  the ticked results that do not have it, and never off; it is disabled when
+  there are none. The ticks stay. Announces "3 kept.", with a section of a recording among them
+  also "All sections of a recording are kept together."; after a failure the bar
+  shows "2 of 3 kept. 1 was not kept:" and the reason.
+- "Not shown" also counts the ticked results that "Show more" would add.
+- For several results the question is "Delete 3 results?".
+- Opening a result or another screen ends the selection. A run that goes on
+  then still ends, and a failure is announced and stays in the bar.
+
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Transcribe, Classify) has a search
+Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Find Objects, Transcribe, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -390,7 +404,8 @@ automatically".
 | `data-action="keep"` | Icon button "Keep" of a row |
 | `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere; after a failed Delete "The image was not deleted." (the screen's own words) and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view |
 
-Announced: "Kept.", "No longer kept." When "Kept only" hides the row just
+Announced: "Kept.", "No longer kept."; for a section of a recording, whose sections are kept together,
+"Kept, with all sections of this recording.", "All sections of this recording are no longer kept." When "Kept only" hides the row just
 turned off, the focus goes to Keep of the next row, else of the previous one,
 else to "Kept only".
 
@@ -400,7 +415,7 @@ Keep it adds "It is marked Keep; deleting removes it anyway."
 ## Select several results
 
 "Select" (`data-action="start-selection"`), beside the search box of those
-screens, shows while the list has 2 or more results. It gives every row a
+screens (on [Results](#results-screen-results) beside "Kept only"), shows while the list has 2 or more results. It gives every row a
 checkbox ("Select <name>"; on a card over the corner of the picture) and shows
 the bar `tpl-recent-selection` above the list, which stays in view while the
 list scrolls.
@@ -471,7 +486,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize and Blur Background have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background and Find Objects have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -1059,8 +1074,8 @@ shows only in the modes it names (CSS).
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's and Blur Background's result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image" |
-| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out, Colorize and Blur Background card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason`, `#detect-edit`, `#detect-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's, Blur Background's and Find Objects' result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`, `"detect"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image", "Edited from an image with marked objects" |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
 | Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from the server.' |
@@ -1079,7 +1094,7 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
 | `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
 | `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
-| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image"); the card shows the description alone |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image", "… an image with marked objects"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
@@ -1127,7 +1142,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "The server holds up to 200 enlarged images and deletes the oldest automatically. Enlarged images marked Keep stay (3 of at most 100)." and Show more |
 
-Card (`tpl-picture-card`, shared with Cut Out, Colorize and Blur Background): `data-action="open"` (shows it large with the
+Card (`tpl-picture-card`, shared with Cut Out, Colorize, Blur Background and Find Objects): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 `data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
 `data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
@@ -1136,7 +1151,7 @@ comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 sends upright PNG and JPEG files directly. It draws other pictures it can
 open (WebP, GIF, AVIF, BMP, ...) into a canvas and sends them as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
-again", and the "Enlarge" of Image, Cut Out, Colorize and Blur Background (to the screen's heading when
+again", and the "Enlarge" of Image, Cut Out, Colorize, Blur Background and Find Objects (to the screen's heading when
 the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
@@ -1222,14 +1237,14 @@ says "Text" with a microphone icon.
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
 | `#transcribe-correct` | "Correct text": opens the dialog below. `hidden` for a text without subtitles |
 | `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
-| `#transcribe-keep-note` | "The corrections were saved, but this transcript is not protected: 100 transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here." (the number is the server's `kept_by_user_max`), also announced, until Keep is on, the original text is back or another text is opened |
-| `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[Not transcribed: 20:00 to 29:41]" in the text and a gap in the subtitles |
-| `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. Not transcribed: 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " Not transcribed: 20:00 to 29:41." when sections are missing |
+| `#transcribe-keep-note` | "The corrections were saved, but this transcript is not protected: too few of the 100 places for kept transcripts are free. Turn off Keep on others, then press Keep here." (the number is the server's `kept_by_user_max`), also announced, until Keep is on, the original text is back or another text is opened |
+| `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[No text: 20:00 to 29:41]" in the text and a gap in the subtitles |
+| `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. No text for 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " No text for 20:00 to 29:41." when sections are missing |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
 | `#transcribe-speak`, `#transcribe-chat` | "Speak" puts the text in Speak ([Speak](#speak-screen-speak)). "Ask in Chat" opens a new chat with the text and a blank line in the message box and the cursor at the end; nothing is sent, and unsent text of the open chat stays with that chat. When the open chat has files not yet sent, a dialog asks first: "Start a new chat?" "The files not yet sent in the open chat are removed." Start new chat / Cancel. Both buttons are disabled with the reasons of "Copy text", in `#transcribe-copy-reason` |
 | `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", translated "interview (English).txt"; without a name "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, the language and "Text in"; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
-| `#transcribe-recent-note`, `#transcribe-recent-more` | "The server holds up to 200 texts and deletes the oldest automatically. Texts marked Keep stay (3 of at most 100). The sound files are not kept." and Show more |
+| `#transcribe-recent-note`, `#transcribe-recent-more` | "The server holds up to 200 texts and deletes the oldest automatically. Texts marked Keep stay (3 of at most 100). Each section of a long recording counts as one text. The sound files are not kept." and Show more |
 
 Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
 name (`data-field="name"`), the start of the text (`preview`, the server's
@@ -1251,7 +1266,7 @@ are corrected together; the times stay. A line left empty is removed." One row p
 0:12" / "Pause" (only while "Show times" would offer it), the time and the text, at most 500 characters.
 Enter adds no line break. Save waits with "Change a line first."; "The corrections were saved." is
 announced, the dialog closes and the screen shows the new text. The first correction also turns Keep on:
-"The corrections were saved. This transcript is now marked Keep." "Restore original", only for a
+"The corrections were saved. This transcript is now marked Keep.", or "All sections of this recording are now marked Keep." "Restore original", only for a
 corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Escape and a change of the
 screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
 reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was
@@ -1363,9 +1378,35 @@ one part of a photo sharp and blur the rest." It differs in:
 
 No result of another screen has a Blur button.
 
+## Find Objects (`#screen-detect`)
+
+Cut Out's Picture mode with the prefix `detect`, without backgrounds and without
+a Video mode: choose a picture, press "Find objects", get it with a box and a name
+on each thing found. The server part is `POST /api/detect`
+([`docs/API.md`](docs/API.md#find-objects)); the model is a download (RT-DETR R18,
+81 MB). The Home tile says "Mark and count the things in a photo.", the
+navigation link "Objects". It differs in:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#detect-note` | "Finds 80 kinds of everyday things, for example people, cats and cars." above the drop area |
+| `#detect-confidence` | "Show objects at least this certain", 10% to 90% in steps of 5%, 50% at first; kept in the browser. Several pictures share it |
+| `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
+| `#detect-error` | "The image was not searched for objects." and the server's sentence |
+| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked"; the slider starts at the left end, so every box shows |
+| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found." |
+| `#detect-list` | "cat · 95%", one line per object, the surest first |
+| `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
+| `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png" |
+| `#detect-gallery` | "Recent images with marked objects": cards as on Colorize. The search also finds the names of the objects |
+
+The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
+objects found.". No result has a Find Objects button, its own included: its boxes
+are drawn into the picture.
+
 ### Actions on a picture result
 
-Image, Image Enlarge, Cut Out, Colorize and Blur Background results carry the actions in one order:
+Image, Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects results carry the actions in one order:
 Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
 (on a card the text button; the other actions are icon buttons); a cut-out
 has Enlarge and Edit only. After them the large view, not the cards, has "Ask in
@@ -1392,7 +1433,7 @@ part of the program and its file is missing or damaged (Image Enlarge's
 sentence). Image's Edit buttons follow the same rule (see "Image edit").
 
 "Ask in Chat" (`#<prefix>-chat`) and "Classify" (`#<prefix>-classify`; the prefixes are
-`image`, `enlarge`, `cutout`, `colorize` and `blur`) put the picture in their screen and
+`image`, `enlarge`, `cutout`, `colorize`, `blur` and `detect`) put the picture in their screen and
 start nothing: the user presses Send or Classify there. On Blur Background they send the
 blurred result, also while "Change blur" shows the original.
 
@@ -1436,7 +1477,7 @@ shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
 
-"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background and Image edit opens
+"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Image edit opens
 `#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
 the area bright and the rest dark. The user drags the area, its 4 edges or its 4
 corners with the mouse or a finger, or enters Left, Top, Width and Height in
@@ -2103,7 +2144,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-route-status` | The screen checks the catalogue when a link names an unknown model or Classifiers has no entries. This line reports progress, a missing model or a failed lookup. |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -2458,7 +2499,8 @@ screen opens from another screen, not on a move inside it.
     checks run already), `name_invalid` (400: 1 to 80 characters, no control
     characters or text-direction marks), `licence_not_accepted` (400), `already_listed` (409),
     `not_added_by_user` (409), `in_use` (409), `downloading` (409),
-    `unsafe_path` (409), `added_models_not_saved` (500), `unknown_field` and
+    `unsafe_path` (409), `added_models_not_saved` (500),
+    `files_not_deleted` (500), `unknown_field` and
     `invalid_field` (400). An inspect takes up to a few seconds (three Hub
     requests at most, 15 s per read before `hub_unreachable`), so the dialog
     shows that it is reading.

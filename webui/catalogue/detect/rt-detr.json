@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "rt-detr",
+  "name": "RT-DETR",
+  "maker": "Yian Zhao, Sangbum Choi",
+  "task": "detect",
+  "family": "rt_detr",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "rtdetr-r18vd",
+      "variant": "R18",
+      "name": "RT-DETR R18",
+      "description": "Finds 80 kinds of everyday things in a picture, for example people, cats and cars. It can miss small things.",
+      "recommended": true,
+      "size_bytes": 80909419,
+      "ram_bytes": 1900000000,
+      "sources": [
+        {"repo": "PekingU/rtdetr_r18vd", "revision": "ac77a11ff0170a41b771c03264987f8ce2b0d753", "files": ["config.json", "model.safetensors"]}
+      ]
+    }
+  ]
+}

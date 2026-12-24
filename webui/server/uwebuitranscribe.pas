@@ -297,7 +297,7 @@ function FindRecordingLanguage(Store: TWebUIOutputStore;
   const RecordingId: string): integer;
 var
   Items: TJSONArray;
-  Recording, ItemInfo: TJSONObject;
+  ItemInfo: TJSONObject;
   ItemPos, Total: integer;
 begin
   Result := -1;
@@ -306,11 +306,8 @@ begin
     // Newest first, so the earliest is the last match.
     for ItemPos := Items.Count - 1 downto 0 do
     begin
-      Recording := Items.Objects[ItemPos].Get('settings', TJSONObject(nil));
-      if Recording <> nil then
-        Recording := Recording.Get('recording', TJSONObject(nil));
       ItemInfo := Items.Objects[ItemPos].Get('info', TJSONObject(nil));
-      if (Recording <> nil) and (Recording.Get('id', '') = RecordingId) and
+      if (RecordingIdOf(Items.Objects[ItemPos]) = RecordingId) and
         (ItemInfo <> nil) and (ItemInfo.Get('preview', '') <> '') then
         Result := FindWebUIWhisperLanguage(ItemInfo.Get('language', ''));
       if Result >= 0 then exit;

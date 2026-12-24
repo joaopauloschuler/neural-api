@@ -1,10 +1,10 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
- * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js) and Blur
- * Background (blur.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
+ * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js), Blur
+ * Background (blur.js) and Find Objects (detect.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
  * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge, Cut Out, Colorize or Blur Background to one of these screens,
+ * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects to one of these screens,
  * to Chat or to Classify.
  * See docs/CLIENT.md "Picture screens".
  */
@@ -14,12 +14,13 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize or Blur button).
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button).
   var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
-    { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' }];
+    { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' },
+    { kind: 'detect', action: 'detect' }];
   // The caption of a result made from a result of another screen, by that result's kind.
   var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out',
-    colorize: 'From Colorize', blur: 'From Blur Background' };
+    colorize: 'From Colorize', blur: 'From Blur Background', detect: 'From Find Objects' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var NO_CLASSIFIER_TEXT = 'Train a classifier first on the Train Image Classifiers screen.';

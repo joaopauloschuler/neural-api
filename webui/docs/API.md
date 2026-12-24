@@ -25,6 +25,7 @@ them too. The request checks every route passes are in
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Colorize](#colorize)
 - [Blur Background](#blur-background)
+- [Find Objects](#find-objects)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -203,7 +204,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -345,8 +346,8 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm` and `birefnet`) carry the picture limits and `backgrounds`, and `rvm`
-also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) and Blur
-Background entries (family `depth_anything_v2`) carry the picture limits. Transcribe entries
+also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
+Background entries (family `depth_anything_v2`) and Find Objects entries (family `rt_detr`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -356,7 +357,7 @@ Background entries (family `depth_anything_v2`) carry the picture limits. Transc
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -394,8 +395,9 @@ trained here, so there is nothing to download.").
 
 ### `DELETE /api/checkpoints/<id>`
 
-`{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
-is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
+`{"now_ms", "freed_bytes", "checkpoint"}`. 409 `downloading` with a sentence
+while the entry is downloading, 409 `in_use` while it is reserved by a load
+(`BeginCheckpointLoad`), loading or loaded
 (the client unloads first through `/api/unload`). Deletes the entry's files
 and their parts (`.part` and `.part.info`; `freed_bytes` counts the `.part`
 files), except files that another entry has or is downloading (a part stays
@@ -403,7 +405,11 @@ only for a running download), then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
 outside the checkpoint folder or behind a symbolic link inside it (on Windows
 any reparse point, junctions too), nothing is deleted and the answer is 409
-with a sentence that names the link or path.
+`unsafe_path` with a sentence that names the link or path. When a file cannot be deleted, the others still
+are, and the answer is 500 `files_not_deleted` ("<name> was not deleted
+completely: <path> could not be deleted. Check that no other program uses it
+and the rights of its folder, then try again."): a second DELETE deletes the
+rest.
 404 for an unknown id. The server expands the checkpoint folder to an
 absolute path at start, so these comparisons hold for a relative
 `--checkpoint-dir`. 409 `trained_by_user` for a classifier trained here
@@ -544,10 +550,13 @@ id. Reply `{"now_ms", "catalogue_version", "checkpoint"}`.
 
 `DELETE`, with an optional body `{"keep_files": true}`, unlists the model.
 Under the files lock and the checkpoint feature's lock it finds the entry by
-id again, checks it (below; with files to delete also every path), saves the
-list without it, and only then deletes its files under the rules of
-`DELETE /api/checkpoints/<id>` (files another entry lists stay). So when the
-list cannot be saved, the entry stays listed and its files stay. It is refused
+id again and checks it (below; with files to delete also every path). With
+files to delete it then saves the unchanged list, so a list that cannot be
+saved keeps the entry and its files, and deletes the files under the rules of
+`DELETE /api/checkpoints/<id>` (files another entry lists stay). Last it saves
+the list without the entry. When a file cannot be deleted, the entry stays
+listed and the answer is 500 `files_not_deleted` ("<name> was not removed:
+<path> could not be deleted. …"), so the remove can be repeated. It is refused
 like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
 removed. Wait until it is no longer busy (see Activity), then press Remove
 from list again.") while a load reserves it, loads it or holds it (the page unloads
@@ -556,9 +565,9 @@ Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
 "catalogue_version", "removed", "freed_bytes"}`.
 
 A classifier trained here (`trained_by_user`) is removed with its folder
-`<data>/classifiers/<folder>/`: the list is saved first, then the folder is
-deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
-409 `trained_by_user` ("<name> is a classifier trained here: its files go with
+`<data>/classifiers/<folder>/`, and an uploaded chat model with its folder, in
+the same order (`freed_bytes`: the folder's bytes). For a classifier
+`{"keep_files": true}` is refused with 409 `trained_by_user` ("<name> is a classifier trained here: its files go with
 it, so they cannot be kept."); 409 `unsafe_path` when a folder between
 `<data>` and its network file is a link.
 
@@ -935,7 +944,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -959,7 +968,17 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_total` counts those the user marked Keep (route below),
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
-Keep has `"kept_by_user": true`; other items lack the field. Speech `info`: `truncated` (a part was cut to the
+Keep has `"kept_by_user": true`; other items lack the field. A result the user
+named has `"name_by_user": "Interview Ana"`; other items lack the field.
+
+The transcripts of one recording (the same `settings.recording.id`) are kept and
+deleted by the cap together: a mark on one section shows on all, and a new section
+takes over the mark, also above `kept_by_user_max`. A recording also has one name,
+which a new section takes over; if the stored names differ, that of the newest named
+section counts. All three numbers count
+transcripts, so a recording of 12 sections counts as 12. `DELETE` deletes one section.
+
+Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -970,7 +989,9 @@ sidecar last) and answers `{"now_ms", "kind", "id", "deleted": true}`. It
 refuses such an id with 404 `unknown_output`. When a file cannot be deleted, or
 a folder has such a name, it answers 500 `output_not_deleted` with the folder
 in the sentence, and the output stays listed; the same `DELETE` works once the
-cause is gone.
+cause is gone. So does 500 `keep_not_saved`: the section holds the only Keep mark
+of its recording, and the server could not copy it to the other sections. 500
+`name_not_saved` says the same of the name.
 
 **Texts of the transcripts.** `GET /api/outputs/transcript?texts=1` (with
 `limit` and `offset` as above) adds `"text"`, the whole text file, to each item
@@ -987,8 +1008,8 @@ sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
-marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out
-and Colorize inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
+marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out,
+Colorize and Find Objects inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
 Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
@@ -997,7 +1018,8 @@ cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 ### `POST /api/outputs/<kind>/<id>/keep`
 
 Body `{"keep": true}` marks the output Keep: the cap never deletes it.
-`{"keep": false}` removes the mark. The answer is `{"now_ms", "output"}` with
+`{"keep": false}` removes the mark. For a section of a recording both act on all its
+stored sections. The answer is `{"now_ms", "output"}` with
 the item as `GET .../<id>` gives it. Repeating the same value succeeds, also at
 the limit. `DELETE` deletes a marked output too. The `result.output` of the job
 that made the output does not follow the mark; read the item or the list.
@@ -1008,8 +1030,25 @@ that made the output does not follow the mark; read the item or the list.
 | 400 `not_keepable` | The kind is `synth_render` |
 | 404 (none) | Another kind |
 | 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
-| 409 `keep_limit` | "100 results of this kind are kept already, the most there can be. Turn off Keep on one of them, then try again." |
-| 500 `keep_not_saved` | The sidecar could not be written; the old one stays |
+| 409 `keep_limit` | "This needs 12 of the 100 places for kept results of this kind, and 95 are taken. Turn off Keep on others, then try again." (12: the stored sections of the recording; 1 for another output) |
+| 500 `keep_not_saved` | A sidecar could not be written; the marks stay as they were |
+
+### `POST /api/outputs/<kind>/<id>/name`
+
+Body `{"name": "Interview Ana"}` gives the output a name, `{"name": ""}` removes it.
+The server trims the name and stores it as `name_by_user`; no file is renamed, and
+the name may contain characters that a file name cannot. For a section of a recording
+the name goes to all its stored sections. Keep, a correction and its undo leave the
+name as it is. The answer is `{"now_ms", "output"}` with the item as `GET .../<id>`
+gives it. The `result.output` of the job that made the output does not follow.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `name_invalid` | `name` is missing, not a text, longer than 80 characters, or contains a line break, a control character or a text-direction mark |
+| 400 `not_nameable` | The kind is `synth_render` |
+| 404 (none) | Another kind |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 500 `name_not_saved` | A sidecar could not be written; the names stay as they were |
 
 ### `POST /api/outputs/<kind>/<id>/mp3`
 
@@ -1037,7 +1076,7 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 | Status | `error.code` | When |
 | --- | --- | --- |
-| 404 | (none) | Another kind, or a last part other than `mp3` and `keep` |
+| 404 | (none) | Another kind, or a last part other than `mp3`, `keep` and `name` |
 | 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
 | 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
 | 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
@@ -1713,7 +1752,7 @@ the next request). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1722,7 +1761,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image" and "Enlarge · blurred image" for an output source). Refusals
+colorized image", "Enlarge · blurred image" and "Enlarge · image with marked objects" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1730,7 +1769,7 @@ colorized image" and "Enlarge · blurred image" for an output source). Refusals
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize" or "blur", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize", "blur" or "detect", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1781,7 +1820,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur", "id"}` (an output enlarged again, or a Cut Out
+"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}` (an output enlarged again, or a Cut Out
 result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
@@ -1895,7 +1934,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -1974,7 +2013,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id"}`). A record with `source` and
+`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`). A record with `source` and
 `strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -2247,9 +2286,9 @@ gives only the lines left, and a restore brings all back. The times do not
 change, and a long line may take more than two subtitle lines. Restoring a
 transcript that is not corrected changes nothing and succeeds.
 
-The first correction of a transcript (`revision` 0) also marks it Keep
-(`output.kept_by_user`), so newer transcripts do not push it out. When
-`kept_by_user_max` transcripts are marked already, the correction is saved without
+The first correction of a transcript (`revision` 0) also marks it Keep, with all
+sections of its recording (`output.kept_by_user`), so newer transcripts do not push it out.
+When this would pass `kept_by_user_max`, the correction is saved without
 the mark and the answer also has `"keep_limit_reached": true`, absent otherwise.
 Later corrections and a restore leave Keep as it is.
 
@@ -2289,7 +2328,7 @@ Body, one source, exactly as Image Enlarge:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `cutout` entry. No other setting.
@@ -2373,7 +2412,7 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur", "id"}`. `has_alpha` is always true; `input_has_alpha`
+"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
 backbone (`swin_v1_t` for BiRefNet lite); `downsample_ratio` is only in RVM's
 records. The server keeps up to 200 and deletes the oldest not marked Keep.
@@ -2506,7 +2545,7 @@ colours are replaced. The body, the answer and the refusals are those of
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "ddcolor-paper-tiny"}                                 // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
 ```
 
 The job has the kind `colorize` and the title "Colorize · <name>". `limits` of
@@ -2540,7 +2579,7 @@ with two more fields:
  "model": "<entry id>",                  // optional
  "strength": 50,                         // optional, 1 to 100
  "focus": {"x": 0.45, "y": 0.8}}         // optional: a point, 0 to 1 from the top left
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "strength": 50}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "strength": 50}
 ```
 
 | Status | `error.code` | When |
@@ -2583,6 +2622,47 @@ first one's `checkpoint` and `settings.source`.
 | 400 | `strength_invalid`, `focus_invalid` | As above; `strength` is required |
 | 404 | `unknown_output` | No blur output has this `id` |
 | 409 | `depth_missing` | "The depth of this result is missing. Blur the original image again." |
+
+## Find Objects
+
+### `POST /api/detect`
+
+Finds things in a picture and marks each with a labelled box
+(`server/uwebuidetect.pas`), with RT-DETR on the graphics card or the CPU as
+`use_graphics_card` says. The body, the answer and the refusals are those of
+[`POST /api/colorize`](#colorize), with one more field:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "<entry id>",                  // optional
+ "min_confidence": 50}                   // optional: percent, 1 to 99
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "min_confidence": 50}
+```
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `min_confidence_invalid` | `min_confidence` is not a whole number from 1 to 99 |
+
+The job has the kind `detect` and the title "Find Objects · <name>". Its phases
+are `Reading the image`, `Finding objects` and `Saving the image`; Stop does not
+interrupt the one pass of the net.
+
+Output: `<id>.png` in `outputs/detect/`, the input's size, always RGB: a picture
+with see-through parts is laid over white first. The input is `<id>.input.png`.
+`info` is `{"detections", "width", "height", "has_alpha", "elapsed_seconds"}`:
+
+```jsonc
+"detections": [{"label": "cat",                    // the model's name of the class
+                "score": 0.9481,                   // 0 to 1
+                "x": 10, "y": 56, "width": 307, "height": 417}]
+```
+
+The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
+surer than `min_confidence`. The numbers are whole pixels of the result, inside
+it. A class without a name in the model's `config.json` is "class N". An empty list is
+a successful result: nothing was sure enough. `settings` holds
+`min_confidence` (the default when none was sent) and `source` as Image
+Enlarge's. The result is a source for the other picture routes too.
 
 ## Datasets
 
@@ -3764,7 +3844,7 @@ optional.
 ```
 
 For an existing output, use `output` with its `kind` (`image`, `upscale`,
-`cutout`, `colorize` or `blur`) and `id`.
+`cutout`, `colorize`, `blur` or `detect`) and `id`.
 
 ```json
 {"model": "added.trained-20261215-141500-500",

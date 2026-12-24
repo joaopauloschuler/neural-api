@@ -1783,6 +1783,31 @@
     return { reasoning: blocks.filter(Boolean).join('\n\n'), answer: answer.replace(/^\s+/, '') };
   }
 
+  // Where the last line that holds only mark has it, or -1.
+  function lastMarkLinePos(text, mark) {
+    var lineEnd = text.length;
+    while (lineEnd >= 0) {
+      var lineStart = lineEnd > 0 ? text.lastIndexOf('\n', lineEnd - 1) + 1 : 0;
+      var line = text.slice(lineStart, lineEnd);
+      if (line.trim() === mark) {
+        return lineStart + line.indexOf(mark);
+      }
+      lineEnd = lineStart - 1;
+    }
+    return -1;
+  }
+
+  // Where the end mark that closes the reasoning starts, or -1. In an ended reply, a code block
+  // left open in the reasoning does not hide it; an unfinished one needs the mark alone on its line.
+  function reasoningClosePos(message, endMark) {
+    var text = message.text;
+    var closePos = reasoningEndPos(text, endMark);
+    if (closePos >= 0 || message.state === 'streaming' || !message.isReasoningOpen && !/^\s*<think>/.test(text)) {
+      return closePos;
+    }
+    return message.state === 'done' && !message.cutOff ? text.lastIndexOf(endMark) : lastMarkLinePos(text, endMark);
+  }
+
   // {reasoning, answer} of a reply; the first close outside a code block ends the reasoning.
   // isReasoningOpen: the prompt opened <think>, so a text without a close has no answer yet.
   function splitReasoning(message) {
@@ -1796,11 +1821,7 @@
     }
     var leading = /^\s*<think>/.exec(text);
     var reasoningStart = leading ? leading[0].length : 0;
-    var closePos = reasoningEndPos(text, marks.end);
-    if (closePos < 0 && message.isReasoningOpen && message.state === 'done' && !message.cutOff) {
-      // A finished reply has an answer: a code block left open in the reasoning hid its close.
-      closePos = text.lastIndexOf(marks.end);
-    }
+    var closePos = reasoningClosePos(message, marks.end);
     if (closePos >= reasoningStart) {
       return {
         reasoning: text.slice(reasoningStart, closePos).trim(),
@@ -1845,7 +1866,7 @@
       return false;
     }
     // Without its end mark, a Qwen text may be all reasoning, whose opening mark is in the prompt.
-    return messageMarks(message) !== THINK_MARKS || reasoningEndPos(message.text, THINK_MARKS.end) >= 0;
+    return messageMarks(message) !== THINK_MARKS || reasoningClosePos(message, THINK_MARKS.end) >= 0;
   }
 
   // ---------------------------------------------------------------- save as a file

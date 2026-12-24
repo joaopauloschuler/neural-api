@@ -90,8 +90,8 @@
     },
     onKeepLimit: function (output) {
       unprotectedId = output.id;
-      keepNote.textContent = 'The corrections were saved, but this transcript is not protected: ' +
-        taskScreen.maxKeptByUser() + ' transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here.';
+      keepNote.textContent = 'The corrections were saved, but this transcript is not protected: too few of the ' +
+        taskScreen.maxKeptByUser() + ' places for kept transcripts are free. Turn off Keep on others, then press Keep here.';
       renderKeepNote();
       webui.announce(keepNote.textContent);
     }
@@ -984,6 +984,7 @@
   // ------------------------------------------------------------ results
 
   var outputSource = webui.taskScreen.outputSource;
+  var recordingOf = webui.taskScreen.recordingOf;
 
   function sourceName(output) {
     return outputSource(output).name || 'Sound file';
@@ -1257,11 +1258,6 @@
 
   var WHOLE_TYPES = { txt: 'text/plain', srt: 'application/x-subrip', vtt: 'text/vtt' };
 
-  // {id, part, part_count, seconds} of a text made from a section; undefined for another text.
-  function recordingOf(output) {
-    return (output.settings || {}).recording;
-  }
-
   // Both name the saved file, so they stay true when another text is shown meanwhile.
   function showWholeResult(note, error) {
     wholeNote.textContent = note;
@@ -1290,7 +1286,7 @@
       var missing = entries.filter(function (entry) {
         return !entry.output;
       }).map(join.rangeText).join(', ');
-      var missingText = missing && ' Not transcribed: ' + missing + '.';
+      var missingText = missing && ' No text for ' + missing + '.';
       var spoken = entries.filter(function (entry) {
         return entry.output && entry.output.info.preview;
       });
@@ -1385,7 +1381,7 @@
     deletedAnnouncement: 'Text deleted.',
     deleteFailureTitle: 'The text was not deleted.',
     keptNoun: 'texts',
-    keptNote: 'The sound files are not kept.',
+    keptNote: 'Each section of a long recording counts as one text. The sound files are not kept.',
     fileName: fileName,
     // "Reading the sound", "Part 2 of 7", "Saving the text".
     progressText: webui.taskScreen.jobDetailText,

@@ -1091,6 +1091,16 @@ h4[tabindex="-1"]:focus {
   margin-top: 1.25rem;
 }
 
+.results-day li:has(> .row-select) {
+  display: flex;
+  align-items: center;
+}
+
+.results-day .row-select + .home-result {
+  flex: 1;
+  min-width: 0;
+}
+
 /* The pin of a pressed Keep button. */
 .home-result-kept {
   color: var(--bs-primary-text-emphasis);
@@ -2360,6 +2370,10 @@ h4[tabindex="-1"]:focus {
 
 /* On a phone the buttons share the line under the count. */
 @media (max-width: 575.98px) {
+  .recent-selection {
+    column-gap: 0.25rem;
+  }
+
   .recent-selection-status {
     flex-basis: 100%;
   }
@@ -2388,7 +2402,8 @@ h4[tabindex="-1"]:focus {
 }
 
 /* A row that gets the focus must not stay under the bar. */
-.recent-selection:not([hidden]) ~ :is(ul, #chat-conversation-list) [data-action] {
+.recent-selection:not([hidden]) ~ :is(ul, #chat-conversation-list) [data-action],
+.recent-selection:not([hidden]) ~ #results-days :is(a, input) {
   scroll-margin-top: 6rem;
 }
 
@@ -3350,6 +3365,27 @@ button.transcript-cue .transcript-cue-time {
 /* The two stay together when the line wraps. */
 .image-mask-buttons {
   white-space: nowrap;
+}
+
+/* Find Objects: the counts and the list of what was found, under the picture. */
+.detect-counts {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detect-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.15rem 0.75rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.detect-list li {
+  overflow-wrap: anywhere;
 }
 
 /* Blur Background: the picture with the pad that takes the point in focus; on a result the pad lies in the

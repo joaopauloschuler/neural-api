@@ -49,6 +49,7 @@
   var strengthDefault = webui.defaultedSlider(strengthSlider, showStrength, true);
   var advanced = webui.taskScreen.advancedSettings('image', ADVANCED_FIELDS);
   var imageCount = webui.taskScreen.countChoice('image', 'images');
+  var limitsEntryId = '';       // the model that limits and defaults belong to
   var limits = null;            // "limits" of the image model in GET /api/checkpoints/<id>
   var defaults = {};            // its "defaults"
   var shownSizesKey = '';
@@ -144,6 +145,13 @@
     byId('image-count').hidden = false;
   }
 
+  // False while the details of a newly selected model are on their way: a reused sampler or
+  // scale then waits for its own model's limits.
+  function areLimitsCurrent() {
+    var entry = webui.checkpoints.availability('image').entry;
+    return limits !== null && entry !== null && entry.id === limitsEntryId;
+  }
+
   // ------------------------------------------------------------ sampler
 
   function offeredSamplers() {
@@ -217,6 +225,9 @@
   }
 
   function showKarras() {
+    if (!areLimitsCurrent()) {
+      return;
+    }
     var id = shownSamplerId();
     var isUsed = usesKarras(id);
     var help = 'Spends more of the steps on fine detail.';
@@ -240,6 +251,9 @@
   // The select: the model's own first, then the offered samplers; hidden
   // for a model without a sampler choice.
   function renderSamplers() {
+    if (!areLimitsCurrent()) {
+      return;
+    }
     var offered = offeredSamplers();
     byId('image-sampler-box').hidden = offered.length === 0;
     if (offered.length === 0) {
@@ -278,6 +292,7 @@
 
   samplerSelect.addEventListener('change', function () {
     chosenSampler = samplerSelect.value === defaultSamplerId() ? '' : samplerSelect.value;
+    reusedSamplerName = '';
     normalizeKarras();
     showKarras();
   });
@@ -359,6 +374,9 @@
   // The switch, the scales (radios only when there are several) and the enlarged size;
   // hidden for a model without the high res fix (limits.highres_fix).
   function renderHighRes() {
+    if (limits && !areLimitsCurrent()) {
+      return;
+    }
     var highRes = limits && limits.highres_fix;
     highResBox.hidden = !highRes;
     if (!highRes) {
@@ -429,6 +447,7 @@
   highResScaleOptions.addEventListener('change', function (event) {
     var scale = Number(event.target.value);
     chosenHighResScale = scale === defaults.highres_scale ? null : scale;
+    reusedHighResScale = null;
     renderHighRes();
   });
   sizeOptions.addEventListener('change', function () {
@@ -728,7 +747,7 @@
     webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize and Blur Background, after a change of the models on the server.
+  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects, after a change of the models on the server.
   function refreshEditBlocks() {
     document.querySelectorAll('[data-edit-button]').forEach(function (button) {
       showEditBlock(button);
@@ -760,7 +779,7 @@
     }
   };
 
-  // An earlier result (Image, Image Enlarge, Cut Out, Colorize or Blur Background) becomes the picture to change; the description box takes the focus.
+  // An earlier result (Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
     if (choice.isUploading()) {
       webui.announce(UPLOAD_WAIT_TEXT);
@@ -800,7 +819,7 @@
   }
 
   // settings.source of an image made from a picture: {kind: 'upload', name} or
-  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; null otherwise.
+  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; null otherwise.
   function pictureSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
@@ -820,7 +839,7 @@
   }
 
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
-    blur: 'a blurred image' };
+    blur: 'a blurred image', detect: 'an image with marked objects' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {
@@ -900,6 +919,7 @@
     if (!entry || !entry.limits) {
       return;
     }
+    limitsEntryId = entry.id;
     limits = entry.limits;
     defaults = entry.defaults || {};
     renderSizes(entry);

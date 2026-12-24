@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -69,12 +69,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize and blur
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur and detect
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize and blur are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur and detect are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -83,7 +83,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize and blur: none, or one when they have entries). A version 1 file
+cutout, colorize, blur and detect: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -218,6 +218,7 @@ the program at start with a sentence that names the allowed ones:
 | `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
+| `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
@@ -336,6 +337,7 @@ for memory. Where the two image numbers come from:
 | `qwen-image-2.1` | 17000000000 | The web UI server process's peak (VmHWM) after each picture, with the parts kept loaded (task Q6 of `tasklist.md`, 2026-12-19, Colab L4, OpenCL on, int4 transformer and int8 text encoder, 18 steps): 16535272, 16560616 and 16581900 KiB for 1024 x 1024, 1024 x 1024 and 256 x 256 pictures in one server (16.98 GB at most), in the image decoder's stage with all three parts resident. A CPU-only run was not measured |
 | `ddcolor-paper-tiny` | 4600000000 | The peak RSS of `examples/ColorizePhoto` (which does not share layer outputs) at `--size 256` on a 941 × 518 photo: 4366 MB (AVX2, CPU). The server exceeds a 3 GB address-space cap while it loads the model |
 | `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
+| `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)

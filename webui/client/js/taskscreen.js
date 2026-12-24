@@ -23,14 +23,47 @@
   var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
-  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for home.js
-  // and results.js; firstRead is a promise that ends with the first request of the list, also a failed one.
+  // Of each task screen what home.js and results.js use of its results, see docs/CLIENT.md "Task screens".
   var resultLists = [];
 
   // The count in the bar of tpl-recent-selection: "Nothing selected" or "3 selected, 1 not shown".
   function selectionCountText(selectedCount, hiddenCount) {
     return selectedCount === 0 ? 'Nothing selected'
       : selectedCount + ' selected' + (hiddenCount > 0 ? ', ' + hiddenCount + ' not shown' : '');
+  }
+
+  // The question before several results are deleted; nouns names them ("images").
+  function severalDeletionQuestion(selected, nouns, hiddenCount) {
+    var keptCount = selected.filter(function (output) {
+      return output.kept_by_user;
+    }).length;
+    return {
+      title: 'Delete ' + selected.length + ' ' + nouns + '?',
+      text: 'The files are deleted from the server.' +
+        (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
+        (keptCount === 1 ? ' 1 is marked Keep; deleting removes it anyway.'
+          : keptCount > 1 ? ' ' + keptCount + ' are marked Keep; deleting removes them anyway.' : ''),
+      acceptLabel: 'Delete',
+      cancelLabel: 'Cancel'
+    };
+  }
+
+  // "2 of 3 deleted. 1 was not deleted: <reason>"; participle: "deleted" or "kept".
+  function partialFailureText(doneCount, total, participle, reason) {
+    var failedCount = total - doneCount;
+    return doneCount + ' of ' + total + ' ' + participle + '. ' + failedCount +
+      (failedCount === 1 ? ' was' : ' were') + ' not ' + participle + ': ' + reason;
+  }
+
+  function savingText(fileCount) {
+    return fileCount === 1 ? 'Saving 1 file.'
+      : 'Saving ' + fileCount + ' files. The browser may ask to allow several downloads.';
+  }
+
+  function waitBetweenSaves() {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, SAVE_INTERVAL_MS);
+    });
   }
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
@@ -1399,22 +1432,8 @@
     }
 
     function selectionQuestion(selected) {
-      if (selected.length === 1) {
-        return deletionQuestion(selected[0]);
-      }
-      var hiddenCount = hiddenCountOf(selected);
-      var keptCount = selected.filter(function (output) {
-        return output.kept_by_user;
-      }).length;
-      return {
-        title: 'Delete ' + selected.length + ' ' + config.keptNoun + '?',
-        text: 'The files are deleted from the server.' +
-          (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
-          (keptCount === 1 ? ' 1 is marked Keep; deleting removes it anyway.'
-            : keptCount > 1 ? ' ' + keptCount + ' are marked Keep; deleting removes them anyway.' : ''),
-        acceptLabel: 'Delete',
-        cancelLabel: 'Cancel'
-      };
+      return selected.length === 1 ? deletionQuestion(selected[0])
+        : severalDeletionQuestion(selected, config.keptNoun, hiddenCountOf(selected));
     }
 
     // A user who went on to a row, the search box or another screen during a run stays there.
@@ -1431,8 +1450,7 @@
       var selected = selectedOutputs();
       var savable = selected.filter(saveLinkOf);
       var unsavableCount = selected.length - savable.length;
-      webui.announce((savable.length === 1 ? 'Saving 1 file.'
-        : 'Saving ' + savable.length + ' files. The browser may ask to allow several downloads.') +
+      webui.announce(savingText(savable.length) +
         (unsavableCount > 0 ? ' ' + unsavableCount + ' of the selected results cannot be saved.' : ''));
       for (var pos = 0; pos < savable.length; pos += 1) {
         var link = saveLinkOf(savable[pos]);
@@ -1441,9 +1459,7 @@
           selectionRun = { verb: 'Saving', pos: pos + 1, total: savable.length };
           renderSelection();
           link.click();
-          await new Promise(function (resolve) {
-            window.setTimeout(resolve, SAVE_INTERVAL_MS);
-          });
+          await waitBetweenSaves();
         }
       }
       selectionRun = null;
@@ -1492,18 +1508,10 @@
     function finishSelectionRun(total, deleted, firstError) {
       var hasFreeFocus = isFocusFree();
       var listPos = deleted.length > 0 ? outputs.indexOf(findOutput(deleted[0].id)) : -1;
-      var isShownDeleted = deleted.some(function (output) {
-        return output.id === currentId;
-      });
-      deleted.forEach(forgetOutput);
-      if (isShownDeleted) {
-        showOtherResult(fallbackOutput(), false);
-      }
-      renderRecentKeepingFocus();
+      forgetOutputs(deleted);
       if (firstError) {
-        var failedCount = total - deleted.length;
-        webui.setAlertText(webui.field(selectionBar, 'error'), deleted.length + ' of ' + total + ' deleted. ' +
-          failedCount + (failedCount === 1 ? ' was' : ' were') + ' not deleted: ' + firstError.message, firstError.code);
+        webui.setAlertText(webui.field(selectionBar, 'error'),
+          partialFailureText(deleted.length, total, 'deleted', firstError.message), firstError.code);
       } else {
         setSelecting(false);
         webui.announce(total + ' deleted.');
@@ -1856,6 +1864,18 @@
       }
     }
 
+    // forgetOutput for several, then draws the list and, when the shown one is gone, another result.
+    function forgetOutputs(deleted) {
+      var isShownDeleted = deleted.some(function (output) {
+        return output.id === currentId;
+      });
+      deleted.forEach(forgetOutput);
+      if (isShownDeleted) {
+        showOtherResult(fallbackOutput(), false);
+      }
+      renderRecentKeepingFocus();
+    }
+
     // The reason of a failure goes to errorLine, or above the list once the panel shows another result; the row stays.
     function deleteOutput(output, button, errorLine) {
       webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
@@ -1916,6 +1936,26 @@
       }
     }
 
+    // The promise gives the output as the server now has it.
+    function requestKeep(outputId, isKept) {
+      return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
+        { keep: isKept }).then(function (reply) {
+        return reply.output;
+      });
+    }
+
+    // Puts outputs whose Keep mark changed in place of the listed ones.
+    function replaceOutputs(changed) {
+      changed.forEach(function (output) {
+        var listed = findOutput(output.id);
+        if (listed) {
+          keptByUserTotal += (output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
+          outputs[outputs.indexOf(listed)] = output;
+        }
+      });
+      renderRecentKeepingFocus();
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -1925,16 +1965,16 @@
       var isKept = !output.kept_by_user;
       keepSendingIds[outputId] = true;
       clearKeepErrors();
-      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
-        { keep: isKept }).then(function (reply) {
-        var listed = findOutput(outputId);
-        if (listed) {
-          keptByUserTotal += (reply.output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
-          outputs[outputs.indexOf(listed)] = reply.output;
-          renderRecentKeepingFocus();
+      requestKeep(outputId, isKept).then(function (changed) {
+        replaceOutputs([changed]);
+        if (recordingOf(changed)) {
+          webui.announce(isKept ? 'Kept, with all sections of this recording.'
+            : 'All sections of this recording are no longer kept.');
+        } else {
+          webui.announce(isKept ? 'Kept.' : 'No longer kept.');
         }
-        webui.announce(isKept ? 'Kept.' : 'No longer kept.');
-        // Replaces a list request sent before the change, whose answer would undo it here.
+        // Brings the marks of the other sections, and replaces a list request sent before the change, whose
+        // answer would undo it here.
         refreshRecent();
       }, function (error) {
         var isGone = error.status === 404;
@@ -2139,6 +2179,18 @@
       resultName: config.resultName || clipName,
       thumbnailUrl: config.thumbnailUrl || function () {
         return '';
+      },
+      fileName: config.fileName,
+      deletionQuestion: deletionQuestion,
+      requestDeletion: requestDeletion,
+      requestKeep: requestKeep,
+      forgetOutputs: function (deleted) {
+        forgetOutputs(deleted);
+        refreshRecent();
+      },
+      replaceOutputs: function (changed) {
+        replaceOutputs(changed);
+        refreshRecent();
       }
     });
 
@@ -2344,16 +2396,24 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
+  }
+
+  // {id, part, part_count, seconds} of a text made from a section of a recording; undefined for another output.
+  function recordingOf(output) {
+    return (output.settings || {}).recording;
   }
 
   // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
+    var labels = ((output.info || {}).detections || []).map(function (detection) {
+      return detection.label;
+    });
     return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
-      (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
+      labels.join('\n'), (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 
@@ -2454,6 +2514,10 @@
   webui.taskScreen = {
     resultLists: resultLists,
     selectionCountText: selectionCountText,
+    severalDeletionQuestion: severalDeletionQuestion,
+    partialFailureText: partialFailureText,
+    savingText: savingText,
+    waitBetweenSaves: waitBetweenSaves,
     advancedSettings: advancedSettings,
     countChoice: countChoice,
     clipDuration: clipDuration,
@@ -2461,6 +2525,7 @@
     excerpt: excerpt,
     tookText: tookText,
     outputSource: outputSource,
+    recordingOf: recordingOf,
     outputSearchText: outputSearchText,
     baseName: baseName,
     mp3UnavailableText: mp3UnavailableText,

@@ -2096,8 +2096,8 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..4] of string = ('image', 'upscale', 'cutout',
-    'colorize', 'blur');
+  csImageSourceKinds: array[0..5] of string = ('image', 'upscale', 'cutout',
+    'colorize', 'blur', 'detect');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2293,6 +2293,7 @@ begin
   else if Kind = 'cutout' then Result := 'cut-out image'
   else if Kind = 'colorize' then Result := 'colorized image'
   else if Kind = 'blur' then Result := 'blurred image'
+  else if Kind = 'detect' then Result := 'image with marked objects'
   else Result := 'enlarged image';
 end;
 
