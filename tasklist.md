@@ -1712,8 +1712,6 @@ Feature B run), not examined:
       on the local VM. The folder is the repo's `examples/Synth/templates`;
       likely the VM copy lacks it, or the binary ran where neither the
       current folder nor the binary's folder or its parents hold it.
-- [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
-      under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
 Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
 suite had run only on PoCL before). The tests fail there; whether the limit or
@@ -1989,11 +1987,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
-- [ ] "Enlarge", "Cut out" and "Edit" on a result show nothing when the target
-      screen is busy: `takeOutput` (`webui/client/js/picture-screen.js`) and
-      `editOutput` (`webui/client/js/image.js`) only call `webui.announce`,
-      which writes text for screen readers. Show the sentence by the button,
-      as Classify does.
 - [ ] A result named like a Windows device ("CON") is saved as `CON.png`:
       `savedBase` (`webui/client/js/taskscreen.js`) has no guard for these names.
 - [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
@@ -2143,6 +2136,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Chat, offer to get a missing model file: after Close, Send still says "The
+      picture is not added..." until something else redraws it
+      (`closeMissingOffer`, `webui/client/js/chat.js`).
 - [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
       already exists but is not among the listed clips, it opens without
       playing. A newly joined file plays.
@@ -2161,8 +2157,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
-- [ ] Proposal: Find Objects acts on the objects found: hide the chosen ones (solid or coarse pixels) in the
-      unmarked picture (`input_url`, `info.detections`), or open one in Enlarge, Cut Out or Erase.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
 - [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
@@ -5900,7 +5894,8 @@ the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and
 A terminal program in Free Pascal in the manner of bpsa
 (`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
 calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
-writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+writes files with `<savetofile>`, `<appendtofile>` and `<replaceinfile>`, and
+ends a turn with
 `<final_answer></final_answer>`. A tool is an executable in the file system.
 neuralcoder does not depend on Python in any form (program, tools, tests,
 build): bpsa is a source of ideas only. All of the code lives in the folder

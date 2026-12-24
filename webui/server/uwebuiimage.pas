@@ -449,7 +449,8 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, ncapproval, neuraldatasets, neuralhftokenizer, neuralimageresize;
+  Math, ncapproval, neuraldatasets, neuralhftokenizer, neuralhostmemory,
+  neuralimageresize;
 
 const
   csMaskEmptyText = 'Nothing is marked in the part of the image that is used.' +
@@ -2077,8 +2078,10 @@ begin
   // Before the upload is taken: the model on disk can read images.
   if not HasImageEditFiles(Entry, Entry.SnapshotDir(0), Reason) then
     Exit(WebUIRefuse(409, 'model_files_incomplete', Format('The files of %s' +
-      ' are incomplete, so it cannot edit images (%s). Download it again on' +
-      ' the Models screen, then press Edit again.', [Entry.Name, Reason]),
+      ' are incomplete, so it cannot edit images (%s). %s on the Models screen,' +
+      ' then press Edit again.', [Entry.Name, Reason, BoolToStr(
+      Length(Entry.MissingFiles()) > 0, 'Get its missing file',
+      'Delete it and download it again')]),
       Status, ErrorCode, ErrorText));
   FindWebUIImageFamily(Entry.Family, Family);
   if FindRequestValue(RequestObject, 'mask_upload') <> nil then

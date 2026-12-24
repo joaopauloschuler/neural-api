@@ -57,8 +57,6 @@ const
   // The sides of BiRefNet's input: 1024, its training size, needs about 4 times
   // the memory and the time.
   csWebUIBiRefNetInputSize = 512;
-  // The most characters of a request's "words".
-  csWebUICutoutMaxWordsChars = 200;
   // CLIPSeg's probability per pixel becomes alpha: 0 up to the first, 1 from
   // the second, a straight line between them.
   csWebUIWordsTransparentUpTo = 0.3;
@@ -446,10 +444,8 @@ end;
 
 procedure TWebUIWordsMatter.SetWords(const Words: string);
 begin
-  // Split, so that a typed "<|endoftext|>" is text and not the end token.
-  if FTokenizer.EncodeCLIPText(StringReplace(Words, '<|', '< |',
-    [rfReplaceAll]), FTokenIds, FConfig.TextMaxPositions) >
-    FConfig.TextMaxPositions then
+  if not EncodeRequestWords(FTokenizer, Words, FTokenIds,
+    FConfig.TextMaxPositions) then
     raise EWebUIOutputError.Create('There are too many words for this model.' +
       ' Name what to cut out in fewer words.');
 end;
@@ -626,36 +622,11 @@ function TWebUICutoutFeature.CheckOwnFields(RequestObject: TJSONObject;
   Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
-  WordsNode: TJSONData;
   Words: string;
 begin
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
-  Result := true;
-  WordsNode := FindRequestValue(RequestObject, 'words');
-  if not IsWebUIWordsEntry(Entry) then
-  begin
-    if WordsNode <> nil then
-      Result := WebUIRefuse(400, 'words_not_supported', Entry.Name + ' does' +
-        ' not take words. Leave out "words", or choose a model that cuts out' +
-        ' what you name.', Status, ErrorCode, ErrorText);
-    exit;
-  end;
-  if (WordsNode <> nil) and not (WordsNode is TJSONString) then
-    Exit(WebUIRefuse(400, 'words_invalid', '"words" must be a text.', Status,
-      ErrorCode, ErrorText));
-  Words := '';
-  if WordsNode <> nil then Words := Trim(WordsNode.AsString);
-  if Words = '' then
-    Exit(WebUIRefuse(400, 'words_missing', 'Type what to cut out.', Status,
-      ErrorCode, ErrorText));
-  if CodePointCount(Words) > csWebUICutoutMaxWordsChars then
-    Exit(WebUIRefuse(400, 'words_invalid', Format('The words have %d' +
-      ' characters; the limit is %d. Name what to cut out in fewer words.',
-      [CodePointCount(Words), csWebUICutoutMaxWordsChars]), Status, ErrorCode,
-      ErrorText));
-  Settings.Add('words', Words);
+  Result := CheckRequestWords(RequestObject, Entry, 'cut out', Words, Status,
+    ErrorCode, ErrorText);
+  if Result and (Words <> '') then Settings.Add('words', Words);
 end;
 
 function TWebUICutoutFeature.CheckSourceShape(Entry: TWebUICheckpointEntry;

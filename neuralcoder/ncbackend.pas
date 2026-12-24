@@ -75,9 +75,10 @@ type
   private
     FStopCheck: TNCStopCheck;
     FMaxReplyTokens: integer;
-    FAvoidsReasoning: boolean;
+    FAvoidsReasoning, FIsSingleRequest: boolean;
   protected
     FInputTokens, FOutputTokens: integer;
+    FCachedTokens, FCacheWriteTokens: integer;
   public
     // For Generate, which asks it often and ends the reply early once true.
     function StopRequested(): boolean;
@@ -99,13 +100,22 @@ type
     property MaxReplyTokens: integer read FMaxReplyTokens write FMaxReplyTokens;
     // Asks for no reasoning, or for little of it where it cannot be turned off.
     property AvoidsReasoning: boolean read FAvoidsReasoning write FAvoidsReasoning;
+    // The agent loop sets it for a request that no later one continues, so that
+    // nobody pays for a place in the prompt cache of the provider.
+    property IsSingleRequest: boolean read FIsSingleRequest write FIsSingleRequest;
     // Tokens of the last reply, 0 when the backend does not report them.
+    // InputTokens is the whole input, with the two parts below.
     property InputTokens: integer read FInputTokens;
+    // Read from the prompt cache of the provider, and written to it.
+    property CachedTokens: integer read FCachedTokens;
+    property CacheWriteTokens: integer read FCacheWriteTokens;
     property OutputTokens: integer read FOutputTokens;
   end;
 
   // Forwards streamed text up to and including the first stop string that
   // follows the reasoning section of the reply and is not inside a file tag.
+  // Behind a file tag it goes on to the first visible character behind the block, so that
+  // ParseReply can tell a block of the model from one that the file quotes.
   // Coded by Claude (AI).
   TNCStopScanner = class(TObject)
   private
@@ -117,6 +127,12 @@ type
     FScanFrom: integer;           // everything before it is settled
     FIsInFile, FIsInBlock: boolean; // FScanFrom is inside a file tag / a block
     FFileTagKind: TNCFileTagKind;
+    FHasFile: boolean;            // a file tag, or a mention of one, came before
+    FBlockKind: TNCTagKind;       // of the block that FIsInBlock stands for
+    FBlockEnd: integer;           // no visible character between the block and here
+    // Whether FStopStrings[StopPos] is only text at FScanFrom: behind a file tag, the
+    // closing tag of a block that is not the open one.
+    function IsStopText(StopPos: integer): boolean;
     // Where the first stop string ends, 0 when there is none yet.
     function FindStopEnd(): integer;
   public
@@ -240,6 +256,13 @@ begin
   end;
 end;
 
+function TNCStopScanner.IsStopText(StopPos: integer): boolean;
+begin
+  Result := FHasFile and ((FStopStrings[StopPos] = csRunCodeClose) or
+    (FStopStrings[StopPos] = csFinalAnswerClose)) and
+    not (FIsInBlock and (FStopStrings[StopPos] = ClosingTag(FBlockKind)));
+end;
+
 function TNCStopScanner.FindStopEnd(): integer;
 var
   Tag: TNCOpeningTag;
@@ -269,6 +292,7 @@ begin
     end;
     for StopPos := 0 to High(FStopStrings) do
     begin
+      if IsStopText(StopPos) then continue;
       FoundPos := PosEx(FStopStrings[StopPos], FText, FScanFrom);
       if FoundPos = 0 then continue;
       Inc(FoundPos, Length(FStopStrings[StopPos]) - 1);
@@ -287,12 +311,16 @@ begin
       exit;
     end;
     FScanFrom := Tag.BodyStart;
-    if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then FIsInBlock := true
-    else if not Tag.MayBeMention then
+    if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then
     begin
-      FIsInFile := true;
-      FFileTagKind := Tag.Kind;
+      FIsInBlock := true;
+      FBlockKind := Tag.Kind;
+      continue;
     end;
+    FHasFile := true;
+    if Tag.MayBeMention then continue;
+    FIsInFile := true;
+    FFileTagKind := Tag.Kind;
   until false;
 end;
 
@@ -307,7 +335,23 @@ begin
   if SearchFrom > 0 then
   begin
     if FScanFrom < SearchFrom then FScanFrom := SearchFrom;
-    StopEnd := FindStopEnd();
+    StopEnd := 0;
+    if FBlockEnd = 0 then
+    begin
+      StopEnd := FindStopEnd();
+      if (StopEnd > 0) and FHasFile and FIsInBlock and
+        AnsiEndsStr(ClosingTag(FBlockKind), Copy(FText, 1, StopEnd)) then
+      begin
+        FBlockEnd := StopEnd;
+        StopEnd := 0;
+      end;
+    end;
+    // An ASCII character, so that no other one is cut.
+    while (FBlockEnd > 0) and (StopEnd = 0) and (FBlockEnd < Length(FText)) do
+    begin
+      Inc(FBlockEnd);
+      if FText[FBlockEnd] in ['!'..'~'] - ['`'] then StopEnd := FBlockEnd;
+    end;
     if StopEnd > 0 then
     begin
       FStopped := true;

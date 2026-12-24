@@ -28,8 +28,8 @@
     erase: 'Erase needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize, Blur Background, Find Objects and Erase have none.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'classify'];
+  // memory; Image Enlarge, Colorize, Blur Background and Erase have none.
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
@@ -115,16 +115,23 @@
 
   // ---------------------------------------------------------------- store
 
-  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error', 'unusable_message'];
+  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error', 'unusable_message',
+    'missing_files', 'missing_bytes', 'file_list_outdated'];
   // An entry absent from GET /api/checkpoint-states.
   var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '',
-    unusable_message: '' };
+    unusable_message: '', missing_files: [], missing_bytes: null, file_list_outdated: false };
   // The fields only GET /api/checkpoints/<id> gives.
   var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
 
   // What the details of an entry read on disk; they are dropped when it changes.
   function diskKey(entry) {
     return entry.disk_state + ':' + entry.bytes_on_disk;
+  }
+
+  // " · 1 file missing" for a model on disk that lacks optional files; else ''.
+  function missingSuffix(entry) {
+    var count = entry.missing_files.length;
+    return count === 0 ? '' : ' · ' + count + (count === 1 ? ' file missing' : ' files missing');
   }
 
   var store = {
@@ -420,11 +427,11 @@
         case 'partial':
           return 'Partly downloaded · ' + diskBytesText(entry.bytes_on_disk) + ' here';
         case 'on_disk':
-          return 'Downloaded';
+          return 'Downloaded' + missingSuffix(entry);
         case 'loading':
           return 'Loading into memory';
         case 'loaded':
-          return 'Downloaded · in memory now';
+          return 'Downloaded · in memory now' + missingSuffix(entry);
         default:
           return 'Not downloaded';
       }
@@ -596,6 +603,14 @@
         ' damaged. Install the program again to get the file back.';
     },
 
+    // " <purpose>, choose <the task's first model that isWanted> under Model.", or '' without such a model.
+    pointerTo: function (task, purpose, isWanted) {
+      var other = this.byTask(task).filter(isWanted)[0];
+      // "More models" shows with the model choice, so not before a model is on disk.
+      return !other ? '' : ' ' + purpose + ', choose ' + other.name + (other.disk_state === 'on_disk' ? ' under Model.'
+        : this.onDisk(task).length ? ' in More models.' : ' in Models.');
+    },
+
     // Resolves null when the user cancelled at the memory question.
     download: function (id) {
       var checkpointStore = this;
@@ -617,6 +632,37 @@
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
         throw error;
+      });
+    },
+
+    // True when getMissing(id) may bring files: some are known to be missing, or
+    // the entry was added by a version of the program that asked for fewer.
+    canGetMissing: function (entry) {
+      return entry.disk_state === 'on_disk' && (entry.missing_files.length > 0 || entry.file_list_outdated);
+    },
+
+    // True when getMissing(id) can ask Hugging Face again for files it did not have.
+    canCheckFiles: function (entry) {
+      return entry.disk_state === 'on_disk' && !entry.bundled && !entry.trained_by_user && !entry.model_folder;
+    },
+
+    // Downloads only the files a model on disk lacks; for an added model with none known
+    // to be missing the file list is read again at Hugging Face first. Resolves the download job, or null when nothing is missing.
+    getMissing: function (id) {
+      var checkpointStore = this;
+      var entry = this.find(id);
+      if (!entry || !(entry.file_list_outdated || (entry.added_by_user && entry.missing_files.length === 0))) {
+        return this.startDownload(id);
+      }
+      delete this.requestErrors[id];
+      return webui.api.post('/api/added-models/' + encodeURIComponent(id) + '/refresh', {}, { timeoutMs: 0 }).then(function (reply) {
+        return checkpointStore.applyListChange(reply);
+      }, function (error) {
+        checkpointStore.requestErrors[id] = error.message;
+        checkpointStore.notify();
+        throw error;
+      }).then(function (reply) {
+        return reply.job;
       });
     },
 

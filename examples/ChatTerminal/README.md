@@ -291,9 +291,9 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. For a `.gguf` checkpoint file the startup notice of each load states the count of 2-D tensors per ggml dtype, and the `--int4` notice counts the int4 layers by route (loaded directly from the Q4_0 blocks, quantized from the rows by the loader, requantized from int8). On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
 | `--kv-int8` | int8-quantized KV cache (per-row scale = max\|row\|/127): ~1/4 the KV RAM at long context, identical on CPU and GPU. Slightly lossy logits (drift on the order of e-2, greedy argmax stable); the FP32 K/V buffers are never allocated | **on** whenever the weights are int8 |
 | `--kv-fp32` | keep the bit-exact FP32 KV cache while the weights stay int8 | off |
-| `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). **Overridden by `--gpu`** (see below) | **on** |
-| `--max-fast-memory` | keep the concatenated weight cache for a faster forward at the cost of more RAM — required for GPU offload | off |
-| `--gpu` | OpenCL offload of the conv/linear matmuls (only when built with `-dOpenCL`) — overrides `--low-memory` (see below) | **on** when built with `-dOpenCL`, else off |
+| `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). With `--gpu`, FP32 weights leave host memory once uploaded (see below) | **on** |
+| `--max-fast-memory` | keep the concatenated weight cache for a faster forward at the cost of more RAM; with `--gpu`, also keep the FP32 weights in host memory | off |
+| `--gpu` | OpenCL offload of the conv/linear matmuls (only when built with `-dOpenCL`) | **on** when built with `-dOpenCL`, else off |
 | `--cpu` | force CPU even when built with `-dOpenCL` | — |
 | `--gpu-platform N` | OpenCL platform index | 0 |
 | `--gpu-device N` | OpenCL device index within the platform | 0 |
@@ -318,9 +318,11 @@ draws uniformly. `--greedy` hard-overrides everything.
 pictures and `.wav` clips; multimodal Qwen3.5 checkpoints (`qwen3_5` /
 `qwen3_5_moe` with a `vision_config` and a `preprocessor_config.json`) take
 pictures. The Qwen3.5 vision tower runs FP32 on OpenCL with `--gpu`, in the
-text model's OpenCL context, and on the CPU without it; an image whose OpenCL
-forward fails (for example OpenCL memory running out on a large image) is
-encoded again on the CPU, with a notice.
+text model's OpenCL context, and on the CPU without it. Its weights leave host
+memory once uploaded, unless `--max-fast-memory` keeps them. An image whose
+OpenCL forward fails (for example OpenCL memory running out on a large image) is
+encoded again on the CPU, with a notice and the weights read back from the GPU,
+or from the checkpoint when the GPU cannot return them.
 ChatTerminal attaches files with `--image F` and `/image F`; ChatServer takes
 `image_url` content parts whose URL is a `data:image/...;base64,` URI only (it
 fetches no URL and reads no path). On Qwen3.5 the engine refuses a message
@@ -358,7 +360,7 @@ program's own notices and `--stats` lines, three runs each; peak RSS is
 | 1024x768 picture at the checkpoint's limits (`--image-tokens 0`): 768 image rows; tower time as the second image | 25.5 s, 26.1 s, 25.7 s | 5.1 s, 5.1 s, 5.1 s |
 | 640x480 photo with `--image-tokens 256`: 234 image rows; tower time as the only image | 9.4 s (`--fp32`), 9.9 s (int8), 10.2 s (`--int4`), one run each | 5.9 s in each weight mode, one run each |
 | peak RSS, text-only one-shot ("Describe the picture in detail.", 32 new tokens) | 2.43 GB; with `--no-vision` 2.43 GB (the tower loads at the first image only) | not measured |
-| peak RSS, the same one-shot with the 640x480 photo (`--image-tokens 256`) | 6.85 GB | not measured |
+| peak RSS, one-shot with a 1600x1000 picture (1550 image rows, 60 new tokens) | 3.4 GB | 2.8 GB |
 | text-only prefill, 1733-token prompt, multimodal build (M-RoPE, no image) vs `--no-vision` | 68.8, 68.8, 68.8 vs 70.8, 69.4, 69.2 tokens/s | not repeated here (decode 160.1 vs 160.4 tokens/s, measured for commit 0d4f7b65) |
 | text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8 (one-run outlier, not repeated), 41.7, 39.8 tokens/s | |
 | greedy ids of the photo prompt equal to `--fp32` (CPU, 32 new tokens) | int8 32 of 32; `--int4` 24 of 32 (the first 22 equal) | |
@@ -422,13 +424,22 @@ per-layer rows, charged to the layer that waited rather than the layer that
 computed. Read the ranking, not the total: the private-queue run is a slower
 program than the one you are profiling.
 
-GPU offload of an fp32 layer needs its concatenated weight cache, which
-`--low-memory` (the default) drops. Combining it with `--gpu` therefore
-*overrides* it (`[--low-memory ignored: incompatible with --gpu]`): the cache
-is rebuilt and the low-memory forward is turned off on the accelerated layers
-(more RAM, the GPU's cost of entry). Since both `--low-memory` and `--gpu`
-default to on, the default GPU run keeps the cache; pass `--cpu` to honor
-low-memory on CPU, or `--max-fast-memory` to keep the cache explicitly.
+With `--fp32 --gpu`, `--low-memory` (the default) frees the host weights of the
+embedding table and the linear layers once they are uploaded, so GPU memory
+holds the only copy. The Llama-type models without experts (Llama, Mistral,
+Qwen, Gemma up to 3, Phi-3 and others) are read and uploaded in parts: the
+table, the LM head, then block after block. Host memory then peaks at about the
+largest part (vocabulary x hidden size x 4 bytes for the table or the head) plus
+what the program needs anyway. For other models it peaks at about one copy of
+the weights. A layer that runs on the CPU, such as the embedding of a
+prompt with pictures, reads its weights back from the GPU first and keeps them.
+`--max-fast-memory` keeps every host copy: about three times the weights.
+
+When the GPU cannot hold the model or run its first step, for example because
+GPU memory runs out, a notice says so and the model is loaded again to run on
+the CPU, as with `--cpu`. When an OpenCL call fails later, during a reply, the
+reply stops with an error and the program must be started again. `--int8`,
+`--int4` and a smaller `--ctx` need less GPU memory.
 
 **int8 + `--gpu`** (both defaults) run together: quantized layers use a
 dedicated int8 device forward (`cai_dot_product_int8`) instead of the fp32

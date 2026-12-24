@@ -207,6 +207,10 @@ begin
   WriteLn('                        openai: sent only when given), or ', csOmittedEffort,
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
+  WriteLn('  --prompt-cache on|1h|off  anthropic: the server keeps the conversation for');
+  WriteLn('                        5 minutes (on) or an hour after each request, so');
+  WriteLn('                        that the next one costs less (default: on, with');
+  WriteLn('                        another --endpoint off)');
   WriteLn('  --pictures on|off     send the pictures that ', csShowToolName, ' shows to the model');
   WriteLn('                        (default: anthropic and local vision checkpoints on,');
   WriteLn('                        openai off)');
@@ -298,6 +302,8 @@ begin
       Options.Provider.ContextLength := TakePositiveInteger()
     else if Flag = '--effort' then
       Options.Provider.Effort := LowerCase(TakeValue())
+    else if Flag = '--prompt-cache' then
+      Options.Provider.PromptCache := LowerCase(TakeValue())
     else if Flag = '--max-new-tokens' then
     begin
       Options.HasMaxNewTokens := true; // ParseArgs reads the value
@@ -363,26 +369,31 @@ begin
   TNCHttpBackend(Result).OnNotice := OnNotice;
 end;
 
-// Works on the task and prints its outcome; true when it was answered.
+// Works on the task and prints its outcome, then its usage, also after an error of
+// the model; true when it was answered.
 function RunOneShot(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
   const Task: string): boolean;
 var
   TurnResult: TNCTurnResult;
 begin
-  BeginInterruptible(AgentLoop);
   try
-    TurnResult := AgentLoop.RunTurn(Task);
+    BeginInterruptible(AgentLoop);
+    try
+      TurnResult := AgentLoop.RunTurn(Task);
+    finally
+      EndInterruptible();
+    end;
+    Result := TurnResult = ntrAnswered;
+    if Result then
+    begin
+      Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
+      Terminal.PrintModelText(AgentLoop.FinalAnswer);
+      Terminal.PrintText(LineEnding);
+    end
+    else Terminal.PrintNotice(LineEnding + TurnProblem(AgentLoop, TurnResult));
   finally
-    EndInterruptible();
+    Terminal.PrintNotice(TurnUsage(AgentLoop));
   end;
-  Result := TurnResult = ntrAnswered;
-  if Result then
-  begin
-    Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
-    Terminal.PrintModelText(AgentLoop.FinalAnswer);
-    Terminal.PrintText(LineEnding);
-  end
-  else Terminal.PrintNotice(LineEnding + TurnProblem(AgentLoop, TurnResult));
 end;
 
 procedure RunInteractive(AgentLoop: TNCAgentLoop; Backend: TNCBackend;

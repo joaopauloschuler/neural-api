@@ -109,8 +109,9 @@ const
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
   csWebUIDepthAnythingV2Family = 'depth_anything_v2';
-  // The catalogue "family" of the Find Objects feature (uwebuidetect).
+  // The catalogue "families" of the Find Objects feature (uwebuidetect).
   csWebUIRtDetrFamily = 'rt_detr';
+  csWebUIOwlViTFamily = 'owlvit';
   // The catalogue "family" of the Erase feature (uwebuierase).
   csWebUILaMaFamily = 'lama';
   // Image requests (POST /api/image checks them; "limits" sends them).
@@ -133,6 +134,20 @@ const
   csWebUIAddedModelsVersion = 1;
   // The display name of a model the user adds, in characters.
   csWebUIMaxAddedNameLength = 80;
+  // Beside the place of an optional file: an empty file that says the
+  // repository did not have it when a download asked.
+  csAbsentFileSuffix = '.absent';
+  // The optional files asked for in the repository of a chat model the user
+  // adds: chat format, stop tokens, and the picture settings a Qwen3.5 vision
+  // tower needs, in either file. Models added before a name joined this list
+  // are offered a new check (IsFileListOutdated).
+  csWebUIChatOptionalFiles: array[0..4] of string = ('tokenizer_config.json',
+    'chat_template.jinja', 'generation_config.json',
+    'preprocessor_config.json', 'processor_config.json');
+  // The largest missing optional file a download takes for a model on disk.
+  // They are settings and tokenizer files; the page never showed their sizes
+  // when the repository changed or an added model's file list was read again.
+  csWebUIMaxMissingFileBytes = int64(64) * 1024 * 1024;
   // The largest size_bytes of a catalogue entry (100 TB).
   csWebUIMaxCatalogueBytes = int64(100) * 1000 * 1000 * 1000 * 1000;
   // added-models.json larger than this is not read at start.
@@ -142,6 +157,8 @@ type
   EWebUICatalogueError = class(Exception);
   // <data>/added-models.json could not be written; the list did not change.
   EWebUIAddedModelsSaveError = class(Exception);
+  // A missing file above csWebUIMaxMissingFileBytes; Message is for the page.
+  EWebUIMissingFileTooLarge = class(Exception);
 
   // What differs between the image families before any checkpoint is read.
   TWebUIImageFamilyInfo = record
@@ -197,6 +214,9 @@ type
     IsModelRepo: boolean;
     FileNames: TStringArray;          // required
     OptionalFileNames: TStringArray;  // a 404 is skipped
+    // An added model: the names of csWebUIChatOptionalFiles its repository did
+    // not have when its file list was made.
+    AbsentFileNames: TStringArray;
     // <stem>.safetensors.index.json with its shards, else <stem>.safetensors.
     WeightStems: TStringArray;
     UrlFiles: array of TWebUIUrlFile;
@@ -241,6 +261,7 @@ type
     // The last disk state read, guarded by the catalogue's state lock.
     StoredDiskState: TWebUIDiskState;
     StoredBytesOnDisk: int64;
+    StoredMissingFiles: TStringArray;  // MissingFiles() of an on-disk entry
     StateGeneration: int64;       // the catalogue's generation when stored
     IsRecommended: boolean;
     CanEdit: boolean;             // catalogue "can_edit": the model edits pictures
@@ -271,6 +292,17 @@ type
     // PresentFiles (may be nil) receives the paths of the finished files present.
     function DiskState(PresentFiles: TStrings; out BytesOnDisk: int64):
       TWebUIDiskState;
+    // The optional files the entry names that are neither on disk nor marked
+    // absent (csAbsentFileSuffix); empty for a model never downloaded.
+    function MissingFiles(): TStringArray;
+    // The bytes of FileCount missing files of an entry with BytesOnDisk; 0 when
+    // unknown: the repository's other files have another size than those on disk.
+    function MissingBytes(FileCount: integer; BytesOnDisk: int64): int64;
+    // Removes the absent marks, so that the repository is asked again.
+    procedure ForgetAbsentFiles();
+    // True for an added model whose file list was made before this program
+    // asked repositories for one of csWebUIChatOptionalFiles.
+    function IsFileListOutdated(): boolean;
     // Absolute paths of every file the entry may have, present or not.
     procedure AddPossibleFiles(Files: TStrings);
     // True when VoiceId is one of VoiceIds.
@@ -333,7 +365,6 @@ type
     FAddedSaveProblem: string;
     FAddedObjects: TJSONArray;    // the listed added entries as saved
     FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
-    FIsEveryAddedModelListed: boolean;
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
     // One RescanAll at a time; also serializes the changes of the lists.
@@ -363,7 +394,8 @@ type
     procedure SaveAddedModels(Objects: TJSONArray);
     // Caller holds FScanLock: lists Added (may be nil) after the entries,
     // unlists Removed (may be nil), takes NewObjects; rebuilds the version,
-    // the indexes and the GET /api/catalogue body.
+    // the indexes and the GET /api/catalogue body. With both, Added's one entry
+    // takes Removed's place in the list.
     procedure PublishUserEntries(Added: TFPList; Removed: TWebUICheckpointEntry;
       NewObjects: TJSONArray);
     // Caller holds FScanLock: a new unique id for RepoId at Revision.
@@ -394,8 +426,9 @@ type
     // Lists the models of FileName (<data>/added-models.json) after the
     // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
-    // True when LoadAddedModels found no file, or read it and listed every item.
-    property IsEveryAddedModelListed: boolean read FIsEveryAddedModelListed;
+    // True when added-models.json may name a model that is not listed: the file
+    // was left unread at its place, or an item of it is left out.
+    function MayHideAddedModels(): boolean;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
     function Entries(): TWebUICheckpointEntryArray;
@@ -417,6 +450,12 @@ type
     // Renames the added entry Id in place (the same object) and saves the
     // file; nil when Id is not an added entry.
     function RenameUserEntry(const Id, NewName: string): TWebUICheckpointEntry;
+    // Gives the added entry Id the optional files its repository has now, those
+    // it lacks and the size of all its files, and saves the file. The entry
+    // listed then is a new object unless nothing changed; nil when Id is not
+    // an added entry with a repository.
+    function RefreshUserEntry(const Id: string; const OptionalFiles,
+      AbsentFiles: TStringArray; SizeBytes: int64): TWebUICheckpointEntry;
     // Unlists the added entry Id and saves the file; false when it is not one.
     function RemoveUserEntry(const Id: string): boolean;
     // Saves the added models unchanged: raises EWebUIAddedModelsSaveError when
@@ -446,6 +485,8 @@ type
     // entry's files and the folder size once.
     function StoredDiskState(Entry: TWebUICheckpointEntry;
       out BytesOnDisk: int64): TWebUIDiskState;
+    // MissingFiles() as last stored; empty unless every required file is there.
+    function StoredMissingFiles(Entry: TWebUICheckpointEntry): TStringArray;
     // Re-reads Entry, EntriesSharingFiles(Entry) and the bytes of Entry's
     // snapshot folders. Called after each downloaded file, delete and load check.
     procedure RefreshEntryDiskStates(Entry: TWebUICheckpointEntry);
@@ -476,12 +517,16 @@ type
     const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint of object;
 
   // Downloads every file of one entry on the download lane. Completed files
-  // stay on cancel or failure, so the next download resumes after them.
+  // stay on cancel or failure, so the next download resumes after them. Of an
+  // entry on disk it fetches the missing optional files only.
   TWebUICheckpointDownloadJob = class(TWebUIJob)
   private
     FCatalogue: TWebUICheckpointCatalogue;
     FEntry: TWebUICheckpointEntry;
     FHubEndpoint: string;
+    FSlot: TWebUICheckpointSlot;     // may be nil
+    FIsMissingOnly: boolean;         // the entry is on disk but for optional files
+    FExpectedBytes: int64;           // of the whole download, by the catalogue
     FFetcher: THubFetcher;
     FPlannedFileCount: integer;
     FCompletedFileCount: integer;
@@ -504,9 +549,11 @@ type
     procedure Execute(); override;
   public
     // AHubEndpoint '' = huggingface.co; else a test server (see TestHubURL).
-    // Refreshes ACatalogue's stored states after each file and at the end.
+    // Refreshes ACatalogue's stored states after each file and at the end;
+    // ASlot learns of files a loaded model did not have.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
-      AEntry: TWebUICheckpointEntry; const AHubEndpoint: string);
+      AEntry: TWebUICheckpointEntry; const AHubEndpoint: string;
+      ASlot: TWebUICheckpointSlot = nil);
     property Entry: TWebUICheckpointEntry read FEntry;
   end;
 
@@ -538,7 +585,8 @@ type
     // Caller holds FLock: the queued or running download of Id, or nil.
     function ActiveDownload(const Id: string): TWebUIJob;
     // Caller holds FLock: adds state, disk_state, bytes_on_disk, job_id and
-    // download_error of Entry (from its stored disk state) to Target.
+    // download_error of Entry (from its stored disk state) to Target, and
+    // missing_files, missing_bytes and file_list_outdated where they apply.
     procedure AddEntryState(Target: TJSONObject; Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string);
     // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>);
@@ -593,6 +641,12 @@ type
     function DetailJSON(Entry: TWebUICheckpointEntry): TJSONObject;
     // The id of Entry's queued or running download job, else of a new one.
     function StartDownload(Entry: TWebUICheckpointEntry): integer;
+    // TWebUICheckpointCatalogue.RefreshUserEntry unless Id is downloading;
+    // false with Status, ErrorCode and ErrorText (nothing changed then).
+    function RefreshAddedEntry(const Id: string; const OptionalFiles,
+      AbsentFiles: TStringArray; SizeBytes: int64;
+      out Entry: TWebUICheckpointEntry; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
     // Under DELETE's rules deletes the added entry Id's files, unless
     // IsKeepingFiles, then unlists it; false (still listed) with the error.
     function RemoveAddedEntry(const Id: string; IsKeepingFiles: boolean;
@@ -629,6 +683,9 @@ function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// True only when the system answers that nothing has this name; false when it
+// could not look (rights, a disk error) and for a link whose target is gone.
+function IsFileMissing(const FileName: string): boolean;
 // Deletes Folder (absolute, not a root) and everything below it; a link is
 // removed, never followed. True when nothing is left at Folder.
 function RemoveFolderTree(const Folder: string): boolean;
@@ -656,9 +713,6 @@ function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
 function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
 // The "limits" of a speech entry: max_text_chars, speed_min, speed_max.
 function SpeechLimitsJSON(): TJSONObject;
-// glibc keeps what the compute thread freed (the read weights, the nets of the
-// last size) in its arenas; malloc_trim, looked up so musl libc still links.
-procedure ReturnFreedHostMemory();
 // True when Node is a JSON number from Low to High, whole when IsWhole.
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
@@ -676,8 +730,8 @@ function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry the video features (uwebuivideo) load: Image Enlarge's
 // models and Robust Video Matting; "takes_video" of the catalogue reply.
 function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
-// True for a Cut Out entry that cuts out what the request's "words" name;
-// "takes_words" of the catalogue reply.
+// True for an entry that needs the request's "words", which name what to cut
+// out or to find; "takes_words" of the catalogue reply.
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
@@ -789,7 +843,7 @@ function OpenSSLLoadError(const Detail: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
-  const FileName: string; E: Exception): string;
+  const FileName: string; E: Exception; IsMissingOnly: boolean = false): string;
 // Reserves Id (DELETE gets 409) until the caller's Catalogue.Unreserve and gives
 // its folders; raises with a sentence, not reserved, when it is not on disk.
 procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
@@ -806,8 +860,7 @@ implementation
 
 uses
   {$IFDEF UNIX}Unix,{$ENDIF}
-  Math, md5, uwebuiuploads
-  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
+  Math, md5, uwebuiuploads;
 
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
@@ -957,8 +1010,10 @@ const
   csDownloadPathSuffix = '/download';
   // Sizes above 100 TB are typing mistakes.
   csMaxCatalogueBytes = csWebUIMaxCatalogueBytes;
-  csSourceFields: array[0..6] of string = ('repo', 'revision', 'model_repo',
-    'files', 'optional_files', 'weights', 'url_files');
+  // Only in added-models.json (AbsentFileNames).
+  csAbsentFilesField = 'absent_files';
+  csSourceFields: array[0..7] of string = ('repo', 'revision', 'model_repo',
+    'files', 'optional_files', csAbsentFilesField, 'weights', 'url_files');
   // A source that is part of this program has this field only.
   csBundledSourceField = 'bundled_file';
   // The source of a classifier the user trained has this field only: the
@@ -1003,25 +1058,6 @@ begin
     'speed_min', csWebUISpeechMinSpeed, 'speed_max', csWebUISpeechMaxSpeed]);
 end;
 
-procedure ReturnFreedHostMemory();
-{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
-type
-  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
-var
-  LibC: TLibHandle;
-  MallocTrim: TMallocTrim;
-begin
-  LibC := LoadLibrary('libc.so.6');
-  if LibC = NilHandle then exit;
-  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
-  if Assigned(MallocTrim) then MallocTrim(0);
-  UnloadLibrary(LibC);
-end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
-
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
 begin
@@ -1044,7 +1080,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..14, 0..2] of string = (
+  csWebUITaskFamilies: array[0..15, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1055,7 +1091,8 @@ const
     ('cutout', csWebUICLIPSegFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
-    ('detect', csWebUIRtDetrFamily, ''), ('erase', csWebUILaMaFamily, ''),
+    ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
+    ('erase', csWebUILaMaFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
@@ -1214,7 +1251,8 @@ end;
 
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
-  Result := (Entry <> nil) and (Entry.Family = csWebUICLIPSegFamily);
+  Result := (Entry <> nil) and ((Entry.Family = csWebUICLIPSegFamily) or
+    (Entry.Family = csWebUIOwlViTFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
@@ -1675,6 +1713,19 @@ begin
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
 end;
 
+function IsFileMissing(const FileName: string): boolean;
+const
+  csNoSuchFile = 2; // ENOENT, and ERROR_FILE_NOT_FOUND on Windows
+  csNoSuchPath = 3; // ERROR_PATH_NOT_FOUND
+var
+  ErrorCode: integer;
+begin
+  Result := FileGetAttr(FileName) = -1;
+  if not Result then exit;
+  ErrorCode := GetLastOSError();
+  Result := (ErrorCode = csNoSuchFile) or (ErrorCode = csNoSuchPath);
+end;
+
 function RemoveFolderTree(const Folder: string): boolean;
 var
   Info: TSearchRec;
@@ -1828,11 +1879,20 @@ begin
 end;
 
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
-  const FileName: string; E: Exception): string;
+  const FileName: string; E: Exception; IsMissingOnly: boolean = false): string;
 var
   Status: integer;
-  FileText, LoadError: string;
+  FileText, LoadError, Resume, Again: string;
 begin
+  if E is EWebUIMissingFileTooLarge then Exit(E.Message);
+  Resume := 'press Continue download';
+  Again := 'Press Download to try again';
+  // The model itself is whole, so the page's button has another name.
+  if IsMissingOnly then
+  begin
+    Resume := 'try again';
+    Again := 'Try again in a few minutes';
+  end;
   Status := HubStatusNotHttp;
   if E is EHubError then Status := EHubError(E).Status;
   if (Status = HubStatusConnection) or (E is EInOutError) then
@@ -1847,8 +1907,9 @@ begin
     FileText := JoinWithOr(EHubNoWeights(E).TriedNames);
   if (E is EHubDiskError) or (E is EStreamError) or (E is EInOutError) then
     Result := Format('The download of %s stopped because %s could not be' +
-      ' written in %s. Free some disk space, then press Continue download.',
-      [Entry.Name, FileText, ExcludeTrailingPathDelimiter(HubGetCacheDir)])
+      ' written in %s. Free some disk space, then %s.',
+      [Entry.Name, FileText, ExcludeTrailingPathDelimiter(HubGetCacheDir),
+      Resume])
   else if Status = 404 then
     Result := Format('The download of %s stopped because the download server' +
       ' has no file %s. The model list of this program may be out of date;' +
@@ -1856,21 +1917,21 @@ begin
   else if (Status = 401) or (Status = 403) then
     Result := Format('The download server refused the file %s of %s.' +
       ' This model may need a Hugging Face token: set HF_TOKEN, start the' +
-      ' program again, then press Download.', [FileText, Entry.Name])
+      ' program again, then %s.', [FileText, Entry.Name,
+      BoolToStr(IsMissingOnly, 'try again', 'press Download')])
   else if Status >= 500 then
     Result := Format('The download server had a problem (it could not send' +
-      ' %s of %s). Wait a few minutes, then press Continue download.',
-      [FileText, Entry.Name])
+      ' %s of %s). Wait a few minutes, then %s.', [FileText, Entry.Name, Resume])
   else if Status = HubStatusConnection then
     Result := Format('The download of %s stopped because the connection to' +
-      ' the download server failed. Check the internet connection, then press' +
-      ' Continue download.', [Entry.Name])
+      ' the download server failed. Check the internet connection, then' +
+      ' %s.', [Entry.Name, Resume])
   else if Status > 0 then
     Result := Format('The download server had a problem (it did not send %s' +
-      ' of %s). Press Download to try again.', [FileText, Entry.Name])
+      ' of %s). %s.', [FileText, Entry.Name, Again])
   else
-    Result := Format('The download of %s stopped (%s). Press Download to' +
-      ' try again.', [Entry.Name, E.Message]);
+    Result := Format('The download of %s stopped (%s). %s.', [Entry.Name,
+      E.Message, Again]);
 end;
 
 // True when Node is a JSON integer from Low to High.
@@ -2117,6 +2178,64 @@ begin
   finally
     Found.Free;
   end;
+end;
+
+function TWebUICheckpointEntry.MissingFiles(): TStringArray;
+var
+  ItemList: TWebUICheckpointItems;
+  ItemPos: integer;
+  FilePath: string;
+begin
+  Result := nil;
+  if (ModelFolder <> '') or (LocalSourceField() <> '') then exit;
+  ItemList := Items();
+  for ItemPos := 0 to High(ItemList) do
+  begin
+    if ItemList[ItemPos].Kind <> wciOptional then continue;
+    FilePath := ItemPath(ItemList[ItemPos]);
+    if not FileExists(FilePath) and
+      not FileExists(FilePath + csAbsentFileSuffix) then
+      Result := AppendString(Result, ItemList[ItemPos].FileName);
+  end;
+end;
+
+function TWebUICheckpointEntry.MissingBytes(FileCount: integer;
+  BytesOnDisk: int64): int64;
+begin
+  Result := SizeBytes - BytesOnDisk;
+  if (Result < 0) or (Result > FileCount * csWebUIMaxMissingFileBytes) then
+    Result := 0;
+end;
+
+procedure TWebUICheckpointEntry.ForgetAbsentFiles();
+var
+  ItemList: TWebUICheckpointItems;
+  ItemPos: integer;
+  MarkPath: string;
+begin
+  ItemList := Items();
+  for ItemPos := 0 to High(ItemList) do
+  begin
+    if ItemList[ItemPos].Kind <> wciOptional then continue;
+    MarkPath := ItemPath(ItemList[ItemPos]) + csAbsentFileSuffix;
+    if FileExists(MarkPath) then DeleteFile(MarkPath);
+  end;
+end;
+
+function TWebUICheckpointEntry.IsFileListOutdated(): boolean;
+var
+  NamePos: integer;
+begin
+  Result := false;
+  if not IsAddedByUser or (ModelFolder <> '') or (LocalSourceField() <> '') or
+    (Task <> csWebUITaskNames[0]) then exit;
+  for NamePos := 0 to High(csWebUIChatOptionalFiles) do
+    if not IsStringInList(csWebUIChatOptionalFiles[NamePos],
+      Sources[0].FileNames) and
+      not IsStringInList(csWebUIChatOptionalFiles[NamePos],
+      Sources[0].OptionalFileNames) and
+      not IsStringInList(csWebUIChatOptionalFiles[NamePos],
+      Sources[0].AbsentFileNames) then Exit(true);
 end;
 
 function TWebUICheckpointEntry.HasVoice(const VoiceId: string): boolean;
@@ -2416,6 +2535,9 @@ var
         continue;
       end;
       CheckKnownFields(SourceObject, csSourceFields, Where);
+      if (AddedPos < 0) and (SourceObject.Find(csAbsentFilesField) <> nil) then
+        Fail(Format('%sfield "%s" belongs to added-models.json only.', [Where,
+          csAbsentFilesField]));
       Source := Default(TWebUICheckpointSource);
       Source.RepoId := NeedString(SourceObject, 'repo', Where, true);
       Source.Revision := NeedString(SourceObject, 'revision', Where, false);
@@ -2430,6 +2552,8 @@ var
       Source.FileNames := NeedPathList(SourceObject, 'files', Where,
         Source.RepoId, Source.Revision);
       Source.OptionalFileNames := NeedPathList(SourceObject, 'optional_files',
+        Where, Source.RepoId, Source.Revision);
+      Source.AbsentFileNames := NeedPathList(SourceObject, csAbsentFilesField,
         Where, Source.RepoId, Source.Revision);
       Source.WeightStems := NeedPathList(SourceObject, 'weights', Where,
         Source.RepoId, Source.Revision);
@@ -3706,6 +3830,16 @@ begin
       ' space or check the folder''s rights, then try again.');
 end;
 
+// Caller holds the state lock, or Entry is not listed yet.
+procedure StoreDiskState(Entry: TWebUICheckpointEntry; State: TWebUIDiskState;
+  BytesOnDisk: int64; const MissingFiles: TStringArray);
+begin
+  Entry.StoredDiskState := State;
+  Entry.StoredBytesOnDisk := BytesOnDisk;
+  if State = wdsOnDisk then Entry.StoredMissingFiles := MissingFiles
+  else Entry.StoredMissingFiles := nil;
+end;
+
 procedure TWebUICheckpointCatalogue.PublishUserEntries(Added: TFPList;
   Removed: TWebUICheckpointEntry; NewObjects: TJSONArray);
 var
@@ -3726,7 +3860,11 @@ begin
   for EntryPos := 0 to High(FEntries) do
   begin
     Entry := FEntries[EntryPos];
-    if Entry = Removed then continue;
+    if Entry = Removed then
+    begin
+      if Added = nil then continue;
+      Entry := TWebUICheckpointEntry(Added[0]);
+    end;
     NewList[ListPos] := Entry;
     Inc(ListPos);
   end;
@@ -3735,8 +3873,9 @@ begin
     begin
       Entry := TWebUICheckpointEntry(Added[AddedPos]);
       // Not listed yet: no other thread reads it.
-      Entry.StoredDiskState := Entry.DiskState(nil, BytesOnDisk);
-      Entry.StoredBytesOnDisk := BytesOnDisk;
+      StoreDiskState(Entry, Entry.DiskState(nil, BytesOnDisk), BytesOnDisk,
+        Entry.MissingFiles());
+      if Removed <> nil then break;
       NewList[ListPos] := Entry;
       Inc(ListPos);
     end;
@@ -3889,8 +4028,7 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
-    FIsEveryAddedModelListed := not FileExists(FileName);
-    if FileExists(FileName) then
+    if not IsFileMissing(FileName) then
     begin
       ReadProblem := '';
       ParseProblem := '';
@@ -3959,9 +4097,10 @@ begin
         end;
         if not FileExists(UnreadableName) and
           RenameFile(FileName, UnreadableName) then
-          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
-            ' are not listed. It is kept as %s; the next model you add starts' +
-            ' a new file.', [FileName, ParseProblem, UnreadableName]))
+          Lines.Add(Format('%s cannot be read (%s). It is kept as %s; the' +
+            ' next change starts a new one. The models you added from Hugging' +
+            ' Face or a folder are not listed.', [FileName, ParseProblem,
+            UnreadableName]))
         else
         begin
           FAddedSaveProblem := Format('The models you add cannot be saved:' +
@@ -4025,7 +4164,6 @@ begin
         end;
         Lines.Add(Format('Models you added: %d, listed from %s.',
           [Added.Count, FileName]));
-        FIsEveryAddedModelListed := FKeptAddedItems.Count = 0;
       end;
     end;
     PublishUserEntries(Added, nil, NewObjects);
@@ -4039,6 +4177,16 @@ begin
     LoadedIds.Free;
     LoadedRepos.Free;
     Lines.Free;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.MayHideAddedModels(): boolean;
+begin
+  FScanLock.Enter;
+  try
+    Result := (FAddedSaveProblem <> '') or (FKeptAddedItems.Count > 0);
+  finally
+    FScanLock.Leave;
   end;
 end;
 
@@ -4167,6 +4315,76 @@ begin
   end;
 end;
 
+function TWebUICheckpointCatalogue.RefreshUserEntry(const Id: string;
+  const OptionalFiles, AbsentFiles: TStringArray;
+  SizeBytes: int64): TWebUICheckpointEntry;
+var
+  NewObjects: TJSONArray;
+  Item, Source: TJSONObject;
+  Listed: TWebUICheckpointEntry;
+  Added: TFPList;
+  KeptFiles: TStringArray;
+  ItemPos, NamePos: integer;
+  OldText: string;
+begin
+  FScanLock.Enter;
+  try
+    ItemPos := AddedObjectPos(Id);
+    Listed := FindById(Id);
+    if (ItemPos < 0) or (Listed = nil) or (Listed.ModelFolder <> '') or
+      (Listed.LocalSourceField() <> '') then Exit(nil);
+    // A listed file that is on disk stays listed, so Delete still finds it.
+    KeptFiles := Copy(OptionalFiles);
+    for NamePos := 0 to High(Listed.Sources[0].OptionalFileNames) do
+      if not IsStringInList(Listed.Sources[0].OptionalFileNames[NamePos],
+        KeptFiles) and FileExists(HubLocalPath(Listed.Sources[0].RepoId,
+        Listed.Sources[0].OptionalFileNames[NamePos],
+        Listed.Sources[0].Revision)) then
+        KeptFiles := AppendString(KeptFiles,
+          Listed.Sources[0].OptionalFileNames[NamePos]);
+    NewObjects := TJSONArray(FAddedObjects.Clone);
+    Added := TFPList.Create;
+    Result := nil;
+    try
+      try
+        Item := TJSONObject(NewObjects.Items[ItemPos]);
+        OldText := Item.AsJSON;
+        Source := Item.Arrays['sources'].Objects[0];
+        Source.Delete('optional_files');
+        Source.Add('optional_files', StringArrayJSON(KeptFiles));
+        Source.Delete(csAbsentFilesField);
+        Source.Add(csAbsentFilesField, StringArrayJSON(AbsentFiles));
+        Item.Int64s['size_bytes'] := SizeBytes;
+        if Item.AsJSON <> OldText then
+        begin
+          Result := ReadUserEntry(Item, ItemPos);
+          Added.Add(Result);
+          SaveAddedModels(NewObjects);
+        end;
+      except
+        Result.Free;
+        NewObjects.Free;
+        raise;
+      end;
+      Listed.ForgetAbsentFiles();
+      if Result = nil then
+      begin
+        NewObjects.Free;
+        Result := Listed;
+      end
+      else
+      begin
+        Result.ForgetAbsentFiles();
+        PublishUserEntries(Added, Listed, NewObjects);
+      end;
+    finally
+      Added.Free;
+    end;
+  finally
+    FScanLock.Leave;
+  end;
+end;
+
 function TWebUICheckpointCatalogue.RemoveUserEntry(const Id: string): boolean;
 var
   NewObjects: TJSONArray;
@@ -4249,6 +4467,7 @@ var
   ScanStart, WalkedBytes: int64;
   States: array of TWebUIDiskState;
   EntryBytes, SnapshotBytes: array of int64;
+  EntryMissing: array of TStringArray;
   EntryPos, KeyPos: integer;
   Entry: TWebUICheckpointEntry;
   Snapshot: TWebUISnapshotFolder;
@@ -4269,8 +4488,13 @@ begin
     end;
     SetLength(States, Length(List));
     SetLength(EntryBytes, Length(List));
+    SetLength(EntryMissing, Length(List));
     for EntryPos := 0 to High(List) do
+    begin
       States[EntryPos] := List[EntryPos].DiskState(nil, EntryBytes[EntryPos]);
+      if States[EntryPos] = wdsOnDisk then
+        EntryMissing[EntryPos] := List[EntryPos].MissingFiles();
+    end;
     SetLength(SnapshotBytes, FRepoIndex.Count);
     for KeyPos := 0 to FRepoIndex.Count - 1 do
       SnapshotBytes[KeyPos] :=
@@ -4284,8 +4508,8 @@ begin
       begin
         Entry := List[EntryPos];
         if Entry.StateGeneration > ScanStart then continue;
-        Entry.StoredDiskState := States[EntryPos];
-        Entry.StoredBytesOnDisk := EntryBytes[EntryPos];
+        StoreDiskState(Entry, States[EntryPos], EntryBytes[EntryPos],
+          EntryMissing[EntryPos]);
       end;
       for KeyPos := 0 to FRepoIndex.Count - 1 do
       begin
@@ -4320,6 +4544,18 @@ begin
   end;
 end;
 
+function TWebUICheckpointCatalogue.StoredMissingFiles(
+  Entry: TWebUICheckpointEntry): TStringArray;
+begin
+  if not IsScanned() then RescanAll();
+  FStateLock.Enter;
+  try
+    Result := Entry.StoredMissingFiles;
+  finally
+    FStateLock.Leave;
+  end;
+end;
+
 procedure TWebUICheckpointCatalogue.RefreshEntryDiskStates(
   Entry: TWebUICheckpointEntry);
 var
@@ -4341,9 +4577,9 @@ begin
     Inc(FGeneration);
     for SharingPos := 0 to High(Sharing) do
     begin
-      Sharing[SharingPos].StoredDiskState :=
-        Sharing[SharingPos].DiskState(nil, BytesOnDisk);
-      Sharing[SharingPos].StoredBytesOnDisk := BytesOnDisk;
+      StoreDiskState(Sharing[SharingPos],
+        Sharing[SharingPos].DiskState(nil, BytesOnDisk), BytesOnDisk,
+        Sharing[SharingPos].MissingFiles());
       Sharing[SharingPos].StateGeneration := FGeneration;
       Inc(FEntryScanCount);
     end;
@@ -4501,6 +4737,9 @@ begin
       if HubDeletePartFiles(OwnFile) then Inc(FreedBytes, FileBytes)
       else if FileExists(OwnFile + '.part') then NoteUndeleted(OwnFile + '.part')
       else NoteUndeleted(OwnFile + '.part.info');
+      if FileExists(OwnFile + csAbsentFileSuffix) and
+        not DeleteFile(OwnFile + csAbsentFileSuffix) then
+        NoteUndeleted(OwnFile + csAbsentFileSuffix);
       RemoveEmptyFolders(Root, ExtractFileDir(OwnFile), KeptFolders);
     end;
     RefreshEntryDiskStates(Entry);
@@ -4599,9 +4838,17 @@ end;
 
 constructor TWebUICheckpointDownloadJob.Create(
   ACatalogue: TWebUICheckpointCatalogue; AEntry: TWebUICheckpointEntry;
-  const AHubEndpoint: string);
+  const AHubEndpoint: string; ASlot: TWebUICheckpointSlot);
+var
+  JobTitle: string;
+  BytesOnDisk: int64;
 begin
-  inherited Create('download', 'Download ' + AEntry.Name, wjlDownload);
+  JobTitle := 'Download ' + AEntry.Name;
+  if (AEntry.DiskState(nil, BytesOnDisk) = wdsOnDisk) and
+    (Length(AEntry.MissingFiles()) > 0) then
+    JobTitle := 'Download the missing files of ' + AEntry.Name;
+  inherited Create('download', JobTitle, wjlDownload);
+  FSlot := ASlot;
   FCatalogue := ACatalogue;
   FEntry := AEntry;
   FHubEndpoint := AHubEndpoint;
@@ -4615,7 +4862,7 @@ var
 begin
   BytesDone := FCompletedBytes + FCurrentFileBytes;
   BytesTotal := FCompletedBytes + Max(FCurrentFileTotal, FCurrentFileBytes);
-  if FEntry.SizeBytes > BytesTotal then BytesTotal := FEntry.SizeBytes;
+  if FExpectedBytes > BytesTotal then BytesTotal := FExpectedBytes;
   Fraction := 0;
   if BytesTotal > 0 then Fraction := BytesDone / BytesTotal;
   // 1 only when the job is done: sizes are approximate.
@@ -4651,6 +4898,12 @@ begin
     FIsCurrentCompleted := false;
   end;
   if FIsCurrentCompleted then exit;
+  if FIsMissingOnly and FIsCurrentTransfer and (Max(Progress.FileBytesTotal,
+    Progress.FileBytesReceived) > csWebUIMaxMissingFileBytes) then
+    raise EWebUIMissingFileTooLarge.CreateFmt('The file %s of %s is larger' +
+      ' than %d MB on the download server, too large for a settings file, so' +
+      ' it was not downloaded. The model works as before.',
+      [Progress.FileName, FEntry.Name, csWebUIMaxMissingFileBytes div (1024 * 1024)]);
   // Resumed bytes were not transferred now: the speed must not count them.
   BytesBefore := Max(FCurrentFileBytes, Progress.FileBytesResumed);
   if FIsCurrentTransfer and (Progress.FileBytesReceived > BytesBefore) then
@@ -4685,6 +4938,8 @@ begin
     wciOptional:
       if not FFetcher.TryFetchFile(Source.RepoId, Item.FileName, LocalPath) then
       begin
+        // Not offered as missing again; without the mark it only would be.
+        WriteFileReplacing(FEntry.ItemPath(Item) + csAbsentFileSuffix, '');
         Dec(FPlannedFileCount);
         FIsCurrentCompleted := true;
         PublishProgress();
@@ -4716,8 +4971,28 @@ var
   LocalWeightFiles: TStringArray;
   BytesOnDisk, FreeBytes: int64;
   IsLocalWeights: array of boolean;
+  MissingFiles: TStringArray;
+  Sharing: TWebUICheckpointEntryArray;
+  MissingCount: integer;
 begin
   ItemList := FEntry.Items();
+  MissingFiles := FEntry.MissingFiles();
+  FIsMissingOnly := (Length(MissingFiles) > 0) and
+    (FEntry.DiskState(nil, BytesOnDisk) = wdsOnDisk);
+  FExpectedBytes := FEntry.SizeBytes;
+  if FIsMissingOnly then
+  begin
+    FExpectedBytes := FEntry.MissingBytes(Length(MissingFiles), BytesOnDisk);
+    MissingCount := 0;
+    for ItemPos := 0 to High(ItemList) do
+      if (ItemList[ItemPos].Kind = wciOptional) and
+        IsStringInList(ItemList[ItemPos].FileName, MissingFiles) then
+      begin
+        ItemList[MissingCount] := ItemList[ItemPos];
+        Inc(MissingCount);
+      end;
+    SetLength(ItemList, MissingCount);
+  end;
   FPlannedFileCount := Length(ItemList);
   // A weights group already complete in the cache counts its real files.
   SetLength(IsLocalWeights, Length(ItemList));
@@ -4732,7 +5007,10 @@ begin
   end;
   FEntry.DiskState(nil, BytesOnDisk);
   FreeBytes := FreeDiskBytes(HubGetCacheDir);
-  if (FreeBytes >= 0) and (FreeBytes < FEntry.SizeBytes - BytesOnDisk) then
+  // Not for missing files: small, and the repository's weights may have
+  // another size by now than those on disk.
+  if not FIsMissingOnly and (FreeBytes >= 0) and
+    (FreeBytes < FEntry.SizeBytes - BytesOnDisk) then
     raise Exception.CreateFmt('There is not enough free disk space for %s: it' +
       ' needs about %d MB more, and %d MB are free in %s. Free some disk space' +
       ' or delete a model you do not use, then press Download again.',
@@ -4762,20 +5040,29 @@ begin
           // The status number and class stay on stdout, not in the page.
           WriteLn(Format('Download of %s failed at %s: %s: %s', [FEntry.Id,
             FCurrentFileName, E.ClassName, E.Message]));
-          raise Exception.Create(DownloadFailureText(FEntry, FCurrentFileName, E));
+          raise Exception.Create(DownloadFailureText(FEntry, FCurrentFileName, E,
+            FIsMissingOnly));
         end;
       end;
     finally
       ClearCancelTarget();
       // The files of a step cut short (a cancel or a failure) count too.
       FCatalogue.RefreshEntryDiskStates(FEntry);
+      if (FSlot <> nil) and FIsMissingOnly and (FCompletedFileCount > 0) then
+      begin
+        Sharing := FCatalogue.EntriesSharingFiles(FEntry);
+        for ItemPos := 0 to High(Sharing) do FSlot.NoteNewFiles(Sharing[ItemPos].Id);
+      end;
     end;
   finally
     FreeAndNil(FFetcher);
   end;
   FIsCurrentCompleted := true;
   FCurrentFileName := '';
-  ReportProgress(1, 0, 0, Format('%d files', [FCompletedFileCount]));
+  if FIsMissingOnly then
+    ReportTransfer(FCompletedBytes, FCompletedBytes, FTransferredBytes);
+  if FCompletedFileCount = 1 then ReportProgress(1, 0, 0, '1 file')
+  else ReportProgress(1, 0, 0, Format('%d files', [FCompletedFileCount]));
   SetResultValue('checkpoint_id', TJSONString.Create(FEntry.Id));
 end;
 
@@ -4883,6 +5170,7 @@ var
   BytesOnDisk: int64;
   Job: TWebUIJob;
   StateText: string;
+  MissingFiles: TStringArray;
 begin
   DiskState := FCatalogue.StoredDiskState(Entry, BytesOnDisk);
   Job := ActiveDownload(Entry.Id);
@@ -4897,6 +5185,17 @@ begin
   Target.Add('download_error', FDownloadErrors.Values[Entry.Id]);
   if DiskState = wdsUnusable then
     Target.Add('unusable_message', LocalFileUnusableText(Entry));
+  if DiskState <> wdsOnDisk then exit;
+  MissingFiles := FCatalogue.StoredMissingFiles(Entry);
+  if Length(MissingFiles) > 0 then
+  begin
+    Target.Add('missing_files', StringArrayJSON(MissingFiles));
+    BytesOnDisk := Entry.MissingBytes(Length(MissingFiles), BytesOnDisk);
+    if BytesOnDisk > 0 then
+      Target.Add('missing_bytes', TJSONInt64Number.Create(BytesOnDisk))
+    else Target.Add('missing_bytes', TJSONNull.Create());
+  end;
+  if Entry.IsFileListOutdated() then Target.Add('file_list_outdated', true);
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
@@ -5093,6 +5392,7 @@ function TWebUICheckpointFeature.StartDownload(
 var
   Job: TWebUIJob;
   ErrorPos: integer;
+  BytesOnDisk: int64;
 begin
   FLock.Enter;
   try
@@ -5105,8 +5405,13 @@ begin
     begin
       ErrorPos := FDownloadErrors.IndexOfName(Entry.Id);
       if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
+      // Asked for although nothing is known to be missing: the files the
+      // repository did not have may be there now.
+      if (Length(Entry.MissingFiles()) = 0) and
+        (Entry.DiskState(nil, BytesOnDisk) = wdsOnDisk) then
+        Entry.ForgetAbsentFiles();
       Job := Handler.JobSystem.SubmitHeld(TWebUICheckpointDownloadJob.Create(
-        FCatalogue, Entry, FHubEndpoint));
+        FCatalogue, Entry, FHubEndpoint, Handler.JobSystem.CheckpointSlot));
       FDownloadJobs.Add(Entry.Id, Job);
     end;
     Result := Job.Id;
@@ -5332,6 +5637,49 @@ begin
     exit;
   end;
   FreedBytes := FolderBytes;
+end;
+
+function TWebUICheckpointFeature.RefreshAddedEntry(const Id: string;
+  const OptionalFiles, AbsentFiles: TStringArray; SizeBytes: int64;
+  out Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Entry := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  FLock.Enter;
+  try
+    ForgetFinishedDownloads();
+    if ActiveDownload(Id) <> nil then
+    begin
+      Status := 409;
+      ErrorCode := 'downloading';
+      ErrorText := Format('%s is downloading. Wait until it has finished, then' +
+        ' try again.', [FCatalogue.FindById(Id).Name]);
+      Exit(false);
+    end;
+    try
+      Entry := FCatalogue.RefreshUserEntry(Id, OptionalFiles, AbsentFiles,
+        SizeBytes);
+    except
+      on E: EWebUIAddedModelsSaveError do
+      begin
+        Status := 500;
+        ErrorCode := 'added_models_not_saved';
+        ErrorText := E.Message;
+        Exit(false);
+      end;
+    end;
+    if Entry = nil then
+    begin
+      Status := 404;
+      ErrorText := NoSuchModelText(Id);
+    end;
+    Result := Entry <> nil;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 function TWebUICheckpointFeature.RemoveAddedEntry(const Id: string;
