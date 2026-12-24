@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -315,11 +315,11 @@ puts it in `result.output`. A failure inside `Generate` becomes
 published file nor a `.tmp` file. A session descends from
 `TWebUIOpenCLSession` (`uwebuioutputs`): its constructor takes the
 `OpenCLChoice` and selects the device (or says why the CPU is used in
-`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Transcribe and Classify build their
+`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Transcribe and Classify build their
 nets themselves and arm each with `EnableOpenCLOn(Net)` after
 `SetTrainable(false)`; a net the OpenCL program did not take turns the session
 into a CPU session ("CPU (the OpenCL program did not build)"), and
-`ReportSessionCompute` reports once the outcome is known (Cut Out: after its
+`ReportSessionCompute` reports once the outcome is known (Cut Out with RVM: after its
 first `Build`). The Image pipelines take only the device from it and pass it
 to their library pipeline's `EnableOpenCL`. Speak and Music pass the choice to
 their library session's `Gpu` options instead.
@@ -587,7 +587,7 @@ joins them for the MP3. `TWebUIFfmpegFeature` adds `ffmpeg` to
 `GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`.
 `TWebUIOutputsFeature` owns the only `POST` route below `/api/outputs/`, because
 `FindRoute` uses the first of two routes with the same method and prefix: its
-`HandlePost` answers `keep` and passes every other request to `Mp3Handler`,
+`HandlePost` answers `keep` and `name` and passes every other request to `Mp3Handler`,
 which `TWebUIFfmpegFeature.RegisterRoutes` sets. The MP3 is made on the
 HTTP thread, under one lock (one encode at a time, so a second request finds
 the file), into `TempFileName(kind, id, 'mp3')`, which must exist and not be
@@ -651,11 +651,13 @@ The features share `TWebUIVideoSourceFeature` (the order of the request
 checks; `video_jobs_busy` counts both kinds together, and a start that
 passed the count holds a reservation, under one lock, until its job is
 submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
-take the last place). `TWebUIVideoUpscaleJob`
+take the last place). They take only entries that pass `IsWebUIVideoEntry`
+(`takes_video` of the catalogue reply), so a BiRefNet model is refused with
+the name of the model to choose. `TWebUIVideoUpscaleJob`
 takes the checkpoint class and session of Image Enlarge through
 `CreateUpscaleSession`, so the loaded model is shared with the picture mode,
 and enlarges with `TWebUIUpscaler.Upscale` (the tile callback checks Stop).
-`TWebUIVideoCutoutJob` takes Cut Out's through `CreateRVMSession`; its
+`TWebUIVideoCutoutJob` takes Cut Out's through `CreateMatterSession`; its
 `PrepareVideo` makes the size even (an odd last column or row is cropped
 from each frame, since H.264 and VP9 in 4:2:0 need even sides), refuses a
 size RVM cannot take (`CutoutShapeText`, shared with the picture's
@@ -752,11 +754,11 @@ routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Cut Out, Colorize and Blur Background share them all, Transcribe all but the image
+`DeleteSourceUpload`; Cut Out, Colorize, Blur Background and Find Objects share them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
-`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`), and
+`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`, `detect`), and
 `ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out,
-Colorize, Blur Background and Classify. `limits.edit` of the details reply is added by
+Colorize, Blur Background, Find Objects and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -811,15 +813,25 @@ item's, so a failure before that leaves the old set. It never changes the origin
 which a restore names again.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
-/api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
+/api/cutout` for the entries of task `cutout` (families `rvm` and `birefnet`), shaped as Image
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
-the upload), then its `CheckSourceShape`, `IsRVMFrameTooNarrow` (a side
+the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
-the upload is deleted). Image Enlarge, Cut Out, Colorize and Blur Background share the bases
+the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
-`uwebuiuploads`. `TWebUICutoutJob` loads the entry into a `TWebUIRVMMatter`,
+`uwebuiuploads`. The two families differ only in a `TWebUIMatter` subclass
+(`NeedsBuild`, `Build`, `ResetState`, `CutOut`, `ReleaseOutputs`, `AddInfo`),
+which `CreateMatterSession` makes. The picture and the video job share the
+loaded-checkpoint slot, so both name the one class `TWebUICutoutCheckpoint`,
+whose session is a `TWebUIMatter`: a checkpoint class per family would make
+`Loaded as ...` raise. `TWebUIBiRefNetMatter` builds its net while loading, at
+512 × 512, with `pShareHostOutputs`: the builder then frees the training
+buffers and the outputs of the layers built so far after the backbone, the
+squeeze block and each decoder level, which lowers the peak of the load; its
+`CutOut` keeps the picture's own colours (`BiRefNetComposeRGBA`).
+`TWebUICutoutJob` loads an `rvm` entry into a `TWebUIRVMMatter`,
 kept in the slot between requests: the load opens the checkpoint and reads
 its config (`InferRVMConfigFromTensors`); since an RVM net is built for one
 frame size, `Generate` builds the net for the picture's size when none of
@@ -843,8 +855,11 @@ shared outputs from an empty state (equal after rounding): the first picture,
 the same size again on the kept net, and a 600 × 40 picture that rebuilds the
 net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
 picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
+With `tests/fixtures/tiny_birefnet.safetensors` it compares the PNGs of a
+transparent and of a 1000 × 2 picture with `BiRefNetRemoveBackground` on a net
+without shared outputs, and runs RVM, BiRefNet and RVM again in the one slot.
 Its video part (48 × 32, 5 frames with sound) checks `ComposeOverBackground`,
-the colour refusals, the result's facts read back by ffprobe, the decoded
+the colour refusals, the refusal of BiRefNet, the result's facts read back by ffprobe, the decoded
 frames of the MP4 and the WebM's alpha against `TRVMMatting.Step` with the
 state carried, and Stop; with the downloaded RVM MobileNetV3 present it also
 checks that the carried state is the one used (closer than an empty state
@@ -879,6 +894,17 @@ passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp ri
 the depth map misses at its size (a small dark head before dark trees) is blurred
 with the background. The selftest compares the stored depth of the pico fixture with
 the library's own calls.
+
+**Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
+/api/detect` for the entries of task `detect` (family `rt_detr`) on the same bases,
+with the request's `min_confidence` in `CheckOwnFields`. `TWebUIDetectJob` loads the
+entry into a `TWebUIRtDetrDetector`, kept in the slot between requests: the net of
+`BuildRtDetrFromSafeTensors` at 640 × 640, which sees every picture stretched to that
+square, as the model was trained. `FindObjects` turns the boxes of
+`DecodeRtDetrDetections` into whole pixels, and `DrawLabelledBox`
+(`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
+The selftest compares the served pixels and `detections` of
+`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
@@ -1060,7 +1086,7 @@ classify checks then load.
 
 **Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
 `POST /api/classify` for trained classifiers (task `classify`), a
-`TWebUIImageSourceFeature` like Image Enlarge, Cut Out, Colorize and Blur Background. Its
+`TWebUIImageSourceFeature` like Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects. Its
 `CheckRequest` refuses unknown fields and a missing `model` first, then the
 base runs `FindGenerateEntry` (an entry whose record is bad is already
 `unusable` there: `model_not_downloaded`), the new virtual `CheckOwnFields`

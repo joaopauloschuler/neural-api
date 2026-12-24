@@ -20,6 +20,7 @@
   var STATUS_TEXT = { waiting: 'Waiting', sending: 'Sending', classifying: 'Classifying', done: 'Done',
     failed: 'Failed', stopped: 'Stopped' };
   var DATASET_READ_ERROR = 'This picture could not be read from the dataset.';
+  var LOST_CONTACT_REASON = 'The program does not answer now. Wait until this page has contact with it again.';
 
   // Where a spreadsheet may read a formula: at the start of a text and, because one that separates fields
   // with ";" splits a quoted text too, after a ";" or a line end. Full-width signs count as well.
@@ -52,7 +53,7 @@
     var isSample = false;
     // {modelId, modelName, classNames, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
     var run = null;
-    var lastModelName = '';   // the model of the last run, for the CSV file
+    var firstModel = null;    // {id, name}: the model of the last run, so of every Done row; null before the first run
     var keptJobs = readKeptJobs();
     var isRefusalForBusy = false;
 
@@ -80,6 +81,12 @@
       }
     }
 
+    // Adds a job to the kept ones, unless those are of another run of the program.
+    function keepJob(jobId) {
+      var isSameProgram = keptJobs.startedMs === (webui.system && webui.system.started_ms);
+      keepJobs((isSameProgram ? keptJobs.ids : []).concat(jobId));
+    }
+
     // Another run of the program numbers its jobs from 1 again.
     function isBatchJob(jobId) {
       return keptJobs.ids.indexOf(jobId) >= 0 &&
@@ -90,6 +97,10 @@
 
     function isEnded(row) {
       return row.status === 'done' || row.status === 'failed' || row.status === 'stopped';
+    }
+
+    function isLeft(row) {
+      return row.status !== 'done';
     }
 
     function renderRow(row) {
@@ -124,7 +135,10 @@
       row.status = status;
       renderRow(row);
       if (isEnded(row)) {
-        row.file = null;
+        // A picture left is sent from its file again; one of a dataset is fetched again.
+        if (!isLeft(row) || row.url) {
+          row.file = null;
+        }
         renderProgress('');
         detail.refresh();
       }
@@ -147,7 +161,8 @@
     // The parts for pictures chosen (no run yet), running, or ended.
     function renderState() {
       var hasStarted = rows.some(isEnded);
-      submitButton.hidden = Boolean(run) || hasStarted;
+      submitButton.hidden = Boolean(run) || !rows.some(isLeft);
+      renderSubmit();
       byId('classify-batch-shrink-note').hidden = Boolean(run) || hasStarted;
       stopButton.hidden = !run;
       byId('classify-batch-progress').hidden = !run;
@@ -156,6 +171,34 @@
       saveButton.hidden = Boolean(run) || !hasStarted;
       byId('classify-batch-counts').hidden = Boolean(run) || !hasStarted;
       byId('classify-batch-filter').hidden = Boolean(run) || !rows.some(isDisagreement);
+    }
+
+    // "Classify 30 pictures", or after a run "Classify the 22 pictures left"; and why it cannot be pressed.
+    function renderSubmit() {
+      var leftCount = rows.filter(isLeft).length;
+      var hadFocus = document.activeElement === submitButton;
+      webui.setTextIfChanged(webui.field(submitButton, 'label'), !firstModel ? 'Classify ' + rows.length + ' pictures'
+        : leftCount === 1 ? 'Classify the picture left' : 'Classify the ' + leftCount + ' pictures left');
+      webui.setDisabledReason(submitButton, 'contact',
+        !submitButton.hidden && webui.connection.isLost() ? LOST_CONTACT_REASON : null);
+      webui.setDisabledReason(submitButton, 'model', submitButton.hidden ? null : otherModelText());
+      if (hadFocus && submitButton.disabled && !run) {
+        chooseButton.focus();
+      }
+    }
+
+    // The table, its CSV file and the agreement are of one model: why the model shown now cannot go on, or ''.
+    function otherModelText() {
+      var modelId = config.modelId();
+      var hasDone = rows.some(function (row) {
+        return !isLeft(row);
+      });
+      return hasDone && modelId && modelId !== firstModel.id ? 'The other pictures were classified with ' +
+        firstModel.name + '. Choose that model again to classify the rest, or choose the pictures again.' : '';
+    }
+
+    function focusSubmit() {
+      (submitButton.hidden || submitButton.disabled ? chooseButton : submitButton).focus();
     }
 
     function isDisagreement(row) {
@@ -202,6 +245,7 @@
       list.textContent = '';
       isSample = sampleText !== '';
       byId('classify-batch-dataset-class').hidden = !isSample;
+      firstModel = null;
       rows = pictureItems.map(function (item) {
         var row = Object.assign({ file: null, url: '', datasetClass: '', thumbnailUrl: '', status: 'waiting',
           className: '', probability: null, isClose: false, output: null, agreement: '', error: '',
@@ -217,7 +261,6 @@
       });
       byId('classify-batch-table-box').scrollTop = 0;
       webui.setTextIfChanged(byId('classify-batch-heading'), rows.length + ' pictures');
-      webui.setTextIfChanged(webui.field(submitButton, 'label'), 'Classify ' + rows.length + ' pictures');
       showLine('classify-batch-sample', sampleText);
       byId('classify-batch-model').hidden = true;
       showLine('classify-batch-summary', '');
@@ -230,7 +273,7 @@
       panel.hidden = false;
       webui.announce(rows.length + ' pictures chosen.');
       if (hadFocus) {
-        submitButton.focus();
+        focusSubmit();
       }
     }
 
@@ -240,6 +283,7 @@
       showRefusal('');
       showDisagreementsOnly(false);
       rows = [];
+      firstModel = null;
       panel.hidden = true;
       singleLayout.hidden = false;
     }
@@ -531,7 +575,7 @@
         var reply = await webui.api.post('/api/classify', body);
         uploadId = '';
         webui.jobs.follow(reply.job.id);
-        keepJobs(keptJobs.ids.concat(reply.job.id));
+        keepJob(reply.job.id);
         webui.checkpoints.noteUsed(TASK, ownRun.modelId);
         ownRun.jobId = reply.job.id;
         setStatus(row, 'classifying');
@@ -626,7 +670,7 @@
         var isDone = row.status === 'done';
         lines.push([rowPos + 1, csvText(row.name), csvText(STATUS_TEXT[row.status]), csvText(row.className),
           isDone ? row.probability : '', csvText(isDone ? (row.isClose ? 'Yes' : 'No') : ''),
-          csvText(lastModelName), csvText(row.error)].concat(isSample ? [csvText(row.datasetClass),
+          csvText(firstModel.name), csvText(row.error)].concat(isSample ? [csvText(row.datasetClass),
           csvText(row.agreement)] : []).join(','));
       });
       // The byte order mark tells a spreadsheet that the text is UTF-8.
@@ -660,7 +704,7 @@
           [summaryText(ownRun), ownRun.endText].filter(Boolean).join(' '), webui.classifyView.hash(ownRun.modelId), '');
       }
       if (hadFocus) {
-        chooseButton.focus();
+        focusSubmit();
       }
       webui.jobs.refresh().catch(function () {});
     }
@@ -671,6 +715,9 @@
         return null;
       }
       var detailed = await webui.checkpoints.fetchDetails(entry.id);
+      if (detailed && !webui.checkpoints.hasDetails(detailed)) {
+        throw new Error('The details of this model are being read again. Try again in a moment.');
+      }
       if (!detailed || !detailed.limits) {
         throw new Error('WebUI could not read what this model takes. Reload the page, then try again.');
       }
@@ -684,9 +731,23 @@
       });
     }
 
+    // The rows left wait again; the lines of the run before go.
+    function prepareRows() {
+      rows.filter(isLeft).forEach(function (row) {
+        row.error = '';
+        setStatus(row, 'waiting');
+      });
+      ['classify-batch-summary', 'classify-batch-agreement', 'classify-batch-mix-ups'].forEach(function (id) {
+        showLine(id, '');
+      });
+      showDisagreementsOnly(false);
+    }
+
+    // The first run of the table, or the next one for the rows left.
     async function start() {
+      renderSubmit();
       var entry = webui.checkpoints.find(config.modelId() || '');
-      if (run || !entry) {
+      if (run || !entry || submitButton.disabled) {
         return;
       }
       var ownRun = { modelId: entry.id, modelName: entry.name, classNames: null, limits: null, isStopping: false,
@@ -708,18 +769,23 @@
       if (!ownRun.limits || ownRun.endText) {
         run = null;
         showError(ownRun.endText);
-        submitButton.focus();
+        focusSubmit();
         return;
       }
-      keepJobs([]);
-      lastModelName = ownRun.modelName;
+      if (!firstModel) {
+        keepJobs([]);
+      }
+      firstModel = { id: ownRun.modelId, name: ownRun.modelName };
+      prepareRows();
       webui.setTextIfChanged(byId('classify-batch-model'), 'Model: ' + ownRun.modelName);
       byId('classify-batch-model').hidden = false;
       renderState();
       renderProgress('');
       stopButton.focus();
       for (var rowPos = 0; rowPos < rows.length && !isEnding(ownRun); rowPos += 1) {
-        await classifyRow(ownRun, rows[rowPos]);
+        if (isLeft(rows[rowPos])) {
+          await classifyRow(ownRun, rows[rowPos]);
+        }
       }
       finish(ownRun);
     }
@@ -767,13 +833,15 @@
     webui.jobNotices.leaveOut(isBatchJob);
     webui.connection.subscribe(function (isLost) {
       if (isLost) {
-        endRun('This page lost contact with the program, so the other pictures were not classified. If the program' +
-          ' stopped, start it again, then choose them again.');
+        endRun('This page lost contact with the program, so the other pictures were not classified. When the program' +
+          ' answers again, classify the pictures left.');
       }
+      renderSubmit();
     });
     document.addEventListener('webui:server-restart', function () {
       keepJobs([]);
-      endRun('The program was restarted, so the other pictures were not classified. Choose them again.');
+      endRun('The program was restarted, so the other pictures were not classified yet. You can classify the' +
+        ' pictures left.');
     });
     webui.jobs.subscribe(function () {
       if (isRefusalForBusy && !config.busyText()) {
@@ -787,6 +855,8 @@
       refusalText: refusalText,
       close: close,
       isBatchJob: isBatchJob,
+      // The view opened, perhaps on another model.
+      onModel: renderSubmit,
       isRunning: function () {
         return run !== null;
       }

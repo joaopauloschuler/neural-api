@@ -153,6 +153,9 @@ type
     procedure TestBitmapTextClipsAtBorder;
     // DrawRectangleOutline: swapped corners, a 2 px ring inwards, border clipping.
     procedure TestDrawRectangleOutline;
+    // DrawLabelledBox: the tag above the box, inside it at the top border and
+    // moved left at the right border; no tag without a text.
+    procedure TestDrawLabelledBox;
     // ConvexHullOfPoints of a square with interior, edge and repeated points;
     // collinear, single and empty point sets.
     procedure TestConvexHullOfKnownPoints;
@@ -2275,6 +2278,48 @@ begin
     AssertEquals('row 2', 1, Image[7, 2, 0], 0);
   finally
     Image.Free;
+  end;
+end;
+
+procedure TTestNeuralImagePreprocess.TestDrawLabelledBox;
+const
+  csRed: array[0..2] of TNeuralFloat = (255, 0, 0);
+  csGreen: array[0..2] of TNeuralFloat = (0, 255, 0);
+  csWhite: array[0..2] of TNeuralFloat = (255, 255, 255);
+  csBlack: array[0..2] of TNeuralFloat = (0, 0, 0);
+var
+  Got, Want: TNNetVolume;
+
+  procedure Clear();
+  begin
+    Got.Fill(50);
+    Want.Fill(50);
+  end;
+
+begin
+  Got := TNNetVolume.Create(40, 60, 3);
+  Want := TNNetVolume.Create(40, 60, 3);
+  try
+    Clear();
+    DrawLabelledBox(Got, 5, 30, 20, 50, 'AB', 0, 2);
+    DrawRectangleOutline(Want, 5, 30, 20, 50, csRed, 2);
+    // 22 x 14 text pixels and a border of 2: 26 x 18, ending above row 30.
+    FillRectangleCV2(Want, 5, 12, 30, 29, csRed);
+    DrawBitmapText(Want, 7, 14, 'AB', csWhite, 2);
+    AssertEquals('tag above', 0, Got.GetDistanceSqr(Want), 0);
+    Clear();
+    DrawLabelledBox(Got, 39, 20, 30, 3, 'AB', 7);
+    DrawRectangleOutline(Want, 30, 3, 39, 20, csGreen);
+    FillRectangleCV2(Want, 27, 3, 39, 11, csGreen);
+    DrawBitmapText(Want, 28, 4, 'AB', csBlack);
+    AssertEquals('tag inside, moved left', 0, Got.GetDistanceSqr(Want), 0);
+    Clear();
+    DrawLabelledBox(Got, 5, 30, 20, 50, '', 0);
+    DrawRectangleOutline(Want, 5, 30, 20, 50, csRed);
+    AssertEquals('no text, no tag', 0, Got.GetDistanceSqr(Want), 0);
+  finally
+    Want.Free;
+    Got.Free;
   end;
 end;
 

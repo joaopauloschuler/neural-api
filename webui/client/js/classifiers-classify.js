@@ -391,6 +391,7 @@
       }
       pictureScreen.taskScreen.followOwnJob();
     }
+    batch.onModel();
     renderView();
     renderModels();
   }

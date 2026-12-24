@@ -45,9 +45,9 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
@@ -2052,6 +2052,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'paths: a double-encoded escape decodes to literal text only');
   end;
 
+  procedure DataFolderLockChecks();
+  var
+    TempRoot, LockFileName, FirstText, SecondText: string;
+    FirstLock, SecondLock: THandle;
+    IsFirstLocked, IsSecondLocked: boolean;
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-lock-%d', [GetProcessID()]);
+    LockFileName := TempRoot + PathDelim + csWebUIDataFolderLockFile;
+    ForceDirectories(TempRoot);
+    try
+      IsFirstLocked := LockDataFolder(TempRoot, FirstLock, FirstText);
+      if IsFirstLocked and (FirstLock = feInvalidHandle) then
+      begin
+        Skip('paths: the data folder lock', FirstText);
+        exit;
+      end;
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(IsFirstLocked and (FirstText = '') and not IsSecondLocked and
+        (SecondLock = feInvalidHandle) and (SecondText = 'another WebUIServer' +
+        ' is using the data folder ' + TempRoot + '. Close it, or start this' +
+        ' one with another folder, for example --data-dir ' + TempRoot + '-2.'),
+        'paths: a second lock of the data folder is refused: ' + SecondText);
+      if IsSecondLocked then FileClose(SecondLock);
+      {$IFDEF UNIX}
+      Check(IsFirstLocked and (FpFcntl(FirstLock, F_GETFD) = 1),
+        'paths: a child process does not inherit the data folder lock');
+      {$ENDIF}
+      if IsFirstLocked then FileClose(FirstLock);
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(IsSecondLocked and (SecondText = '') and FileExists(LockFileName),
+        'paths: the data folder can be locked again once the first lock is' +
+        ' closed');
+      if IsSecondLocked then FileClose(SecondLock);
+      DeleteFile(LockFileName);
+      CreateDir(LockFileName);
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(not IsSecondLocked and
+        (SecondText = DataFolderCreateErrorText(TempRoot)),
+        'paths: a lock file that cannot be opened is not reported as another' +
+        ' server: ' + SecondText);
+      if IsSecondLocked then FileClose(SecondLock);
+    finally
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure ContentTypeChecks();
   begin
     Check((ContentTypeForFile('a.html') = 'text/html; charset=utf-8') and
@@ -2767,13 +2814,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'blur') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'detect') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), blur last; Qwen3 has' +
+        ' pictures and sounds), detect last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -3311,7 +3358,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     BytesOnDisk: int64;
     Local: TWebUICheckpointLocal;
     IsSeen: boolean;
-    CutFile: string;
+    CutFile, LockedFile: string;
     PartBytes, InfoBytes, FolderBytes, FolderBytesAfter, ScannedMs: int64;
 
     function FakePath(const Repo, FileName: string): string;
@@ -3761,6 +3808,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         JobId := Reply.Objects['job'].Get('id', -1);
       Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-a') = 'on_disk'),
         'models: POST /api/unload empties the slot');
+      if CanDenyFileAccess('models: DELETE with a file that cannot be deleted' +
+        ' is 500 files_not_deleted') then
+      begin
+        LockedFile := FakePath('test/fake', 'misaki/dict.json');
+        SetFileMode(ExtractFileDir(LockedFile), &555);
+        Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+        SetFileMode(ExtractFileDir(LockedFile), &755);
+        Check((Code = 500) and (Pos('files_not_deleted', Body) > 0) and
+          (Pos('Fake A was not deleted completely: ' + LockedFile +
+          ' could not be deleted.', Body) > 0) and FileExists(LockedFile) and
+          not FileExists(FakePath('test/fake', 'a.bin')) and
+          (EntryState('fake-a') = 'partial'), 'models: DELETE with a file that' +
+          ' cannot be deleted is 500 files_not_deleted, names the file and' +
+          ' deletes the others; the next DELETE works: ' + Body);
+      end;
       Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
       Check((Code = 200) and not FileExists(FakePath('test/fake', 'a.bin')) and
         FileExists(FakePath('test/fake', 'config.json')) and
@@ -4541,6 +4603,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'added models: when added-models.json cannot be saved, a remove is' +
           ' 500 added_models_not_saved and nothing changes: the entry is' +
           ' listed and its files are still there: ' + Body);
+        SetFileMode(ExtractFileDir(OtherFile), &555);
+        Call('DELETE', '/api/added-models/' + OpenId, '');
+        SetFileMode(ExtractFileDir(OtherFile), &755);
+        Notes := Body;
+        IsSeen := (Code = 500) and (ErrorCodeOf() = 'files_not_deleted') and
+          (Pos('was not removed: ' + OtherFile + ' could not be deleted.',
+          ErrorMessageOf()) > 0) and (Catalogue.FindById(OpenId) <> nil) and
+          FileExists(OtherFile) and (SystemVersion() = VersionBefore);
+        Call('DELETE', '/api/added-models/' + OpenId, '');
+        Check(IsSeen and (Code = 200) and (Catalogue.FindById(OpenId) = nil) and
+          not FileExists(OtherFile), 'added models: a remove with a file that' +
+          ' cannot be deleted is 500 files_not_deleted and the entry stays' +
+          ' listed; a second remove then works: ' + Notes);
       end;
     finally
       FreeAndNil(Reply);
@@ -7356,6 +7431,424 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The name the user gives a result: the stored field, the refusals and the sections of a recording.
+  procedure NamedOutputChecks();
+  const
+    // UTF-8 bytes: "Ol<a acute> <CJK> <emoji>" and characters no file name may have.
+    csName = 'Ol'#$C3#$A1' '#$E4#$B8#$96' '#$F0#$9F#$98#$80' a/b: "c"? \ <d>';
+  var
+    TempRoot, Dir, PlainId, FirstId, SecondId, ThirdId, Before, Facts, ErrorCode,
+      ErrorText: string;
+    Store, SecondStore: TWebUIOutputStore;
+    Item: TJSONObject;
+    Status: integer;
+    IsBlocked, IsDone: boolean;
+
+    // A transcript; a section of recording "r" when Part > 0.
+    function Publish(Part: integer): string;
+    var
+      ItemSettings, ItemInfo: TJSONObject;
+    begin
+      Sleep(2);   // created_ms orders the items
+      Result := Store.AllocateId('transcript');
+      WriteTextFile(Store.TempFileName('transcript', Result, 'txt'), 'text');
+      ItemSettings := TJSONObject.Create;
+      if Part > 0 then
+        ItemSettings.Add('recording', TJSONObject.Create(['id', 'r', 'part', Part]));
+      ItemInfo := TJSONObject.Create(['preview', 'text']);
+      try
+        Item := Store.Publish('transcript', Result, 'txt', '', '', ItemSettings, ItemInfo);
+        Facts := Item.Get('name_by_user', '-');
+        FreeAndNil(Item);
+      finally
+        ItemSettings.Free;
+        ItemInfo.Free;
+      end;
+    end;
+
+    // "<status> <error.code> <name in the answer>" of SetNameByUser; '-': no such field.
+    function SetName(const Kind, Id, Name: string): string;
+    begin
+      Store.SetNameByUser(Kind, Id, Name, Item, Status, ErrorCode, ErrorText);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+      if Item <> nil then Result := Result + ' ' + Item.Get('name_by_user', '-');
+      FreeAndNil(Item);
+    end;
+
+    function NameOf(FromStore: TWebUIOutputStore; const Id: string): string;
+    begin
+      Item := FromStore.ItemJSON('transcript', Id);
+      if Item = nil then Exit('no item');
+      Result := Item.Get('name_by_user', '-');
+      FreeAndNil(Item);
+    end;
+
+    // The names in the list with texts, newest first.
+    function ListedNames(): string;
+    var
+      Items: TJSONArray;
+      ItemPos, Total: integer;
+    begin
+      Items := Store.ListJSON('transcript', 0, 100, Total);
+      Store.AddMainTexts('transcript', Items, MaxInt);
+      Result := '';
+      for ItemPos := 0 to Items.Count - 1 do
+        Result := Result + Items.Objects[ItemPos].Get('name_by_user', '-') + '|';
+      Items.Free;
+    end;
+
+    function Sidecar(const Id: string): string;
+    begin
+      Result := Dir + Id + '.json';
+    end;
+
+    // Corrects (IsRestore: restores) the text at Revision.
+    function Correct(const Id: string; Revision: integer; IsRestore: boolean): boolean;
+    var
+      Files: TWebUICorrectedFiles;
+      IsKeepLimitReached: boolean;
+    begin
+      Files := nil;
+      if not IsRestore then
+      begin
+        SetLength(Files, 1);
+        Files[0].Name := '';
+        Files[0].Extension := 'txt';
+        Files[0].Text := 'fixed';
+      end;
+      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files, 'fixed', Item,
+        IsKeepLimitReached) = wcrDone;
+      FreeAndNil(Item);
+    end;
+
+    // Data in which only this sidecar has a name.
+    procedure WriteName(const Id, NameJSON: string);
+    begin
+      WriteTextFile(Sidecar(Id), StringReplace(FileBytes(Sidecar(Id)), '{',
+        '{"name_by_user": ' + NameJSON + ',', []));
+    end;
+
+    procedure CheckFacts(const Expected, What: string);
+    begin
+      Check(Facts = Expected, 'name: ' + What + ': ' + Facts);
+    end;
+
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-name-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 20);
+    try
+      Dir := Store.KindDir('transcript');
+      PlainId := Publish(0);
+      Before := FileBytes(Sidecar(PlainId));
+      Facts := SetName('transcript', PlainId, ' ');
+      Check((Facts = '200  -') and (FileBytes(Sidecar(PlainId)) = Before),
+        'name: an empty name leaves a sidecar without a name as it is: ' + Facts);
+      Facts := SetName('transcript', PlainId, '  ' + csName + ' ');
+      CheckFacts('200  ' + csName, 'a name is trimmed and stored as typed');
+      SecondStore := TWebUIOutputStore.Create(TempRoot + '/outputs', 20);
+      Facts := NameOf(SecondStore, PlainId) + '|' + ListedNames();
+      SecondStore.Free;
+      CheckFacts(csName + '|' + csName + '|', 'a new store object and the list give it');
+      IsDone := Store.SetKeptByUser('transcript', PlainId, true, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+      IsDone := Store.SetKeptByUser('transcript', PlainId, false, Item, Status, ErrorCode, ErrorText)
+        and IsDone;
+      FreeAndNil(Item);
+      Facts := NameOf(Store, PlainId);
+      IsDone := Correct(PlainId, 0, false) and IsDone;
+      Facts := Facts + '|' + NameOf(Store, PlainId);
+      IsDone := Correct(PlainId, 1, true) and IsDone;
+      Facts := Facts + '|' + NameOf(Store, PlainId);
+      Check(IsDone and (Facts = csName + '|' + csName + '|' + csName),
+        'name: it survives Keep on and off, a correction and its undo: ' + Facts);
+      Facts := SetName('transcript', PlainId, DupeString(#$C3#$A1, 80));
+      CheckFacts('200  ' + DupeString(#$C3#$A1, 80), '80 characters replace the name');
+      Facts := SetName('transcript', PlainId, DupeString(#$C3#$A1, 81)) + '|' +
+        SetName('transcript', PlainId, 'a'#10'b') + '|' +
+        SetName('transcript', PlainId, 'a'#$FF'b') + '|' +
+        SetName('synth_render', PlainId, 'a') + '|' + SetName('video', PlainId, 'a') + '|' +
+        SetName('transcript', '20990101-000000-000', 'a') + '|' +
+        SetName('transcript', '../transcript', 'a');
+      CheckFacts('400 name_invalid|400 name_invalid|400 name_invalid|400 not_nameable|' +
+        '404 unknown_output|404 unknown_output|404 unknown_output', 'the refusals');
+      Before := FileBytes(Sidecar(PlainId));
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(Sidecar(PlainId) + '.tmp');
+      Facts := SetName('transcript', PlainId, 'other');
+      RemoveDir(Sidecar(PlainId) + '.tmp');
+      Check(IsBlocked and (Facts = '500 name_not_saved') and
+        (FileBytes(Sidecar(PlainId)) = Before), 'name: a failed write leaves the old sidecar: ' +
+        Facts);
+      Facts := SetName('transcript', PlainId, '');
+      Check((Facts = '200  -') and (Pos('name_by_user', FileBytes(Sidecar(PlainId))) = 0),
+        'name: an empty name removes the field: ' + Facts);
+      WriteName(PlainId, '5');
+      Facts := NameOf(Store, PlainId);
+      CheckFacts('-', 'a stored name that is not a text does not count');
+      Store.Delete('transcript', PlainId);
+
+      FirstId := Publish(1);
+      SecondId := Publish(2);
+      SetName('transcript', FirstId, 'whole');
+      ThirdId := Publish(3);
+      CheckFacts('whole', 'a new section takes over the name of its recording');
+      Facts := ListedNames();
+      CheckFacts('whole|whole|whole|', 'the sections have one name');
+      PlainId := Publish(0);
+      CheckFacts('-', 'a text of no recording takes over none');
+      Store.Delete('transcript', PlainId);
+      IsBlocked := CreateDir(Sidecar(FirstId) + '.tmp');
+      Facts := SetName('transcript', ThirdId, 'other') + '|' + ListedNames();
+      RemoveDir(Sidecar(FirstId) + '.tmp');
+      Check(IsBlocked and (Facts = '500 name_not_saved|whole|whole|whole|'),
+        'name: a failed write of one section changes none: ' + Facts);
+      Facts := SetName('transcript', SecondId, '') + '|' + ListedNames();
+      CheckFacts('200  -|-|-|-|', 'an empty name removes it from all sections');
+
+      WriteName(FirstId, '"old"');
+      WriteName(SecondId, '"new"');
+      Facts := NameOf(Store, FirstId) + '|' + ListedNames();
+      CheckFacts('new|new|new|new|', 'the newest named section names the recording');
+      IsBlocked := CreateDir(Sidecar(ThirdId) + '.tmp');
+      IsDone := Store.Delete('transcript', SecondId, nil, Status, ErrorCode, ErrorText);
+      RemoveDir(Sidecar(ThirdId) + '.tmp');
+      Facts := ErrorCode + ' ' + ListedNames();
+      Check(IsBlocked and not IsDone and (Facts = 'name_not_saved new|new|new|'),
+        'name: the section with the name stays while the name cannot be copied: ' + Facts);
+      Store.Delete('transcript', SecondId);
+      Facts := ListedNames();
+      CheckFacts('new|new|', 'deleting the section with the name leaves it on the others');
+    finally
+      Item.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The store and the sections of a recording: the cap (8 here), Keep (4 of 8) and the first correction.
+  procedure RecordingKeepChecks();
+  var
+    TempRoot, Dir, Facts, ErrorText: string;
+    Store: TWebUIOutputStore;
+    Item: TJSONObject;
+    IdOfName: TStringList;       // "A2=<id>": section 2 of recording a; "x=<id>": a text of no recording
+
+    // Publishes the texts of Names in order, after deleting the stored ones when IsNew.
+    procedure Publish(const Names: string; IsNew: boolean = true);
+    var
+      Name, Id: string;
+      ItemSettings, ItemInfo: TJSONObject;
+      NamePos: integer;
+    begin
+      if IsNew then
+      begin
+        for NamePos := 0 to IdOfName.Count - 1 do
+          Store.Delete('transcript', IdOfName.ValueFromIndex[NamePos]);
+        IdOfName.Clear;
+      end;
+      for Name in Names.Split(' ') do
+      begin
+        Sleep(2);   // created_ms orders the items
+        Id := Store.AllocateId('transcript');
+        WriteTextFile(Store.TempFileName('transcript', Id, 'txt'), Name);
+        ItemSettings := TJSONObject.Create;
+        if Length(Name) > 1 then
+          ItemSettings.Add('recording', TJSONObject.Create(['id', LowerCase(Name[1]),
+            'part', StrToInt(Name[2]), 'part_count', 9, 'seconds', 90]));
+        ItemInfo := TJSONObject.Create(['preview', Name]);
+        try
+          Store.Publish('transcript', Id, 'txt', '', '', ItemSettings, ItemInfo).Free;
+        finally
+          ItemSettings.Free;
+          ItemInfo.Free;
+        end;
+        IdOfName.Values[Name] := Id;
+      end;
+    end;
+
+    // The stored texts, newest first, "*" after a kept one; then how many are kept.
+    function StoredNames(): string;
+    var
+      Items: TJSONArray;
+      ItemPos, Total, KeptTotal: integer;
+    begin
+      Items := Store.ListJSON('transcript', 0, 100, Total, KeptTotal);
+      Store.AddMainTexts('transcript', Items, MaxInt);
+      Result := '';
+      for ItemPos := 0 to Items.Count - 1 do
+        Result := Result + Items.Objects[ItemPos].Objects['info'].Get('preview', '') +
+          BoolToStr(Items.Objects[ItemPos].Get('kept_by_user', false), '* ', ' ');
+      Result := Result + IntToStr(KeptTotal);
+      Items.Free;
+    end;
+
+    function SidecarName(const Name: string): string;
+    begin
+      Result := Dir + IdOfName.Values[Name] + '.json';
+    end;
+
+    // How many sidecars hold the mark themselves.
+    function MarkCount(): integer;
+    var
+      NamePos: integer;
+    begin
+      Result := 0;
+      for NamePos := 0 to IdOfName.Count - 1 do
+        if FileExists(Dir + IdOfName.ValueFromIndex[NamePos] + '.json') and
+          (Pos('"kept_by_user"', FileBytes(Dir + IdOfName.ValueFromIndex[NamePos] +
+          '.json')) > 0) then Inc(Result);
+    end;
+
+    // "<error.code> <StoredNames> in <MarkCount>" after Keep of Name.
+    function Keep(const Name: string; IsKept: boolean): string;
+    var
+      Status: integer;
+    begin
+      Store.SetKeptByUser('transcript', IdOfName.Values[Name], IsKept, Item,
+        Status, Result, ErrorText);
+      Result := Result + ' ' + StoredNames();
+      Result := Result + Format(' in %d', [MarkCount()]);
+      if (Item <> nil) and (Item.Get('kept_by_user', false) <> IsKept) then
+        Result := Result + ' but not in the answer';
+      FreeAndNil(Item);
+    end;
+
+    // "[limit] <StoredNames> in <MarkCount>" after the first correction of Name.
+    function Correct(const Name: string): string;
+    var
+      Files: TWebUICorrectedFiles;
+      IsKeepLimitReached: boolean;
+    begin
+      SetLength(Files, 1);
+      Files[0].Name := '';
+      Files[0].Extension := 'txt';
+      Files[0].Text := 'fixed';
+      Store.ReplaceItemFiles('transcript', IdOfName.Values[Name], 0, Files, Name, Item,
+        IsKeepLimitReached);
+      FreeAndNil(Item);
+      Result := BoolToStr(IsKeepLimitReached, 'limit ', '') + StoredNames() +
+        Format(' in %d', [MarkCount()]);
+    end;
+
+    // Data of an earlier version: only the sidecar of Name has the mark.
+    procedure MarkOne(const Name: string);
+    begin
+      WriteTextFile(SidecarName(Name), StringReplace(FileBytes(SidecarName(Name)), '{',
+        '{"kept_by_user": true,', []));
+    end;
+
+    procedure CheckFacts(const Expected, What: string);
+    begin
+      Check(Facts = Expected, 'keep: ' + What + ': ' + Facts);
+    end;
+
+  var
+    NamePos: integer;
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-recording-keep-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 8);
+    IdOfName := TStringList.Create;
+    try
+      Dir := Store.KindDir('transcript');
+      Publish('A1 A2 A3 x B1 B2 y z w');
+      Facts := StoredNames();
+      CheckFacts('w z y B2 B1 x 0', 'the cap deletes the oldest recording whole');
+      Publish('A1 b A2 c d e f g h');
+      Facts := StoredNames();
+      CheckFacts('h g f e d c A2 A1 0', 'the newest section gives the age of a recording');
+      Publish('A1 B1 A2 B2 A3 B3 A4 B4 A5');
+      Facts := StoredNames();
+      CheckFacts('A5 A4 A3 A2 A1 0', 'the recording being published stays whole, an' +
+        ' interleaved one goes whole');
+      Publish('A1 A2 A3 A4 A5 A6 A7 A8 A9');
+      Facts := StoredNames();
+      CheckFacts('A9 A8 A7 A6 A5 A4 A3 A2 A1 0', 'a recording above the cap stays while' +
+        ' it is published');
+      Publish('x', false);
+      Facts := StoredNames();
+      CheckFacts('x 0', 'a recording larger than the free space goes whole');
+      Publish('A1 b c d e f g h');
+      // The clock steps back: the stored texts are from the future.
+      for NamePos := 0 to IdOfName.Count - 1 do
+        WriteTextFile(Dir + IdOfName.ValueFromIndex[NamePos] + '.json', StringReplace(
+          FileBytes(Dir + IdOfName.ValueFromIndex[NamePos] + '.json'),
+          '"created_ms" : 1', '"created_ms" : 2', []));
+      Publish('A2', false);
+      Facts := StoredNames();
+      CheckFacts('h g f e d c A1 A2 0', 'a section published after the clock stepped' +
+        ' back stays with its recording');
+
+      Publish('A1 A2 A3 x');
+      Facts := Keep('A2', true);
+      CheckFacts(' x A3* A2* A1* 3 in 3', 'Keep of one section marks all');
+      Publish('B1 B2', false);
+      Facts := Keep('B1', true) + ' ' + ErrorText;
+      CheckFacts('keep_limit B2 B1 x A3* A2* A1* 3 in 3 This needs 2 of the 4 places for kept' +
+        ' results of this kind, and 3 are taken. Turn off Keep on others, then try again.',
+        'the limit counts sections');
+      Facts := Correct('B2');
+      CheckFacts('limit B2 B1 x A3* A2* A1* 3 in 3', 'a first correction counts the sections too');
+      Keep('x', true);
+      Publish('A4', false);
+      Facts := StoredNames();
+      CheckFacts('A4* B2 B1 x* A3* A2* A1* 5', 'a new section is kept as its recording,' +
+        ' also above the limit');
+      Publish('c d e', false);
+      Facts := StoredNames();
+      CheckFacts('e d c A4* x* A3* A2* A1* 5', 'the cap leaves kept recordings');
+      Facts := Keep('A1', false);
+      CheckFacts(' e d c A4 x* A3 A2 A1 1 in 1', 'Keep turned off on another section' +
+        ' frees all');
+
+      Publish('A1 A2 A3');
+      // A folder in the place of the temporary file makes the write fail.
+      CreateDir(SidecarName('A1') + '.tmp');
+      Facts := Keep('A3', true);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      CheckFacts('keep_not_saved A3 A2 A1 0 in 0', 'a failed write marks no section');
+      Keep('A3', true);
+      CreateDir(SidecarName('A1') + '.tmp');
+      Facts := Keep('A3', false);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      CheckFacts('keep_not_saved A3* A2* A1* 3 in 3', 'a failed write leaves every mark');
+
+      Publish('A1 A2 A3');
+      Facts := Correct('A2');
+      CheckFacts('A3* A2* A1* 3 in 3', 'the first correction of a section marks all');
+
+      Publish('A1 A2 A3');
+      MarkOne('A2');
+      Item := Store.ItemJSON('transcript', IdOfName.Values['A1']);
+      Check((Item <> nil) and Item.Get('kept_by_user', false),
+        'keep: one mark in earlier data shows on the item of another section');
+      FreeAndNil(Item);
+      Publish('b c d e f g h', false);
+      Facts := StoredNames() + Format(' in %d', [MarkCount()]);
+      CheckFacts('h g f e d A3* A2* A1* 3 in 1', 'one mark in earlier data protects all');
+      CreateDir(SidecarName('A1') + '.tmp');
+      Store.Delete('transcript', IdOfName.Values['A2']);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      Facts := StoredNames();
+      CheckFacts('h g f e d A3* A2* A1* 3', 'the section with the only mark stays while the mark' +
+        ' cannot be copied');
+      Store.Delete('transcript', IdOfName.Values['A2']);
+      Facts := StoredNames();
+      CheckFacts('h g f e d A3* A1* 2', 'the others stay kept without the section that had' +
+        ' the only mark');
+      Facts := Keep('A1', false);
+      CheckFacts(' h g f e d A3 A1 0 in 0', 'Keep of a recording that lost a section turns off');
+    finally
+      Item.Free;
+      IdOfName.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure OutputStoreChecks();
   var
     TempRoot, IdA, IdB, IdC, IdD, IdE, IdF, SpeechDir, FutureId: string;
@@ -7637,6 +8130,60 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'outputs: a kept output stays kept at the limit');
     end;
 
+    // Four transcripts of 10, 30, 10 and 10 bytes, listed newest first.
+    procedure TextsChecks();
+    const
+      csLetters = 'abcd';
+      csLetterCounts: array[1..4] of integer = (9, 29, 9, 9);
+    var
+      Outputs: TJSONArray;
+      Ids: array[1..4] of string;
+      LockedFile: TFileStream;
+      ItemPos, Total: integer;
+
+      // "<texts left out>:<text>|..."; '-' for an item without "text".
+      function TextsUpTo(MaxBytes: int64): string;
+      var
+        OutputPos: integer;
+      begin
+        Result := IntToStr(Store.AddMainTexts('transcript', Outputs, MaxBytes)) + ':';
+        for OutputPos := 0 to Outputs.Count - 1 do
+          Result := Result + Outputs.Objects[OutputPos].Get('text', '-') + '|';
+        Outputs.Free;
+        Outputs := Store.ListJSON('transcript', 0, 10, Total);
+      end;
+
+    begin
+      for ItemPos := 1 to 4 do
+      begin
+        PublishTranscript(StringOfChar(csLetters[ItemPos], csLetterCounts[ItemPos]));
+        Ids[ItemPos] := Id;
+        Sleep(2);   // created_ms orders the items
+      end;
+      Outputs := Store.ListJSON('transcript', 0, 10, Total);
+      Facts := TextsUpTo(60);
+      Check(Facts = '0:ddddddddd'#10'|ccccccccc'#10'|' + StringOfChar('b', 29) +
+        #10'|aaaaaaaaa'#10'|', 'outputs: texts up to exactly the limit: ' + Facts);
+      Facts := TextsUpTo(30);
+      Check(Facts = '1:ddddddddd'#10'|ccccccccc'#10'|-|aaaaaaaaa'#10'|',
+        'outputs: a text over the limit is left out, a smaller older one is not: ' + Facts);
+      Facts := TextsUpTo(29);
+      Check(Facts = '2:ddddddddd'#10'|ccccccccc'#10'|-|-|',
+        'outputs: every text over the limit counts: ' + Facts);
+      LockedFile := TFileStream.Create(Dir + Ids[3] + '.txt', fmOpenReadWrite or fmShareExclusive);
+      Facts := TextsUpTo(100);
+      LockedFile.Free;
+      Check(Pos('1:ddddddddd'#10'|-|bbb', Facts) = 1,
+        'outputs: a text that cannot be read counts as left out: ' + Facts);
+      DeleteFile(Dir + Ids[3] + '.txt');
+      Store.Delete('transcript', Ids[4]);
+      Facts := TextsUpTo(100);
+      Check(Pos('0:bbb', Facts) = 1,
+        'outputs: an item deleted, or without its file, since the listing is skipped: ' + Facts);
+      Outputs.Free;
+      for ItemPos := 1 to 4 do Store.Delete('transcript', Ids[ItemPos]);
+    end;
+
   const
     csOriginal = 'first/subtitles/6/first ';
   begin
@@ -7702,6 +8249,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       FreeAndNil(Item);
       Check((Replace(4, 'x') = wcrUnknownOutput) and (ItemFacts() = 'none'),
         'outputs: a deleted item is not corrected');
+      TextsChecks();
       KeepChecks();
     finally
       Info.Free;
@@ -14830,6 +15378,36 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           SectionInfo, Companions).Free;
       end;
 
+      // "<texts_left_out> <url> <text>" of the transcript in the list with texts.
+      function ListedText(): string;
+      var
+        Reply: TJSONObject;
+        ItemPos: integer;
+      begin
+        Reply := ParseJSONObject(Server.Call('GET',
+          '/api/outputs/transcript?texts=1&limit=200', ''));
+        if (Reply = nil) or (Reply.Find('texts_left_out') = nil) then Exit('none');
+        Result := IntToStr(Reply.Get('texts_left_out', -1));
+        for ItemPos := 0 to Reply.Arrays['outputs'].Count - 1 do
+          with Reply.Arrays['outputs'].Objects[ItemPos] do
+            if Get('id', '') = Id then
+              Result := Result + ' ' + Get('url', '') + ' ' + Get('text', '-');
+        Reply.Free;
+      end;
+
+      // The status codes of GET /api/outputs/ with these path ends.
+      function ListCodes(const PathEnds: array of string): string;
+      var
+        PathEnd: string;
+      begin
+        Result := '';
+        for PathEnd in PathEnds do
+        begin
+          Server.Call('GET', '/api/outputs/' + PathEnd, '');
+          Result := Result + IntToStr(Server.Code) + ' ';
+        end;
+      end;
+
       // "<revision> <is_corrected> <start>=<text>|..." of the transcript.
       function LinesText(): string;
       var
@@ -14912,6 +15490,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ' lines_invalid|400 lines_invalid|400 lines_invalid|400 lines_invalid|' +
           '400 lines_invalid|400 text_empty|500 transcript_not_saved',
           'transcribe: the refusals of a correction: ' + Codes);
+        Answer := ListedText();
+        Check(Answer = '0 /files/transcript/' + Id + '.txt Helo there. Bye now.'#10,
+          'transcribe: the list with texts gives the text: ' + Answer);
+        Answer := ListCodes(['transcript?texts=1', 'transcript?texts=0',
+          'transcript?texts=', 'transcript?texts=11', 'speech?texts=1']);
+        Check(Answer = '200 400 400 400 400 ', 'transcribe: only transcripts' +
+          ' have texts, and only for the value 1: ' + Answer);
+        Answer := Server.Call('GET', '/api/outputs/transcript', '');
+        Check((Server.Code = 200) and (Pos('"text"', Answer) = 0) and
+          (Pos('texts_left_out', Answer) = 0), 'transcribe: the list without' +
+          ' texts=1 has no texts');
         Answer := LinesText();
         Check(Answer = '0 original 0.25=Helo there.|2.00=Bye|4.00=now.|',
           'transcribe: the lines of a transcript with their times: ' + Answer);
@@ -14941,6 +15530,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (Pos('application/x-subrip', Codes) > 0),
           'transcribe: the text, preview and subtitles agree after a correction' +
           ' that removes a line: ' + Answer);
+        Answer := ListedText();
+        Check(Answer = '0 /files/transcript/' + Id + '.r1.txt Hello caf'#$C3#$A9 +
+          ' <b>. Bye'#10, 'transcribe: the list with texts gives the new text' +
+          ' and url after a correction: ' + Answer);
         Answer := Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b", "c"]}') +
           ' ' + LinesText();
         Check(Answer = '409 transcript_changed 1 corrected 0.25=Hello caf'#$C3#$A9 +
@@ -15370,9 +15963,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/cutout with the pico RVM fixture: catalogue, limits, refusals,
-  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads;
-  // with ffmpeg, POST /api/cutout/video on a 5-frame clip.
+  // POST /api/cutout with the pico RVM and BiRefNet fixtures: catalogue,
+  // limits, refusals, records and pixels (kept net, rebuild, refiner), one
+  // family after the other, Enlarge, Stop, uploads; with ffmpeg, POST
+  // /api/cutout/video on a 5-frame clip.
   procedure CutoutChecks(const ClientDir: string);
   const
     csPicoRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -15380,14 +15974,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "rvm", "description": "d", "recommended": %s, "size_bytes": 3,' +
       ' "sources": [{"repo": "test/%s", "revision": "%s", "files":' +
       ' ["rvm_mobilenetv3.pth"]}]}';
+    csBiRefNetEntry = '{"id": "pico-birefnet", "name": "Pico BiRefNet",' +
+      ' "task": "cutout", "family": "birefnet", "description": "d",' +
+      ' "recommended": false, "size_bytes": 3, "sources": [{"repo":' +
+      ' "test/pico-birefnet", "files": ["model.safetensors"]}]}';
   var
     DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     Entry: TWebUICheckpointEntry;
     Served, Frame, Expected: TNNetVolume;
-    FixtureFile, TempRoot, OldCacheDir, CatDir, BundledFile, Body, ErrorText,
-      UploadId, NarrowId, FirstId, Phases, CutoutDir: string;
+    FixtureFile, BiRefNetFile, TempRoot, OldCacheDir, CatDir, BundledFile, Body,
+      ErrorText, UploadId, NarrowId, FirstId, Phases, CutoutDir: string;
     JobId: integer;
     Output, Info: TJSONObject;
     MaxDiff: double;
@@ -15460,9 +16058,132 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
     end;
 
+    // Max |served - expected| of a BiRefNet output: the input's RGB with
+    // BiRefNetRemoveBackground's mask, on a net without shared outputs, times
+    // the input's alpha; 99 when unreadable.
+    function BiRefNetMaxDiff(Item: TJSONObject): double;
+    var
+      NN: TNNet;
+      Config: TBiRefNetConfig;
+      Mask: TNNetVolume;
+      Width, Height, PixelPos, ChannelPos: integer;
+    begin
+      Result := 99;
+      if (Item = nil) or not LoadServed(Item.Get('input_url', '')) then exit;
+      Width := Served.SizeX;
+      Height := Served.SizeY;
+      Expected.ReSize(Width, Height, 4);
+      Frame.ReSize(Width, Height, 3);
+      for PixelPos := 0 to Width * Height - 1 do
+      begin
+        for ChannelPos := 0 to 2 do
+          Frame.FData[PixelPos * 3 + ChannelPos] :=
+            Served.FData[PixelPos * Served.Depth + ChannelPos];
+        Expected.FData[PixelPos * 4 + 3] := 255;
+        if Served.Depth = 4 then
+          Expected.FData[PixelPos * 4 + 3] := Served.FData[PixelPos * 4 + 3];
+      end;
+      Mask := TNNetVolume.Create;
+      NN := BuildBiRefNetFromSafeTensors(BiRefNetFile, Config,
+        {pTrainable=}false, '', csWebUIBiRefNetInputSize);
+      try
+        BiRefNetRemoveBackground(NN, Config, Frame, Mask);
+        for PixelPos := 0 to Width * Height - 1 do
+        begin
+          for ChannelPos := 0 to 2 do
+            Expected.FData[PixelPos * 4 + ChannelPos] :=
+              Frame.FData[PixelPos * 3 + ChannelPos];
+          Expected.FData[PixelPos * 4 + 3] := Expected.FData[PixelPos * 4 + 3] *
+            Mask.FData[PixelPos] / 255;
+        end;
+      finally
+        NN.Free;
+        Mask.Free;
+      end;
+      if not LoadServed(Item.Get('url', '')) or (Served.SizeX <> Width) or
+        (Served.SizeY <> Height) or (Served.Depth <> 4) then exit;
+      Result := 0;
+      for PixelPos := 0 to Served.Size - 1 do
+        Result := Max(Result, Abs(Served.FData[PixelPos] -
+          EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
+    end;
+
     function UploadGone(const Id: string): boolean;
     begin
       Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // The "takes_video" of the entry Id in GET /api/catalogue; '' when absent.
+    function TakesVideoText(const Id: string): string;
+    var
+      Reply: TJSONObject;
+      Items: TJSONArray;
+      EntryPos: integer;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('GET', '/api/catalogue', ''));
+      if Reply = nil then exit;
+      Items := Reply.Arrays['checkpoints'];
+      for EntryPos := 0 to Items.Count - 1 do
+        if (Items.Objects[EntryPos].Get('id', '') = Id) and
+          (Items.Objects[EntryPos].Find('takes_video') <> nil) then
+          Result := Items.Objects[EntryPos].Find('takes_video').AsJSON;
+      Reply.Free;
+    end;
+
+    // The pico BiRefNet: limits, a transparent and a narrow picture, and the
+    // one checkpoint slot shared with RVM.
+    procedure BiRefNetChecks();
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-birefnet', '');
+      Check((Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432, "backgrounds" : [', Body) > 0) and
+        (Pos('"video"', Body) = 0) and (TakesVideoText('pico-birefnet') =
+        'false') and (TakesVideoText('pico-rvm') = 'true') and
+        (TakesVideoText('upscale-main') = 'true') and
+        (TakesVideoText('gen-chat') = 'false'),
+        'cutout: BiRefNet''s limits have the backgrounds and no video limits,' +
+        ' and "takes_video" is true for RVM and Image Enlarge only: ' +
+        Copy(Body, Pos('"limits"', Body), 200));
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "name": "cat.png", "model": "pico-birefnet"}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := BiRefNetMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and UploadGone(UploadId) and
+        (Pos('"Loaded Pico BiRefNet"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('Preparing the model for this size', Phases) = 0) and
+        (Output.Objects['info'].Get('variant', '') = 'swin') and
+        (Output.Objects['info'].Find('downsample_ratio') = nil) and
+        Output.Objects['info'].Get('input_has_alpha', false),
+        Format('cutout: BiRefNet''s PNG is the picture''s own colours with' +
+        ' BiRefNetRemoveBackground''s mask (a net without shared outputs)' +
+        ' times the input''s alpha (max |diff| %g): %s', [MaxDiff, Phases]));
+
+      UploadId := Server.PostUpload(SamplePng(1000, 2, false));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "model": "pico-birefnet"}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := BiRefNetMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and
+        (Pos('Reading the model', Phases) = 0),
+        Format('cutout: BiRefNet takes the 1000 x 2 picture RVM refuses, on' +
+        ' the kept net (max |diff| %g): %s', [MaxDiff, Phases]));
+
+      IsDone := RunJob(csWebUICutoutPath, '{"output": {"kind": "cutout",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and
+        (Pos('"Unloaded Pico BiRefNet"', Phases) > 0) and
+        (Pos('"Loaded Pico RVM"', Phases) > 0),
+        Format('cutout: RVM after BiRefNet takes the loaded-model slot over' +
+        ' (max |diff| %g): %s', [MaxDiff, Phases]));
     end;
 
     // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
@@ -15668,6 +16389,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
           ' a background name not in the list, a number and a part after the' +
           ' video''s end are refused, the upload stays: ' + ErrorText);
+        ErrorText := Server.Call('POST', csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "model": "pico-birefnet"}');
+        Check((Server.Code = 400) and (Pos('wrong_model', ErrorText) > 0) and
+          (Pos('Pico BiRefNet can cut out images, not videos. Choose Pico RVM.',
+          ErrorText) > 0) and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' BiRefNet is refused with the model to choose, the upload stays: ' +
+          ErrorText);
         StartTick := GetTickCount64();
         IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
           '", "name": "clip.mp4", "background": "blue"}', 'done');
@@ -15828,6 +16557,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Entry <> nil then
         RealModelFile := HubLocalPath(Entry.Sources[0].RepoId,
           Entry.Sources[0].FileNames[0], Entry.Sources[0].Revision);
+      Entry := DefaultCatalogue.FindById('birefnet-lite');
+      Check((Entry <> nil) and (Entry.Family = csWebUIBiRefNetFamily) and
+        (Entry.LicenceKind = 'open') and (Pos('MIT', Entry.Licence) > 0) and
+        (Entry.SizeBytes = 177634392) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'ZhengPeng7/BiRefNet_lite') and
+        (Length(Entry.Sources[0].Revision) = 40),
+        'cutout: webui/catalogue lists BiRefNet lite, not recommended (family' +
+        ' birefnet, MIT licence line, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -15845,10 +16582,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       '../../tests/fixtures/tiny_rvm_mobilenetv3.pth');
     BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
       'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
-    if not (FileExists(FixtureFile) and FileExists(BundledFile)) then
+    BiRefNetFile := ExtractFilePath(FixtureFile) + 'tiny_birefnet.safetensors';
+    if not (FileExists(FixtureFile) and FileExists(BiRefNetFile) and
+      FileExists(BundledFile)) then
     begin
-      Check(false, 'cutout: the pico RVM fixture ' + FixtureFile + ' and ' +
-        BundledFile + ' exist');
+      Check(false, 'cutout: the pico fixtures ' + FixtureFile + ' and ' +
+        BiRefNetFile + ', and ' + BundledFile + ' exist');
       exit;
     end;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
@@ -15861,6 +16600,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       csPicoRevision));
     SaveBytes(HubLocalPath('test/broken-rvm', 'rvm_mobilenetv3.pth',
       csPicoRevision), 'not a checkpoint');
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/pico-birefnet',
+      'model.safetensors')));
+    CopyFixture(BiRefNetFile, HubLocalPath('test/pico-birefnet',
+      'model.safetensors'));
     RealModelEntry := '';
     if FileExists(RealModelFile) then
     begin
@@ -15899,7 +16642,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
       csPicoRevision]) + ', ' +
       Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
-      csPicoRevision]) + RealModelEntry + ']}',
+      csPicoRevision]) + ', ' + csBiRefNetEntry + RealModelEntry + ']}',
       [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16006,6 +16749,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('cutout: a cutout result is cut out again on the kept net of' +
         ' its size, equal to a new net from an empty state (max |diff| %g),' +
         ' its file kept: %s', [MaxDiff, Phases]));
+
+      BiRefNetChecks();
 
       UploadId := Server.PostUpload(SamplePng(600, 40, false));
       IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId + '"}',
@@ -16296,6 +17041,292 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') =
         ''), 'colorize: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/detect with the pico RT-DETR fixture: limits, refusals, boxes and
+  // "detections", alpha, a high min_confidence, a marked source, Stop, uploads.
+  procedure DetectChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csRtDetrEntry = '{"id": "%0:s", "name": "%1:s", "task": "detect",' +
+      ' "family": "rt_detr", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "model.safetensors"]}]}';
+  var
+    Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
+    Entry: TWebUICheckpointEntry;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, DetectDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    IsDone: boolean;
+
+    // Stores a fixture and the pico config.json as the snapshot of Repo.
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIRtDetrConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_rtdetr_config.json'));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIRtDetrWeightsFile, csRevision));
+    end;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    // '' when Item's picture and "detections" are those of a new net without
+    // shared outputs on the stored input, else the first difference.
+    function ReferenceDifference(Item: TJSONObject; MinScore: TNeuralFloat;
+      out ObjectCount: integer): string;
+    var
+      NN: TNNet;
+      Config: TRtDetrConfig;
+      Served, Color, Alpha, NetInput: TNNetVolume;
+      Wanted: TDetrDetectionArray;
+      Got: TJSONArray;
+      GotObject: TJSONObject;
+      ClassLabel: string;
+      ObjectPos, ValuePos, Left, Top, Right, Bottom: integer;
+    begin
+      ObjectCount := 0;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      NetInput := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        NN := BuildRtDetrFromSafeTensors(FixturesDir + 'tiny_rtdetr.safetensors',
+          Config, {pTrainable=}false, FixturesDir + 'tiny_rtdetr_config.json',
+          csWebUIDetectNetSide, csWebUIDetectNetSide);
+        ResizeImagePIL(Color, NetInput, csWebUIDetectNetSide,
+          csWebUIDetectNetSide, irfBilinear, true);
+        NetInput.Mul(1 / 255);
+        NN.Compute(NetInput);
+        Wanted := DecodeRtDetrDetections(NN.GetLastLayer().Output,
+          Config.NumLabels, MinScore, csWebUIDetectMaxObjects);
+        ObjectCount := Length(Wanted);
+        Got := Item.Objects['info'].Arrays['detections'];
+        if Got.Count <> ObjectCount then
+          Exit(Format('%d objects, expected %d', [Got.Count, ObjectCount]));
+        for ObjectPos := ObjectCount - 1 downto 0 do
+          with Wanted[ObjectPos] do
+          begin
+            Left := EnsureRange(Round((Cx - 0.5 * W) * Color.SizeX), 0, Color.SizeX - 1);
+            Right := EnsureRange(Round((Cx + 0.5 * W) * Color.SizeX), Left + 1, Color.SizeX);
+            Top := EnsureRange(Round((Cy - 0.5 * H) * Color.SizeY), 0, Color.SizeY - 1);
+            Bottom := EnsureRange(Round((Cy + 0.5 * H) * Color.SizeY), Top + 1, Color.SizeY);
+            ClassLabel := Config.ClassNames[ClassId];
+            GotObject := Got.Objects[ObjectPos];
+            if (GotObject.Get('label', '') <> ClassLabel) or
+              (Abs(GotObject.Get('score', 0.0) - Score) > 1.0e-4) or
+              (GotObject.Get('x', -1) <> Left) or (GotObject.Get('y', -1) <> Top) or
+              (GotObject.Get('width', 0) <> Right - Left) or
+              (GotObject.Get('height', 0) <> Bottom - Top) then
+              Exit(Format('object %d is %s, expected %s %g (%d, %d)-(%d, %d)',
+                [ObjectPos, GotObject.AsJSON, ClassLabel, Score, Left, Top,
+                Right, Bottom]));
+            DrawLabelledBox(Color, Left, Top, Right - 1, Bottom - 1,
+              Format('%s %d%%', [ClassLabel, Round(Score * 100)]), ClassId,
+              Max(1, Min(Color.SizeX, Color.SizeY) div 240));
+          end;
+        if not Server.LoadPicture(Item.Get('url', ''), Served) then
+          Exit('no picture');
+        SplitColorAndAlpha(Served, NetInput, Alpha);
+        if (NetInput.Size <> Color.Size) or (Alpha.GetMin() < 255) then
+          Exit('another size, or not opaque');
+        for ValuePos := 0 to Color.Size - 1 do
+          if Abs(NetInput.FData[ValuePos] - Color.FData[ValuePos]) > 1 then
+            Exit(Format('value %d is %g, expected %g', [ValuePos,
+              NetInput.FData[ValuePos], Color.FData[ValuePos]]));
+        Result := '';
+      finally
+        NN.Free;
+        NetInput.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Finds objects in a new W x H upload and checks its record and pixels.
+    procedure CheckPicture(W, H: integer; WithAlpha: boolean);
+    var
+      Difference: string;
+      ObjectCount: integer;
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "name": "street.png"}', 'done');
+      Difference := 'not done';
+      ObjectCount := 0;
+      if IsDone then Difference := ReferenceDifference(Output,
+        csWebUIDetectDefaultConfidence / 100, ObjectCount);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        not Output.Objects['info'].Get('has_alpha', true) and
+        (Difference = '') and (ObjectCount > 0) and UploadGone(UploadId),
+        Format('detect: a %d x %d picture (alpha: %s) has the %d objects and' +
+        ' boxes of a net without shared outputs, laid over white %s: %s', [W, H,
+        BoolToStr(WithAlpha, 'yes', 'no'), ObjectCount, Difference, Phases]));
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('detect');
+      Check((Entry <> nil) and (Entry.Id = 'rtdetr-r18vd') and
+        (Entry.Family = csWebUIRtDetrFamily) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIRtDetrConfigFile + ' ' + csWebUIRtDetrWeightsFile),
+        'detect: webui/catalogue recommends RT-DETR R18 (the two files the' +
+        ' loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-detect-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-rtdetr', 'tiny_rtdetr.safetensors');
+    // The weights of another model.
+    PlaceModel('test/wrong-rtdetr', 'tiny_detr.safetensors');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'detect-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csRtDetrEntry, ['pico-rtdetr', 'Pico RT-DETR', 'true']) +
+      ', ' + Format(csRtDetrEntry, ['wrong-rtdetr', 'Wrong RT-DETR', 'false']) +
+      ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'detect-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      DetectDir := Server.Store.KindDir('detect');
+      Server.Start('detect');
+      Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-rtdetr', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'detect: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIDetectPath, '{}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"output": {"kind": "detect",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 0}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 100}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": 50.5}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "min_confidence": "50"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "upscale-main"}') + '|' +
+        Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "missing-rtdetr"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|404' +
+        ' source_unknown|400 min_confidence_invalid|400' +
+        ' min_confidence_invalid|400 min_confidence_invalid|400' +
+        ' min_confidence_invalid|400 wrong_model|409 model_not_downloaded') and
+        not UploadGone(UploadId), 'detect: the refusals; the upload stays: ' +
+        ErrorText);
+
+      CheckPicture(300, 260, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['settings'].AsJSON = '{ "min_confidence" : 50,' +
+        ' "source" : { "kind" : "upload", "name" : "street.png" } }') and
+        (Output.Get('url', '') = '/files/detect/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/detect/' + FirstId +
+        '.input.png') and (Pos('"Loaded Pico RT-DETR"', Phases) > 0) and
+        (Pos('"Finding objects"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Find Objects · street.png', Phases) > 0) and
+        (FilesIn(DetectDir, '.tmp') = ''),
+        'detect: an upload gives its record, input_url, phases and title: ' +
+        Phases);
+      // 480 rows and up are drawn with 2 pixel lines.
+      CheckPicture(600, 480, false);
+      CheckPicture(9, 1, false);
+
+      IsDone := RunJob(csWebUIDetectPath, '{"output": {"kind": "detect",' +
+        ' "id": "' + FirstId + '"}, "min_confidence": 99}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count = 0) and
+        (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
+        (Pos('Find Objects · image with marked objects', Phases) > 0),
+        'detect: a picture without an object the model is 99% sure of is a' +
+        ' result with no detections: ' + Phases);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 600) and
+        (Pos('Enlarge · image with marked objects', Phases) > 0),
+        'detect: Image Enlarge takes a picture with marked objects: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-rtdetr"}', 'failed');
+      Check(IsDone and (Pos('Wrong RT-DETR could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') = ''),
+        'detect: the file of another model fails the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') =
+        ''), 'detect: Stop ends the job cancelled, no temporary file, the' +
         ' upload gone');
     finally
       Server.Free;
@@ -18506,7 +19537,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
       UnlistedCount: integer;
     FreedBytes: int64;
-    IsSeenProgress, IsRefusedWhileRunning: boolean;
+    IsSeenProgress, IsSeen, IsRefusedWhileRunning: boolean;
     StartTick: QWord;
 
     // The sorted names below Folder, one level, joined by ','.
@@ -20715,6 +21746,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ErrorCode, ErrorText) and (ErrorCode = 'trained_by_user') and
         DirectoryExists(ClassifiersDir + FolderName), 'classifiers: remove with' +
         ' keep_files is refused: ' + ErrorText);
+      if CanDenyFileAccess('classifiers: a remove with a file that cannot be' +
+        ' deleted keeps the entry') then
+      begin
+        SetFileMode(ClassifiersDir + FolderName, &555);
+        IsSeen := Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        SetFileMode(ClassifiersDir + FolderName, &755);
+        Check(not IsSeen and (Status = 500) and (ErrorCode = 'files_not_deleted') and
+          (Pos(' was not removed: ' + ClassifiersDir + FolderName + PathDelim,
+          ErrorText) > 0) and (Catalogue.FindById(EntryId) <> nil),
+          'classifiers: a remove with a file that cannot be deleted keeps the' +
+          ' entry and names the file: ' + ErrorText);
+      end;
       Check(Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
         ErrorCode, ErrorText) and (FreedBytes > 0) and
         not DirectoryExists(ClassifiersDir + FolderName) and
@@ -21269,7 +22313,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Calls: array[0..1] of THttpCallThread;
     Plain, Hostile: TStringArray;
     TempRoot, SpeechId, MusicId, ImageId, BrokenId, Mp3Name, ErrorCode,
-      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId: string;
+      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId, Codes: string;
     Fake: TWebUIFfmpeg;
     FakeFeature: TWebUIFfmpegFeature;
     FakeRun: TWebUIFfmpegRun;
@@ -21378,7 +22422,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
         '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
         ' 404');
-      // One POST route serves "keep" and "mp3" (the MP3 checks follow).
+      // One POST route serves "keep", "name" and "mp3" (the MP3 checks follow).
       Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
         SpeechId + '/keep', '{"keep": true}'));
       Check((Server.Code = 200) and (Reply <> nil) and
@@ -21407,6 +22451,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '{"keep": true}') = '404 unknown_output') and
         (Server.Refusal('/api/outputs/video/' + SpeechId + '/keep',
         '{"keep": true}') = '404 '), 'keep: the refusals of the route');
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/name', '{"name": " caf\u00e9 '#$C3#$A9' "}'));
+      // Through a string: fpjson returns UTF8String, which the compiler converts to compare.
+      Codes := '';
+      if Reply <> nil then Codes := Reply.Objects['output'].Get('name_by_user', '');
+      Check((Server.Code = 200) and (Codes = 'caf'#$C3#$A9' '#$C3#$A9) and
+        (Reply.Get('now_ms', int64(0)) > 0) and
+        Reply.Objects['output'].Get('kept_by_user', false),
+        'name: POST .../name answers the named output, still marked Keep: ' + Codes);
+      Reply.Free;
+      Codes := Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{}') + '|' +
+        Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{"name": null}') + '|' +
+        Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{"name": 5}') + '|' +
+        Server.Refusal('/api/outputs/synth_render/' + SpeechId + '/name', '{"name": "a"}') + '|' +
+        Server.Refusal('/api/outputs/speech/20990101-000000-000/name', '{"name": "a"}') + '|' +
+        Server.Refusal('/api/outputs/video/' + SpeechId + '/name', '{"name": "a"}');
+      Check(Codes = '400 name_invalid|400 name_invalid|400 name_invalid|400 not_nameable|' +
+        '404 unknown_output|404 ', 'name: the refusals of the route: ' + Codes);
       ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
       Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
         'ffmpeg: an output that is not a sound clip is 400 not_audio');
@@ -21912,6 +22974,7 @@ begin
       ' program''s folder: ' + ClientDir);
     if IsAsked('options') then OptionChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('paths') then PathChecks(ClientDir);
+    if IsAsked('paths') then DataFolderLockChecks();
     if IsAsked('content-types') then ContentTypeChecks();
     if IsAsked('jobs') then JobChecks();
     if IsAsked('slot') then SlotChecks();
@@ -21927,6 +22990,8 @@ begin
     if IsAsked('outputs') then OutputStoreChecks();
     if IsAsked('outputs') then CorrectedOutputChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();
+    if IsAsked('kept-outputs') then RecordingKeepChecks();
+    if IsAsked('kept-outputs') then NamedOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
@@ -21946,6 +23011,7 @@ begin
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

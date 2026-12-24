@@ -43,7 +43,7 @@
   // files[i] is the .txt of entries[i], '' without speech or without an output.
   function joinTexts(entries, files) {
     return entries.map(function (entry, entryPos) {
-      return entry.output ? files[entryPos].trimEnd() : '[Not transcribed: ' + rangeText(entry) + ']';
+      return entry.output ? files[entryPos].trimEnd() : '[No text: ' + rangeText(entry) + ']';
     }).filter(Boolean).join('\n\n') + '\n';
   }
 

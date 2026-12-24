@@ -35,8 +35,9 @@ the rope    whole        cut         a week  1000 days   others needed
 "Wish" is the probability of a pull. The sight of the cut rope doubles it, which is not enough. Two or three days with success undo 300 days
 without, because giving up is slow learning: whoever rarely pulls rarely gets the lesson.
 
-With a learning rate of 0.0003, 6 of 10 elephants tied for 300 days leave within a year; tied for 1,500 days, 9 of 10 stay for 3,000 days. If one step were enough, all
-would leave. More controls and the sweeps are in the project of the YouTube Short that was made from this experiment:
+Whoever learns more slowly also gives up more slowly: with `TiedElephant 10 0.0003`, 9 of the 10 elephants tied for 300 days leave within
+1,000 days, and it takes a longer childhood to hold them. If one step were enough, all would leave. The runs for this, more controls and the
+sweeps are in the project of the YouTube Short that was made from this experiment:
 [x-elephant-is-free](https://github.com/bpsa2/video-projects/tree/main/x-elephant-is-free).
 
 References: Williams (1992), [*Simple statistical gradient-following algorithms for connectionist reinforcement learning*](https://doi.org/10.1007/BF00992696).

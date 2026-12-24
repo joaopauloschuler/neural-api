@@ -214,6 +214,11 @@ function DrawBitmapText(Image: TNNetVolume; Left, Top: integer;
   const Text: string; const Color: array of TNeuralFloat;
   Scale: integer = 1): integer;
 
+// The box (X1, Y1)-(X2, Y2) on an RGB image of 0..255, PixelSize wide in palette
+// colour ColorIndex, with Text ('': none) on a tag above it that stays inside.
+procedure DrawLabelledBox(Image: TNNetVolume; X1, Y1, X2, Y2: integer;
+  const Text: string; ColorIndex: integer; PixelSize: integer = 1);
+
 type
   // 2 x 3 affine matrix [a b c; d e f], row major, as cv2: (x, y) -> (ax+by+c, dx+ey+f).
   TImageAffineMatrix = array[0..5] of double;
@@ -1647,6 +1652,39 @@ begin
     end;
     Inc(GlyphLeft, (csBitmapFontGlyphWidth + 1) * Scale);
   end;
+end;
+
+procedure DrawLabelledBox(Image: TNNetVolume; X1, Y1, X2, Y2: integer;
+  const Text: string; ColorIndex: integer; PixelSize: integer);
+const
+  csPalette: array[0..5, 0..2] of TNeuralFloat = ((255, 0, 0), (0, 255, 0),
+    (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255));
+  csBlack: array[0..2] of TNeuralFloat = (0, 0, 0);
+  csWhite: array[0..2] of TNeuralFloat = (255, 255, 255);
+var
+  PalettePos, TagLeft, TagTop, TagWidth, TagHeight: integer;
+  Luma: TNeuralFloat;
+begin
+  PalettePos := ColorIndex mod Length(csPalette);
+  DrawRectangleOutline(Image, X1, Y1, X2, Y2, csPalette[PalettePos], PixelSize);
+  if Text = '' then exit;
+  TagWidth := BitmapTextWidth(Text, PixelSize) + 2 * PixelSize;
+  TagHeight := (csBitmapFontGlyphHeight + 2) * PixelSize;
+  TagLeft := Max(0, Min(Min(X1, X2), Image.SizeX - TagWidth));
+  // Above the box, or inside it when the box touches the top.
+  TagTop := Min(Y1, Y2) - TagHeight;
+  if TagTop < 0 then
+    TagTop := Max(0, Min(Min(Y1, Y2), Image.SizeY - TagHeight));
+  FillRectangleCV2(Image, TagLeft, TagTop, TagLeft + TagWidth - 1,
+    TagTop + TagHeight - 1, csPalette[PalettePos]);
+  Luma := 0.299 * csPalette[PalettePos, 0] + 0.587 * csPalette[PalettePos, 1] +
+    0.114 * csPalette[PalettePos, 2];
+  if Luma > 128 then
+    DrawBitmapText(Image, TagLeft + PixelSize, TagTop + PixelSize, Text,
+      csBlack, PixelSize)
+  else
+    DrawBitmapText(Image, TagLeft + PixelSize, TagTop + PixelSize, Text,
+      csWhite, PixelSize);
 end;
 
 procedure ResizeImageLanczos4CV2(Source, Dest: TNNetVolume; NewSizeX,

@@ -1,10 +1,10 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
- * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js) and Blur
- * Background (blur.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
+ * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js), Blur
+ * Background (blur.js) and Find Objects (detect.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
  * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge, Cut Out, Colorize or Blur Background to one of these screens,
+ * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects to one of these screens,
  * to Chat or to Classify.
  * See docs/CLIENT.md "Picture screens".
  */
@@ -14,12 +14,13 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize or Blur button).
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button).
   var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
-    { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' }];
+    { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' },
+    { kind: 'detect', action: 'detect' }];
   // The caption of a result made from a result of another screen, by that result's kind.
   var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out',
-    colorize: 'From Colorize', blur: 'From Blur Background' };
+    colorize: 'From Colorize', blur: 'From Blur Background', detect: 'From Find Objects' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var NO_CLASSIFIER_TEXT = 'Train a classifier first on the Train Image Classifiers screen.';
@@ -140,6 +141,97 @@
     });
   }
 
+  // ------------------------------------------------------------ Save as JPEG
+
+  // "Save as JPEG" (#<prefix>-save-jpeg) of the result last given to show(output), named as its PNG
+  // fileName(output); background(), optional: the item of background-choice.js to put behind it.
+  function createJpegSave(prefix, fileName, background) {
+    var button = byId(prefix + '-save-jpeg');
+    var errorElement = byId(prefix + '-jpeg-error');
+    var shownOutput = null;
+    var makingIds = {};           // results whose JPEG is being made
+    var failureTexts = {};        // result id -> why its last JPEG was not made
+
+    function chosenBackground() {
+      return background ? background() : {};
+    }
+
+    function failureText(error, usedBackground) {
+      if (error.status === 404) {
+        return 'This image is no longer on the server, so it was not saved.';
+      }
+      if (error.isUnread) {
+        return 'The image could not be read. Press Save as JPEG to try again.';
+      }
+      return 'This browser could not make the JPEG. ' + (usedBackground.name
+        ? 'Choose See-through, then press Save image to save it as PNG.' : 'Press Save image to save it as PNG.');
+    }
+
+    function renderButton() {
+      var isMaking = Boolean(makingIds[shownOutput.id]);
+      webui.setTextIfChanged(button.querySelector('[data-field="label"]'), isMaking ? 'Making the JPEG…'
+        : background && !chosenBackground().name ? 'Save as JPEG (white background)' : 'Save as JPEG');
+      webui.setDisabledReason(button, 'making', isMaking || null);
+    }
+
+    function show(output) {
+      var isOther = !shownOutput || shownOutput.id !== output.id;
+      shownOutput = output;
+      renderButton();
+      if (isOther) {
+        webui.setAlertText(errorElement, failureTexts[output.id] || '');
+      }
+    }
+
+    function forgetFailure(output) {
+      delete failureTexts[output.id];
+      webui.setAlertText(errorElement, '');
+    }
+
+    function save() {
+      var output = shownOutput;
+      var usedBackground = chosenBackground();
+      if (makingIds[output.id]) {
+        return;
+      }
+      forgetFailure(output);
+      makingIds[output.id] = true;
+      renderButton();
+      webui.announce('Making the JPEG…');
+      webui.imageChoice.jpegOverBackground(output.url, usedBackground).then(function (blob) {
+        webui.taskScreen.saveBlob(blob, webui.imageChoice.fileNameOver(fileName(output), usedBackground, '.jpg'));
+        webui.announce('The JPEG is ready.');
+      }).catch(function (error) {
+        window.console.warn('Save as JPEG: the image could not be saved', error);
+        failureTexts[output.id] = failureText(error, usedBackground);
+        // Another result shown meanwhile keeps its own line; the sentence waits for this one.
+        if (shownOutput.id === output.id) {
+          webui.setAlertText(errorElement, failureTexts[output.id]);
+        }
+      }).finally(function () {
+        delete makingIds[output.id];
+        renderButton();
+        // The button lost the focus while it was disabled.
+        if (document.activeElement === document.body) {
+          button.focus({ preventScroll: true });
+        }
+      });
+    }
+
+    button.addEventListener('click', save);
+    return {
+      show: show,
+      // Another background was chosen: the label may change, and the failures with the earlier one are over.
+      backgroundChanged: function () {
+        failureTexts = {};
+        webui.setAlertText(errorElement, '');
+        if (shownOutput) {
+          renderButton();
+        }
+      }
+    };
+  }
+
   // ------------------------------------------------------------ the screen
 
   // config: see docs/CLIENT.md "Picture screens"; the ids follow DESIGN.md "Image Enlarge".
@@ -247,7 +339,8 @@
       return (base ? base + '-' + words.file : words.file + '-' + output.id) + '.png';
     }
 
-    // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width.
+    // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
+    // config.showsModelName: "640 × 480 · BiRefNet lite · took 45 s".
     function detailText(output) {
       var info = output.info || {};
       var parts = [];
@@ -255,6 +348,9 @@
         // Classify keeps the original picture and shows the network input beside the model.
         parts.push(ownPictureAction && info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
           sizeText(info.width, info.height) : sizeText(info.width, info.height));
+      }
+      if (config.showsModelName && output.checkpoint && output.checkpoint.name) {
+        parts.push(output.checkpoint.name);
       }
       if (typeof info.elapsed_seconds === 'number') {
         parts.push(webui.taskScreen.tookText(info.elapsed_seconds));
@@ -295,8 +391,9 @@
       }
       var problem = sourceTooLargeText(output);
       var modelState = webui.checkpoints.availability(config.task).state;
-      if (modelState !== 'ready') {
-        several.clear();
+      if (modelState !== 'ready' && isSeveral()) {
+        several.refuseOutput();
+      } else if (modelState !== 'ready') {
         choice.chooseOutput(sourceKind, output, name);
         webui.announce('The image is in the drop area. ' + (modelState === 'downloading'
           ? 'Press ' + words.submitLabel + ' when the download finishes.'
@@ -307,7 +404,7 @@
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
       } else {
-        several.clear();
+        // A list of pictures chosen but not started stays.
         taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));
       }
     }
@@ -332,6 +429,8 @@
       alt: altText
     }) : null;
 
+    var jpegSave = ownPictureAction ? createJpegSave(prefix, fileName, config.background) : null;
+
     // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
     function renderResult(output) {
       var name = sourceName(output);
@@ -346,6 +445,9 @@
       resultImage.alt = altText(output);
       webui.setTextIfChanged(byId(prefix + '-result-name'), name);
       webui.setTextIfChanged(byId(prefix + '-result-detail'), detailText(output));
+      if (jpegSave) {
+        jpegSave.show(output);
+      }
       if (config.renderAnswer) {
         config.renderAnswer(output);
       }
@@ -507,7 +609,7 @@
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
       webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
     }
-    return { choice: choice, taskScreen: taskScreen, compareView: compareView };
+    return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave };
   }
 
   // The name of a result of kind in a drop area ("Enlarged image"), '' for another kind.
@@ -521,6 +623,7 @@
   webui.pictureScreens = {
     wireResultActions: wireResultActions,
     wireCardActions: wireCardActions,
+    createJpegSave: createJpegSave,
     refreshActions: refreshActions,
     showResultActionBlock: showResultActionBlock,
     outputName: outputName,

@@ -30,7 +30,9 @@
   function fetchFile(url, name, signal) {
     return window.fetch(url, { signal: signal }).then(function (reply) {
       if (!reply.ok) {
-        throw new Error('HTTP ' + reply.status);
+        var error = new Error('HTTP ' + reply.status);
+        error.status = reply.status;
+        throw error;
       }
       return reply.blob();
     }).then(function (blob) {
@@ -276,20 +278,25 @@
       config.onChange();
     }
 
-    // Puts back an item chosen() gave earlier (null: none). A file is read again, since its details were freed.
-    function restore(item) {
-      if (item === chosen) {
-        return;
+    // Puts back an item chosen() gave earlier (null: none), as a new item, which it returns (null: none was put
+    // back). A file is read again, since its details were freed. reservedSerial: from reserve().
+    function restore(item, reservedSerial) {
+      if (item === chosen || isUploading || isStale(reservedSerial)) {
+        return null;
       }
       if (!item) {
         clear();
       } else if (item.file) {
-        choose(item.file);
+        choose(item.file, reservedSerial);
       } else if (item.output) {
-        chooseOutput(item.output.kind, item.result, item.name);
+        chooseOutput(item.output.kind, item.result, item.name, reservedSerial);
       } else {
         fail(reserve(item.name), item.problem);
       }
+      if (item && config.onRestored) {
+        config.onRestored(item, chosen);
+      }
+      return chosen;
     }
 
     // The files of one choice, drop or paste: config.takeFiles may take them all, else the first is chosen.

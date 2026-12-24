@@ -22,7 +22,7 @@
       return false;
     }
     webui.imageChoice.pngOverBackground(output.url, background).then(function (blob) {
-      webui.taskScreen.saveBlob(blob, webui.taskScreen.baseName(seeThroughName) + '-' + background.name + '.png');
+      webui.taskScreen.saveBlob(blob, webui.imageChoice.fileNameOver(seeThroughName, background, '.png'));
     }).catch(function (error) {
       window.console.warn('Cut Out: the image could not be saved with a background', error);
       webui.setAlertText(saveError,
@@ -42,7 +42,11 @@
     hasAgainAction: false,
     canMakeSmaller: true,
     canCrop: true,
+    showsModelName: true,
     saveResult: saveOverBackground,
+    background: function () {
+      return backgroundChoice.chosen();
+    },
     // A failed save belongs to the cut-out that was shown.
     renderAnswer: function (output) {
       if (output.id !== shownOutputId) {
@@ -72,11 +76,31 @@
     onChange: function (background) {
       webui.setAlertText(saveError, '');
       pictureScreen.compareView.setBackground(background);
+      pictureScreen.jpegSave.backgroundChanged();
     }
   });
 
+  // What the model is good at: one that also takes videos is made for people, the others for any main subject.
+  function modelNote(entry) {
+    if (!entry.takes_video) {
+      return 'Cuts out the main subject: a person, an animal or a thing. Slower' +
+        (entry.ram_bytes ? ', and needs about ' + webui.formatBytes(entry.ram_bytes) + ' of memory.' : '.');
+    }
+    var store = webui.checkpoints;
+    var other = store.byTask('cutout').filter(function (candidate) {
+      return !candidate.takes_video;
+    })[0];
+    // "More models" shows with the model choice, so not before a model is on disk.
+    return 'Works best on pictures of people.' + (!other ? '' : ' For animals and things, choose ' + other.name +
+      (other.disk_state === 'on_disk' ? ' under Model.'
+        : store.onDisk('cutout').length ? ' in More models.' : ' in Models.'));
+  }
+
   webui.byId('screen-cutout').addEventListener('webui:checkpoint', function (event) {
     var entry = event.detail.entry;
+    if (entry) {
+      webui.setTextIfChanged(webui.byId('cutout-people-note'), modelNote(entry));
+    }
     if (entry && entry.limits) {
       backgroundChoice.renderColours(entry.limits.backgrounds);
     }

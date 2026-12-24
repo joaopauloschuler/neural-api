@@ -7,14 +7,14 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'classify'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'classify'];
   // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
     transcribe: 'transcribe', cutout: 'cutout', colorize: 'colorize', blur: 'blur',
-    classify: 'classify' };
+    detect: 'detect', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
     transcribe: 'Transcribe', cutout: 'Cut Out', colorize: 'Colorize', blur: 'Blur Background',
-    classify: 'Classifiers' };
+    detect: 'Find Objects', classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
@@ -23,11 +23,12 @@
     transcribe: 'Transcribe needs a model',
     cutout: 'Cut Out needs a model',
     colorize: 'Colorize needs a model',
-    blur: 'Blur Background needs a model'
+    blur: 'Blur Background needs a model',
+    detect: 'Find Objects needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Cut Out, Colorize and Blur Background have none.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'classify'];
+  // memory; Image Enlarge, Colorize, Blur Background and Find Objects have none.
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
@@ -39,6 +40,7 @@
     cutout: { button: 'cutout-submit', label: 'Cut out' },
     colorize: { button: 'colorize-submit', label: 'Colorize' },
     blur: { button: 'blur-submit', label: 'Blur background' },
+    detect: { button: 'detect-submit', label: 'Find objects' },
     classify: { button: 'classify-submit', label: 'Classify' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
@@ -47,7 +49,7 @@
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
     transcribe: 'transcription', cutout: 'cut out', colorize: 'colorize', blur: 'blur background',
-    classify: 'trained' };
+    detect: 'object', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // The wait before the details of a model are asked for again; it doubles after each failure.
   var DETAIL_RETRY_FIRST_MS = 5000;
@@ -498,8 +500,7 @@
       return this.requestErrors[entry.id] || entry.download_error || '';
     },
 
-    // The model the task uses: the remembered choice, else the recommended one,
-    // else the first; only among models on disk. null when none is on disk.
+    // The model the task uses: the pinned one, else preferred(); null when it is not on disk.
     selected: function (task) {
       var onDisk = this.onDisk(task);
       var pin = this.pins[task];
@@ -508,13 +509,32 @@
           return entry.id === pin.id;
         })[0] || null;
       }
+      return this.preferred(task, onDisk);
+    },
+
+    // Of entries of the task: the remembered choice, else the recommended one, else the first; null without entries.
+    preferred: function (task, entries) {
       var rememberedId = this.unsavedSelections[task] || webui.storage.get(STORAGE_PREFIX + task);
-      var pick = onDisk.filter(function (entry) {
+      return entries.filter(function (entry) {
         return entry.id === rememberedId;
-      })[0] || onDisk.filter(function (entry) {
+      })[0] || entries.filter(function (entry) {
         return entry.recommended;
-      })[0] || onDisk[0];
-      return pick || null;
+      })[0] || entries[0] || null;
+    },
+
+    // The model of the task's Video mode among those with takes_video: one on disk, else the one
+    // downloading, else the one to download. null when the task has none.
+    videoEntry: function (task) {
+      var takers = this.byTask(task).filter(function (entry) {
+        return entry.takes_video;
+      });
+      return this.preferred(task, takers.filter(function (entry) {
+        return entry.disk_state === 'on_disk';
+      })) || takers.filter(function (entry) {
+        return entry.state === 'downloading';
+      })[0] || takers.filter(function (entry) {
+        return entry.recommended;
+      })[0] || takers[0] || null;
     },
 
     select: function (task, id) {
@@ -525,7 +545,7 @@
     },
 
     // In this page the task's model is id (null: the remembered choice again), whatever other tabs
-    // choose; the model choice then calls onChoose(id) in place of select.
+    // choose; the model choice then calls onChoose(id), when given, in place of select.
     pin: function (task, id, onChoose) {
       if (id === null) {
         delete this.pins[task];
@@ -536,8 +556,13 @@
     },
 
     // {state: 'ready' | 'downloading' | 'missing' | 'unusable', entry} for a task
-    // screen; unusable: its model is part of the program and its file is not usable.
+    // screen; unusable: its model is part of the program and its file is not usable. A pinned
+    // model answers for itself, unless it was trained here: that one has no download to offer.
     availability: function (task) {
+      var pinnedEntry = this.pins[task] ? this.find(this.pins[task].id) : null;
+      if (pinnedEntry && !pinnedEntry.trained_by_user) {
+        return this.availabilityOf(pinnedEntry);
+      }
       var readyEntry = this.selected(task);
       if (readyEntry) {
         return { state: 'ready', entry: readyEntry };
@@ -553,6 +578,13 @@
         return { state: 'downloading', entry: downloadingEntry };
       }
       return { state: 'missing', entry: offeredEntry };
+    },
+
+    // availability for this one entry, whatever else its task has.
+    availabilityOf: function (entry) {
+      return { state: entry.disk_state === 'on_disk' ? 'ready'
+        : entry.bundled || entry.model_folder ? 'unusable'
+          : entry.state === 'downloading' ? 'downloading' : 'missing', entry: entry };
     },
 
     // The server's "unusable_message" for a bundled entry whose file is missing or
@@ -612,7 +644,7 @@
     },
 
     // Unloads the model first when it is in memory, then deletes its files; resolves the
-    // DELETE reply. It announces nothing and does not read the states again.
+    // DELETE reply. It announces nothing; it reads the states again only when it fails.
     deleteFiles: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
@@ -625,8 +657,15 @@
         checkpointStore.notes[id] = '';
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
+        checkpointStore.readAfterFailedDeletion();
         throw error;
       });
+    },
+
+    // The server may have deleted some of the files before it failed.
+    readAfterFailedDeletion: function () {
+      webui.refreshSystem().catch(function () {});
+      this.fetch().catch(function () {});
     },
 
     // deleteFiles, announced; then the system line and the states are read again.
@@ -701,6 +740,7 @@
         return checkpointStore.applyListChange(reply);
       }, function (error) {
         checkpointStore.setNote(id, '');
+        checkpointStore.readAfterFailedDeletion();
         throw error;
       });
     },
@@ -1139,6 +1179,9 @@
       var entry = availability.entry;
       var hasDetails = !entry || store.hasDetails(entry);
       var screenState = screen.getAttribute('data-screen-state');
+      // The Video mode shows and its model may not be this screen's (store.pin): this screen keeps
+      // its state and its failure message until it shows again.
+      var isStateKept = Boolean(store.pins[task]) && screen.hidden;
       if (!hasDetails) {
         store.fetchDetails(entry.id).catch(function () {});
       }
@@ -1152,7 +1195,7 @@
         if (!hasDetails) {
           return;
         }
-        if (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable') {
+        if (!isStateKept && (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable')) {
           webui.setScreenState(screen, 'ready');
         }
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
@@ -1162,7 +1205,7 @@
         return;
       }
       if (availability.state === 'unusable') {
-        renderUnusable(entry, screenState, hasDetails);
+        renderUnusable(entry, screenState, hasDetails, isStateKept);
         return;
       }
       if (!panel) {
@@ -1187,7 +1230,7 @@
       } else {
         setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
       }
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
+      if (!isStateKept && !webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
         webui.setScreenState(screen, availability.state);
       }
       if (hasDetails) {
@@ -1197,13 +1240,15 @@
 
     // A model that is part of the program cannot be downloaded: the error alert
     // shows the server's sentence and the submit button waits with it.
-    function renderUnusable(entry, screenState, hasDetails) {
+    function renderUnusable(entry, screenState, hasDetails, isStateKept) {
       var text = store.unusableText(entry);
       setSubmitBlocked(text);
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
-        webui.setScreenState(screen, 'unusable');
+      if (!isStateKept) {
+        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
+        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
+        if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
+          webui.setScreenState(screen, 'unusable');
+        }
       }
       if (hasDetails) {
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: { state: 'unusable', entry: entry } }));
@@ -1287,7 +1332,7 @@
       var select = box.querySelector('select');
       select.addEventListener('change', function () {
         var pin = store.pins[task];
-        if (pin) {
+        if (pin && pin.onChoose) {
           pin.onChoose(select.value);
         } else {
           store.select(task, select.value);

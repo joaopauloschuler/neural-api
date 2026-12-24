@@ -50,11 +50,13 @@
     toolButtons.forEach(function (button) {
       var target = webui.fileTargets[button.getAttribute('data-file-target')];
       var task = button.getAttribute('data-task');
+      var videoEntry = /\/video$/.test(button.getAttribute('data-file-target')) ? webui.checkpoints.videoEntry(task) : null;
       button.hidden = button.getAttribute('data-file-kind').split(' ').indexOf(kind) < 0 ||
         Boolean(target.isOffered && !target.isOffered());
       if (task) {
         button.querySelector('.home-file-hint').hidden = !webui.checkpoints.reply ||
-          webui.checkpoints.availability(task).state !== 'missing';
+          (videoEntry ? webui.checkpoints.availabilityOf(videoEntry)
+            : webui.checkpoints.availability(task)).state !== 'missing';
       }
     });
   }
@@ -76,7 +78,8 @@
 
   function takeFiles(files) {
     if (files.length > 1) {
-      setChosen(null, 'Choose one file here. Enlarge, Cut Out, Colorize and Blur Background take several images on their own screens.');
+      setChosen(null, 'Choose one file here. On their own screens, Enlarge, Cut Out, Colorize, ' +
+        'Blur Background and Find Objects take several images, and Transcribe takes several sound files.');
     } else if (files.length === 1) {
       var isTaken = kindOf(files[0]) !== '';
       setChosen(isTaken ? files[0] : null, isTaken ? '' : 'Home takes an image, an MP4 or MOV video, or a sound file.');

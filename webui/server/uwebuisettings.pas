@@ -82,6 +82,9 @@ const
   csWebUIOpenCLStateNames: array[TWebUIOpenCLState] of string =
     ('not_checked', 'in_use', 'unusable');
   csWebUIEngineSettingsVersion = 1;
+  // Locked while a server uses the data folder; never deleted, because two
+  // servers could then lock two different files of this name.
+  csWebUIDataFolderLockFile = 'server.lock';
 
 // Reads the settings Fields names into Values (Given: those named), each in
 // its own range; false with ErrorCode and ErrorText. IgnoredField is skipped.
@@ -93,11 +96,18 @@ function ReplaceFileWith(const TempName, FileName: string): boolean;
 // Writes Text to FileName.tmp (creating the folder), then ReplaceFileWith;
 // false, with no .tmp file left, when a step fails.
 function WriteFileReplacing(const FileName, Text: string): boolean;
+// The sentence for a data folder, or a folder in it, that cannot be made.
+function DataFolderCreateErrorText(const Folder: string): string;
+// Locks the existing DataDir until LockHandle is closed or the program ends;
+// true with ErrorText (a warning) and no handle: its file system has no locks.
+function LockDataFolder(const DataDir: string; out LockHandle: THandle;
+  out ErrorText: string): boolean;
 
 implementation
 
 uses
   {$IFDEF WINDOWS}Windows,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   jsonparser, uwebuihttp;
 
 const
@@ -233,6 +243,71 @@ begin
     Lines.Free;
   end;
   if not Result then SysUtils.DeleteFile(TempName);
+end;
+
+function DataFolderCreateErrorText(const Folder: string): string;
+begin
+  Result := 'cannot create the data folder ' + Folder +
+    '; choose another with --data-dir';
+end;
+
+function LockDataFolder(const DataDir: string; out LockHandle: THandle;
+  out ErrorText: string): boolean;
+{$IFDEF UNIX}
+const
+  csCloseOnExec = 1; // FD_CLOEXEC, which BaseUnix lacks on Linux
+{$ENDIF}
+var
+  LockFileName: string;
+  IsTaken: boolean;
+  {$IFDEF UNIX}
+  LockError: cint;
+  {$ENDIF}
+begin
+  ErrorText := '';
+  IsTaken := false;
+  LockFileName := IncludeTrailingPathDelimiter(DataDir) +
+    csWebUIDataFolderLockFile;
+  {$IFDEF UNIX}
+  // Not FileCreate: it returns -1 both for a taken lock and for no permission.
+  repeat
+    LockHandle := FpOpen(LockFileName, O_RDWR or O_CREAT, &666);
+  until (LockHandle >= 0) or (fpgeterrno() <> ESysEINTR);
+  Result := LockHandle >= 0;
+  if Result then
+  begin
+    // A command that outlives a killed server must not keep the lock.
+    FpFcntl(LockHandle, F_SETFD, csCloseOnExec);
+    LockError := 0;
+    while (LockError = 0) and (fpFlock(LockHandle, LOCK_EX or LOCK_NB) <> 0) do
+    begin
+      LockError := fpgeterrno();
+      if LockError = ESysEINTR then LockError := 0;
+    end;
+    if LockError <> 0 then
+    begin
+      FpClose(LockHandle);
+      LockHandle := feInvalidHandle;
+      IsTaken := LockError = ESysEWOULDBLOCK;
+      Result := not IsTaken;
+      if Result then
+        ErrorText := Format('the data folder %s cannot be locked (%s). Do not' +
+          ' start another WebUIServer with this folder: it would delete files' +
+          ' that this one uses.', [DataDir, SysErrorMessage(LockError)]);
+    end;
+  end;
+  {$ELSE}
+  LockHandle := FileCreate(LockFileName, fmShareExclusive, 0);
+  Result := LockHandle <> feInvalidHandle;
+  if not Result then IsTaken := GetLastOSError() = ERROR_SHARING_VIOLATION;
+  {$ENDIF}
+  if Result then exit;
+  if IsTaken then
+    ErrorText := Format('another WebUIServer is using the data folder %s.' +
+      ' Close it, or start this one with another folder, for example' +
+      ' --data-dir %s-2.', [DataDir, ExcludeTrailingPathDelimiter(DataDir)])
+  else
+    ErrorText := DataFolderCreateErrorText(DataDir);
 end;
 
 { TWebUIEngineSettings }

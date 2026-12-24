@@ -1,6 +1,6 @@
 /*
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
- * Cut Out, Colorize, Blur Background, Classify and the Image screen's editing: the file choice of file-choice.js for an
+ * Cut Out, Colorize, Blur Background, Find Objects, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, made smaller when the user asks, cropped with crop-dialog.js, sent with POST /api/uploads); and the before / after view of a
  * result with its original, also at its actual size in a dialog; the picture
@@ -15,11 +15,14 @@
   var PREVIEW_SIDE_MAX = 1024;
   var THUMBNAIL_SIDE_MAX = 96;
   var THUMBNAIL_QUALITY = 0.8;
+  var SAVED_JPEG_QUALITY = 0.92;
   // Bytes read from the start of a PNG or JPEG to find its Exif orientation.
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
   var PNG_FAILURE_TEXT = 'This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.';
+
+  var CHANGE_FAILURE_TEXT = 'The browser could not write the changed picture, so the picture stays as it was.';
 
   // ------------------------------------------------------------ words
 
@@ -158,24 +161,42 @@
 
   // A promise of the picture at url, full size, as a PNG over background (an item of background-choice.js).
   function pngOverBackground(url, background) {
-    return webui.fileChoice.fetchFile(url, '').then(function (file) {
+    return pictureOverBackground(url, background, bitmapToPng);
+  }
+
+  // pngOverBackground as a JPEG, white where the background leaves the picture see-through.
+  function jpegOverBackground(url, background) {
+    return pictureOverBackground(url, background, bitmapToJpeg);
+  }
+
+  // bitmapToBlob: bitmapToPng or bitmapToJpeg. An error with isUnread tells that url could not be fetched.
+  function pictureOverBackground(url, background, bitmapToBlob) {
+    return webui.fileChoice.fetchFile(url, '').catch(function (error) {
+      error.isUnread = true;
+      throw error;
+    }).then(function (file) {
       return readPicture(file, false);
     }).then(function (picture) {
       var bitmap = picture.bitmap;
-      return (background.file ? pngOverPicture(bitmap, background.file)
-        : bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
+      return (background.file ? blobOverPicture(bitmap, background.file, bitmapToBlob)
+        : bitmapToBlob(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
         bitmap.close();
       });
     });
   }
 
-  // A promise of the bitmap as a PNG over the picture in file, which is read again at its full size.
-  function pngOverPicture(bitmap, file) {
+  // A promise of the bitmap over the picture in file, which is read again at its full size.
+  function blobOverPicture(bitmap, file, bitmapToBlob) {
     return readPicture(file, false).then(function (picture) {
-      return bitmapToPng(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
+      return bitmapToBlob(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
         picture.bitmap.close();
       });
     });
+  }
+
+  // "photo-cutout.png" saved over background: "photo-cutout-white" and the extension.
+  function fileNameOver(fileName, background, extension) {
+    return webui.taskScreen.baseName(fileName) + (background.name ? '-' + background.name : '') + extension;
   }
 
   // The CSS background of an item of background-choice.js; '' leaves the checkerboard.
@@ -222,22 +243,35 @@
       ' as an image. Choose a PNG or JPEG image.';
   }
 
-  function canvasToPng(canvas) {
+  // A browser that cannot write type gives no blob, or a PNG.
+  function canvasToBlob(canvas, type, failureText, quality) {
     return new Promise(function (resolve, reject) {
       canvas.toBlob(function (blob) {
-        if (blob) {
+        if (blob && blob.type === type) {
           resolve(blob);
         } else {
-          reject(new Error(PNG_FAILURE_TEXT));
+          reject(new Error(failureText));
         }
-      }, 'image/png');
+      }, type, quality);
     });
   }
 
   // A promise of canvasOfSize as a PNG; a drawing error rejects instead of throwing.
   function bitmapToPng(bitmap, width, height, background) {
     return Promise.resolve().then(function () {
-      return canvasToPng(canvasOfSize(bitmap, width, height, background));
+      return canvasToBlob(canvasOfSize(bitmap, width, height, background), 'image/png', PNG_FAILURE_TEXT);
+    });
+  }
+
+  // As bitmapToPng, a JPEG: what is still see-through, also in a background picture, becomes white.
+  function bitmapToJpeg(bitmap, width, height, background) {
+    return Promise.resolve().then(function () {
+      var canvas = canvasOfSize(bitmap, width, height, background);
+      var context = canvas.getContext('2d');
+      context.globalCompositeOperation = 'destination-over';
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      return canvasToBlob(canvas, 'image/jpeg', 'The browser did not write a JPEG.', SAVED_JPEG_QUALITY);
     });
   }
 
@@ -268,7 +302,7 @@
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
-  // and <prefix>-choice-image, the preview; with canMakeSmaller also <prefix>-choice-shrink,
+  // and <prefix>-choice-image, the preview, and <prefix>-choice-notice; with canMakeSmaller also <prefix>-choice-shrink,
   // with canCrop also <prefix>-choice-crop and <prefix>-choice-uncrop.
   function createImageChoice(config) {
     var choiceImage = byId(config.prefix + '-choice-image');
@@ -280,6 +314,8 @@
     // {original: {file, width, height, previewUrl}, area: {left, top, width, height}} by the File cropped from it.
     var cropOfFile = new window.WeakMap();
     var croppingItem = null;      // the item shown in the crop dialog
+    var noticeLine = byId(config.prefix + '-choice-notice');
+    var shownNotice = '';
 
     function resultSizeText(width, height) {
       var result = config.resultSize(width, height);
@@ -316,8 +352,17 @@
       }
     }
 
+    // An item's "notice", once its picture is read; the next choice or change is another item, without one.
+    function renderNotice(item) {
+      var notice = item && !item.isReading && !item.problem && item.notice || '';
+      if (notice !== shownNotice) {
+        shownNotice = notice;
+        webui.setAlertText(noticeLine, notice);
+      }
+    }
+
     // Decodes sourceFile again and chooses the PNG of makePng(bitmap), a promise, in place of item;
-    // onMade(file) gets the new file first.
+    // onMade(file) gets the new file first. When the PNG cannot be made, item comes back with a notice.
     function replaceFile(item, sourceFile, makePng, onMade) {
       // The pressed button hides; choose() moves the focus on from here.
       byId(config.prefix + '-choose-other').focus();
@@ -334,7 +379,10 @@
           fileChoice.choose(newFile, serial);
         }).catch(function (error) {
           window.console.error('Picture choice: the picture could not be made smaller or cropped', error);
-          fileChoice.fail(serial, PNG_FAILURE_TEXT);
+          var restoredItem = fileChoice.restore(item, serial);
+          if (restoredItem) {
+            restoredItem.notice = CHANGE_FAILURE_TEXT;
+          }
         });
       }, function () {
         fileChoice.fail(serial, unreadableText(item.name));
@@ -439,6 +487,7 @@
       focusAfterChoice: config.focusAfterChoice,
       uploadPath: '/api/uploads',
       secondUpload: config.secondUpload,
+      onRestored: config.onRestored,
       pasteType: /^image\//,
       words: {
         waitRead: 'Wait until the image has been read.',
@@ -498,6 +547,7 @@
         if (item) {
           choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
         }
+        renderNotice(item);
         if (shrinkButton) {
           renderShrinkButton(item);
         }
@@ -735,6 +785,8 @@
     sizeWithinLimits: sizeWithinLimits,
     bitmapToPng: bitmapToPng,
     pngOverBackground: pngOverBackground,
+    jpegOverBackground: jpegOverBackground,
+    fileNameOver: fileNameOver,
     backgroundCss: backgroundCss,
     previewUrl: previewUrl,
     thumbnailUrl: thumbnailUrl,

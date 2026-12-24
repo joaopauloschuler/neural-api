@@ -64,7 +64,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays) or of a microphone recording into text (up to 10 minutes; a sound
-  file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper; the
+  file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper.
+  Up to 20 sound files chosen at once are transcribed one after another. The
   language is detected or chosen, and the text is in that language or translated
   to English. The text can be copied, saved, or put in Speak or a new chat.
   Subtitles can be saved as SRT or VTT, or shown as lines with
@@ -73,10 +74,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
+  Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
+  BiRefNet lite, which is slower and needs about 6 GB of memory; the result is a transparent PNG. Up to 20 pictures
   chosen at once are cut out one after another. **Background** puts
-  a colour or a picture of yours behind it in the view and in **Save image**. Its
-  Video mode cuts out every frame of an MP4 or MOV video, carrying the
+  a colour or a picture of yours behind it in the view and in the saved image. Its
+  Video mode always uses Robust Video Matting. It cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
@@ -92,6 +94,13 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   coarse: hair and other thin edges are soft, and small or dark details can be
   blurred with the background. Up to 20 pictures chosen at once are blurred one
   after another.
+- **Find Objects**: draws a box and a name on each thing it knows in a picture,
+  and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
+  everyday things, for example people, animals, vehicles and furniture, and can
+  miss small ones. A slider sets how certain the model must be. Up to 20 pictures
+  chosen at once are searched one after another.
+- **Save image** on a result of these picture screens saves a PNG, **Save as JPEG** a smaller
+  file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
@@ -531,12 +540,14 @@ option, and how a choice on the page and a flag combine, is in
   `examples/` programs share this folder.
 - **Results and settings**: `--data-dir`, else `NEURAL_API_WEBUI_DATA`, else
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
+  One server at a time can use this folder; a second one says so and stops.
   Synth Music keeps projects and takes in `synth-sessions/`. Temporary
   previews share a configurable limit of 250 MiB by default.
   For other results in `outputs/`, the program holds up to 200 of each
   kind and deletes the oldest. It never deletes a result marked **Keep**
   automatically; at most 100 of each kind can be marked. **Select** above a
-  recent list saves or deletes several results at once. **Actual size** on a
+  recent list saves or deletes several results at once; on **Results** it does
+  so across the tools, and also marks them Keep. **Actual size** on a
   picture steps through the listed ones with Previous and Next.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
 - **Synth templates**: read from `examples/Synth/templates` below the
