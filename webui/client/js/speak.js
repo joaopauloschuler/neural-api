@@ -1,7 +1,7 @@
 /*
  * speak.js -- the Speak screen: the voice list of the chosen voice model, the
- * speed slider, and webui.createTaskScreen for POST /api/speech and the
- * clips of GET /api/outputs/speech.
+ * speed slider, webui.createTaskScreen for POST /api/speech and the clips of
+ * GET /api/outputs/speech, and "Make one file" (POST /api/speech/join).
  */
 (function () {
   'use strict';
@@ -10,6 +10,7 @@
   var byId = webui.byId;
 
   var MAX_CLIPS = 10; // that one press of Speak makes
+  var JOIN_TIMEOUT_MS = 60 * 1000;
   var SENTENCE_ENDS = '.!?…';
   var SENTENCE_CLOSERS = '"\'”’»)]'; // may stand between the end of a sentence and the space
 
@@ -24,6 +25,8 @@
   var resultNote = byId('speak-result-note');
   var reuseNote = byId('speak-reuse-note');
   var clipCountNote = byId('speak-clip-count');
+  var joinButton = byId('speak-join');
+  var joinError = byId('speak-join-error');
   var noteModelId = null;       // the model the last reuse chose or kept; its note is about no other
   var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
   var clipVoiceName = '';       // the name of wantedVoice while the note may still have to name it
@@ -33,6 +36,8 @@
   var submittedText = '';       // the text of the last request
   var shownClipText = '';       // of the clip last shown, which may be deleted since
   var seriesIds = [];           // the clips of the last long text, played one after another; empty without a series
+  var joiningIds = {};          // the texts (settings.series.id) whose clips the server is joining
+  var joinErrorId = '';         // the one whose failure joinError tells about
   var isScreenShown = !byId('screen-speak').hidden;
 
   function codePointCount(text) {
@@ -295,9 +300,13 @@
     return { text: values.text, voice: values.voice, speed: values.speed };
   }
 
+  // The clips of a text of several pieces carry series, by which the server can join them.
   function batchBodies(body) {
-    return clipTexts(body.text).map(function (text) {
-      return Object.assign({}, body, { text: text });
+    var texts = clipTexts(body.text);
+    var id = webui.newId('series-');
+    return texts.map(function (text, pos) {
+      return Object.assign({}, body, { text: text },
+        texts.length > 1 ? { series: { id: id, part: pos + 1, part_count: texts.length } } : null);
     });
   }
 
@@ -306,12 +315,19 @@
     return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
   }
 
-  // "Clip 2 of 4 · Emma · 1.3× · Kokoro 82M"; the first part only in a series.
+  // "4 clips in one file" for a clip that "Make one file" made, else ''.
+  function joinedText(output) {
+    var joined = (output.settings || {}).joined;
+    return joined ? joined.part_count + ' clips in one file' : '';
+  }
+
+  // "Clip 2 of 4 · Emma · 1.3× · Kokoro 82M"; the first part only in a series or for a joined clip.
   function showDetail(output) {
     var settings = output.settings || {};
+    var series = settings.series;
     webui.setTextIfChanged(byId('speak-result-detail'), [
-      seriesIds.length > 0 ? 'Clip ' + (seriesIds.indexOf(output.id) + 1) + ' of ' + seriesIds.length : '',
-      voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name
+      seriesIds.length > 0 && series ? 'Clip ' + series.part + ' of ' + series.part_count : '',
+      joinedText(output), voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name
     ].filter(Boolean).join(' · '));
   }
 
@@ -343,15 +359,92 @@
     })[0];
   }
 
+  // ------------------------------------------------------------ one file of several clips
+
+  // Which text of several clips this clip is a part of; '' for any other clip and without one.
+  function seriesIdOf(output) {
+    var series = output && output.settings && output.settings.series;
+    return (series && series.id) || '';
+  }
+
+  // The button and its error line belong to the text of the shown clip.
+  function renderJoin(output) {
+    var seriesId = seriesIdOf(output);
+    var isJoining = joiningIds[seriesId] === true;
+    joinButton.hidden = !seriesId;
+    webui.setTextIfChanged(joinButton, isJoining ? 'Making one file…' : 'Make one file');
+    webui.setDisabledReason(joinButton, 'joining', isJoining || null);
+    if (seriesId !== joinErrorId) {
+      showJoinError('', '');
+    }
+  }
+
+  function showJoinError(seriesId, text, code) {
+    joinErrorId = seriesId;
+    webui.setAlertText(joinError, text, code);
+  }
+
+  // Shows and plays the joined clip, unless the user went on to another text or a new clip.
+  function showJoined(output, seriesId) {
+    var shown = taskScreen.currentOutput();
+    webui.announce('The file is ready.');
+    // The new file can push the shown clip off the server; the list then shows the new one.
+    if (taskScreen.isBusy() || !shown || (seriesIdOf(shown) !== seriesId && shown.id !== output.id)) {
+      return;
+    }
+    var hasFreeFocus = document.activeElement === document.body || document.activeElement === joinButton;
+    var listed = findClip(output.id);
+    if (listed) {
+      taskScreen.showResult(listed, isScreenShown);
+    } else if (isScreenShown) {
+      window.location.hash = webui.outputHash('speech', output.id); // made earlier, below the listed rows
+    }
+    if (hasFreeFocus && isScreenShown) {
+      byId('speak-player').focus({ preventScroll: true });
+    }
+  }
+
+  function makeOneFile() {
+    var seriesId = seriesIdOf(taskScreen.currentOutput());
+    if (!seriesId || joiningIds[seriesId]) {
+      return;
+    }
+    joiningIds[seriesId] = true;
+    showJoinError('', '');
+    renderJoin(taskScreen.currentOutput());
+    webui.api.post('/api/speech/join', { series_id: seriesId }, { timeoutMs: JOIN_TIMEOUT_MS }).then(function (reply) {
+      return taskScreen.refreshRecent().then(function () {
+        showJoined(reply.output, seriesId);
+      });
+    }, function (error) {
+      if (seriesIdOf(taskScreen.currentOutput()) === seriesId) {
+        showJoinError(seriesId, error.message, error.code);
+      } else {
+        webui.announce('The file was not made. ' + error.message);
+      }
+    }).finally(function () {
+      delete joiningIds[seriesId];
+      renderJoin(taskScreen.currentOutput());
+      // The button lost the focus while it was disabled.
+      if (document.activeElement === document.body && !joinButton.hidden && isScreenShown) {
+        joinButton.focus({ preventScroll: true });
+      }
+    });
+  }
+
   // The player itself is filled by createTaskScreen (config.playerId).
   function renderResult(output) {
     var settings = output.settings || {};
     shownClipText = settings.text || '';
-    webui.setTextIfChanged(byId('speak-result-text'), shownClipText);
+    if (byId('speak-result-text').textContent !== shownClipText) {
+      byId('speak-result-text').textContent = shownClipText;
+      byId('speak-result-text').scrollTop = 0;
+    }
     if (seriesIds.indexOf(output.id) < 0) {
       seriesIds = [];
     }
     showDetail(output);
+    renderJoin(output);
     resultNote.hidden = !hasSkippedText(output.info);
   }
 
@@ -359,7 +452,7 @@
     var speed = (output.settings || {}).speed;
     return webui.taskScreen.audioClipRow(output, {
       excerpt: webui.taskScreen.excerpt(output.settings && output.settings.text),
-      detail: [voiceName(output), speed === 1 ? '' : speedText(speed)].filter(Boolean).join(' · '),
+      detail: [joinedText(output), voiceName(output), speed === 1 ? '' : speedText(speed)].filter(Boolean).join(' · '),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
@@ -460,6 +553,7 @@
     fillVoices(event.detail.entry, event.detail.state === 'ready');
     taskScreen.validate();
   });
+  joinButton.addEventListener('click', makeOneFile);
   byId('speak-player').addEventListener('ended', playNextOfSeries);
   // One of the clips was deleted, here or in another tab.
   document.addEventListener('webui:outputs', function (event) {

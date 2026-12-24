@@ -645,18 +645,20 @@
             <div class="result-panel" id="speak-result" data-show-in="ready failed missing downloading unusable">
               <p class="empty-hint" id="speak-result-empty" data-show-in="ready failed">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
-                <p class="result-caption" id="speak-result-text"></p>
+                <p class="result-caption" id="speak-result-text" tabindex="0" role="region" aria-label="Text of the clip"></p>
                 <p class="result-detail mb-2" id="speak-result-detail"></p>
                 <p class="result-note" id="speak-result-note" hidden>Some words could not be spoken and were skipped.</p>
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <button type="button" class="btn btn-outline-secondary" id="speak-save-mp3" aria-describedby="speak-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-join" hidden>Make one file</button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Use these settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason mp3-reason" id="speak-mp3-reason"></div>
                 <div class="form-error mp3-error" id="speak-mp3-error" role="alert"></div>
+                <div class="form-error" id="speak-join-error" role="alert"></div>
               </div>
             </div>
 
