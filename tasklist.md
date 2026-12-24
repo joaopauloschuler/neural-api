@@ -1979,6 +1979,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       global `RandSeed`, so a request during the steps can change the step noise
       of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
       code. `OnAncestralNoise` with a private generator would avoid it.
+- [ ] Erase runs on the CPU only, but a change of the graphics card settings
+      loads its net again (`webui/server/uwebuierase.pas`).
+- [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
+      "Unable to open file ... .png: Try again" while it opens a stored result
+      (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
 - [ ] Image, "Change only a part": another size can crop the whole marking
       away. The page (`webui/client/js/image.js`) then still allows Generate,
       and the server's `mask_empty` refusal comes only after both uploads.
@@ -2156,6 +2161,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
+- [ ] Proposal: Find Objects acts on the objects found: hide the chosen ones (solid or coarse pixels) in the
+      unmarked picture (`input_url`, `info.detections`), or open one in Enlarge, Cut Out or Erase.
+- [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
+- [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
+      Owner decision: it is next to the downloaded ViT that item C13 leaves out.
+- [ ] Proposal: search transcripts by meaning with all-MiniLM-L6-v2 (`examples/SemanticSearch`). English only.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
