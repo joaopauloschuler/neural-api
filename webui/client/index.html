@@ -2785,13 +2785,19 @@
           <option value="choices">One of my choices</option>
           <option value="list">List</option>
           <option value="json">JSON</option>
+          <option value="fields">Fields</option>
         </select>
         <div class="form-text" id="chat-answer-format-help">Applies to every new answer of this conversation. Every format but Free text makes the model answer without reasoning first.</div>
         <div class="mt-3" id="chat-answer-choices-row" hidden>
           <label class="form-label" for="chat-answer-choices">Choices, one per line</label>
-          <textarea class="form-control" id="chat-answer-choices" rows="4" autocomplete="off" aria-describedby="chat-answer-choices-invalid"></textarea>
-          <p class="form-text settings-invalid" id="chat-answer-choices-invalid" role="status"></p>
+          <textarea class="form-control" id="chat-answer-choices" rows="4" autocomplete="off" aria-describedby="chat-answer-format-invalid"></textarea>
         </div>
+        <div class="mt-3" id="chat-answer-fields-row" role="group" aria-label="Fields of the answer" hidden>
+          <div id="chat-answer-field-list"></div>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-answer-field-add" aria-describedby="chat-answer-field-add-reason">Add field</button>
+          <p class="disabled-reason" id="chat-answer-field-add-reason"></p>
+        </div>
+        <p class="form-text settings-invalid" id="chat-answer-format-invalid" role="status"></p>
       </div>
       <div class="mb-4" data-settings-part="chat">
         <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>
@@ -3354,6 +3360,34 @@
     </div>
     <p class="checkpoint-variant-repo" data-field="repo-line" hidden>Model page: <a data-field="repo" href="#" target="_blank" rel="noopener noreferrer"></a></p>
   </li>
+</template>
+
+<template id="tpl-chat-answer-field">
+  <div class="chat-answer-field" role="group">
+    <div class="chat-answer-field-title" data-field="title"></div>
+    <div class="chat-answer-field-grid">
+      <div>
+        <label class="form-label" data-field="name-label">Name</label>
+        <input type="text" class="form-control" data-field="name" autocomplete="off" aria-describedby="chat-answer-format-invalid">
+      </div>
+      <div>
+        <label class="form-label" data-field="type-label">Type</label>
+        <select class="form-select" data-field="type" autocomplete="off">
+          <option value="text">Text</option>
+          <option value="number">Number</option>
+          <option value="yes_no">Yes or No</option>
+          <option value="text_list">List of texts</option>
+        </select>
+      </div>
+    </div>
+    <div class="chat-answer-field-foot">
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" data-field="required" autocomplete="off">
+        <label class="form-check-label" data-field="required-label">Required</label>
+      </div>
+      <button type="button" class="text-button" data-action="remove">Remove</button>
+    </div>
+  </div>
 </template>
 
 <template id="tpl-conversation-group">

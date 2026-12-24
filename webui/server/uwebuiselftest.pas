@@ -4826,6 +4826,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   procedure AnswerFormatChecks();
   const
     csObjectFormat = '"response_format": {"type": "json_object"}';
+    // The names é "\ and b, the second one optional.
+    csTwoFields = '"answer_format": "fields", "answer_fields": [{"name":' +
+      ' "'#$C3#$A9' \"\\", "type": "number", "required": true}, {"name": "b",' +
+      ' "type": "text", "required": false}]';
     csSchema = '{"type": "object", "properties": {"'#$C3#$A9' \"\\":' +
       ' {"type": "integer", "description": "d"}, "b": {"type": "string"}},' +
       ' "required": ["'#$C3#$A9' \"\\"]}';
@@ -4872,6 +4876,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Result := '"response_format": {"type": "json_schema", "json_schema":' +
         ' {"name": "Test-1_a", "strict": false, "schema": ' + Schema + '}}';
+    end;
+
+    // One required field of FieldType that is named a.
+    function AcceptsField(const FieldType, Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "fields", "answer_fields":' +
+        ' [{"name": "a", "type": "' + FieldType + '"}]', '{"a": ' + Text + '}');
     end;
 
     // Each printable ASCII character and some longer ones, alone and in a
@@ -4935,6 +4946,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       not AcceptsJSON('[' + StringOfChar(' ', 17) + ']'),
       'chat: the JSON grammar accepts an object or a list and refuses control' +
       ' characters, bytes that are not UTF-8, bad escapes and loose commas');
+    Check(AcceptsField('text', '"x \" '#$C3#$A9'"') and
+      AcceptsField('text', '""') and not AcceptsField('text', '1') and
+      not AcceptsField('text', '"'#10'"') and
+      AcceptsField('number', '-1.5') and not AcceptsField('number', '"1"') and
+      AcceptsField('yes_no', 'true') and AcceptsField('yes_no', 'false') and
+      not AcceptsField('yes_no', '"Yes"') and not AcceptsField('yes_no', 'null'),
+      'chat: a text, number or yes_no field accepts its type only');
+    Check(AcceptsField('text_list', '[]') and
+      AcceptsField('text_list', '["x", "y"]') and
+      AcceptsField('text_list', '["x"' + DupeString(', "x"', 49) + ']') and
+      not AcceptsField('text_list', '["x"' + DupeString(', "x"', 50) + ']') and
+      not AcceptsField('text_list', '[1]') and
+      not AcceptsField('text_list', '"x"'),
+      'chat: a text_list field accepts 0 to 50 texts');
+    Check(Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7, "b": "x"}') and
+      Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7}') and
+      not Accepts(csTwoFields, '{"b": "x"}') and
+      not Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7, "c": "x"}') and
+      not Accepts(csTwoFields, '{}'),
+      'chat: only a field that is not required may be left out');
     Check(Accepts('"response_format": null, "answer_format": "yes_no"', 'Yes'),
       'chat: "response_format": null counts as absent');
     Check(Accepts(csObjectFormat, '{"a": [1]}') and Accepts(csObjectFormat, '{}')
@@ -5352,6 +5383,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure AnswerFormatReplyChecks();
     const
       csChatPath = '/v1/chat/completions';
+      csFieldsFormat = '"answer_format": "fields"';
+      csNumberField = '{"name": "a", "type": "number"}';
       csChoicesFormat = '"answer_format": "choices"';
       // As JSON: a quote and backslash, and two characters above ASCII.
       csOddChoices = csChoicesFormat + ', "answer_choices":' +
@@ -5364,6 +5397,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Finish, Content: string;
       Parsed: TJSONData;
       ReplyPos, StopCount: integer;
+
+      procedure CheckBadFields(const FieldsText, ErrorCode: string);
+      begin
+        CheckBadFormat(csChatPath, csFieldsFormat + ', "answer_fields": [' +
+          FieldsText + ']', ErrorCode);
+      end;
+
     begin
       CheckChoiceReply('"answer_format": "yes_no",' + csGreedy, 'Yes', 'No');
       CheckChoiceReply('"answer_format": "yes_no",', 'Yes', 'No');
@@ -5401,6 +5441,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Code = 200) and (ReplyFinishReason(Body) = 'length'),
         'chat: "max_tokens" cuts a JSON answer: ' + Body);
       CheckFreeAfterFormat('an answer cut by its length');
+
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 200, ' + csFieldsFormat + ', "answer_fields": [{"name":' +
+        ' "'#$C3#$A9'", "type": "yes_no"}],', 'Fields, please'));
+      Parsed := ParseJSONObject(ReplyContent(Body));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+        (Parsed <> nil) and (Parsed.Count = 1) and
+        (TJSONObject(Parsed).Find(#$C3#$A9) is TJSONBoolean),
+        'chat: a fields answer ends and holds its field: ' + Body);
+      Parsed.Free;
 
       SchemaReplyChecks();
       CheckReplyStop(csListStream, 'Tell me a story', 'EWebUIJobCancelled', 200);
@@ -5449,6 +5499,27 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         StringOfChar('b', 101) + '"]', 'answer_choice_invalid');
       CheckBadFormat(csChatPath, csChoicesFormat +
         ', "answer_choices": ["a", "b", "a"]', 'answer_choice_repeated');
+      CheckBadFormat(csChatPath, '"answer_fields": [' + csNumberField + ']',
+        'answer_fields_unused');
+      CheckBadFormat(csChatPath, csFieldsFormat, 'answer_fields_count');
+      CheckBadFields('', 'answer_fields_count');
+      CheckBadFields(csNumberField + DupeString(', ' + csNumberField, 20),
+        'answer_fields_count');
+      CheckBadFields('"a"', 'answer_field_invalid');
+      CheckBadFields('{"name": " a", "type": "text"}', 'answer_field_invalid');
+      CheckBadFields('{"name": "' + StringOfChar('a', 101) +
+        '", "type": "text"}', 'answer_field_invalid');
+      CheckBadFields('{"name": "a"}', 'answer_field_invalid');
+      CheckBadFields(csNumberField + ', {"name": "b", "type": "date"}',
+        'answer_field_invalid');
+      Check(Pos('field 2', Body) > 0,
+        'chat: a refused field is named by its number: ' + Body);
+      CheckBadFields('{"name": "a", "type": "text", "required": 1}',
+        'answer_field_invalid');
+      CheckBadFields(csNumberField + ', ' + csNumberField,
+        'answer_field_repeated');
+      CheckBadFormat('/v1/completions', '"answer_fields": []',
+        'answer_format_not_supported');
       CheckBadFormat('/v1/completions', '"answer_format": "yes_no"',
         'answer_format_not_supported');
       CheckBadFormat('/v1/completions', '"response_format": {"type": "text"}',

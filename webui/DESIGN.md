@@ -526,7 +526,7 @@ screen; the latter goes when the task ends.
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
-| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer), and choices of the answer format that cannot be sent |
+| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer), and choices or fields of the answer format that cannot be sent |
 | `#chat-answer-format-note` | Under the message box while the conversation has an answer format: "Answer format: JSON. Change it in Settings." `hidden` for free text |
 | `#chat-context-use` | Under the message box: "About 6,200 of 8,192 tokens used", rounded to two digits (only a full context shows the limit itself), after the last answer. From 80% in the warning colour with ". The next answer may be cut off. Start a new chat, or edit an earlier message.", which is announced when an answer crosses 80%. During a reply it keeps its text. `hidden` when the last answer has no count (stopped or failed), or another model gave it |
 
@@ -572,17 +572,29 @@ changed here. Look at the chat, then try again."
 Answer format, under the instructions:
 
 - `#chat-answer-format`: "Free text" (every new chat), "Yes or No", "One of my
-  choices", "List" or "JSON", for every new answer of the conversation.
+  choices", "List", "JSON" or "Fields", for every new answer of the conversation.
 - `#chat-answer-choices-row` shows with "One of my choices" only:
   `#chat-answer-choices`, one choice per line. Empty lines and repeats do not
   count. The text stays when the user picks another format.
 - Choices that cannot be sent give the box a red border and Send a reason, also
-  in `#chat-answer-choices-invalid`: "The choices in Chat settings must be 2 to
+  in `#chat-answer-format-invalid`: "The choices in Chat settings must be 2 to
   20 different texts, one per line.", "Line 3 of the choices in Chat settings is
   too long. …" or "Line 3 of the choices in Chat settings has a tab or an
   invisible character. …". Regenerate and "Send again" show the same reason in
   `#chat-attach-error` until the choices change.
-- An answer with a format has no reasoning block. JSON shows in a code block; a
+- `#chat-answer-fields-row` shows with "Fields" only: a box per field
+  (`tpl-chat-answer-field`, "Field 1") with "Name", "Type" ("Text", "Number",
+  "Yes or No", "List of texts"), "Required" (ticked at first) and "Remove". Then
+  "Add field", disabled at 20 fields with "An answer has at most 20 fields." A
+  new field gets the focus in "Name"; after Remove the focus goes to "Remove" of
+  the next field, else to "Add field". The fields stay when the user picks
+  another format.
+- Fields that cannot be sent work like the choices; the name at fault has the red
+  border: "Add at least one field in Chat settings.", "Field 2 in Chat settings
+  has no name.", "Field 3 in Chat settings repeats an earlier name.", "The name
+  of field 2 in Chat settings is too long. …" or "… has a tab or an invisible
+  character. …".
+- An answer with a format has no reasoning block. JSON and Fields show in a code block; a
   choice shows exactly as typed, not as Markdown.
 
 Saved instructions, under `#chat-system-prompt`:

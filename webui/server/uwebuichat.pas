@@ -55,11 +55,14 @@ const
   csWebUIChatMaxAttachments = 10;
   // The longest sound the model reads: Gemma 4 hears the first 30 s only.
   csWebUIChatMaxSoundSeconds = 30;
-  // Bounds of "answer_choices": how many, and the bytes of one.
+  // Bounds of "answer_choices": how many, and the bytes of one (also of the
+  // name of an answer field).
   csWebUIChatMinAnswerChoices = 2;
   csWebUIChatMaxAnswerChoices = 20;
   csWebUIChatMaxAnswerChoiceBytes = 100;
-  // Lines of an answer in the list format.
+  // The most "answer_fields" of one request.
+  csWebUIChatMaxAnswerFields = 20;
+  // Lines of an answer in the list format, and texts of a text_list field.
   csWebUIChatMaxListItems = 50;
   // The message part that names an upload, per kind.
   csWebUIChatUploadPartTypes: array[TWebUIAttachmentKind] of string =
@@ -67,7 +70,8 @@ const
 
 type
   // "answer_format" of a chat request; free text is the absent field.
-  TWebUIAnswerFormat = (wafFreeText, wafYesNo, wafChoices, wafList, wafJSON);
+  TWebUIAnswerFormat = (wafFreeText, wafYesNo, wafChoices, wafList, wafJSON,
+    wafFields);
 
   // A picture or sound a chat request names; FileName and HasAlpha are set
   // once the HTTP thread has borrowed the upload.
@@ -256,12 +260,12 @@ function ChatReasoningMarksJSON(const LaunchOptions: TChatOptions;
 // ParseRequestMessages turns into markers, listing the uploads in prompt order.
 function ReadUploadParts(RequestObject: TJSONObject;
   out Attachments: TWebUIChatAttachments; out ErrorCode, ErrMsg: string): boolean;
-// The GBNF grammar of an answer format, '' for free text. Choices, used by
-// wafChoices only, are checked by ReadAnswerFormat.
+// The GBNF grammar of an answer format, '' for free text. ReadAnswerFormat
+// makes Choices (wafChoices only) and FieldsSchema (wafFields only).
 function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
-  const Choices: TStringArray): string;
-// Reads "answer_format" and "answer_choices", or "response_format", into the
-// grammar of the reply.
+  const Choices: TStringArray; const FieldsSchema: string): string;
+// Reads "answer_format" with "answer_choices" or "answer_fields", or
+// "response_format", into the grammar of the reply.
 function ReadAnswerFormat(RequestObject: TJSONObject;
   out GBNFText, ErrorCode, ErrMsg: string): boolean;
 
@@ -287,8 +291,16 @@ const
 
   csAnswerFormatField = 'answer_format';
   csAnswerChoicesField = 'answer_choices';
+  csAnswerFieldsField = 'answer_fields';
   csAnswerFormatNames: array[TWebUIAnswerFormat] of string = ('', 'yes_no',
-    'choices', 'list', 'json');
+    'choices', 'list', 'json', 'fields');
+  // The "type" of an answer field and its JSON Schema. %d = the most texts.
+  csAnswerFieldTypes: array[0..3] of record Name, Schema: string; end = (
+    (Name: 'text'; Schema: '{"type":"string"}'),
+    (Name: 'number'; Schema: '{"type":"number"}'),
+    (Name: 'yes_no'; Schema: '{"type":"boolean"}'),
+    (Name: 'text_list';
+      Schema: '{"type":"array","items":{"type":"string"},"maxItems":%d}'));
   csAnswerFormatNotSupported = 'answer_format_not_supported';
   // "- " lines that start with something other than a space. %d = lines after
   // the first.
@@ -527,7 +539,7 @@ begin
 end;
 
 function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
-  const Choices: TStringArray): string;
+  const Choices: TStringArray; const FieldsSchema: string): string;
 var
   ChoicePos: integer;
 begin
@@ -546,6 +558,7 @@ begin
       end;
     wafList: Result := Format(csListGrammar, [csWebUIChatMaxListItems - 1]);
     wafJSON: Result := csJSONGrammar;
+    wafFields: Result := CompileJSONSchemaToGBNF(FieldsSchema);
   else Result := '';
   end;
 end;
@@ -633,14 +646,113 @@ begin
   end;
 end;
 
+// Whether Text may be a choice or a field name. The grammar needs one line of
+// text; the display check trims first.
+function IsAnswerChoiceText(const Text: string): boolean;
+begin
+  Result := (Length(Text) <= csWebUIChatMaxAnswerChoiceBytes) and
+    (Text = Trim(Text)) and
+    IsWebUIDisplayText(Text, csWebUIChatMaxAnswerChoiceBytes);
+end;
+
+// Reads "answer_fields" into the JSON Schema of the reply; '' in ErrorCode
+// means that it is fine.
+procedure ReadAnswerFields(FieldsNode: TJSONData;
+  out SchemaText, ErrorCode, ErrMsg: string);
+var
+  FieldNode, NameNode, TypeNode, RequiredNode: TJSONData;
+  FieldPos, TypePos: integer;
+  FieldName, FieldSchema, NameJSON, PropertiesText, RequiredText: string;
+  FieldNames: TStringArray;
+
+  procedure Refuse(const ACode, AText: string);
+  begin
+    ErrorCode := ACode;
+    ErrMsg := AText;
+  end;
+
+begin
+  SchemaText := '';
+  ErrorCode := '';
+  ErrMsg := '';
+  if not (FieldsNode is TJSONArray) or (FieldsNode.Count < 1) or
+    (FieldsNode.Count > csWebUIChatMaxAnswerFields) then
+  begin
+    Refuse('answer_fields_count', Format('"answer_fields" must be a list of' +
+      ' 1 to %d fields.', [csWebUIChatMaxAnswerFields]));
+    exit;
+  end;
+  FieldNames := nil;
+  PropertiesText := '';
+  RequiredText := '';
+  for FieldPos := 0 to FieldsNode.Count - 1 do
+  begin
+    FieldNode := FieldsNode.Items[FieldPos];
+    NameNode := nil;
+    TypeNode := nil;
+    RequiredNode := nil;
+    if FieldNode is TJSONObject then
+    begin
+      NameNode := TJSONObject(FieldNode).Find('name');
+      TypeNode := TJSONObject(FieldNode).Find('type');
+      RequiredNode := TJSONObject(FieldNode).Find('required');
+    end;
+    FieldName := '';
+    if NameNode is TJSONString then FieldName := NameNode.AsString;
+    if not IsAnswerChoiceText(FieldName) then
+    begin
+      Refuse('answer_field_invalid', Format('The "name" of field %d must be a' +
+        ' text of 1 to %d bytes, with no space at either end, line breaks,' +
+        ' control characters or text-direction marks.', [FieldPos + 1,
+        csWebUIChatMaxAnswerChoiceBytes]));
+      exit;
+    end;
+    FieldSchema := '';
+    if TypeNode is TJSONString then
+      for TypePos := 0 to High(csAnswerFieldTypes) do
+        if TypeNode.AsString = csAnswerFieldTypes[TypePos].Name then
+          FieldSchema := Format(csAnswerFieldTypes[TypePos].Schema,
+            [csWebUIChatMaxListItems]);
+    if FieldSchema = '' then
+    begin
+      Refuse('answer_field_invalid', Format('The "type" of field %d must be' +
+        ' "text", "number", "yes_no" or "text_list".', [FieldPos + 1]));
+      exit;
+    end;
+    if (RequiredNode <> nil) and not (RequiredNode is TJSONBoolean) then
+    begin
+      Refuse('answer_field_invalid', Format('"required" of field %d must be' +
+        ' true or false.', [FieldPos + 1]));
+      exit;
+    end;
+    if IsStringInList(FieldName, FieldNames) then
+    begin
+      Refuse('answer_field_repeated', Format('Field %d repeats the name of an' +
+        ' earlier field. Remove it, or give it another name.', [FieldPos + 1]));
+      exit;
+    end;
+    FieldNames := Concat(FieldNames, [FieldName]);
+    NameJSON := '"' + StringToJSONString(FieldName) + '"';
+    if PropertiesText <> '' then PropertiesText := PropertiesText + ',';
+    PropertiesText := PropertiesText + NameJSON + ':' + FieldSchema;
+    if (RequiredNode = nil) or RequiredNode.AsBoolean then
+    begin
+      if RequiredText <> '' then RequiredText := RequiredText + ',';
+      RequiredText := RequiredText + NameJSON;
+    end;
+  end;
+  SchemaText := '{"type":"object","properties":{' + PropertiesText +
+    '},"required":[' + RequiredText + ']}';
+end;
+
 function ReadAnswerFormat(RequestObject: TJSONObject;
   out GBNFText, ErrorCode, ErrMsg: string): boolean;
 var
   ResponseFormatNode: TJSONData;
-  FormatNode, ChoicesNode: TJSONData;
+  FormatNode, ChoicesNode, FieldsNode: TJSONData;
   AnswerFormat, NamedFormat: TWebUIAnswerFormat;
   Choices: TStringArray;
-  Choice: string;
+  Choice, FieldsSchema: string;
   ChoicePos: integer;
 
   function Refuse(const ACode, AText: string): boolean;
@@ -657,6 +769,7 @@ begin
   ErrMsg := '';
   AnswerFormat := wafFreeText;
   Choices := nil;
+  FieldsSchema := '';
   FormatNode := RequestObject.Find(csAnswerFormatField);
   ResponseFormatNode := SentResponseFormat(RequestObject);
   if (FormatNode <> nil) and (ResponseFormatNode <> nil) then
@@ -668,7 +781,7 @@ begin
         AnswerFormat := NamedFormat;
   if (FormatNode <> nil) and (AnswerFormat = wafFreeText) then
     exit(Refuse('answer_format_unknown', '"answer_format" must be "yes_no",' +
-      ' "choices", "list" or "json". Leave it out for free text.'));
+      ' "choices", "list", "json" or "fields". Leave it out for free text.'));
   ChoicesNode := RequestObject.Find(csAnswerChoicesField);
   if AnswerFormat <> wafChoices then
   begin
@@ -689,10 +802,7 @@ begin
       Choice := '';
       if ChoicesNode.Items[ChoicePos] is TJSONString then
         Choice := ChoicesNode.Items[ChoicePos].AsString;
-      // The grammar needs one line of text; the display check trims first.
-      if (Length(Choice) > csWebUIChatMaxAnswerChoiceBytes) or
-        (Choice <> Trim(Choice)) or
-        not IsWebUIDisplayText(Choice, csWebUIChatMaxAnswerChoiceBytes) then
+      if not IsAnswerChoiceText(Choice) then
         exit(Refuse('answer_choice_invalid', Format('Choice %d must be a text' +
           ' of 1 to %d bytes, with no space at either end, line breaks,' +
           ' control characters or text-direction marks.', [ChoicePos + 1,
@@ -703,12 +813,21 @@ begin
       Choices := Concat(Choices, [Choice]);
     end;
   end;
+  FieldsNode := RequestObject.Find(csAnswerFieldsField);
+  if AnswerFormat = wafFields then
+  begin
+    ReadAnswerFields(FieldsNode, FieldsSchema, ErrorCode, ErrMsg);
+    if ErrorCode <> '' then exit(false);
+  end
+  else if FieldsNode <> nil then
+    exit(Refuse('answer_fields_unused', '"answer_fields" needs' +
+      ' "answer_format": "fields".'));
   if ResponseFormatNode <> nil then
   begin
     ReadResponseFormat(ResponseFormatNode, GBNFText, ErrorCode, ErrMsg);
     Result := ErrorCode = '';
   end
-  else GBNFText := AnswerFormatGrammar(AnswerFormat, Choices);
+  else GBNFText := AnswerFormatGrammar(AnswerFormat, Choices, FieldsSchema);
 end;
 
 // The upload ids of Attachments, in order.
@@ -1386,12 +1505,13 @@ begin
     if not Result then ErrMsg := '"prompt" must be a string'
     else if (RequestObject.Find(csAnswerFormatField) <> nil) or
       (RequestObject.Find(csAnswerChoicesField) <> nil) or
+      (RequestObject.Find(csAnswerFieldsField) <> nil) or
       (SentResponseFormat(RequestObject) <> nil) then
     begin
       Result := false;
       ErrorCode := csAnswerFormatNotSupported;
-      ErrMsg := '"answer_format", "answer_choices" and "response_format"' +
-        ' work only with POST /v1/chat/completions.';
+      ErrMsg := '"answer_format", "answer_choices", "answer_fields" and' +
+        ' "response_format" work only with POST /v1/chat/completions.';
     end;
   end;
   if Result then

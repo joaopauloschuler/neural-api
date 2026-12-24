@@ -2123,7 +2123,46 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.5rem;
 }
 
-/* The reason an Advanced box of Chat settings holds no usable number. */
+/* A field of the answer format "Fields". */
+.chat-answer-field {
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.chat-answer-field-title {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+.chat-answer-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.chat-answer-field .form-label {
+  margin-bottom: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.chat-answer-field-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.5rem;
+}
+
+.chat-answer-field-foot .form-check {
+  margin-bottom: 0;
+}
+
+.chat-answer-field-foot .text-button {
+  margin-right: -0.5rem;
+}
+
+/* Why a box of Chat settings, or the answer format, cannot be sent. */
 .settings-invalid {
   margin: 0.75rem 0 0;
   color: var(--bs-form-invalid-color);

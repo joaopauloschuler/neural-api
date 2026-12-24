@@ -672,6 +672,7 @@ free text.
 | `"choices"` | One text of `answer_choices`, for example `"answer_choices": ["Red", "Blue"]` |
 | `"list"` | 1 to 50 lines that start with `- `, without a line break at the end |
 | `"json"` | One JSON object or array |
+| `"fields"` | One JSON object with the members in `answer_fields`, for example `"answer_fields": [{"name": "City", "type": "text", "required": true}]` |
 
 The route also accepts the OpenAI field `response_format`, not together with
 `answer_format`:
@@ -709,6 +710,11 @@ The rules for all formats:
 - `answer_choices` holds 2 to 20 different texts of 1 to 100 UTF-8 bytes. A
   choice has no space at either end, line break, control character or
   text-direction mark.
+- `answer_fields` holds 1 to 20 fields; the reply has them in this order. A
+  `name` follows the rule for a choice, and no two are the same. `type` is
+  `text`, `number`, `yes_no` (`true` or `false`) or `text_list` (a list of 0 to
+  50 texts). Only a field with `"required": false` may be missing in the reply;
+  the default is `true`.
 - `max_tokens`, the context length or a stop can still cut the reply. JSON is
   whole only when `finish_reason` is `stop`.
 - The format holds from the first token, so the reply has no reasoning, also for
@@ -723,6 +729,10 @@ The rules for all formats:
 | 400 `answer_choices_count` | `answer_choices` is missing, not a list, or not 2 to 20 long |
 | 400 `answer_choice_invalid` | A choice breaks the rule above; the sentence gives its number |
 | 400 `answer_choice_repeated` | A choice repeats an earlier one |
+| 400 `answer_fields_unused` | `answer_fields` without `"answer_format": "fields"` |
+| 400 `answer_fields_count` | `answer_fields` is missing, not a list, or not 1 to 20 long |
+| 400 `answer_field_invalid` | The `name`, `type` or `required` of a field breaks the rule above; the sentence gives its number |
+| 400 `answer_field_repeated` | A field repeats an earlier `name` |
 | 400 `answer_format_conflict` | `answer_format` and `response_format` in one request |
 | 400 `response_format_invalid` | `response_format` or its `json_schema` has a wrong shape, `type` or `name` |
 | 400 `response_schema_not_supported` | The schema breaks a rule or limit above; the sentence names the place and the keyword |

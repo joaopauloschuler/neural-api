@@ -102,9 +102,18 @@
     yes_no: 'Answer only with Yes or No.',
     choices: 'Answer only with one of these choices:',
     list: 'Answer only with a list. Start each line with "- ".',
-    json: 'Answer only with JSON.'
+    json: 'Answer only with JSON.',
+    fields: 'Answer only with one JSON object that has these fields:'
   };
-  // The server's bounds of "answer_choices" and what it refuses inside a choice.
+  // The "type" of an answer field and its words for the model.
+  var ANSWER_FIELD_TYPES = {
+    text: 'text',
+    number: 'number',
+    yes_no: 'true for yes or false for no',
+    text_list: 'list of texts'
+  };
+  var ANSWER_FIELDS_MAX = 20;
+  // The server's bounds of "answer_choices" and what it refuses inside a choice or a field name.
   var ANSWER_CHOICES_MIN = 2;
   var ANSWER_CHOICES_MAX = 20;
   var ANSWER_CHOICE_MAX_BYTES = 100;
@@ -147,6 +156,10 @@
   var instructionsDefaultBox = byId('chat-instructions-default');
   var answerFormatSelect = byId('chat-answer-format');
   var answerChoicesBox = byId('chat-answer-choices');
+  var answerFieldList = byId('chat-answer-field-list');
+  var addAnswerFieldButton = byId('chat-answer-field-add');
+  // The conversation whose answer fields the rows show.
+  var answerFieldsConversationId = null;
 
   var data = { openId: null, conversations: [] };
   var drafts = {};                  // conversation id -> unsent text of the message box
@@ -309,7 +322,7 @@
     } else {
       delete conversation.hasDefaultInstructions;
     }
-    setAnswerFormat(conversation, stored.answerFormat, stored.answerChoices);
+    setAnswerFormat(conversation, stored.answerFormat, stored.answerChoices, stored.answerFields);
     if (stored.isTitleSet) {
       conversation.title = stored.title;
       conversation.isTitleSet = true;
@@ -500,7 +513,7 @@
     if (raw.hasDefaultInstructions === true) {
       conversation.hasDefaultInstructions = true;
     }
-    setAnswerFormat(conversation, raw.answerFormat, raw.answerChoices);
+    setAnswerFormat(conversation, raw.answerFormat, raw.answerChoices, raw.answerFields);
     setPinned(conversation, raw.isPinned === true);
     return conversation;
   }
@@ -969,8 +982,21 @@
     }
   }
 
-  // A free-text conversation has no answerFormat. The text of the choices box stays with any format.
-  function setAnswerFormat(conversation, format, choicesText) {
+  // Stored answer fields made safe to show, with the names as typed.
+  function cleanAnswerFields(rawFields) {
+    return (Array.isArray(rawFields) ? rawFields : []).filter(function (rawField) {
+      return rawField && typeof rawField === 'object';
+    }).slice(0, ANSWER_FIELDS_MAX).map(function (rawField) {
+      return {
+        name: typeof rawField.name === 'string' ? rawField.name : '',
+        type: hasOwn(ANSWER_FIELD_TYPES, rawField.type) ? rawField.type : 'text',
+        required: rawField.required !== false
+      };
+    });
+  }
+
+  // A free-text conversation has no answerFormat. The choices and the fields stay with any format.
+  function setAnswerFormat(conversation, format, choicesText, rawFields) {
     if (hasOwn(ANSWER_FORMATS, format)) {
       conversation.answerFormat = format;
     } else {
@@ -980,6 +1006,12 @@
       conversation.answerChoices = choicesText;
     } else {
       delete conversation.answerChoices;
+    }
+    var fields = cleanAnswerFields(rawFields);
+    if (fields.length > 0) {
+      conversation.answerFields = fields;
+    } else {
+      delete conversation.answerFields;
     }
   }
 
@@ -1757,7 +1789,7 @@
   // The answer as Markdown: JSON in a code block, a choice shown character by character.
   function answerAsMarkdown(message) {
     var text = answerText(message);
-    if (message.answerFormat === 'json' && text) {
+    if ((message.answerFormat === 'json' || message.answerFormat === 'fields') && text) {
       return '```json\n' + text + '\n```';
     }
     return message.answerFormat === 'choices' ? text.replace(/[!-/:-@[-`{-~]/g, '\\$&') : text;
@@ -1919,7 +1951,7 @@
     allAttachments(copy).forEach(function (attachment) {
       delete attachment.isGone;
     });
-    return JSON.stringify([copy.systemPrompt, copy.answerFormat, copy.answerChoices, copy.messages]);
+    return JSON.stringify([copy.systemPrompt, copy.answerFormat, copy.answerChoices, copy.answerFields, copy.messages]);
   }
 
   // {conversation, draft} of a backup's entry made safe to keep, or null when nothing usable is left.
@@ -2802,6 +2834,10 @@
     });
   }
 
+  function isTooLongForAnswer(text) {
+    return new window.TextEncoder().encode(text).length > ANSWER_CHOICE_MAX_BYTES;
+  }
+
   // {choices, reason} of the choices box: a choice per line, without empty lines and repeats;
   // reason says why they cannot be sent, or ''.
   function readAnswerChoices(choicesText) {
@@ -2818,7 +2854,7 @@
       }
       if (ANSWER_CHOICE_FORBIDDEN.test(choice)) {
         reason = 'Line ' + (linePos + 1) + ' of the choices in Chat settings has a tab or an invisible character. Type the line again.';
-      } else if (new window.TextEncoder().encode(choice).length > ANSWER_CHOICE_MAX_BYTES) {
+      } else if (isTooLongForAnswer(choice)) {
         reason = 'Line ' + (linePos + 1) + ' of the choices in Chat settings is too long. A choice has at most ' +
           ANSWER_CHOICE_MAX_BYTES + ' letters, fewer with accents or other scripts.';
       }
@@ -2830,25 +2866,133 @@
     return { choices: choices, reason: reason };
   }
 
-  // Why the answer format of a conversation (or null) cannot be sent, or ''.
-  function answerFormatBlockReason(conversation) {
-    return conversation && conversation.answerFormat === 'choices'
-      ? readAnswerChoices(conversation.answerChoices || '').reason : '';
+  // {fields, reason, invalidPos} of a conversation's answer fields: the fields as the server gets them;
+  // reason says why they cannot be sent, or '', and invalidPos which field is the cause, or -1.
+  function readAnswerFields(typedFields) {
+    var result = { fields: [], reason: '', invalidPos: -1 };
+    var names = [];
+    typedFields.forEach(function (typedField, fieldPos) {
+      var name = typedField.name.trim();
+      var reason = '';
+      if (!name) {
+        reason = 'Field ' + (fieldPos + 1) + ' in Chat settings has no name.';
+      } else if (ANSWER_CHOICE_FORBIDDEN.test(name)) {
+        reason = 'The name of field ' + (fieldPos + 1) +
+          ' in Chat settings has a tab or an invisible character. Type the name again.';
+      } else if (isTooLongForAnswer(name)) {
+        reason = 'The name of field ' + (fieldPos + 1) + ' in Chat settings is too long. A name has at most ' +
+          ANSWER_CHOICE_MAX_BYTES + ' letters, fewer with accents or other scripts.';
+      } else if (names.indexOf(name) >= 0) {
+        reason = 'Field ' + (fieldPos + 1) + ' in Chat settings repeats an earlier name.';
+      }
+      if (reason && !result.reason) {
+        result.reason = reason;
+        result.invalidPos = fieldPos;
+      }
+      names.push(name);
+      result.fields.push({ name: name, type: typedField.type, required: typedField.required });
+    });
+    if (result.fields.length === 0) {
+      result.reason = 'Add at least one field in Chat settings.';
+    }
+    return result;
   }
 
-  // The answer format of the open conversation; Send waits while its choices cannot be sent.
+  // Why the answer format of a conversation (or null) cannot be sent, or ''.
+  function answerFormatBlockReason(conversation) {
+    var format = conversation && conversation.answerFormat;
+    if (format === 'choices') {
+      return readAnswerChoices(conversation.answerChoices || '').reason;
+    }
+    return format === 'fields' ? readAnswerFields(conversation.answerFields || []).reason : '';
+  }
+
+  // A row of the settings panel for an answer field.
+  function buildAnswerField(answerField) {
+    var row = webui.cloneTemplate('tpl-chat-answer-field');
+    ['name', 'type', 'required'].forEach(function (key) {
+      var control = webui.field(row, key);
+      control.id = newId('answer-field-');
+      webui.field(row, key + '-label').htmlFor = control.id;
+    });
+    var title = webui.field(row, 'title');
+    title.id = newId('answer-field-');
+    row.setAttribute('aria-labelledby', title.id);
+    webui.field(row, 'name').value = answerField.name;
+    webui.field(row, 'type').value = answerField.type;
+    webui.field(row, 'required').checked = answerField.required;
+    return row;
+  }
+
+  // The answer fields as the rows show them.
+  function shownAnswerFields() {
+    return Array.prototype.map.call(answerFieldList.children, function (row) {
+      return {
+        name: webui.field(row, 'name').value,
+        type: webui.field(row, 'type').value,
+        required: webui.field(row, 'required').checked
+      };
+    });
+  }
+
+  // The rows of the conversation's answer fields. A change from another tab waits while the focus is in a row.
+  function renderAnswerFields(conversation) {
+    var fields = conversation && conversation.answerFields || [];
+    var conversationId = conversation ? conversation.id : null;
+    var hasFocus = answerFieldList.contains(document.activeElement) && answerFieldsConversationId === conversationId;
+    if (!hasFocus && JSON.stringify(shownAnswerFields()) !== JSON.stringify(fields)) {
+      answerFieldList.replaceChildren.apply(answerFieldList, fields.map(buildAnswerField));
+    }
+    answerFieldsConversationId = conversationId;
+    var invalidPos = answerFormatSelect.value === 'fields' ? readAnswerFields(shownAnswerFields()).invalidPos : -1;
+    Array.prototype.forEach.call(answerFieldList.children, function (row, fieldPos) {
+      var nameInput = webui.field(row, 'name');
+      webui.setTextIfChanged(webui.field(row, 'title'), 'Field ' + (fieldPos + 1));
+      row.querySelector('[data-action="remove"]').setAttribute('aria-label', 'Remove field ' + (fieldPos + 1));
+      nameInput.classList.toggle('is-invalid', fieldPos === invalidPos);
+      nameInput.setAttribute('aria-invalid', String(fieldPos === invalidPos));
+    });
+    webui.setDisabledReason(addAnswerFieldButton, 'count', answerFieldList.children.length >= ANSWER_FIELDS_MAX
+      ? 'An answer has at most ' + ANSWER_FIELDS_MAX + ' fields.' : null);
+  }
+
+  function addAnswerField() {
+    var row = buildAnswerField({ name: '', type: 'text', required: true });
+    answerFieldList.append(row);
+    chooseAnswerFormat();
+    webui.field(row, 'name').focus();
+  }
+
+  // Removes a row; the focus goes to the same button of the next row, or to "Add field".
+  function onAnswerFieldClick(event) {
+    var removeButton = event.target.closest('[data-action="remove"]');
+    if (!removeButton) {
+      return;
+    }
+    var row = removeButton.closest('.chat-answer-field');
+    var nextRow = row.nextElementSibling;
+    row.remove();
+    // With 20 rows "Add field" can take the focus only after this.
+    chooseAnswerFormat();
+    (nextRow ? nextRow.querySelector('[data-action="remove"]') : addAnswerFieldButton).focus();
+  }
+
+  // The answer format of the open conversation; Send waits while its choices or fields cannot be sent.
   function renderAnswerFormat() {
     var conversation = openConversation();
     var reason = answerFormatBlockReason(conversation);
     answerFormatSelect.value = conversation && conversation.answerFormat || '';
     byId('chat-answer-choices-row').hidden = answerFormatSelect.value !== 'choices';
+    byId('chat-answer-fields-row').hidden = answerFormatSelect.value !== 'fields';
     if (document.activeElement !== answerChoicesBox) {
       answerChoicesBox.value = conversation && conversation.answerChoices || '';
     }
-    answerChoicesBox.classList.toggle('is-invalid', reason !== '');
-    answerChoicesBox.setAttribute('aria-invalid', String(reason !== ''));
+    var areChoicesInvalid = answerFormatSelect.value === 'choices' && reason !== '';
+    answerChoicesBox.classList.toggle('is-invalid', areChoicesInvalid);
+    answerChoicesBox.setAttribute('aria-invalid', String(areChoicesInvalid));
+    renderAnswerFields(conversation);
     // The reason that Regenerate or Send again showed goes when it no longer holds.
-    var reasonLine = byId('chat-answer-choices-invalid');
+    var reasonLine = byId('chat-answer-format-invalid');
     if (reasonLine.textContent && reasonLine.textContent !== reason &&
         byId('chat-attach-error').textContent === reasonLine.textContent) {
       showAttachError('');
@@ -2869,8 +3013,20 @@
     }
     if (conversation.answerFormat === 'choices') {
       fields.answer_choices = readAnswerChoices(conversation.answerChoices || '').choices;
+    } else if (conversation.answerFormat === 'fields') {
+      fields.answer_fields = readAnswerFields(conversation.answerFields || []).fields;
     }
     return fields;
+  }
+
+  // What the model is told about the answer format of a request; '' for free text.
+  function answerFormatText(answerFormatFields) {
+    return [ANSWER_FORMATS[answerFormatFields.answer_format]]
+      .concat(answerFormatFields.answer_choices || [])
+      .concat((answerFormatFields.answer_fields || []).map(function (answerField) {
+        return '- ' + JSON.stringify(answerField.name) + ': ' + ANSWER_FIELD_TYPES[answerField.type] +
+          (answerField.required ? '' : ', may be left out');
+      })).filter(Boolean).join('\n');
   }
 
   // The request fields the user set; unset ones are left out. A chosen sampler
@@ -2927,8 +3083,7 @@
   // is left out, so user and assistant alternate. The last question names the answer format.
   function requestMessages(conversation, until, answerFormatFields) {
     var messages = [];
-    var formatText = [ANSWER_FORMATS[answerFormatFields.answer_format]]
-      .concat(answerFormatFields.answer_choices || []).filter(Boolean).join('\n');
+    var formatText = answerFormatText(answerFormatFields);
     if (conversation.systemPrompt.trim()) {
       messages.push({ role: 'system', content: conversation.systemPrompt });
     }
@@ -4832,11 +4987,11 @@
     savePanelDetails(conversation, ['systemPrompt', 'hasDefaultInstructions']);
   }
 
-  // Gives the open conversation the answer format and choices of the settings panel and saves it.
+  // Gives the open conversation the answer format, choices and fields of the settings panel and saves it.
   function chooseAnswerFormat() {
     var conversation = conversationToSet();
-    setAnswerFormat(conversation, answerFormatSelect.value, answerChoicesBox.value);
-    savePanelDetails(conversation, ['answerFormat', 'answerChoices']);
+    setAnswerFormat(conversation, answerFormatSelect.value, answerChoicesBox.value, shownAnswerFields());
+    savePanelDetails(conversation, ['answerFormat', 'answerChoices', 'answerFields']);
     renderAnswerFormat();
     renderBusy();
   }
@@ -5106,6 +5261,15 @@
     wireInstructions();
     answerFormatSelect.addEventListener('change', chooseAnswerFormat);
     answerChoicesBox.addEventListener('input', chooseAnswerFormat);
+    answerFieldList.addEventListener('input', chooseAnswerFormat);
+    answerFieldList.addEventListener('click', onAnswerFieldClick);
+    // Shows what another tab changed while the focus was in a row.
+    answerFieldList.addEventListener('focusout', function (event) {
+      if (event.relatedTarget && !answerFieldList.contains(event.relatedTarget)) {
+        window.setTimeout(renderAnswerFormat);
+      }
+    });
+    addAnswerFieldButton.addEventListener('click', addAnswerField);
     byId('chat-creativity').addEventListener('input', function (event) {
       settings.temperature = Number(event.target.value);
       saveSettings();
