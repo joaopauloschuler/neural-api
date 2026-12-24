@@ -5385,12 +5385,10 @@ __kernel void cai_triplane_sample
   // conversions below are bounded.
   if ((px > -1.0f) && (px < (float)FWidth) && (py > -1.0f) && (py < (float)FHeight))
   {
-    const float x0f = floor(px);
-    const float y0f = floor(py);
-    const int x0 = (int)x0f;
-    const int y0 = (int)y0f;
-    const float fx = px - x0f;
-    const float fy = py - y0f;
+    const int x0 = cai_lower_pixel(px);
+    const int y0 = cai_lower_pixel(py);
+    const float fx = px - (float)x0;
+    const float fy = py - (float)y0;
     const int InX0 = x0 >= 0;
     const int InX1 = x0 + 1 < FWidth;
     const int InY0 = y0 >= 0;
