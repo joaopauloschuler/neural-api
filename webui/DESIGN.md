@@ -1449,7 +1449,7 @@ The Home tile says "Remove a person or a thing from a photo.", the navigation li
 | `#erase-note` | "Removes a person or a thing from a photo and fills the gap from what is around it. Small things give the best result: erase one, then the next." above the drop area |
 | `#erase-mask-mark` | "Mark what to erase", the filled button under the chosen picture, which takes the focus after a choice; opens `#mask-dialog` with that title and "Paint over what should go: a little over its edges, and over its shadow." `hidden` while the picture has a marking |
 | `#erase-mask-note`, `#erase-mask-edit`, `#erase-mask-remove` | "The marked part will be erased." with "Change marking" and "Remove marking". Another, cropped, turned or smaller picture has no marking |
-| `#erase-submit` | "Erase"; waits with "Mark what to erase first." and takes the focus after "Use the marking" |
+| `#erase-submit` | "Erase"; waits with "Mark what to erase first." and takes the focus after "Use the marking" ("Change marking" does while Erase cannot be pressed) |
 | `#erase-send-status` | "Sending the image…", then "Sending the marking…" |
 | `#erase-error` | "Nothing was erased." and the server's sentence |
 | `#erase-compare` | Ends "Original" and "Erased"; the slider starts at the left end, so the result shows whole |

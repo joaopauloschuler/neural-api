@@ -2036,7 +2036,7 @@ screen and Erase, with the ids `<prefix>-mask-mark`, `-mask-note`, `-mask-edit` 
 | Optional: `usedPart(width, height)` | The part of the picture that is used, bright in the dialog; without it the whole picture |
 | `dialogWords`, `markedText` | The dialog's `{title, hint, markFirst}`; the announcement after "Use the marking" |
 | `onChange()` | The user set or removed the marking: the screen calls `render` and checks its form |
-| Optional: `focusAfterMarking` | The button that takes the focus then, else `<prefix>-mask-edit` |
+| Optional: `focusAfterMarking` | The button that takes the focus then; `<prefix>-mask-edit` without it, and while it is disabled or hidden |
 
 It returns `{markButton, buttons, chosen, render, open, closeForOtherPicture, restore, upload}`:
 `chosen()` is the `File` or null, `buttons` go to the choice's `waitingButtons`, `upload` is

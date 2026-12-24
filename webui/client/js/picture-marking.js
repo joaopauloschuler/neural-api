@@ -40,11 +40,12 @@
       byId(prefix + '-mask-note').hidden = !isReady || !isMarked;
     }
 
-    // The user set (a File) or removed (null) the marking of the chosen picture; button takes the focus.
+    // The user set (a File) or removed (null) the marking of the chosen picture; button takes the focus, or
+    // "Change marking" when it cannot: Erase waits for its model, and is hidden while a job runs.
     function setMarking(marking, button, announcement) {
       chosenItem().marking = marking;
       config.onChange();
-      button.focus();
+      (button.disabled || !button.offsetParent ? editButton : button).focus();
       webui.announce(announcement);
     }
 

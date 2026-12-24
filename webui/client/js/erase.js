@@ -22,7 +22,7 @@
       hint: 'Paint over what should go: a little over its edges, and over its shadow.',
       markFirst: 'Mark what to erase first.'
     },
-    markedText: 'The part is marked. Press Erase.',
+    markedText: 'The part is marked.',
     focusAfterMarking: submitButton,
     onChange: function () {
       marking.render();
