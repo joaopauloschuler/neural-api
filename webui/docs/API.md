@@ -1273,9 +1273,9 @@ Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, th
 scales the page offers and the largest a request may ask; Qwen-Image has
 none, and the page shows the switch only when it is there. A family that can
 start from an image adds `limits.start_image`: `{"strength_default": 0.6,
-"input_pixels_max", "input_side_max", "upload_bytes_max", "mask": true}`: the
-three are the upload store's limits, `mask` says that `mask_upload` works. The
-size multiple, the native side
+"input_pixels_max", "input_side_max", "upload_bytes_max", "mask": true}`:
+the `_max` values are the upload store's limits, `mask` says that `mask_upload`
+works. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;

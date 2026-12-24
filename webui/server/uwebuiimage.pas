@@ -145,7 +145,7 @@ type
     FIsModelKarras: boolean;
     procedure PipelinePhase(Phase: TStableDiffusionPipelinePhase);
     // Generate at Source's size with Conditioner, given Source and Strength,
-    // as the pipeline's Conditioner; frees Conditioner.
+    // as the pipeline's Conditioner; the caller frees Conditioner.
     procedure GenerateWithConditioner(Conditioner: TStableDiffusionImg2Img;
       const Prompt, NegativePrompt: string; Source: TNNetVolume;
       Strength: double; StepCount: integer; Guidance: double; Seed: cardinal;
@@ -1098,16 +1098,22 @@ begin
   finally
     FIsEncodingImage := false;
     FPipeline.Conditioner := nil;
-    Conditioner.Free;
   end;
 end;
 
 procedure TWebUIStableDiffusionPipeline.GenerateFromImage(const Prompt,
   NegativePrompt: string; Source: TNNetVolume; Strength: double;
   StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
+var
+  Img2Img: TStableDiffusionImg2Img;
 begin
-  GenerateWithConditioner(TStableDiffusionImg2Img.Create(), Prompt,
-    NegativePrompt, Source, Strength, StepCount, Guidance, Seed, Image);
+  Img2Img := TStableDiffusionImg2Img.Create();
+  try
+    GenerateWithConditioner(Img2Img, Prompt, NegativePrompt, Source, Strength,
+      StepCount, Guidance, Seed, Image);
+  finally
+    Img2Img.Free;
+  end;
 end;
 
 procedure TWebUIStableDiffusionPipeline.GenerateInpaint(const Prompt,
@@ -1127,12 +1133,13 @@ begin
       Mask.SizeY div FPipeline.VaeScaleFactor);
     FitMask(CellMask, WholeCellMask, Mask.SizeX, Mask.SizeY);
     Inpainter.SetMask(WholeCellMask);
+    GenerateWithConditioner(Inpainter, Prompt, NegativePrompt, Source, Strength,
+      StepCount, Guidance, Seed, Image);
   finally
+    Inpainter.Free;
     WholeCellMask.Free;
     CellMask.Free;
   end;
-  GenerateWithConditioner(Inpainter, Prompt, NegativePrompt, Source, Strength,
-    StepCount, Guidance, Seed, Image);
 end;
 
 function TWebUIStableDiffusionPipeline.SchedulerName(): string;
@@ -1728,8 +1735,14 @@ begin
   // Every check before the first take: a refusal leaves both uploads waiting.
   HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
   if HasMask then
-    Result := CheckSource({IsCheckOnly=}true) and CheckMask(RequestObject,
-      Settings, Width, Height, Status, ErrorCode, ErrorText);
+    try
+      Result := CheckSource({IsCheckOnly=}true) and CheckMask(RequestObject,
+        Settings, Width, Height, Status, ErrorCode, ErrorText);
+    except
+      // Decoding the mask can run out of memory.
+      FreeAndNil(Settings);
+      raise;
+    end;
   Result := Result and CheckSource({IsCheckOnly=}false);
   if Result and HasMask then
   begin
