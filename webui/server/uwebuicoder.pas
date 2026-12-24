@@ -640,7 +640,11 @@ function TWebUICoderSession.WaitForApproval(const TagType, Content,
   WriteTarget: string): boolean;
 var
   Fields: TJSONObject;
+  Change: string;
 begin
+  Change := '';
+  if WriteTarget <> '' then Change := WriteQuestionText(ChangeOfWrite(WriteTarget,
+    Content, TagType = csTagNames[ntkAppendToFile]));
   FLock.Enter;
   try
     if FIsStopping then exit(false);
@@ -650,6 +654,7 @@ begin
       'tag', TagType]);
     FPendingApproval.Add('content', JSONString(Content));
     FPendingApproval.Add('write_target', TextOrNull(WriteTarget));
+    FPendingApproval.Add('change', TextOrNull(Change));
     Fields := TJSONObject(FPendingApproval.Clone);
     Fields.Delete('id');
     Fields.Add('approval', FLastApprovalId);

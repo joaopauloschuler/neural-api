@@ -1528,6 +1528,10 @@ h3[tabindex="-1"]:focus {
   min-width: 7rem;
 }
 
+.coder-card-change {
+  flex-basis: 100%;
+}
+
 .coder-card-hint,
 .coder-note {
   color: var(--bs-secondary-color);

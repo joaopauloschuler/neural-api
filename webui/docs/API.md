@@ -4402,10 +4402,10 @@ all that are kept).
   "folder": "/home/user/project",
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
-  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null},
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
-    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null}]
+    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null}]
 }
 ```
 
@@ -4426,7 +4426,7 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `task` | `text`, `model`, `model_name` |
 | `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
 | `commands` | `step`, `text`: a command block, before its approval |
-| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
 | `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |

@@ -260,6 +260,9 @@
     var approveButton = target.element.querySelector('[data-action="approve"]');
     var rejectButton = target.element.querySelector('[data-action="reject"]');
     target.approvalId = approvalId;
+    var change = webui.field(target.element, 'change');
+    change.textContent = event.change || '';
+    change.hidden = !event.change;
     approveButton.textContent = event.tag === 'runcode' ? 'Run' : 'Save file';
     setCardState(target, 'waiting', 'Waiting for your approval');
 

@@ -5982,8 +5982,9 @@ function RunWebUISelfTest(): integer;
         'approval', Int64(-1)) = OldApprovalId) and (LastEvent('approval').Get('tag', '') =
         'savetofile') and (LastEvent('approval').Get('write_target', '') =
         ExpandFileName(WorkFolder + '/a.txt')) and
+        (LastEvent('approval').Get('change', '') = 'Creates the file (1 line)') and
         not FileExists(WorkFolder + '/a.txt'),
-        'coder: a file waits for approval with its resolved target');
+        'coder: a file waits for approval with its resolved target and line count');
       Check((Server.Refusal(csTaskPath, '{"task": "x"}') = '409 coder_busy') and
         (Server.Refusal(csNewPath, '') = '409 coder_busy') and
         (Answer(OldApprovalId + 1, 'true') = '409 approval_stale'), 'coder: a' +
