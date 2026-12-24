@@ -91,6 +91,7 @@
   // {modelId, kinds, files: [{file, target}], isAsked, isSending, isWorking, isReloadNeeded}, or null.
   var missingOffer = null;
   var closedOfferId = null;         // the model whose offer the user closed; a new file asks again
+  var resendRefusal = null;         // why Regenerate or Send again was refused, while #chat-attach-error says so
   var checkedFiles = {};            // filesKey of a model with nothing known to be missing whose files were asked for again
   var activeRequest = null;         // the reply being loaded or streamed
   var messageElements = {};         // message id -> element of the open conversation
@@ -1023,6 +1024,10 @@
         defaultsReply = reply;
         renderSettings();
         renderAttachControls();
+        // A file that went away while the page is open is not in the store's list yet.
+        if (reply.attachments_incomplete && !webui.checkpoints.canGetMissing(entry)) {
+          webui.checkpoints.fetch().catch(function () {});
+        }
       }
     }).catch(function () {
       if (defaultsModelId === modelId && defaultsFiles === files) {
@@ -1517,6 +1522,10 @@
     if (data.openId === conversation.id) {
       appendMessageElement(message);
     }
+    if (missingOffer && missingOffer.isReloadNeeded) {
+      missingOffer = null;   // this reply loads the model again: the box has said so
+      renderAttachControls();
+    }
     renderConversationList();
     renderBusy();
     scrollToEndIfStuck();
@@ -1729,19 +1738,34 @@
     return allAttachments(openConversation()).length + pendingAttachments.length;
   }
 
+  // "Qwen3.5 4B needs one more file"
+  function neededFilesText(entry) {
+    var count = entry.missing_files.length;
+    return entry.name + ' needs ' + (count > 1 ? count + ' more files' : 'one more file');
+  }
+
+  // The chosen model does not read kinds, which the conversation holds. It says the same as the
+  // open box #chat-missing, which stands boxPlace ('above' or 'below') the sentence.
+  function unreadText(kinds, boxPlace) {
+    var entry = selectedEntry();
+    var gettable = missingOffer ? missingFileKinds() : [];
+    var isInBox = kinds.every(function (kind) {
+      return gettable.indexOf(kind) >= 0;
+    });
+    if (!isInBox) {
+      return modelName() + ' cannot read ' + kindsNoun(kinds, 'or') + '. Choose a model that can read them, or start a new chat.';
+    }
+    var things = ' the ' + kindsNoun(kinds, 'and') + ' of this chat';
+    return webui.checkpoints.canGetMissing(entry)
+      ? neededFilesText(entry) + ' to read' + things + '. Use the box ' + boxPlace + '.'
+      : entry.name + ' cannot read' + things + ' with its files on the server. Use the box ' + boxPlace + ', or choose a model that can read them.';
+  }
+
   // Why a message cannot go now; null when it can. Only Send (isSend) waits for the
   // cards; Send, Regenerate and Send again wait for the sent messages' files.
   function attachmentsBlockReason(isSend) {
     if (isSend && missingOffer && missingOffer.isWorking) {
       return 'Wait until the file that ' + modelName() + ' needs is here.';
-    }
-    if (isSend && missingOffer && missingOffer.files.length > 0) {
-      var kept = missingOffer.files.map(function (item) {
-        return { kind: kindOfFile(item.file) };
-      });
-      return kindsPhrase(kept, 'and').replace(/^./, function (letter) { return letter.toUpperCase(); }) +
-        (kept.length === 1 ? ' is' : ' are') + ' not added. Close the box above to send without ' +
-        (kept.length === 1 ? 'it.' : 'them.');
     }
     var sent = allAttachments(openConversation());
     var busy = sent.filter(function (attachment) {
@@ -1771,7 +1795,15 @@
       return attachment.kind;
     });
     if (unread.length > 0) {
-      return modelName() + ' cannot read ' + kindsNoun(unread, 'or') + '. Choose a model that can read them, or start a new chat.';
+      return unreadText(unread, isSend ? 'above' : 'below');
+    }
+    if (isSend && missingOffer && missingOffer.files.length > 0) {
+      var kept = missingOffer.files.map(function (item) {
+        return { kind: kindOfFile(item.file) };
+      });
+      return kindsPhrase(kept, 'and').replace(/^./, function (letter) { return letter.toUpperCase(); }) +
+        (kept.length === 1 ? ' is' : ' are') + ' not added. Close the box above to send without ' +
+        (kept.length === 1 ? 'it.' : 'them.');
     }
     return null;
   }
@@ -1781,11 +1813,23 @@
     var reason = attachmentsBlockReason(false);
     if (reason) {
       showAttachError(reason);
+      resendRefusal = reason;
     }
     return Boolean(reason);
   }
 
-  // The attach button (only for a model that reads pictures or sounds), its reason, and Send's.
+  // The refusal goes once it no longer holds: another model, a closed box, a file that came.
+  function clearOldRefusal() {
+    if (resendRefusal && attachmentsBlockReason(false) !== resendRefusal) {
+      if (byId('chat-attach-error').textContent === resendRefusal) {
+        showAttachError('');
+      }
+      resendRefusal = null;
+    }
+  }
+
+  // The box of a model that lacks a file, the attach button (only for a model that reads pictures
+  // or sounds), its reason, and Send's. Call it after every change of missingOffer: Send follows the box.
   function renderAttachControls() {
     renderMissingOffer();
     var kinds = attachableKinds();
@@ -1800,6 +1844,7 @@
     webui.setDisabledReason(attachButton, DISABLED_KEY, kinds.length > 0 && limits &&
       attachmentCount() >= limits.attachments_max ? tooManyText(limits.attachments_max) : null);
     webui.setDisabledReason(sendButton, ATTACHMENTS_DISABLED_KEY, attachmentsBlockReason(true));
+    clearOldRefusal();
     updateSendBlocked();
   }
 
@@ -1818,7 +1863,7 @@
       missingOffer = { modelId: entry.id, kinds: kinds, files: [], isAsked: false, isSending: false };
     }
     missingOffer.files.push({ file: file, target: target });
-    renderMissingOffer();
+    renderAttachControls();
   }
 
   // A conversation with pictures or sounds that the chosen model could read with its missing files asks too.
@@ -1839,7 +1884,7 @@
       webui.checkpoints.cancelDownload(entry.id).catch(function () {});
     }
     missingOffer = null;
-    renderMissingOffer();
+    renderAttachControls();
   }
 
   function getMissingFiles() {
@@ -1849,7 +1894,7 @@
     }
     offer.isAsked = true;
     offer.isSending = true;
-    renderMissingOffer();
+    renderAttachControls();
     // A failure is the store's errorText.
     var entry = webui.checkpoints.find(offer.modelId);
     var isCheck = !webui.checkpoints.canGetMissing(entry);
@@ -1859,16 +1904,19 @@
       }
     }, function () {}).then(function () {
       offer.isSending = false;
-      renderMissingOffer();
+      renderAttachControls();
     });
   }
 
-  // Follows the store: the question, the download, its failure; once the model
-  // reads the kept files they are added as if they were chosen now.
+  // Only renderAttachControls calls it. Follows the store: the question, the
+  // download, its failure; once the model reads the kept files they are added
+  // as if they were chosen now.
   function renderMissingOffer() {
     var entry = selectedEntry();
     if (missingOffer && (!entry || entry.id !== missingOffer.modelId)) {
-      missingOffer = null;
+      // Another model was chosen: the kept files stay in the box, as the cards stay, until it reads them or Close.
+      missingOffer = entry && missingOffer.files.length > 0
+        ? { modelId: entry.id, kinds: missingOffer.kinds, files: missingOffer.files, isAsked: false, isSending: false } : null;
     }
     missingOffer = missingOffer || offerForConversation();
     var offer = missingOffer;
@@ -1903,6 +1951,8 @@
     var text;
     if (offer.isReloadNeeded) {
       text = entry.name + ' can read ' + kindsNoun(offer.kinds, 'and') + ' now. It is loaded again with your next message, so that reply starts later.';
+    } else if (kinds === null && !offer.isAsked && entry.state !== 'downloading') {
+      text = 'Reading what ' + entry.name + ' can take…';
     } else if (isWorking) {
       text = 'Getting what ' + entry.name + ' needs to read ' + kindsNoun(offer.kinds, 'and') + '…';
     } else if (error) {
@@ -1911,7 +1961,7 @@
       text = entry.name + ' cannot read ' + kindsNoun(offer.kinds, 'and') + ' with its files on the server.' +
         ' Hugging Face may have a file now that it did not have before.';
     } else if (canGet) {
-      text = entry.name + ' needs ' + (count > 1 ? count + ' more files' : 'one more file') + ' to read ' + kindsNoun(offer.kinds, 'and') +
+      text = neededFilesText(entry) + ' to read ' + kindsNoun(offer.kinds, 'and') +
         (count > 0 && entry.missing_bytes ? ' (' + webui.formatFileBytes(entry.missing_bytes) + ')' : '') + '.';
     } else {
       text = noAttachmentsText(offer.kinds[0]);
@@ -2038,12 +2088,10 @@
     conversation.messages = kept;
   }
 
-  // The cards belong to the conversation they were added in: another one removes them.
+  // The cards and the box #chat-missing belong to the conversation they were added in:
+  // another one removes them. The caller then calls renderAll().
   function dropPendingAttachments() {
-    if (missingOffer) {
-      missingOffer = null;
-      renderMissingOffer();
-    }
+    missingOffer = null;
     if (pendingAttachments.length === 0) {
       return;
     }
