@@ -19,7 +19,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   var MIN_CLASSES = 2;
   var BUSY_RETRY_MS = 1000;
   var BUSY_RETRIES_MAX = 3;
-  // Waits between the tries of one request without contact, about a minute in all.
+  // Waits between the tries of one request without contact (webui.isUploadRetryable), about a minute in all.
   var CONTACT_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 15000, 15000];
   var NO_CONTACT_TEXT = 'No contact with the program. Trying again…';
   // The longest a lost finish reply is followed up, also while the program answers.
@@ -546,7 +546,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   // One picture into its class; resolves 'sent', 'refused' or 'full' (the dataset reached a limit).
-  // After a lost connection it is sent again only when the server did not store it.
+  // After lost contact it is sent again only when the server did not store it.
   async function postPicture(current, pos, blob) {
     var item = current.queue[pos];
     var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos;
@@ -578,13 +578,14 @@ window.webui.createImageDatasetForm = function (dialog) {
           current.fullText = error.message;
           return 'full';
         }
-        if (error.isConnectionError && !error.isAborted && contactRetryCount < CONTACT_WAITS_MS.length) {
-          await waitForContact(contactRetryCount);
-          contactRetryCount += 1;
-        } else if (error.status === 429 && busyRetryCount < BUSY_RETRIES_MAX) {
-          // Another tab's picture holds the server's one picture slot for a moment.
+        if (error.status === 429 && busyRetryCount < BUSY_RETRIES_MAX) {
+          // Another tab's picture, or this one after lost contact, holds the server's one picture slot.
           await wait(BUSY_RETRY_MS);
           busyRetryCount += 1;
+        } else if (webui.isUploadRetryable(error) && (error.status !== 429 || contactRetryCount) &&
+          !error.isAborted && contactRetryCount < CONTACT_WAITS_MS.length) {
+          await waitForContact(contactRetryCount);
+          contactRetryCount += 1;
         } else {
           throw error;
         }
@@ -666,7 +667,7 @@ window.webui.createImageDatasetForm = function (dialog) {
         // After a lost reply these say that the first finish, or a picture, is still being worked on.
         var isStillWorking = followEndMs > 0 &&
           (error.code === 'dataset_not_receiving' || error.code === 'dataset_busy');
-        if (!error.isConnectionError && !isStillWorking) {
+        if (!webui.isUploadRetryable(error) && !isStillWorking) {
           throw error;
         }
         followEndMs = followEndMs || Date.now() + FINISH_FOLLOW_MAX_MS;
@@ -722,7 +723,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   // Deletes an unfinished dataset ('' = none was made); resolves true when the server has no such
-  // dataset any more. A picture being written answers dataset_busy for a moment: asked again.
+  // dataset any more. Asked again without contact, or while a picture being written answers dataset_busy.
   function deleteUnfinished(datasetId, retryCount) {
     if (!datasetId) {
       return Promise.resolve(true);
@@ -730,7 +731,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     return webui.api.del(datasetPath(datasetId)).then(function () {
       return true;
     }, function (error) {
-      if (error.code === 'dataset_busy' && (retryCount || 0) < DELETE_RETRIES_MAX) {
+      if ((error.code === 'dataset_busy' || webui.isUploadRetryable(error)) && (retryCount || 0) < DELETE_RETRIES_MAX) {
         return wait(DELETE_RETRY_MS).then(function () {
           return deleteUnfinished(datasetId, (retryCount || 0) + 1);
         });

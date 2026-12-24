@@ -1015,10 +1015,13 @@
   // Together longer than the 120 s a dropped chunk can hold the server's one body slot.
   var UPLOAD_RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000, 30000];
 
+  // No answer, or one a proxy, a slow transfer or a busy server gives: the outcome may be unknown.
   function isUploadRetryable(problem) {
     return [0, 408, 502, 503, 504].indexOf(problem.status) >= 0 || problem.code === 'upload_position' ||
       (problem.status === 429 && problem.code === 'busy');
   }
+
+  webui.isUploadRetryable = isUploadRetryable;
 
   // Resolves after the time, or at once when the signal aborts.
   function waitOrAbort(milliseconds, signal) {

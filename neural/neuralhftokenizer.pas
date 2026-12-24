@@ -568,11 +568,13 @@ type
 //   * HFDecodeUnicodeEscapes decodes \uXXXX escapes (incl. surrogate
 //     pairs) to raw UTF-8 up front, because fpjson pipes them through the
 //     widestring manager and mangles non-ASCII to '?' in programs without
-//     LazUTF8/cwstring.
+//     LazUTF8/cwstring. OnlyNonASCII keeps the escapes of ASCII characters
+//     and lone surrogates, so text that is still to be parsed stays valid JSON.
 //   * HFParseJSONRaw parses WITHOUT joUTF8 (TJSONParser.Create(S, [])),
 //     so string values keep their raw UTF-8 bytes. FileName names the text in
 //     the EHFTokenizerError of one that nests deeper than csMaxJSONDepth.
-function HFDecodeUnicodeEscapes(const S: string): string;
+function HFDecodeUnicodeEscapes(const S: string;
+  OnlyNonASCII: boolean = false): string;
 function HFParseJSONRaw(const S: string;
   const FileName: string = csJSONTextName): TJSONData;
 // Reads the 4 hex digits of a JSON \uXXXX escape at HexPos (1-based, just past
@@ -1406,7 +1408,8 @@ end;
 // parsing is environment-independent. Backslash handling is exact: the
 // scan steps over every two-character escape, so "\\u0041" (literal
 // backslash) is never decoded.
-function DecodeUnicodeEscapes(const S: string): string;
+function DecodeUnicodeEscapes(const S: string;
+  OnlyNonASCII: boolean = false): string;
 var
   Position, Total, EscapeLen: integer;
   CP: cardinal;
@@ -1439,7 +1442,9 @@ begin
     if (S[Position] = '\') and (Position < Total) then
     begin
       if (S[Position + 1] = 'u') and
-        HFReadUnicodeEscape(S, Position + 2, CP, EscapeLen) then
+        HFReadUnicodeEscape(S, Position + 2, CP, EscapeLen) and
+        not (OnlyNonASCII and ((CP < $80) or
+        ((CP >= $D800) and (CP <= $DFFF)))) then
       begin
         Inc(Position, 2 + EscapeLen);
         // Encodes straight into the buffer: no intermediate string fragment.
@@ -1461,9 +1466,10 @@ begin
   SetLength(Result, OutPos);
 end;
 
-function HFDecodeUnicodeEscapes(const S: string): string;
+function HFDecodeUnicodeEscapes(const S: string;
+  OnlyNonASCII: boolean): string;
 begin
-  Result := DecodeUnicodeEscapes(S);
+  Result := DecodeUnicodeEscapes(S, OnlyNonASCII);
 end;
 
 { ---------------------------------------------------------------- }

@@ -160,6 +160,9 @@ const
 
 implementation
 
+uses
+  neuralhftokenizer;
+
 // An "image_url" part: {"url":"data:image/png;base64,..."} (or the bare
 // string). Only data: URIs - the server never fetches a URL or reads a path.
 function ParseImagePart(Part: TJSONObject; const Where: string;
@@ -601,7 +604,7 @@ begin
     exit;
   end;
   try
-    Parser := TJSONParser.Create(Body, []);
+    Parser := TJSONParser.Create(HFDecodeUnicodeEscapes(Body, true), []);
     try
       Root := Parser.Parse();
     finally

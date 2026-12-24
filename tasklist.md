@@ -1966,10 +1966,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       log shows the time ("Prepared the answer format in N ms").
 - [ ] No automated check covers the answer format controls of the Chat page
       (`webui/client/js/chat.js`): the self-test checks only the server side.
-- [ ] A request body with `\uXXXX` escapes above ASCII loses those characters
-      (`?`, or a byte that is not UTF-8): `ParseJSONObjectBody`
-      (`neural/neuralchathttp.pas`) needs `joUTF8`, or the program a UTF-8
-      widestring manager. The page sends plain UTF-8, so it is not affected.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -2115,10 +2111,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Classifier import behind a proxy or tunnel: a 502 or 504 of the proxy is not
-      a lost connection for the page, so it still ends the import and deletes
-      the pictures sent (`postPicture` and `finishDataset`,
-      `webui/client/js/classifiers.js`).
 - [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
       `webui/client/js/webui.js`): when the reply to the first POST or the
       cancel is lost, the unfinished upload blocks new ones ("Another upload is

@@ -18,7 +18,8 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, fpjson, jsonparser,
-  neuralvolume, neuralhftokenizer, neuralchat, neuralgguf, neuraldecode;
+  neuralvolume, neuralhftokenizer, neuralchat, neuralchathttp, neuralgguf,
+  neuraldecode;
 
 type
   TTestNeuralHFTokenizer = class(TTestCase)
@@ -102,6 +103,7 @@ type
     // unescaped, long string VALUES are left alone, short keys untouched.
     procedure TestShieldLongJSONKeysHelpers;
     procedure TestJSONNestingCheck;
+    procedure TestRequestBodyKeepsUnicodeEscapes;
     procedure TestDeeplyNestedJSONNamesTheFile;
     procedure TestEncodeIntegerArrayHelper;
     procedure TestOffsetMappingRoundTrip;
@@ -1575,6 +1577,41 @@ begin
     Tok.Free;
     SL.Free;
     DeleteFile(TempFile);
+  end;
+end;
+
+// Under a code page that is not UTF-8, as in a program without LazUTF8.
+procedure TTestNeuralHFTokenizer.TestRequestBodyKeepsUnicodeEscapes;
+var
+  SavedCodePage: TSystemCodePage;
+
+  procedure CheckText(const JSONText, Expected: string);
+  var
+    Root: TJSONObject;
+    ErrMsg, Value: string;
+  begin
+    AssertTrue(JSONText + ' is read', ParseJSONObjectBody('{"a":"' + JSONText +
+      '"}', Root, ErrMsg));
+    try
+      Value := Root.Strings['a'];
+      AssertTrue(JSONText + ' keeps its bytes', (Length(Value) = Length(Expected)) and
+        CompareMem(PChar(Value), PChar(Expected), Length(Expected)));
+    finally
+      Root.Free;
+    end;
+  end;
+
+begin
+  SavedCodePage := DefaultSystemCodePage;
+  SetMultiByteConversionCodePage(CP_ASCII);
+  try
+    CheckText('\u00e9', #$C3#$A9);
+    CheckText('caf\u00E9 \ud83d\ude00!', 'caf'#$C3#$A9' '#$F0#$9F#$98#$80'!');
+    CheckText('\u0022\u005c\u000a\u0041', '"\'#10'A');
+    CheckText('\\u00e9', '\u00e9');
+    CheckText(#$C3#$A9, #$C3#$A9);
+  finally
+    SetMultiByteConversionCodePage(SavedCodePage);
   end;
 end;
 
