@@ -409,6 +409,11 @@ A downloaded or imported model is data from someone else.
   it lists the model.
 - **SafeTensors headers.** The reader refuses a header above 100,000,000
   bytes and a tensor shape with more elements than the data section can hold.
+- **Image styles.** An uploaded style is one SafeTensors file of at most 1 GiB.
+  The server keeps it as `<data>/image-styles/<id>/style.safetensors`, never
+  under the name the page sent, and checks its header before listing it. An
+  id must have the form the server makes, and links are not followed. No
+  reply or output record has the path; `/files/` never serves it.
 - **GGUF headers.** `TNNetGGUFReader` refuses a count of metadata pairs,
   tensors or array elements that the rest of the file cannot hold, before it
   allocates memory for them, and tensor shapes and offsets that overflow.

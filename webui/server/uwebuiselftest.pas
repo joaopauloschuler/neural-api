@@ -47,7 +47,8 @@ uses
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
+  uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -10399,6 +10400,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
+    Styles: TWebUIImageStyleStore;
     FixtureDir, TempRoot, OldCacheDir, Body, ImageDir, FirstId, FirstBytes,
       ErrorCodes, Phases, RandomSeedText, SdDir, QwenDir, QwenTokenizerFile,
       QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest,
@@ -11126,12 +11128,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' 16, "height": 16}, {"name": "Wide", "width": 32, "height": 16}]',
       '{"steps": 2}'), 'image-test.json');
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Styles := TWebUIImageStyleStore.Create(TempRoot + '/data');
     Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
       Uploads.RemoveAllFiles();
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue,
-        Server.Store, Uploads));
+        Server.Store, Uploads, Styles));
       ImageDir := Server.Store.KindDir('image');
       Body := Server.Start('image');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
@@ -11163,10 +11166,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 4.0000000000000000E+000 }, "start_image" : { "strength_default" :' +
         ' 5.9999999999999998E-001, "input_pixels_max" : 4194304,' +
         ' "input_side_max" : 4096, "upload_bytes_max" : 33554432, "mask" :' +
-        ' true }, "samplers" :', Body) > 0,
+        ' true }, "styles" : { "strength_min" : 1.0000000000000001E-001,' +
+        ' "strength_max" : 2.0000000000000000E+000, "strength_default" :' +
+        ' 1.0000000000000000E+000 }, "samplers" :', Body) > 0,
         'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
-        ' 4 through the API) with no pixel limit of its own, and a picture to' +
-        ' start from, also with a mask: ' + Body);
+        ' 4 through the API) with no pixel limit of its own, a picture to' +
+        ' start from, also with a mask, and styles: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
@@ -11185,9 +11190,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
       Check((Pos('"samplers" : [] }', Body) > 0) and (Pos('"model_sampler"',
         Body) = 0) and (Pos('"sampler" :', Body) = 0) and
-        (Pos('highres', Body) = 0) and (Pos('start_image', Body) = 0),
-        'image: the Qwen-Image details offer no sampler, no high res fix and' +
-        ' no picture to start from: ' +
+        (Pos('highres', Body) = 0) and (Pos('start_image', Body) = 0) and
+        (Pos('"styles"', Body) = 0),
+        'image: the Qwen-Image details offer no sampler, no high res fix,' +
+        ' no picture to start from and no styles: ' +
         Body);
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
@@ -11751,6 +11757,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       SeedRepeatChecks('pico-sd-euler-a', true, true, true);
     finally
       Server.Free;
+      Styles.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -12361,6 +12368,443 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Expected.Free;
       Served.Free;
       Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The styles of <data>/image-styles: uploads and refusals, images made with
+  // a style by the pico Stable Diffusion, the reservation, a restart.
+  procedure ImageStyleChecks(const ClientDir: string);
+  const
+    csBase = '"model": "pico-sd", "prompt": "a red cat", "steps": 3, "seed": 7';
+    csAbsentId = '00000000-0000-0000-0000-000000000000';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Styles: TWebUIImageStyleStore;
+    FixtureDir, TempRoot, OldCacheDir, StyleRoot, Answer, Phases, Failures,
+      KohyaId, PeftId, OddId, BaseBytes, StyleBytes, UNetFile: string;
+    JobId, QueuedId: integer;
+
+    function EntryText(const Id, Name, Family: string; Side: integer): string;
+    begin
+      Result := ',{"id": "' + Id + '", "name": "' + Name + '", "task": "image",' +
+        ' "family": "' + Family + '", "description": "d", "recommended": false,' +
+        ' "size_bytes": 100000, "sources": [{"repo": "test/' + Id + '",' +
+        ' "files": ["model_index.json"]}], "sizes": [{"name": "Square",' +
+        Format(' "width": %d, "height": %d}]}', [Side, Side]);
+    end;
+
+    procedure StartServer();
+    begin
+      Catalogue := TWebUICheckpointCatalogue.Create;
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        EntryText('pico-sd', 'Pico SD', csWebUIStableDiffusionFamily, 16) +
+        EntryText('pico-xl', 'Pico XL', csWebUIStableDiffusionFamily, 16) +
+        EntryText('pico-qwen', 'Pico Qwen', csWebUIQwenImageFamily, 32), '', ''),
+        'style-test.json');
+      Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+      Styles := TWebUIImageStyleStore.Create(TempRoot + '/data');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIImageStylesFeature.Create(Styles));
+      Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue,
+        Server.Store, Uploads, Styles));
+      Server.Start('image');
+    end;
+
+    procedure StopServer();
+    begin
+      FreeAndNil(Server);
+      FreeAndNil(Styles);
+      FreeAndNil(Uploads);
+      FreeAndNil(Catalogue);
+    end;
+
+    // A SafeTensors file with one 2-D tensor per name: [1, Width] for a down
+    // factor, else [Width, 1].
+    function StyleBytesOf(const Names: array of string; Width: integer = 4): string;
+    var
+      Writer: TNNetSafeTensorsWriter;
+      Values: TNNetVolume;
+      Name: string;
+    begin
+      Writer := TNNetSafeTensorsWriter.Create(TempRoot + '/made.safetensors');
+      Values := TNNetVolume.Create(Width, 1, 1, 0.5);
+      try
+        for Name in Names do
+          if (Pos('down', Name) > 0) or (Pos('lora_A', Name) > 0) then
+            Writer.AddTensorFlat(Name, [1, Width], Values)
+          else Writer.AddTensorFlat(Name, [Width, 1], Values);
+        Writer.SaveToFile();
+      finally
+        Values.Free;
+        Writer.Free;
+      end;
+      Result := FileBytes(TempRoot + '/made.safetensors');
+    end;
+
+    // "<code> <error.code>: <message>", or "<code>" and Id set by the item
+    // Field of the reply.
+    function Summary(const ReplyText, Field: string; out Id: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Id := '';
+      Result := IntToStr(Server.Code);
+      Reply := ParseJSONObject(ReplyText);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '') + ': ' +
+          Reply.Objects['error'].Get('message', '');
+      if Reply.Find(Field) is TJSONObject then
+        Id := Reply.Objects[Field].Get('id', '');
+      Reply.Free;
+    end;
+
+    // Uploads Bytes as a style in two chunks; the last answer, Id its style.
+    function UploadStyle(const Name, Bytes: string; out Id: string): string;
+    var
+      UploadId, Headers: string;
+      ChunkPos, HalfLength: integer;
+    begin
+      Id := '';
+      Result := Summary(Server.Call('POST', csWebUIImageStylesPath, '{"name": "' +
+        Name + '", "files": [{"name": "any name (v1).safetensors", "size": ' +
+        IntToStr(Length(Bytes)) + '}]}'), 'upload', UploadId);
+      HalfLength := Length(Bytes) div 2;
+      if UploadId = '' then exit;
+      for ChunkPos := 0 to 1 do
+        Result := Summary(HttpCallWithHeaders('POST', Format('%s%s/%s?index=0' +
+          '&offset=%d', [Server.BaseURL, csWebUIImageStylesPath, UploadId,
+          ChunkPos * HalfLength]), Copy(Bytes, 1 + ChunkPos * HalfLength,
+          HalfLength + ChunkPos * Length(Bytes)),
+          ['Content-Type: application/octet-stream'], Server.Code, Headers),
+          'style', Id);
+    end;
+
+    procedure CheckRefusal(const Bytes, Expected: string);
+    var
+      Id: string;
+    begin
+      Answer := UploadStyle('Refused', Bytes, Id);
+      Check((Answer = '400 ' + Expected) and (Id = '') and
+        not DirectoryExists(StyleRoot + 'upload.partial'),
+        'image styles: an upload is refused: ' + Answer);
+    end;
+
+    function StyleField(const Id, Strength: string): string;
+    begin
+      Result := ', "style": {"id": "' + Id + '", "strength": ' + Strength + '}';
+    end;
+
+    // The PNG of the base request with Fields; '' when the job did not end in
+    // State. Phases gets its phases and error.
+    function ImageOf(const Fields: string; const State: string = 'done';
+      const Model: string = 'pico-sd'): string;
+    begin
+      Result := '';
+      Phases := '';
+      JobId := Server.Submit('/api/image', StringReplace('{' + csBase + Fields +
+        '}', 'pico-sd', Model, []));
+      if JobId < 0 then exit;
+      if Server.WaitJob(JobId, State, 60000) and (Server.OutputOfJob() <> nil) then
+        Result := Server.Call('GET', Server.OutputOfJob().Get('url', ''), '');
+      if Server.JobObject = nil then exit;
+      Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+        Server.JobObject.Get('error', '');
+    end;
+
+    // The image of Fields must differ with the kohya style from without it.
+    procedure CompareWithStyle(const Fields, What: string);
+    var
+      Plain: string;
+    begin
+      Plain := ImageOf(Fields);
+      Answer := ImageOf(Fields + StyleField(KohyaId, '1'));
+      if (Plain = '') or (Answer = '') or (Plain = Answer) then
+        Failures := Failures + ' ' + What + ' (' + Phases + ');';
+    end;
+
+    function StartFields(WithMask: boolean): string;
+    begin
+      Result := ', "strength": 0.8, "upload": "' + Server.PostUpload(
+        SamplePng(16, 16, false)) + '"';
+      if WithMask then Result := Result + ', "mask_upload": "' +
+        Server.PostUpload(MaskPng(16, 16, 4, 4, 11, 11)) + '"';
+    end;
+
+    function DeleteStyle(const Id: string): string;
+    var
+      Ignored: string;
+    begin
+      Result := Summary(Server.Call('DELETE', csWebUIImageStylesPath + '/' + Id,
+        ''), 'style', Ignored);
+      Result := Copy(Result, 1, Pos(':', Result + ':') - 1);
+    end;
+
+    procedure UploadChecks();
+    var
+      Id: string;
+    begin
+      Answer := Server.Call('GET', csWebUIImageStylesPath, '');
+      Check((Server.Code = 200) and (Pos('"styles" : []', Answer) > 0),
+        'image styles: the list starts empty: ' + Answer);
+      Answer := UploadStyle('Zebra', FileBytes(FixtureDir +
+        'tiny_sd15_lora/kohya.safetensors'), KohyaId);
+      Answer := Answer + ',' + UploadStyle('antique', FileBytes(FixtureDir +
+        'tiny_sd15_lora/peft.safetensors'), PeftId);
+      Check((Answer = '200,200') and (KohyaId <> '') and (PeftId <> '') and
+        (FileBytes(StyleRoot + KohyaId + '/style.safetensors') =
+        FileBytes(FixtureDir + 'tiny_sd15_lora/kohya.safetensors')),
+        'image styles: a kohya and a PEFT file become styles: ' + Answer);
+      Answer := Server.Call('GET', csWebUIImageStylesPath, '');
+      Check((Pos('"antique"', Answer) > 0) and
+        (Pos('"antique"', Answer) < Pos('"Zebra"', Answer)) and
+        (Pos('"size_bytes" : 52464', Answer) > 0) and
+        (Pos('"added_ms"', Answer) > 0) and (Pos('safetensors', Answer) = 0),
+        'image styles: the list has both by name, without a file path: ' + Answer);
+      Answer := Summary(Server.Call('GET', csWebUIImageStylesPath + '/' + PeftId,
+        ''), 'style', Id);
+      Check((Answer = '200') and (Id = PeftId), 'image styles: a finished' +
+        ' upload answers its style: ' + Answer);
+
+      CheckRefusal(StyleBytesOf(['lora_unet_x.hada_w1_a']), 'style_unsupported:' +
+        ' This is a LoHa or LoKr style. WebUI reads LoRA styles only.');
+      CheckRefusal(StyleBytesOf(['lora_unet_x.lokr_w1']), 'style_unsupported:' +
+        ' This is a LoHa or LoKr style. WebUI reads LoRA styles only.');
+      CheckRefusal(StyleBytesOf(['unet.x.lora_A.weight', 'unet.x.lora_B.weight',
+        'unet.x.lora_magnitude_vector']),
+        'style_unsupported: This is a DoRA style, which WebUI cannot use.');
+      CheckRefusal(FileBytes(FixtureDir + 'tiny_sdxl_lora/kohya.safetensors'),
+        'style_unsupported: This style is for Stable Diffusion XL. Choose one' +
+        ' for Stable Diffusion 1.5.');
+      CheckRefusal(StyleBytesOf(['unet.a.attn2.to_k.lora_A.weight',
+        'unet.a.attn2.to_k.lora_B.weight'], 2048), 'style_unsupported: This' +
+        ' style is for Stable Diffusion XL. Choose one for Stable Diffusion 1.5.');
+      CheckRefusal(StyleBytesOf(['lora_unet_double_blocks_0.lora_down.weight',
+        'lora_unet_double_blocks_0.lora_up.weight']), 'style_unsupported: This' +
+        ' style is for another kind of image model.');
+      CheckRefusal(FileBytes(FixtureDir +
+        'tiny_sd15/unet/diffusion_pytorch_model.safetensors'),
+        'style_unsupported: This file holds no style (LoRA).');
+      CheckRefusal(StyleBytesOf(['lora_unet_x.lora_down.weight']),
+        'style_unsupported: This file holds no style (LoRA).');
+      CheckRefusal('not a SafeTensors file', 'style_import_invalid: This file' +
+        ' is damaged or is not a SafeTensors file. Download it again.');
+
+      Answer := Server.Refusal(csWebUIImageStylesPath, '{"name": "A", "files":' +
+        ' [{"name": "a.pt", "size": 4}]}') + ', ' +
+        Server.Refusal(csWebUIImageStylesPath, '{"name": "A", "files":' +
+        ' [{"name": "a.safetensors", "size": 4}, {"name": "b.safetensors",' +
+        ' "size": 4}]}') + ', ' +
+        Server.Refusal(csWebUIImageStylesPath, '{"name": "A", "files":' +
+        ' [{"name": "a.safetensors", "size": 1073741825}]}') + ', ' +
+        Server.Refusal(csWebUIImageStylesPath, '{"name": " ", "files":' +
+        ' [{"name": "a.safetensors", "size": 4}]}') + ', ' +
+        DeleteStyle(csAbsentId) + ', ' + DeleteStyle('..');
+      Check((Answer = '400 style_import_invalid, 400 style_import_invalid,' +
+        ' 400 style_import_invalid, 400 style_import_invalid, 404' +
+        ' style_unknown, 404 style_unknown'), 'image styles: another file' +
+        ' type, two files, more than 1 GiB, no name and an unknown style are' +
+        ' refused: ' + Answer);
+    end;
+
+    procedure RequestChecks();
+    const
+      csPrefix = '{"prompt": "x", "model": "pico-sd", "style": ';
+    begin
+      Answer := Server.Refusal('/api/image', csPrefix + '"' + KohyaId + '"}') +
+        ', ' + Server.Refusal('/api/image', csPrefix + '{"strength": 1}}') +
+        ', ' + Server.Refusal('/api/image', csPrefix + '{"id": "' + KohyaId +
+        '", "file": "x"}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "' + KohyaId +
+        '", "strength": 0.04}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "' + KohyaId +
+        '", "strength": 2.1}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "' + KohyaId +
+        '", "strength": "1"}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "../x"}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "' + csAbsentId +
+        '"}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "model": "pico-qwen",' +
+        ' "style": {"id": "' + KohyaId + '"}}') + ', ' +
+        Server.Refusal('/api/image', csPrefix + '{"id": "' + KohyaId +
+        '"}, "upload": "none"}');
+      Check((Answer = '400 style_invalid, 400 style_invalid, 400' +
+        ' style_invalid, 400 style_strength_out_of_range, 400' +
+        ' style_strength_out_of_range, 400 style_strength_out_of_range, 404' +
+        ' style_unknown, 404 style_unknown, 400 style_not_offered, 404' +
+        ' upload_unknown') and (Server.JobSystem.Jobs.Count() = 0),
+        'image styles: POST /api/image refuses a wrong style: ' + Answer);
+    end;
+
+    procedure ImageStyleRuns();
+    var
+      FirstLoadBytes, Saved: string;
+      IsDone: boolean;
+    begin
+      // The first load reads the weights once, with the style.
+      FirstLoadBytes := ImageOf(StyleField(KohyaId, '0.8'));
+      Check((FirstLoadBytes <> '') and (Pos('"Loaded Pico SD"] ', Phases) > 0) and
+        (Pos('Applying', Phases) = 0), 'image styles: a style before the first' +
+        ' load is part of it: ' + Phases);
+      Saved := '';
+      if Server.OutputOfJob() <> nil then
+        Saved := Server.OutputOfJob().Objects['settings'].Find('style').AsJSON;
+      Check(Saved = '{ "id" : "' + KohyaId + '", "name" : "Zebra", "strength" :' +
+        ' 8.0000000000000004E-001 }', 'image styles: the output keeps the' +
+        ' style''s id, name and strength: ' + Saved);
+
+      BaseBytes := ImageOf('');
+      Check((BaseBytes <> '') and (BaseBytes <> FirstLoadBytes) and
+        (Phases = '["Applying the style"] '),
+        'image styles: a request without a style removes it: ' + Phases);
+      Answer := ImageOf('');
+      Check((Answer = BaseBytes) and (Phases = '[] '), 'image styles: a second' +
+        ' image without a style is the same and reads nothing: ' + Phases);
+      StyleBytes := ImageOf(StyleField(KohyaId, '0.8'));
+      Check((StyleBytes = FirstLoadBytes) and (Phases = '["Applying the style"] '),
+        'image styles: a style after the load gives the PNG of the style before' +
+        ' it: ' + Phases);
+      Answer := ImageOf(StyleField(KohyaId, '0.80001'));
+      Check((Answer = StyleBytes) and (Phases = '[] '), 'image styles: the same' +
+        ' style and rounded strength read nothing: ' + Phases);
+      Answer := ImageOf(StyleField(KohyaId, '2'));
+      IsDone := (Answer <> '') and (Answer <> StyleBytes) and (Answer <> BaseBytes);
+      Answer := ImageOf(StyleField(PeftId, '0.8'));
+      IsDone := IsDone and (Answer <> '') and (Answer <> StyleBytes) and
+        (Answer <> BaseBytes);
+      Check(IsDone, 'image styles: another strength and another style change' +
+        ' the PNG: ' + Phases);
+
+      Failures := '';
+      CompareWithStyle(', "highres_fix": {"scale": 2}', 'the high res fix');
+      CompareWithStyle(', "width": 32, "height": 16', 'another size');
+      // An upload serves one request, so each request gets its own.
+      Saved := ImageOf(StartFields(false));
+      Answer := ImageOf(StartFields(false) + StyleField(KohyaId, '1'));
+      if (Saved = '') or (Answer = '') or (Saved = Answer) then
+        Failures := Failures + ' a start image (' + Phases + ');';
+      Saved := ImageOf(StartFields(true));
+      Answer := ImageOf(StartFields(true) + StyleField(KohyaId, '1'));
+      if (Saved = '') or (Answer = '') or (Saved = Answer) then
+        Failures := Failures + ' a mask (' + Phases + ');';
+      Check(Failures = '', 'image styles: a style acts with the high res fix,' +
+        ' another size, a start image and a mask; failed:' + Failures);
+      Check(ImageOf('') = BaseBytes, 'image styles: None gives the first PNG' +
+        ' without a style again: ' + Phases);
+    end;
+
+    procedure MisfitChecks();
+    begin
+      Answer := UploadStyle('Odd', StyleBytesOf(['lora_unet_x.lora_down.weight',
+        'lora_unet_x.lora_up.weight']), OddId);
+      ImageOf(StyleField(OddId, '1'), 'failed');
+      Check((Pos('[] The style Odd does not fit Pico SD. Choose another style or' +
+        ' None.', Phases) = 1), 'image styles: a style that does not fit fails' +
+        ' its image: ' + Phases);
+      Answer := ImageOf('');
+      Check((Answer = BaseBytes) and (Phases = '[] '), 'image styles: the' +
+        ' model stays loaded after it: ' + Phases);
+      ImageOf(StyleField(KohyaId, '1'), 'failed', 'pico-xl');
+      Check(Pos('The style Zebra does not fit Pico XL. Choose another style or' +
+        ' None.', Phases) > 0, 'image styles: a style of another model fails' +
+        ' during the load: ' + Phases);
+      ImageOf('');
+      if not RenameFile(UNetFile, UNetFile + '.away') then Phases := 'not renamed';
+      ImageOf(StyleField(KohyaId, '1'), 'failed');
+      Check((Pos('Pico SD could not be loaded', Phases) > 0) and
+        (Pos('does not fit', Phases) = 0), 'image styles: missing weights give' +
+        ' the load''s sentence: ' + Phases);
+      RenameFile(UNetFile + '.away', UNetFile);
+      Answer := ImageOf('');
+      Check((Answer = BaseBytes) and (Pos('"Loaded Pico SD"', Phases) > 0),
+        'image styles: the next image loads the model again: ' + Phases);
+    end;
+
+    procedure ReservationChecks();
+    var
+      StartTick: QWord;
+      Detail: string;
+    begin
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit('/api/image', '{' + csBase + '}');
+      QueuedId := Server.Submit('/api/image', '{' + csBase +
+        StyleField(PeftId, '1') + '}');
+      Answer := DeleteStyle(PeftId);
+      Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '');
+      Server.WaitJob(QueuedId, 'cancelled', 10000);
+      Answer := Answer + ', ' + DeleteStyle(PeftId) + ', ' + DeleteStyle(PeftId);
+      Server.WaitJob(JobId, 'done', 60000);
+      Check(Answer = '409 style_in_use, 200, 404 style_unknown',
+        'image styles: a waiting image keeps its style until it is cancelled: ' +
+        Answer);
+
+      // Stop while the weights are read again: the next image loads the model.
+      JobId := Server.Submit('/api/image', '{' + csBase +
+        StyleField(KohyaId, '1') + '}');
+      Detail := '';
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 10);
+        if Server.JobObject <> nil then
+          Detail := Server.JobObject.Get('detail', '');
+      until (Detail = 'Applying the style') or
+        (GetTickCount64() - StartTick > 20000);
+      Answer := DeleteStyle(KohyaId);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      if Server.WaitJob(JobId, 'cancelled', 10000) then
+        Answer := Answer + ', cancelled';
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Phases := '';
+      Check((Detail = 'Applying the style') and (Answer = '409 style_in_use,' +
+        ' cancelled') and (ImageOf('') = BaseBytes) and
+        (Pos('"Loaded Pico SD"', Phases) > 0), 'image styles: Stop while a' +
+        ' style is applied: ' + Detail + ' / ' + Answer + ' / ' + Phases);
+      Answer := DeleteStyle(KohyaId);
+      Check((Answer = '200') and not DirectoryExists(StyleRoot + KohyaId),
+        'image styles: a style whose image was stopped can be deleted: ' + Answer);
+    end;
+
+  begin
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-image-styles-%d', [GetProcessID()]);
+    StyleRoot := TempRoot + '/data/' + csWebUIImageStylesFolder + '/';
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    Answer := ExtractFileDir(HubLocalPath('test/pico-sd', 'model_index.json'));
+    UNetFile := Answer + '/unet/diffusion_pytorch_model.safetensors';
+    CopyFixtureTree(FixtureDir + 'tiny_sd15', Answer);
+    CopyFixtureTree(FixtureDir + 'tiny_sdxl', ExtractFileDir(
+      HubLocalPath('test/pico-xl', 'model_index.json')));
+    CopyFixtureTree(FixtureDir + 'tiny_qwenimage21', ExtractFileDir(
+      HubLocalPath('test/pico-qwen', 'model_index.json')));
+    Catalogue := nil;
+    Uploads := nil;
+    Styles := nil;
+    Server := nil;
+    try
+      StartServer();
+      UploadChecks();
+      RequestChecks();
+      ImageStyleRuns();
+      MisfitChecks();
+      ReservationChecks();
+      StopServer();
+      ForceDirectories(StyleRoot + 'upload.partial');
+      StartServer();
+      Answer := Server.Call('GET', csWebUIImageStylesPath, '');
+      Check((Pos(OddId, Answer) > 0) and (Pos('"Odd"', Answer) > 0) and
+        (Pos('Zebra', Answer) = 0) and
+        not DirectoryExists(StyleRoot + 'upload.partial'), 'image styles: a' +
+        ' restart keeps the list and drops an unfinished upload: ' + Answer);
+    finally
+      StopServer();
       HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);
     end;
@@ -20070,6 +20514,7 @@ begin
     if (ClientDir <> '') and IsAsked('ffmpeg') then FfmpegChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('video') then VideoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image') then ImageChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('image-styles') then ImageStyleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('uploads') then UploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('upscale') then UpscaleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image-edit') then ImageEditChecks(ClientDir);

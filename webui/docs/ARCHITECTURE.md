@@ -697,6 +697,17 @@ Qwen-Image has no `processor/tokenizer.json`, so the selftest copies
 `tests/fixtures/tiny_wordpiece_tokenizer.json` there (255 ids, below its
 text encoder's 300): Qwen's own BPE tokenizer is not exercised.
 
+**Image styles (`server/uwebuiimagestyles.pas`)**: `TWebUIImageStyleStore`
+owns `<data>/image-styles/` and reads it at each call, under one lock.
+`TWebUIImageStylesFeature` serves `/api/image-styles` as a subclass of
+`TWebUIFolderImports` (`server/uwebuidatasetimports.pas`), which owns the
+chunks, the position and the cancel; the subclass supplies the manifest
+check, the published item and the error codes. `CheckImageRequest` reserves
+the style, and `TWebUIImageJob.Finished` (or its destructor, when it never
+ran) releases it. `TWebUIImagePipeline.SelectStyle` runs before `Load`, so a
+first load reads the weights once, and before each image, so a request without
+a style removes the last one.
+
 **Image edit (`server/uwebuiimage.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUIImageEditFeature` serves `POST /api/image-edit` for the image entries
 with `can_edit` (`IsWebUIImageEditEntry`, passed to `FindGenerateEntry`, which

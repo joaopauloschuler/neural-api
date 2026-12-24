@@ -1175,7 +1175,7 @@ above (`MusicDefaultsJSON`): the client holds none of these numbers.
 Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 "...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
 42, "sampler": "euler", "karras_sigmas": true, "highres_fix": {"scale": 1.5,
-"strength": 0.5}}`; only `prompt` is required;
+"strength": 0.5}, "style": {"id": "...", "strength": 0.8}}`; only `prompt` is required;
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
 first preset is used. With Stable Diffusion the body may also name a picture
@@ -1216,6 +1216,10 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `highres_strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
 | 400 `highres_size_too_large` | An enlarged side is above `side_max` ("With the high res fix, 512 × 768 pixels become 768 × 1152 pixels; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
 | 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
+| 400 `style_not_offered` | `style` for a family without styles, Qwen-Image ("Qwen-Image 2.1 has no styles. Leave "style" out for this model.") |
+| 400 `style_invalid` | `style` is not an object, has no text `id`, or has a field other than `id` and `strength` |
+| 400 `style_strength_out_of_range` | The style's `strength`, rounded to 4 decimals, is not a number from 0.1 to 2 |
+| 404 `style_unknown` | No such style ("This style is no longer on the server. Choose another style or None.") |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
 | 400 `name_invalid`, `source_missing`, `source_invalid`, `image_too_large`, 404 `source_unknown`, `upload_unknown` | The image to start from, as Image Enlarge; `source_missing` only for both `upload` and `output`. Checked last, because it takes the upload |
 
@@ -1294,13 +1298,28 @@ sentence is shown. Every other field of the
 request combines with it (each offered sampler runs image to image), except
 an image to start from.
 
+Style (Stable Diffusion only, `HasStyles` in `csWebUIImageFamilies`): `style`
+names one [style](#get-apiimage-styles-post-apiimage-styles-delete-apiimage-stylesid)
+and its `strength`, 0.1 to 2, default 1; absent or `null` means none. It
+combines with every other field. The style is merged into the weights as the
+model reads them (`TStableDiffusionPipeline.AddLoRA`): another style, another
+strength or none again reads the text encoder and the UNet from their files,
+with the phase line and detail `Applying the style`. The same style and
+strength, or no style twice, read nothing. Before the read,
+`TStableDiffusionPipeline.CheckLoRA` checks the style against the model's
+files. A style that does not fit fails the job with "The style NAME does not
+fit MODEL. Choose another style or None." and a loaded model stays loaded. A
+read that fails or is stopped unloads the model. A style stays reserved until
+the job ends (`DELETE` then answers 409).
+
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
 of the prompt>`; `result` holds `checkpoint`, `stage`,
 `generating_started_ms` and at the end `output`: `settings` are the checked
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
 `guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
 sent, as `{"scale", "strength"}` with the strength used; `source` and the
-`strength` used with an image to start from; `mask` true with a mask), `info` is
+`strength` used with an image to start from; `mask` true with a mask; `style`
+when sent, as `{"id", "name", "strength"}`), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `width` and `height` the PNG's (the enlarged size with the high res fix),
@@ -1404,7 +1423,8 @@ none, and the page shows the switch only when it is there. A family that can
 start from an image adds `limits.start_image`: `{"strength_default": 0.6,
 "input_pixels_max", "input_side_max", "upload_bytes_max", "mask": true}`:
 the `_max` values are the upload store's limits, `mask` says that `mask_upload`
-works. The size multiple, the native side
+works. A family with styles adds `limits.styles`: `{"strength_min": 0.1,
+"strength_max": 2, "strength_default": 1}`. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;
@@ -1433,6 +1453,36 @@ sampler (`euler-a` and `dpm++2m-sde` included), and refuses `karras_sigmas: true
 that uses it (`"auto"` does not count: the model's own is not known before
 download). The client holds none of
 these numbers.
+
+### `GET /api/image-styles`, `POST /api/image-styles`, `DELETE /api/image-styles/<id>`
+
+A style is a LoRA file for Stable Diffusion 1.x or 2.x that the user uploaded.
+`GET` returns `{"now_ms", "styles": [{"id", "name", "size_bytes",
+"added_ms"}]}`, by name. No reply has the path of a file.
+
+To add one, POST `{"name": "Watercolour", "files": [{"name":
+"any.safetensors", "size": 151112}]}`: one `.safetensors` file of at most
+1 GiB, and a name of 1 to 80 characters. The `upload` reply, the chunks to
+`/api/image-styles/<id>?index=0&offset=N`, the position query, the repeated
+chunks and `DELETE /api/image-styles/<id>?unfinished=1` work as for
+[folder imports](#folder-imports), with `style` in place of `dataset`. The
+last chunk returns `style`, after `CheckImageStyleFile` read the names and
+shapes in the file's header:
+
+| Status, `code` | When; sentence |
+| --- | --- |
+| 400 `style_unsupported` | "This is a LoHa or LoKr style. WebUI reads LoRA styles only." |
+| 400 `style_unsupported` | "This is a DoRA style, which WebUI cannot use." |
+| 400 `style_unsupported` | Keys of a second text encoder, or a UNet text input 2048 wide: "This style is for Stable Diffusion XL. Choose one for Stable Diffusion 1.5." |
+| 400 `style_unsupported` | "This style is for another kind of image model." |
+| 400 `style_unsupported` | No LoRA pair: "This file holds no style (LoRA)." |
+| 400 `style_import_invalid` | A wrong name, file type, count or size, or a damaged file; `message` says which |
+| 500 `style_not_saved` | The style could not be written |
+
+`DELETE /api/image-styles/<id>` removes the style and its file and returns
+`{"deleted": true}`; images made with it are kept. Errors: 404
+`style_unknown`, and 409 `style_in_use` while a waiting or running image
+uses the style.
 
 ## Uploads
 
