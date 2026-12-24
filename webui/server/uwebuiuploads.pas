@@ -350,12 +350,12 @@ type
   end;
 
 // "name" and "upload" or "output" ({"kind": "image"|"upscale"|"cutout", "id"})
-// of a request into Settings.source; takes the upload last (API.md, Uploads).
+// into Settings.source; takes the upload last. IsCheckOnly: takes and adds nothing.
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
 // "name" and "upload" (an upload of Kind, wukAudio or wukVideo) of a request
 // into Settings.source; Upload is the taken upload (see API.md, Uploads).
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
@@ -2132,18 +2132,23 @@ begin
   Result := true;
 end;
 
-// Takes the upload of Kind that UploadNode names; false with source_invalid
-// or upload_unknown. From true on the caller owns Upload.FileName.
+// Takes the upload of Kind that UploadNode names (IsCheckOnly: finds it); false
+// with source_invalid or upload_unknown. A caller who took it owns its file.
 function TakeSourceUpload(UploadNode: TJSONData; Uploads: TWebUIUploadStore;
   Kind: TWebUIUploadKind; out Upload: TWebUIUpload; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
+var
+  IsThere: boolean;
 begin
   Upload := Default(TWebUIUpload);
   if not (UploadNode is TJSONString) then
     Exit(WebUIRefuse(400, 'source_invalid', Format('"upload" must be the id' +
       ' that POST %s gave. Choose the %s again.', [csUploadPaths[Kind],
       csSourceNouns[Kind]]), Status, ErrorCode, ErrorText));
-  if not Uploads.Take(UploadNode.AsString, Kind, Upload) then
+  if IsCheckOnly then
+    IsThere := Uploads.Find(UploadNode.AsString, Upload) and (Upload.Kind = Kind)
+  else IsThere := Uploads.Take(UploadNode.AsString, Kind, Upload);
+  if not IsThere then
     Exit(WebUIRefuse(404, 'upload_unknown', UploadNotHereText(Kind), Status,
       ErrorCode, ErrorText));
   Status := 200;
@@ -2165,7 +2170,7 @@ function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsCheckOnly: boolean): boolean;
 var
   UploadNode, OutputNode, NameNode, KindNode, IdNode: TJSONData;
   Item, SourceObject: TJSONObject;
@@ -2215,15 +2220,16 @@ begin
         ErrorCode, ErrorText));
     if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
       Exit(false);
+    if IsCheckOnly then Exit(true);
     SourceObject := TJSONObject.Create(['kind', Kind, 'id', Id]);
   end
   else
   begin
     // Last: from here the request owns the upload and deletes it on refusal.
     if not TakeSourceUpload(UploadNode, Uploads, wukImage, Upload, Status,
-      ErrorCode, ErrorText) then Exit(false);
+      ErrorCode, ErrorText, IsCheckOnly) then Exit(false);
     Source.FileName := Upload.FileName;
-    Source.IsUpload := true;
+    Source.IsUpload := not IsCheckOnly;
     Width := Upload.Width;
     Height := Upload.Height;
     if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
@@ -2231,6 +2237,7 @@ begin
       DeleteSourceUpload(Source);
       Exit(false);
     end;
+    if IsCheckOnly then Exit(true);
     SourceObject := TJSONObject.Create(['kind', 'upload']);
     if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
   end;

@@ -717,7 +717,15 @@ strip cannot grow to a huge picture, and lays it over white
 `GenerateFromImage` (Stable Diffusion; the base class raises) sets a
 `TStableDiffusionImg2Img` as the library pipeline's `Conditioner` for this
 image only. The pipeline gets the steps asked, the progress counts the steps
-that run (`PlannedStepCount`). The image source
+that run (`PlannedStepCount`). With `mask_upload` the same job calls
+`GenerateInpaint` instead, which sets a `TStableDiffusionInpainter`.
+`TWebUIImageFeature.CheckRequest` first checks the source (`IsCheckOnly`) and
+the mask (`CheckMask`, which decodes and fits it) and only then takes both
+uploads. `FitMask` and `FitStartImage` share the crop rectangle
+(`CentredCrop`). The library reads one pixel per latent cell, so
+`GenerateInpaint` marks every cell with a marked pixel whole; the job then
+restores the unmarked pixels with the exact mask (`PasteInpaintCrop`). It
+keeps the fitted mask as the `mask` companion. The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`

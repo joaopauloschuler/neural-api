@@ -870,7 +870,8 @@ cause is gone.
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
-an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
+an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
+marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out
 input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
@@ -1049,7 +1050,8 @@ Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
 first preset is used. With Stable Diffusion the body may also name a picture
-to start from ("Start image" below). `seed` absent or `"random"`: the
+to start from ("Start image" below) and a mask ("Change only a part"
+below). `seed` absent or `"random"`: the
 job picks one (`PickWebUISeed`, on the compute thread) and records it in
 `info.seed`. The HTTP thread checks the request:
 
@@ -1071,6 +1073,13 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
 | 400 `start_image_highres_fix` | An image to start from together with `highres_fix` ("The high res fix does not work with an image to start from. Turn "High res fix" off, or remove the image.") |
 | 400 `start_image_steps_too_few` | Steps (sent or the default) times `strength`, rounded down, is 0 (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
+| 400 `mask_without_image` | `mask_upload` without `upload` or `output` |
+| 400 `mask_not_offered` | `mask_upload` for a family that cannot start from an image, Qwen-Image; also any `mask_upload` to `POST /api/image-edit` ("Qwen-Image 2.1 cannot change only a part of an image here.") |
+| 400 `mask_invalid` | `mask_upload` is not text, or is the id in `upload` |
+| 400 `mask_size_mismatch` | The mask and the image to start from differ in size ("The marking is 16 × 16 pixels and the image is 48 × 16. Mark the part again.") |
+| 400 `mask_empty` | No pixel is marked in the centred part of the image that is used |
+| 404 `mask_unknown` | The mask upload is gone |
+| 400 `karras_sigmas_unused` | Also `karras_sigmas` true together with `mask_upload` |
 | 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
 | 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
 | 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
@@ -1093,6 +1102,25 @@ the input and the output line up. It runs the last `Trunc(steps * strength)`
 steps (`Img2ImgStepCount`). Every sampler, the negative prompt, guidance and
 the seed work as without a picture. The upload is deleted when the job ends;
 an output source is copied, never changed.
+
+Change only a part (`limits.start_image.mask`; the library's
+`TStableDiffusionInpainter` on a normal, 4-channel UNet): a request with a
+start image may add `"mask_upload": "<id>"`, a picture from
+`POST /api/uploads` with exactly the size of the start image. White means
+regenerate, black keep; a pixel is marked from gray 128 up, and alpha is
+ignored. The request checks everything before it takes either upload, so a
+refusal leaves both waiting. The mask gets the same centred crop as the
+picture and the size of the image; a pixel is marked when any mask pixel it
+covers is, so thin strokes stay. After the steps the job puts the input's own
+pixels back wherever the mask is black. These are the pixels of the cropped
+and resized input (`input_url`), not those of the full-size file. The fitted
+mask, black and white, is kept as `mask_url`; `input_url` and `mask_url` sent
+again as `upload` and `mask_upload` match in size. The Karras schedule is off
+with a mask: the job records `karras_sigmas: false` in `settings` and `info`,
+also when it is the model's default. `strength`, its default and the steps
+that run are those of a start image; at strength 1 the marked part starts from
+pure noise. The edge of the marking is hard (no feathering). Both uploads are
+deleted when the job ends.
 
 Sampler (Stable Diffusion only; the ids and names are the library's
 `csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
@@ -1143,7 +1171,7 @@ of the prompt>`; `result` holds `checkpoint`, `stage`,
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
 `guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
 sent, as `{"scale", "strength"}` with the strength used; `source` and the
-`strength` used with an image to start from), `info` is
+`strength` used with an image to start from; `mask` true with a mask), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `width` and `height` the PNG's (the enlarged size with the high res fix),
@@ -1245,8 +1273,9 @@ Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, th
 scales the page offers and the largest a request may ask; Qwen-Image has
 none, and the page shows the switch only when it is there. A family that can
 start from an image adds `limits.start_image`: `{"strength_default": 0.6,
-"input_pixels_max", "input_side_max", "upload_bytes_max"}`, the last three the
-upload store's limits. The size multiple, the native side
+"input_pixels_max", "input_side_max", "upload_bytes_max", "mask": true}`: the
+three are the upload store's limits, `mask` says that `mask_upload` works. The
+size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;

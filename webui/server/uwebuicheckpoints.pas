@@ -1351,7 +1351,7 @@ begin
       WebUISettingNumber(csWebUIImageDefaultStartStrength),
       'input_pixels_max', csWebUIMaxUploadPixels,
       'input_side_max', csWebUIMaxUploadSide,
-      'upload_bytes_max', csWebUIMaxUploadBytes]));
+      'upload_bytes_max', csWebUIMaxUploadBytes, 'mask', true]));
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;
