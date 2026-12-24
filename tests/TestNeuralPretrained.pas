@@ -41258,7 +41258,7 @@ var
   DeviceId: cl_device_id;
   ParallelPos: integer;
   BytesOff, BytesOn, SharedBytes, PrivateBytes: int64;
-  SharedLayerCount: integer;
+  SharedLayerCount, LayerPos: integer;
   CountsOff, CountsOn: array[0..2] of int64;
 
   // One profiled decode of the current net: uploads, downloads and implicit
@@ -41322,6 +41322,13 @@ begin
       SharedLayerCount := Decoder.Net.OpenCLSharedOutputLayerCount();
       SharedBytes := Decoder.Net.OpenCLSharedOutputBytes();
       PrivateBytes := Decoder.Net.OpenCLSharedOutputPrivateBytes();
+      // An upsample folded into its convolution never runs, so without sharing
+      // it allocates no output buffer.
+      for LayerPos := 0 to Decoder.Net.GetLastLayerIdx() do
+        if (Decoder.Net.Layers[LayerPos] is TNNetDeMaxPool) and
+          (Decoder.Net.Layers[LayerPos].ForwardGPUCnt = 0) and
+          Decoder.Net.OpenCLOutputInSharedSlot(LayerPos) then
+          Dec(PrivateBytes, Decoder.Net.Layers[LayerPos].Output.GetMemSize());
       CountProfiledDecode(CountsOn, WholeOn);
       Decoder.DecodeTiled(Latent, TiledOn, 48, 32);
       WriteLn('  Qwen-Image-2.1 VAE 4x4 net, parallel=', Decoder.Parallel,
