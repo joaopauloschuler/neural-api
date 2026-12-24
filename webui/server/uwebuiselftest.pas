@@ -7431,6 +7431,202 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The name the user gives a result: the stored field, the refusals and the sections of a recording.
+  procedure NamedOutputChecks();
+  const
+    // UTF-8 bytes: "Ol<a acute> <CJK> <emoji>" and characters no file name may have.
+    csName = 'Ol'#$C3#$A1' '#$E4#$B8#$96' '#$F0#$9F#$98#$80' a/b: "c"? \ <d>';
+  var
+    TempRoot, Dir, PlainId, FirstId, SecondId, ThirdId, Before, Facts, ErrorCode,
+      ErrorText: string;
+    Store, SecondStore: TWebUIOutputStore;
+    Item: TJSONObject;
+    Status: integer;
+    IsBlocked, IsDone: boolean;
+
+    // A transcript; a section of recording "r" when Part > 0.
+    function Publish(Part: integer): string;
+    var
+      ItemSettings, ItemInfo: TJSONObject;
+    begin
+      Sleep(2);   // created_ms orders the items
+      Result := Store.AllocateId('transcript');
+      WriteTextFile(Store.TempFileName('transcript', Result, 'txt'), 'text');
+      ItemSettings := TJSONObject.Create;
+      if Part > 0 then
+        ItemSettings.Add('recording', TJSONObject.Create(['id', 'r', 'part', Part]));
+      ItemInfo := TJSONObject.Create(['preview', 'text']);
+      try
+        Item := Store.Publish('transcript', Result, 'txt', '', '', ItemSettings, ItemInfo);
+        Facts := Item.Get('name_by_user', '-');
+        FreeAndNil(Item);
+      finally
+        ItemSettings.Free;
+        ItemInfo.Free;
+      end;
+    end;
+
+    // "<status> <error.code> <name in the answer>" of SetNameByUser; '-': no such field.
+    function SetName(const Kind, Id, Name: string): string;
+    begin
+      Store.SetNameByUser(Kind, Id, Name, Item, Status, ErrorCode, ErrorText);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+      if Item <> nil then Result := Result + ' ' + Item.Get('name_by_user', '-');
+      FreeAndNil(Item);
+    end;
+
+    function NameOf(FromStore: TWebUIOutputStore; const Id: string): string;
+    begin
+      Item := FromStore.ItemJSON('transcript', Id);
+      if Item = nil then Exit('no item');
+      Result := Item.Get('name_by_user', '-');
+      FreeAndNil(Item);
+    end;
+
+    // The names in the list with texts, newest first.
+    function ListedNames(): string;
+    var
+      Items: TJSONArray;
+      ItemPos, Total: integer;
+    begin
+      Items := Store.ListJSON('transcript', 0, 100, Total);
+      Store.AddMainTexts('transcript', Items, MaxInt);
+      Result := '';
+      for ItemPos := 0 to Items.Count - 1 do
+        Result := Result + Items.Objects[ItemPos].Get('name_by_user', '-') + '|';
+      Items.Free;
+    end;
+
+    function Sidecar(const Id: string): string;
+    begin
+      Result := Dir + Id + '.json';
+    end;
+
+    // Corrects (IsRestore: restores) the text at Revision.
+    function Correct(const Id: string; Revision: integer; IsRestore: boolean): boolean;
+    var
+      Files: TWebUICorrectedFiles;
+      IsKeepLimitReached: boolean;
+    begin
+      Files := nil;
+      if not IsRestore then
+      begin
+        SetLength(Files, 1);
+        Files[0].Name := '';
+        Files[0].Extension := 'txt';
+        Files[0].Text := 'fixed';
+      end;
+      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files, 'fixed', Item,
+        IsKeepLimitReached) = wcrDone;
+      FreeAndNil(Item);
+    end;
+
+    // Data in which only this sidecar has a name.
+    procedure WriteName(const Id, NameJSON: string);
+    begin
+      WriteTextFile(Sidecar(Id), StringReplace(FileBytes(Sidecar(Id)), '{',
+        '{"name_by_user": ' + NameJSON + ',', []));
+    end;
+
+    procedure CheckFacts(const Expected, What: string);
+    begin
+      Check(Facts = Expected, 'name: ' + What + ': ' + Facts);
+    end;
+
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-name-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 20);
+    try
+      Dir := Store.KindDir('transcript');
+      PlainId := Publish(0);
+      Before := FileBytes(Sidecar(PlainId));
+      Facts := SetName('transcript', PlainId, ' ');
+      Check((Facts = '200  -') and (FileBytes(Sidecar(PlainId)) = Before),
+        'name: an empty name leaves a sidecar without a name as it is: ' + Facts);
+      Facts := SetName('transcript', PlainId, '  ' + csName + ' ');
+      CheckFacts('200  ' + csName, 'a name is trimmed and stored as typed');
+      SecondStore := TWebUIOutputStore.Create(TempRoot + '/outputs', 20);
+      Facts := NameOf(SecondStore, PlainId) + '|' + ListedNames();
+      SecondStore.Free;
+      CheckFacts(csName + '|' + csName + '|', 'a new store object and the list give it');
+      IsDone := Store.SetKeptByUser('transcript', PlainId, true, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+      IsDone := Store.SetKeptByUser('transcript', PlainId, false, Item, Status, ErrorCode, ErrorText)
+        and IsDone;
+      FreeAndNil(Item);
+      Facts := NameOf(Store, PlainId);
+      IsDone := Correct(PlainId, 0, false) and IsDone;
+      Facts := Facts + '|' + NameOf(Store, PlainId);
+      IsDone := Correct(PlainId, 1, true) and IsDone;
+      Facts := Facts + '|' + NameOf(Store, PlainId);
+      Check(IsDone and (Facts = csName + '|' + csName + '|' + csName),
+        'name: it survives Keep on and off, a correction and its undo: ' + Facts);
+      Facts := SetName('transcript', PlainId, DupeString(#$C3#$A1, 80));
+      CheckFacts('200  ' + DupeString(#$C3#$A1, 80), '80 characters replace the name');
+      Facts := SetName('transcript', PlainId, DupeString(#$C3#$A1, 81)) + '|' +
+        SetName('transcript', PlainId, 'a'#10'b') + '|' +
+        SetName('transcript', PlainId, 'a'#$FF'b') + '|' +
+        SetName('synth_render', PlainId, 'a') + '|' + SetName('video', PlainId, 'a') + '|' +
+        SetName('transcript', '20990101-000000-000', 'a') + '|' +
+        SetName('transcript', '../transcript', 'a');
+      CheckFacts('400 name_invalid|400 name_invalid|400 name_invalid|400 not_nameable|' +
+        '404 unknown_output|404 unknown_output|404 unknown_output', 'the refusals');
+      Before := FileBytes(Sidecar(PlainId));
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(Sidecar(PlainId) + '.tmp');
+      Facts := SetName('transcript', PlainId, 'other');
+      RemoveDir(Sidecar(PlainId) + '.tmp');
+      Check(IsBlocked and (Facts = '500 name_not_saved') and
+        (FileBytes(Sidecar(PlainId)) = Before), 'name: a failed write leaves the old sidecar: ' +
+        Facts);
+      Facts := SetName('transcript', PlainId, '');
+      Check((Facts = '200  -') and (Pos('name_by_user', FileBytes(Sidecar(PlainId))) = 0),
+        'name: an empty name removes the field: ' + Facts);
+      WriteName(PlainId, '5');
+      Facts := NameOf(Store, PlainId);
+      CheckFacts('-', 'a stored name that is not a text does not count');
+      Store.Delete('transcript', PlainId);
+
+      FirstId := Publish(1);
+      SecondId := Publish(2);
+      SetName('transcript', FirstId, 'whole');
+      ThirdId := Publish(3);
+      CheckFacts('whole', 'a new section takes over the name of its recording');
+      Facts := ListedNames();
+      CheckFacts('whole|whole|whole|', 'the sections have one name');
+      PlainId := Publish(0);
+      CheckFacts('-', 'a text of no recording takes over none');
+      Store.Delete('transcript', PlainId);
+      IsBlocked := CreateDir(Sidecar(FirstId) + '.tmp');
+      Facts := SetName('transcript', ThirdId, 'other') + '|' + ListedNames();
+      RemoveDir(Sidecar(FirstId) + '.tmp');
+      Check(IsBlocked and (Facts = '500 name_not_saved|whole|whole|whole|'),
+        'name: a failed write of one section changes none: ' + Facts);
+      Facts := SetName('transcript', SecondId, '') + '|' + ListedNames();
+      CheckFacts('200  -|-|-|-|', 'an empty name removes it from all sections');
+
+      WriteName(FirstId, '"old"');
+      WriteName(SecondId, '"new"');
+      Facts := NameOf(Store, FirstId) + '|' + ListedNames();
+      CheckFacts('new|new|new|new|', 'the newest named section names the recording');
+      IsBlocked := CreateDir(Sidecar(ThirdId) + '.tmp');
+      IsDone := Store.Delete('transcript', SecondId, nil, Status, ErrorCode, ErrorText);
+      RemoveDir(Sidecar(ThirdId) + '.tmp');
+      Facts := ErrorCode + ' ' + ListedNames();
+      Check(IsBlocked and not IsDone and (Facts = 'name_not_saved new|new|new|'),
+        'name: the section with the name stays while the name cannot be copied: ' + Facts);
+      Store.Delete('transcript', SecondId);
+      Facts := ListedNames();
+      CheckFacts('new|new|', 'deleting the section with the name leaves it on the others');
+    finally
+      Item.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // The store and the sections of a recording: the cap (8 here), Keep (4 of 8) and the first correction.
   procedure RecordingKeepChecks();
   var
@@ -22117,7 +22313,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Calls: array[0..1] of THttpCallThread;
     Plain, Hostile: TStringArray;
     TempRoot, SpeechId, MusicId, ImageId, BrokenId, Mp3Name, ErrorCode,
-      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId: string;
+      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId, Codes: string;
     Fake: TWebUIFfmpeg;
     FakeFeature: TWebUIFfmpegFeature;
     FakeRun: TWebUIFfmpegRun;
@@ -22226,7 +22422,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
         '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
         ' 404');
-      // One POST route serves "keep" and "mp3" (the MP3 checks follow).
+      // One POST route serves "keep", "name" and "mp3" (the MP3 checks follow).
       Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
         SpeechId + '/keep', '{"keep": true}'));
       Check((Server.Code = 200) and (Reply <> nil) and
@@ -22255,6 +22451,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '{"keep": true}') = '404 unknown_output') and
         (Server.Refusal('/api/outputs/video/' + SpeechId + '/keep',
         '{"keep": true}') = '404 '), 'keep: the refusals of the route');
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/name', '{"name": " caf\u00e9 '#$C3#$A9' "}'));
+      // Through a string: fpjson returns UTF8String, which the compiler converts to compare.
+      Codes := '';
+      if Reply <> nil then Codes := Reply.Objects['output'].Get('name_by_user', '');
+      Check((Server.Code = 200) and (Codes = 'caf'#$C3#$A9' '#$C3#$A9) and
+        (Reply.Get('now_ms', int64(0)) > 0) and
+        Reply.Objects['output'].Get('kept_by_user', false),
+        'name: POST .../name answers the named output, still marked Keep: ' + Codes);
+      Reply.Free;
+      Codes := Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{}') + '|' +
+        Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{"name": null}') + '|' +
+        Server.Refusal('/api/outputs/speech/' + SpeechId + '/name', '{"name": 5}') + '|' +
+        Server.Refusal('/api/outputs/synth_render/' + SpeechId + '/name', '{"name": "a"}') + '|' +
+        Server.Refusal('/api/outputs/speech/20990101-000000-000/name', '{"name": "a"}') + '|' +
+        Server.Refusal('/api/outputs/video/' + SpeechId + '/name', '{"name": "a"}');
+      Check(Codes = '400 name_invalid|400 name_invalid|400 name_invalid|400 not_nameable|' +
+        '404 unknown_output|404 ', 'name: the refusals of the route: ' + Codes);
       ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
       Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
         'ffmpeg: an output that is not a sound clip is 400 not_audio');
@@ -22777,6 +22991,7 @@ begin
     if IsAsked('outputs') then CorrectedOutputChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();
     if IsAsked('kept-outputs') then RecordingKeepChecks();
+    if IsAsked('kept-outputs') then NamedOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);

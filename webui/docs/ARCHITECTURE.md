@@ -587,7 +587,7 @@ joins them for the MP3. `TWebUIFfmpegFeature` adds `ffmpeg` to
 `GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`.
 `TWebUIOutputsFeature` owns the only `POST` route below `/api/outputs/`, because
 `FindRoute` uses the first of two routes with the same method and prefix: its
-`HandlePost` answers `keep` and passes every other request to `Mp3Handler`,
+`HandlePost` answers `keep` and `name` and passes every other request to `Mp3Handler`,
 which `TWebUIFfmpegFeature.RegisterRoutes` sets. The MP3 is made on the
 HTTP thread, under one lock (one encode at a time, so a second request finds
 the file), into `TempFileName(kind, id, 'mp3')`, which must exist and not be

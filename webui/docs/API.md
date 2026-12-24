@@ -968,11 +968,14 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_total` counts those the user marked Keep (route below),
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
-Keep has `"kept_by_user": true`; other items lack the field.
+Keep has `"kept_by_user": true`; other items lack the field. A result the user
+named has `"name_by_user": "Interview Ana"`; other items lack the field.
 
 The transcripts of one recording (the same `settings.recording.id`) are kept and
 deleted by the cap together: a mark on one section shows on all, and a new section
-takes over the mark, also above `kept_by_user_max`. All three numbers count
+takes over the mark, also above `kept_by_user_max`. A recording also has one name,
+which a new section takes over; if the stored names differ, that of the newest named
+section counts. All three numbers count
 transcripts, so a recording of 12 sections counts as 12. `DELETE` deletes one section.
 
 Speech `info`: `truncated` (a part was cut to the
@@ -987,7 +990,8 @@ refuses such an id with 404 `unknown_output`. When a file cannot be deleted, or
 a folder has such a name, it answers 500 `output_not_deleted` with the folder
 in the sentence, and the output stays listed; the same `DELETE` works once the
 cause is gone. So does 500 `keep_not_saved`: the section holds the only Keep mark
-of its recording, and the server could not copy it to the other sections.
+of its recording, and the server could not copy it to the other sections. 500
+`name_not_saved` says the same of the name.
 
 **Texts of the transcripts.** `GET /api/outputs/transcript?texts=1` (with
 `limit` and `offset` as above) adds `"text"`, the whole text file, to each item
@@ -1029,6 +1033,23 @@ that made the output does not follow the mark; read the item or the list.
 | 409 `keep_limit` | "This needs 12 of the 100 places for kept results of this kind, and 95 are taken. Turn off Keep on others, then try again." (12: the stored sections of the recording; 1 for another output) |
 | 500 `keep_not_saved` | A sidecar could not be written; the marks stay as they were |
 
+### `POST /api/outputs/<kind>/<id>/name`
+
+Body `{"name": "Interview Ana"}` gives the output a name, `{"name": ""}` removes it.
+The server trims the name and stores it as `name_by_user`; no file is renamed, and
+the name may contain characters that a file name cannot. For a section of a recording
+the name goes to all its stored sections. Keep, a correction and its undo leave the
+name as it is. The answer is `{"now_ms", "output"}` with the item as `GET .../<id>`
+gives it. The `result.output` of the job that made the output does not follow.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `name_invalid` | `name` is missing, not a text, longer than 80 characters, or contains a line break, a control character or a text-direction mark |
+| 400 `not_nameable` | The kind is `synth_render` |
+| 404 (none) | Another kind |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 500 `name_not_saved` | A sidecar could not be written; the names stay as they were |
+
 ### `POST /api/outputs/<kind>/<id>/mp3`
 
 The MP3 of an output whose file is a WAV (Speak and Music), made by ffmpeg on
@@ -1055,7 +1076,7 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 | Status | `error.code` | When |
 | --- | --- | --- |
-| 404 | (none) | Another kind, or a last part other than `mp3` and `keep` |
+| 404 | (none) | Another kind, or a last part other than `mp3`, `keep` and `name` |
 | 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
 | 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
 | 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |

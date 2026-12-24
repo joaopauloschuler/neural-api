@@ -27,7 +27,8 @@ Coded by Claude (AI).
 //                        .tmp files and published by rename;
 //   TWebUIOutputsFeature GET /api/outputs/<kind>[/<id>],
 //                        DELETE /api/outputs/<kind>/<id> and
-//                        POST /api/outputs/<kind>/<id>/keep for every kind;
+//                        POST /api/outputs/<kind>/<id>/keep and .../name
+//                        for every kind;
 //   TWebUIOpenCLSession  the base of a loaded session: the OpenCL device the
 //                        engine settings choose, or the CPU and why;
 //   TWebUIOutputJob      a compute job that writes one output into a
@@ -69,6 +70,8 @@ const
   // The most text, in bytes, that GET /api/outputs/transcript?texts=1 answers with.
   csWebUIOutputTextsMaxBytes = 4 * 1024 * 1024;
   csWebUIMaxOutputIdLength = 64;
+  // The most characters of the name the user gives a result.
+  csWebUIMaxOutputNameChars = 80;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
   csWebUIFilesURL = '/files/';
   // The second sentence of a refused Advanced number of a generation request.
@@ -116,11 +119,12 @@ type
     // Deletes the companions, the main file, then the sidecar; true when no <id>.* is left. While a
     // sidecar lists the item, stops at the first file that stays. Caller holds FLock.
     function DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
-    // The readable sidecars of Kind, newest first, a Keep mark on every section of its recording.
-    // Free them with FreeSidecars. Caller holds FLock.
+    // The readable sidecars of Kind, newest first; the sections of a recording all have its Keep mark and its
+    // name, that of the newest named section. Free them with FreeSidecars. Caller holds FLock.
     function ReadAllSidecars(const Kind: string): TFPList;
-    // Whether a stored section of the recording is marked Keep. Caller holds FLock.
-    function IsRecordingKept(const Kind, RecordingId: string): boolean;
+    // Gives Item, a section of a recording, the Keep mark and the name of the recording's stored
+    // sections, if any; leaves another item alone. Caller holds FLock.
+    procedure CopyRecordingFields(const Kind: string; Item: TJSONObject);
     // The ids of all sections of Id's recording, else only Id; none when Id is not listed. IsKept: whether
     // these are marked Keep; KeptTotal: the marked items of Kind. Caller holds FLock.
     function SectionIdsOf(const Kind, Id: string; out IsKept: boolean; out KeptTotal: integer): TStringArray;
@@ -149,8 +153,8 @@ type
     // Renames TempFileName to ItemFileName while the published item Kind/Id
     // exists; else deletes the temporary file and returns false.
     function PublishItemFile(const Kind, Id, Extension: string): boolean;
-    // Renames <id>.<Extension>.tmp and the companions' .tmp, writes <id>.json (Settings, Info, the Keep mark
-    // of its recording, also above the limit), applies the cap; returns the item JSON (caller frees).
+    // Renames <id>.<Extension>.tmp and the companions' .tmp, writes <id>.json (Settings, Info, the Keep mark,
+    // also above the limit, and name of its recording), applies the cap; returns the item JSON (caller frees).
     function Publish(const Kind, Id, Extension, CheckpointId,
       CheckpointName: string; Settings, Info: TJSONObject;
       const Companions: TWebUIOutputCompanions = nil): TJSONObject;
@@ -170,8 +174,12 @@ type
     function SetKeptByUser(const Kind, Id: string; IsKept: boolean;
       out Item: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
+    // Names the item, with all sections of its recording, Name (trimmed), or removes the name when that is
+    // empty; true with the item JSON (caller frees), else false with the refusal.
+    function SetNameByUser(const Kind, Id, Name: string; out Item: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // The item with the texts of the main file and of its companion CompanionName ('' when it has none), all
-    // of one revision. Its Keep mark is only the one in its own sidecar.
+    // of one revision. Its Keep mark and name are only those in its own sidecar.
     function ItemWithTexts(const Kind, Id, CompanionName: string;
       out MainText, CompanionText: string): TJSONObject;
     // Adds "text", the main file, to the listed Outputs of Kind, up to MaxBytes in total; drops deleted ones.
@@ -203,7 +211,7 @@ type
   end;
 
   // GET /api/outputs/<kind>[?limit=N][&texts=1], GET /api/outputs/<kind>/<id>,
-  // DELETE /api/outputs/<kind>/<id>, POST /api/outputs/<kind>/<id>/keep.
+  // DELETE /api/outputs/<kind>/<id>, POST /api/outputs/<kind>/<id>/keep and .../name.
   // The store is not owned.
   TWebUIOutputsFeature = class(TWebUIFeature)
   private
@@ -217,10 +225,11 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    procedure HandleKeep(ARequest: TFPHTTPConnectionRequest;
-      AResponse: TFPHTTPConnectionResponse; const Kind, Id: string);
+    // FieldName: "keep" or "name", the last part of the path and the field of the body.
+    procedure HandleKeepOrName(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const Kind, Id, FieldName: string);
     // The only POST route below /api/outputs/: FindRoute never reaches a second
-    // one of the same prefix. All but "keep" goes to Mp3Handler.
+    // one of the same prefix. All but "keep" and "name" goes to Mp3Handler.
     procedure HandlePost(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
@@ -621,6 +630,7 @@ const
   csSidecarExtension = '.json';
   csTempExtension = '.tmp';
   csKeptByUserField = 'kept_by_user';
+  csNameByUserField = 'name_by_user';
   // {"revision", "original": {"file", "companions", "bytes", "preview"}};
   // "original" is absent while the original files are the item's files.
   csCorrectionField = 'correction';
@@ -655,6 +665,15 @@ function RefuseUnknownOutput(out Status: integer;
 begin
   Result := WebUIRefuse(404, 'unknown_output', 'There is no such output; it' +
     ' may be deleted already. Reload the page to see the current list.',
+    Status, ErrorCode, ErrorText);
+end;
+
+function RefuseInvalidName(out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := WebUIRefuse(400, 'name_invalid', Format('The name can have at most %d' +
+    ' characters, with no line breaks, control characters or text-direction marks.' +
+    ' Type another name, or leave it empty to remove it.', [csWebUIMaxOutputNameChars]),
     Status, ErrorCode, ErrorText);
 end;
 
@@ -1055,6 +1074,24 @@ begin
   Result := (Node is TJSONBoolean) and Node.AsBoolean;
 end;
 
+// Whether the user gave the item of Sidecar a name (only a valid text counts).
+function IsNamedByUser(Sidecar: TJSONObject): boolean;
+var
+  Node: TJSONData;
+begin
+  Node := Sidecar.Find(csNameByUserField);
+  Result := (Node is TJSONString) and
+    IsWebUIDisplayText(Node.AsString, csWebUIMaxOutputNameChars);
+end;
+
+// Target's Name becomes a copy of Source's, or absent when Source has none.
+procedure CopyField(Source, Target: TJSONObject; const Name: string);
+begin
+  if Source = Target then exit;
+  Target.Delete(Name);
+  if Source.Find(Name) <> nil then Target.Add(Name, Source.Find(Name).Clone);
+end;
+
 function RecordingIdOf(Item: TJSONObject): string;
 var
   Recording: TJSONObject;
@@ -1118,6 +1155,7 @@ begin
   Result := ReadStoredSidecar(Kind, Id);
   if Result = nil then exit;
   if not IsKeptByUser(Result) then Result.Delete(csKeptByUserField);
+  if not IsNamedByUser(Result) then Result.Delete(csNameByUserField);
   Result.Delete('url');
   Result.Add('url', csWebUIFilesURL + Kind + '/' + Result.Get('file', ''));
   AddCompanionURLs(Result, Kind, Id);
@@ -1129,7 +1167,8 @@ var
   Id: string;
   Sidecar: TJSONObject;
   KeptRecordings: TStringList;
-  ItemPos: integer;
+  NamedRecordings: TStringList;   // the objects: the named sections, newest first
+  ItemPos, NamedPos: integer;
 begin
   Result := TFPList.Create;
   if FindFirst(KindDir(Kind) + '*' + csSidecarExtension, faAnyFile, Info) = 0 then
@@ -1145,12 +1184,15 @@ begin
   end;
   Result.Sort(@CompareSidecarsNewestFirst);
   KeptRecordings := TStringList.Create;
+  NamedRecordings := TStringList.Create;
   try
     for ItemPos := 0 to Result.Count - 1 do
     begin
       Sidecar := TJSONObject(Result[ItemPos]);
-      if IsKeptByUser(Sidecar) and (RecordingIdOf(Sidecar) <> '') then
-        KeptRecordings.Add(RecordingIdOf(Sidecar));
+      if RecordingIdOf(Sidecar) = '' then continue;
+      if IsKeptByUser(Sidecar) then KeptRecordings.Add(RecordingIdOf(Sidecar));
+      if IsNamedByUser(Sidecar) then
+        NamedRecordings.AddObject(RecordingIdOf(Sidecar), Sidecar);
     end;
     for ItemPos := 0 to Result.Count - 1 do
     begin
@@ -1158,23 +1200,32 @@ begin
       if not IsKeptByUser(Sidecar) and
         (KeptRecordings.IndexOf(RecordingIdOf(Sidecar)) >= 0) then
         Sidecar.Add(csKeptByUserField, true);
+      NamedPos := NamedRecordings.IndexOf(RecordingIdOf(Sidecar));
+      if NamedPos >= 0 then
+        CopyField(TJSONObject(NamedRecordings.Objects[NamedPos]), Sidecar, csNameByUserField);
     end;
   finally
+    NamedRecordings.Free;
     KeptRecordings.Free;
   end;
 end;
 
-function TWebUIOutputStore.IsRecordingKept(const Kind, RecordingId: string): boolean;
+procedure TWebUIOutputStore.CopyRecordingFields(const Kind: string; Item: TJSONObject);
 var
   Sidecars: TFPList;
   ItemPos: integer;
+  RecordingId: string;
 begin
-  Result := false;
+  RecordingId := RecordingIdOf(Item);
   if RecordingId = '' then exit;
   Sidecars := ReadAllSidecars(Kind);
   for ItemPos := 0 to Sidecars.Count - 1 do
     if RecordingIdOf(TJSONObject(Sidecars[ItemPos])) = RecordingId then
-      Result := IsKeptByUser(TJSONObject(Sidecars[ItemPos]));
+    begin
+      CopyField(TJSONObject(Sidecars[ItemPos]), Item, csKeptByUserField);
+      CopyField(TJSONObject(Sidecars[ItemPos]), Item, csNameByUserField);
+      break;
+    end;
   FreeSidecars(Sidecars);
 end;
 
@@ -1413,8 +1464,7 @@ begin
           CompanionNames.Add(Companions[CompanionPos].Name,
             Id + '.' + Companions[CompanionPos].Extension);
       end;
-      if IsRecordingKept(Kind, RecordingIdOf(Sidecar)) then
-        Sidecar.Add(csKeptByUserField, true);
+      CopyRecordingFields(Kind, Sidecar);
       SaveTextFile(SidecarTemp, Sidecar.FormatJSON());
       // The sidecar last: an item is listed only once all its files are there.
       IsRenamed := RenameFile(TempFileName(Kind, Id, Extension), FileName);
@@ -1510,9 +1560,7 @@ begin
   FLock.Enter;
   try
     Result := ReadSidecar(Kind, Id);
-    if (Result <> nil) and not IsKeptByUser(Result) and
-      IsRecordingKept(Kind, RecordingIdOf(Result)) then
-      Result.Add(csKeptByUserField, true);
+    if Result <> nil then CopyRecordingFields(Kind, Result);
   finally
     FLock.Leave;
   end;
@@ -1577,6 +1625,7 @@ begin
     end;
     if (Item <> nil) and IsKeptByUser(Listed) and not IsKeptByUser(Item) then
       Item.Add(csKeptByUserField, true);
+    if Item <> nil then CopyField(Listed, Item, csNameByUserField);
     // The item of the text: a correction may have changed its url since the listing.
     Outputs.Delete(ItemPos - 1);
     if Item = nil then
@@ -1621,13 +1670,6 @@ var
   SectionIds: TStringArray;
   FilePos, KeptTotal: integer;
   IsCorrected, IsKept, IsWithoutKeep: boolean;
-
-  // Target's Name becomes a copy of Source's, or absent when Source has none.
-  procedure CopyField(Source, Target: TJSONObject; const Name: string);
-  begin
-    Target.Delete(Name);
-    if Source.Find(Name) <> nil then Target.Add(Name, Source.Find(Name).Clone);
-  end;
 
   procedure DeleteNamed(Names: TStringList);
   var
@@ -1795,6 +1837,47 @@ begin
   end;
 end;
 
+function TWebUIOutputStore.SetNameByUser(const Kind, Id, Name: string;
+  out Item: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  SectionIds: TStringArray;
+  IsKept: boolean;
+  KeptTotal: integer;
+  NewName: TJSONData;
+begin
+  Item := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  if Kind = csWebUISynthRenderKind then
+    Exit(WebUIRefuse(400, 'not_nameable', 'The temporary previews of Synth Music' +
+      ' cannot have a name. Export the take, then name the result.', Status,
+      ErrorCode, ErrorText));
+  if (Trim(Name) <> '') and not IsWebUIDisplayText(Name, csWebUIMaxOutputNameChars) then
+    Exit(RefuseInvalidName(Status, ErrorCode, ErrorText));
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  NewName := nil;
+  if Trim(Name) <> '' then NewName := TJSONString.Create(Trim(Name));
+  FLock.Enter;
+  try
+    SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
+    if SectionIds = nil then
+      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+    if not WriteFieldToItems(Kind, SectionIds, csNameByUserField, NewName) then
+      Exit(WebUIRefuse(500, 'name_not_saved', Format('The name could not be saved in' +
+        ' %s. Free some disk space or check the folder''s rights, then try again.',
+        [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode, ErrorText));
+    Item := ItemJSON(Kind, Id);
+    Result := Item <> nil;
+    if not Result then RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+  finally
+    FLock.Leave;
+    NewName.Free;
+  end;
+end;
+
 function TWebUIOutputStore.Delete(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
 var
   Status: integer;
@@ -1809,6 +1892,21 @@ var
   SectionIds: TStringArray;
   IsKept: boolean;
   KeptTotal: integer;
+
+  // Gives every section the name that the item shows; false when that cannot be saved.
+  function CopyNameToSections(): boolean;
+  var
+    Item: TJSONObject;
+  begin
+    Item := ItemJSON(Kind, Id);
+    try
+      Result := (Item = nil) or WriteFieldToItems(Kind, SectionIds, csNameByUserField,
+        Item.Find(csNameByUserField));
+    finally
+      Item.Free;
+    end;
+  end;
+
 begin
   Status := 200;
   ErrorCode := '';
@@ -1821,7 +1919,7 @@ begin
     if (FPendingIds.IndexOf(Kind + '/' + Id) >= 0) or
       not FileExists(KindDir(Kind) + Id + csSidecarExtension) then
       Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    // Its sidecar may hold the only mark of the recording: without a copy the cap could delete the others.
+    // Its sidecar may hold the only mark or name of the recording: the others get a copy first.
     if Kind = 'transcript' then
     begin
       SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
@@ -1830,6 +1928,11 @@ begin
           ' could not be saved in %s. Free some disk space or check the folder''s rights, then delete' +
           ' the result again.', [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode,
           ErrorText));
+      if (Length(SectionIds) > 1) and not CopyNameToSections() then
+        Exit(WebUIRefuse(500, 'name_not_saved', Format('The name of the other sections of this' +
+          ' recording could not be saved in %s. Free some disk space or check the folder''s rights,' +
+          ' then delete the result again.', [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status,
+          ErrorCode, ErrorText));
     end;
     Result := DeleteItemFiles(Kind, Id, ExpectedFiles);
     if not Result then
@@ -2061,20 +2164,27 @@ begin
     'kind', Kind, 'id', Id, 'deleted', true]));
 end;
 
-procedure TWebUIOutputsFeature.HandleKeep(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const Kind, Id: string);
+procedure TWebUIOutputsFeature.HandleKeepOrName(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const Kind, Id, FieldName: string);
 var
   RequestObject, Item: TJSONObject;
-  KeepNode: TJSONData;
+  Value: TJSONData;
   Status: integer;
   ErrorCode, ErrorText: string;
   IsSet: boolean;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
-    KeepNode := RequestObject.Find('keep');
-    if KeepNode is TJSONBoolean then
-      IsSet := FStore.SetKeptByUser(Kind, Id, KeepNode.AsBoolean, Item, Status,
+    Value := RequestObject.Find(FieldName);
+    if FieldName = 'name' then
+    begin
+      if Value is TJSONString then
+        IsSet := FStore.SetNameByUser(Kind, Id, Value.AsString, Item, Status,
+          ErrorCode, ErrorText)
+      else IsSet := RefuseInvalidName(Status, ErrorCode, ErrorText);
+    end
+    else if Value is TJSONBoolean then
+      IsSet := FStore.SetKeptByUser(Kind, Id, Value.AsBoolean, Item, Status,
         ErrorCode, ErrorText)
     else
       IsSet := WebUIRefuse(400, 'keep_invalid', '"keep" must be true or false.',
@@ -2092,9 +2202,9 @@ var
   Parts: TStringArray;
 begin
   Parts := PathRest.Split('/');
-  if (Length(Parts) = 3) and (Parts[2] = 'keep') and
+  if (Length(Parts) = 3) and ((Parts[2] = 'keep') or (Parts[2] = 'name')) and
     IsWebUIOutputKind(Parts[0]) then
-    HandleKeep(ARequest, AResponse, Parts[0], Parts[1])
+    HandleKeepOrName(ARequest, AResponse, Parts[0], Parts[1], Parts[2])
   else if Assigned(FMp3Handler) then FMp3Handler(ARequest, AResponse, PathRest)
   else SendNoSuchOutputPost(ARequest, AResponse);
 end;
