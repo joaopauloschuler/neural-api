@@ -334,8 +334,11 @@ came with the catalogue and have no recorded source.
 Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
 a URL file goes into the snapshot folder of its source. An entry is
 `on_disk` when every required file, URL file and weights group is present
-(a shard index counts only with all its shards), `partial` when some file is,
-else `missing`. Names ending in `.part` never count.
+(a shard index counts only with all its shards), `partial` when some file is
+or when a file has a part that can resume (`HubPartFileSize`: a `.part` file
+with its `.part.info`), else `missing`. The bytes on disk of a `partial` entry
+include these parts, so the check of the free space asks only for the rest. A
+`.part` file without `.part.info` does not count.
 
 The server keeps each entry's disk state (`missing`, `partial`, `on_disk`)
 and bytes on disk, and the bytes below the checkpoint folder
@@ -362,7 +365,7 @@ sends it at page load and when the Models screen opens from another screen), and
 
 `folder_bytes` is exact after a rescan. In between it changes by the bytes
 of the snapshot folders a refresh reads again (every file any entry there may
-have, `.part` files included, each counted once), so files that are no
+have, `.part` and `.part.info` files included, each counted once), so files that are no
 entry's, or that another program changes, show only at the next rescan; a
 file written while a rescan walks the folder may be missed until the next.
 

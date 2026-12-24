@@ -31,9 +31,9 @@ Coded by Claude (AI).
 
 interface
 
-// Runs every check, prints PASS/FAIL/SKIP lines, then SELFTEST OK or SELFTEST
-// FAILED; returns the number of failed checks.
-function RunWebUISelfTest(): integer;
+// Runs the checks of Sections (csWebUISelfTestSections; none: all), prints PASS/
+// FAIL/SKIP lines, then SELFTEST OK or FAILED; returns the number of failures.
+function RunWebUISelfTest(const Sections: array of string): integer;
 
 implementation
 
@@ -143,6 +143,8 @@ type
     FServedPaths: TStringList;
     FWaitingPictures: integer;
     FBatchReady: TEvent;
+    procedure SendCutFile(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse);
     procedure ServerIdle(Sender: TObject);
     procedure ServerRequest(Sender: TObject;
       var ARequest: TFPHTTPConnectionRequest;
@@ -155,6 +157,10 @@ type
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
     InspectGate, DownloadGate: TEvent;
+    // Holds the second half of cut.bin, the file with an ETag.
+    CutGate: TEvent;
+    // 'Range|If-Range' of each GET of cut.bin; read it while none runs.
+    CutRanges: TStringList;
     // Where hubtest/unreachable redirects: a port nothing listens on.
     ClosedURL: string;
     constructor Create(APort: word);
@@ -402,12 +408,15 @@ end;
 const
   csFakeHubPrefix = '/test/fake/resolve/main/';
   csFakeHubSlowFile = 'slow.bin';
+  csFakeHubCutPath = '/test/cut/resolve/main/cut.bin';
+  csFakeHubCutBytes = 200000;
 
 // The body the fake Hub serves for a URL path; '' = 404.
 function FakeHubBody(const Path: string): string;
 begin
   if (Path = csFakeHubPrefix + 'config.json') or
-    (Path = '/test/fake2/resolve/main/config.json') then Result := '{}'
+    (Path = '/test/fake2/resolve/main/config.json') or
+    (Path = '/test/cut/resolve/main/config.json') then Result := '{}'
   else if Path = csFakeHubPrefix + 'a.bin' then Result := StringOfChar('a', 100000)
   else if Path = csFakeHubPrefix + csFakeHubSlowFile then
     Result := StringOfChar('s', 200000)
@@ -873,6 +882,8 @@ begin
   SlowGate := TEvent.Create(nil, true, false, '');
   InspectGate := TEvent.Create(nil, true, false, '');
   DownloadGate := TEvent.Create(nil, true, true, '');
+  CutGate := TEvent.Create(nil, true, false, '');
+  CutRanges := TStringList.Create;
   FServer := TChatHTTPServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
@@ -890,6 +901,8 @@ begin
   SlowGate.Free;
   InspectGate.Free;
   DownloadGate.Free;
+  CutGate.Free;
+  CutRanges.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -914,6 +927,59 @@ begin
   WaitFor;
 end;
 
+// The body of cut.bin: each block of 4 bytes differs from the others.
+function FakeHubCutBody(): string;
+var
+  BlockPos: integer;
+begin
+  SetLength(Result, csFakeHubCutBytes);
+  for BlockPos := 0 to csFakeHubCutBytes div 4 - 1 do
+    PLongWord(@Result[1 + BlockPos * 4])^ := BlockPos;
+end;
+
+// A whole file stops at its half until CutGate opens; a range comes at once.
+procedure TFakeHubThread.SendCutFile(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse);
+const
+  csHalfBytes = csFakeHubCutBytes div 2;
+var
+  Body, RangeText: string;
+  RangeStart: integer;
+begin
+  Body := FakeHubCutBody();
+  RangeText := ARequest.GetFieldByName('Range');
+  FLock.Enter;
+  try
+    CutRanges.Add(RangeText + '|' + ARequest.GetFieldByName('If-Range'));
+  finally
+    FLock.Leave;
+  end;
+  AResponse.ETag := '"v1"';
+  AResponse.FreeContentStream := true;
+  if RangeText <> '' then
+  begin
+    // 'bytes=N-'
+    RangeStart := StrToInt(Copy(RangeText, 7, Length(RangeText) - 7));
+    AResponse.Code := 206;
+    AResponse.SetCustomHeader('Content-Range', Format('bytes %d-%d/%d',
+      [RangeStart, csFakeHubCutBytes - 1, csFakeHubCutBytes]));
+    AResponse.ContentStream := TStringStream.Create(Copy(Body, RangeStart + 1,
+      csFakeHubCutBytes));
+    exit;
+  end;
+  AResponse.Code := 200;
+  AResponse.ContentStream := TStringStream.Create(Copy(Body, 1, csHalfBytes));
+  AResponse.ContentLength := csFakeHubCutBytes;
+  AResponse.SendContent;
+  CutGate.WaitFor(10000);
+  try
+    TStreamableResponse(AResponse).Connection.Socket.WriteBuffer(Body[csHalfBytes + 1],
+      csFakeHubCutBytes - csHalfBytes);
+  except
+    on EStreamError do ; // the client left after its cancel
+  end;
+end;
+
 procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
@@ -929,6 +995,11 @@ begin
   end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
+  if ARequest.URI = csFakeHubCutPath then
+  begin
+    SendCutFile(ARequest, AResponse);
+    exit;
+  end;
   Path := ARequest.URI;
   if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
   if Path = '/api/models/hubtest/slow' then InspectGate.WaitFor(10000);
@@ -1676,7 +1747,7 @@ begin
   end;
 end;
 
-function RunWebUISelfTest(): integer;
+function RunWebUISelfTest(const Sections: array of string): integer;
 
   // Parses ArgList, plus --client-dir ClientDir when ClientDir is not '' and
   // --selftest (no client folder lookup) when it is '*' without a folder.
@@ -1758,6 +1829,15 @@ function RunWebUISelfTest(): integer;
       (Pos('index.html', Opt.ErrorMsg) > 0),
       'options: --client-dir without index.html is rejected');
     Check(ParseArgs(['--help'], '', Opt) and Opt.ShowHelp, 'options: --help');
+    Check(ParseArgs(['--selftest=models,chat'], '', Opt) and Opt.SelfTest and
+      (string.Join('|', Opt.SelfTestSections) = 'models|chat') and
+      ParseArgs(['--selftest'], '', Opt) and Opt.SelfTest and
+      (Opt.SelfTestSections = nil),
+      'options: --selftest=models,chat names sections, --selftest none');
+    Check(not ParseArgs(['--selftest=models,modles'], '', Opt) and
+      (Pos('"modles"', Opt.ErrorMsg) > 0) and
+      not ParseArgs(['--selftest='], '', Opt),
+      'options: an unknown or empty --selftest section is rejected');
     Check(ParseArgs([], ClientDir, Opt) and
       (LaunchOf(Opt).WeightMode = cwmInt4) and LaunchOf(Opt).KVInt8 and
       (LaunchOf(Opt).DefaultKVSlots = csChatServerDefaultKVSlots) and
@@ -3146,6 +3226,8 @@ function RunWebUISelfTest(): integer;
     BytesOnDisk: int64;
     Local: TWebUICheckpointLocal;
     IsSeen: boolean;
+    CutFile: string;
+    PartBytes, InfoBytes, FolderBytes, FolderBytesAfter, ScannedMs: int64;
 
     function FakePath(const Repo, FileName: string): string;
     begin
@@ -3236,6 +3318,33 @@ function RunWebUISelfTest(): integer;
       PostReply.Free;
     end;
 
+    // Cancels a download of cut-a inside cut.bin; the size of the part it
+    // leaves, 0 when the download did not go so.
+    function CancelInsideCutFile(): int64;
+    var
+      Snapshot: TJSONObject;
+      CutJobId: integer;
+      BytesDone: int64;
+    begin
+      Result := 0;
+      FakeHub.CutGate.ResetEvent;
+      CutJobId := PostDownload('cut-a');
+      StartTick := GetTickCount64();
+      repeat
+        BytesDone := 0;
+        Snapshot := JobSnapshot(CutJobId);
+        // config.json has 2 bytes.
+        if Snapshot <> nil then BytesDone := Snapshot.Get('bytes_done', int64(0));
+        Snapshot.Free;
+        if BytesDone <= 2 then Sleep(10);
+      until (BytesDone > 2) or (GetTickCount64() - StartTick > 5000);
+      HttpCall('POST', BaseURL + '/api/jobs/' + IntToStr(CutJobId) + '/cancel',
+        '', Code, Headers);
+      FakeHub.CutGate.SetEvent;
+      if WaitJob(CutJobId, 'cancelled', 5000) and FileExists(CutFile + '.part') then
+        Result := FileByteCount(CutFile + '.part');
+    end;
+
   begin
     Reply := nil;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
@@ -3246,7 +3355,14 @@ function RunWebUISelfTest(): integer;
     ForceDirectories(CacheRoot);
     ForceDirectories(OutsideDir);
     Catalogue := TWebUICheckpointCatalogue.Create;
-    Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+    Catalogue.LoadFromJSONText(TestCatalogueText(',{"id": "cut-a", "name":' +
+      ' "Cut A", "task": "chat", "family": "chat-engine", "description": "d",' +
+      ' "recommended": false, "size_bytes": 200002, "sources": [{"repo":' +
+      ' "test/cut", "files": ["config.json", "cut.bin"]}]},{"id": "cut-b",' +
+      ' "name": "Cut B", "task": "chat", "family": "chat-engine",' +
+      ' "description": "d", "recommended": false, "size_bytes": 200000,' +
+      ' "sources": [{"repo": "test/cut", "files": ["cut.bin"]}]}', '', ''),
+      'test.json');
     SlotEventLog := TStringList.Create;
     Loader := TBlockingLoader.Create;
     Port := FindFreeLoopbackPort();
@@ -3295,7 +3411,7 @@ function RunWebUISelfTest(): integer;
       WriteTextFile(FakePath('test/fake', 'a.bin') + '.part', 'partial');
       Check((EntryState('fake-a') = 'missing') and
         (EntryObject.Get('bytes_on_disk', int64(-1)) = 0),
-        'models: a .part file does not count');
+        'models: a .part file without its .part.info file does not count');
       WriteTextFile(FakePath('test/fake', 'config.json'), '{}');
       Check(StatesText() = '', 'models: GET /api/checkpoint-states without' +
         ' ?rescan=1 does not show a file another program wrote (stored states);' +
@@ -3360,7 +3476,8 @@ function RunWebUISelfTest(): integer;
         not FileExists(FakePath('test/fake', csFakeHubSlowFile)) and
         not FileExists(FakePath('test/fake', csFakeHubSlowFile) + '.part') and
         (EntryState('fake-a') = 'partial'),
-        'models: cancel in the middle keeps finished files, leaves no part file');
+        'models: cancel in the middle keeps finished files, leaves no part' +
+        ' file when the server sends no ETag');
 
       // Retry resumes after the kept files; optional 404 is skipped.
       JobId := PostDownload('fake-a');
@@ -3391,6 +3508,47 @@ function RunWebUISelfTest(): integer;
       Check(Catalogue.ResolveLocal('fake-a', Local, ErrorText) and
         (Local.SourceDirs[0] = ExtractFileDir(FakePath('test/fake', 'config.json'))),
         'models: ResolveLocal gives the snapshot folder of an on-disk entry');
+
+      // A server with an ETag: the file in progress resumes.
+      CutFile := FakePath('test/cut', 'cut.bin');
+      PartBytes := CancelInsideCutFile();
+      Body := StatesText();
+      IsSeen := (EntryState('cut-a') = 'partial') and
+        (EntryObject.Get('bytes_on_disk', int64(0)) = 2 + PartBytes) and
+        (EntryState('cut-b') = 'partial') and
+        (EntryObject.Get('bytes_on_disk', int64(0)) = PartBytes);
+      Check(IsSeen and (PartBytes > 0) and (PartBytes < csFakeHubCutBytes) and
+        FileExists(CutFile + '.part.info') and (Pos('cut-a=partial=;', Body) > 0)
+        and (Pos('cut-b=partial=;', Body) > 0), Format('models: a cancel inside a' +
+        ' file keeps a part of %d bytes that counts for both entries of the' +
+        ' file: %s', [PartBytes, Body]));
+      Check(not Catalogue.ResolveLocal('cut-b', Local, ErrorText) and
+        (Pos('only partly downloaded', ErrorText) > 0),
+        'models: ResolveLocal refuses an entry that has only a part');
+      Catalogue.ReadScanTotals(FolderBytes, ScannedMs);
+      InfoBytes := FileByteCount(CutFile + '.part.info');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCall('DELETE', BaseURL +
+        '/api/checkpoints/cut-b', '', Code, Headers));
+      Catalogue.ReadScanTotals(FolderBytesAfter, ScannedMs);
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Get('freed_bytes', int64(0)) = PartBytes) and
+        (FolderBytes - FolderBytesAfter = PartBytes + InfoBytes) and
+        not FileExists(CutFile + '.part') and
+        not FileExists(CutFile + '.part.info') and
+        FileExists(FakePath('test/cut', 'config.json')) and
+        (EntryState('cut-b') = 'missing') and (EntryState('cut-a') = 'partial'),
+        'models: DELETE of one entry deletes the part and its .part.info file,' +
+        ' and freed_bytes and folder_bytes count it');
+      PartBytes := CancelInsideCutFile();
+      JobId := PostDownload('cut-a');
+      Check(WaitJob(JobId, 'done', 5000) and (EntryState('cut-a') = 'on_disk') and
+        (FakeHub.CutRanges.Count = 3) and (FakeHub.CutRanges[2] =
+        Format('bytes=%d-|"v1"', [PartBytes])) and
+        (FileBytes(CutFile) = FakeHubCutBody()) and
+        not FileExists(CutFile + '.part') and
+        not FileExists(CutFile + '.part.info'), 'models: the retry asks for the' +
+        ' rest of the file only and completes it: ' + FakeHub.CutRanges.CommaText);
 
       JobId := PostDownload('fake-c');
       Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-c') = 'on_disk') and
@@ -18807,6 +18965,14 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // True when section Name is to run.
+  function IsAsked(const Name: string): boolean;
+  begin
+    if not IsStringInList(Name, csWebUISelfTestSections) then
+      Check(false, 'csWebUISelfTestSections lists the section ' + Name);
+    Result := (Length(Sections) = 0) or IsStringInList(Name, Sections);
+  end;
+
 var
   ClientDir: string;
 begin
@@ -18817,43 +18983,45 @@ begin
     ClientDir := WebUIDefaultClientDir();
     Check(ClientDir <> '', 'client folder found below the current or the' +
       ' program''s folder: ' + ClientDir);
-    OptionChecks(ClientDir);
-    if ClientDir <> '' then PathChecks(ClientDir);
-    ContentTypeChecks();
-    JobChecks();
-    SlotChecks();
-    if ClientDir <> '' then LoopbackChecks(ClientDir);
-    CatalogueChecks();
-    if ClientDir <> '' then CatalogueFolderChecks(ClientDir);
-    if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
-    if ClientDir <> '' then AddedModelsChecks(ClientDir);
-    if ClientDir <> '' then EngineSettingsChecks(ClientDir);
-    if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
-    if ClientDir <> '' then CoderChecks(ClientDir);
-    OutputStoreChecks();
-    KeptOutputChecks();
-    GenerateJobChecks();
-    if ClientDir <> '' then SpeechChecks(ClientDir);
-    if ClientDir <> '' then MusicChecks(ClientDir);
-    if ClientDir <> '' then SynthChecks(ClientDir);
-    if ClientDir <> '' then SynthStudioChecks(ClientDir);
-    if ClientDir <> '' then FfmpegChecks(ClientDir);
-    if ClientDir <> '' then VideoChecks(ClientDir);
-    if ClientDir <> '' then ImageChecks(ClientDir);
-    if ClientDir <> '' then UploadChecks(ClientDir);
-    if ClientDir <> '' then UpscaleChecks(ClientDir);
-    if ClientDir <> '' then ImageEditChecks(ClientDir);
-    WhisperPartStartsChecks();
-    SubtitleTextChecks();
-    if ClientDir <> '' then TranscribeChecks(ClientDir);
-    if ClientDir <> '' then CutoutChecks(ClientDir);
-    if ClientDir <> '' then DatasetChecks(ClientDir);
-    if ClientDir <> '' then FolderUploadChecks(ClientDir);
-    if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
-    if ClientDir <> '' then HubDatasetChecks(ClientDir);
+    if IsAsked('options') then OptionChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('paths') then PathChecks(ClientDir);
+    if IsAsked('content-types') then ContentTypeChecks();
+    if IsAsked('jobs') then JobChecks();
+    if IsAsked('slot') then SlotChecks();
+    if (ClientDir <> '') and IsAsked('server') then LoopbackChecks(ClientDir);
+    if IsAsked('catalogue') then CatalogueChecks();
+    if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('models') then CheckpointLoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('added-models') then AddedModelsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('settings') then EngineSettingsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('chat') then ChatLoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('coder') then CoderChecks(ClientDir);
+    if IsAsked('outputs') then OutputStoreChecks();
+    if IsAsked('kept-outputs') then KeptOutputChecks();
+    if IsAsked('generate') then GenerateJobChecks();
+    if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('music') then MusicChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('synth') then SynthChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('studio') then SynthStudioChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('ffmpeg') then FfmpegChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('video') then VideoChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('image') then ImageChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('uploads') then UploadChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('upscale') then UpscaleChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('image-edit') then ImageEditChecks(ClientDir);
+    if IsAsked('whisper-parts') then WhisperPartStartsChecks();
+    if IsAsked('subtitles') then SubtitleTextChecks();
+    if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
+  if Length(Sections) > 0 then
+    WriteLn('SECTIONS: only ', string.Join(', ', Sections));
   if Skips > 0 then
     WriteLn('SKIPPED: ', Skips, ' check(s) this platform cannot run');
   if Failures = 0 then WriteLn('SELFTEST OK')

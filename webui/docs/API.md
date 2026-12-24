@@ -361,19 +361,22 @@ the checkpoints feature's lock, so their file reads do not hold it.
 `{"now_ms", "job", "checkpoint"}`. Starts a `download` job on the download
 lane, titled "Download <name>"; while one runs for the entry, the same job is
 returned. Files come one by one through one `THubFetcher` (a file in the
-cache is not fetched again, so a new download resumes after the files a
+cache is not fetched again, so a new download goes on after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
 tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
-measured over the last 8 s up to now, so it falls while the transfer stalls;
+measured over the last 8 s up to now, so it falls while the transfer stalls,
+and leaves out the bytes an earlier download left on disk;
 the ETA divides max(`size_bytes`, finished bytes + size of the current file)
 minus the bytes done by it. Cancel through
-`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
-transfer is dropped, finished files stay. `THubFetcher` writes a file to
-`<file>.part` from its start each time, so after a cancel, a failure or a
-stopped program "Continue download" fetches the missing files and the file
-that was in transfer again from its first byte. A failure is a two-sentence `error`
+`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); finished
+files stay. `THubFetcher` writes a file to `<file>.part`. When the server sent
+a strong ETag and a `Content-Length`, the part stays after a cancel, a failure
+or a stopped program, with both in `<file>.part.info`, and "Continue download"
+asks only for the rest of that file; when the file changed on the server or
+the server sends no range, the file starts again. Without them the part is
+deleted. A failure is a two-sentence `error`
 (missing file, no weights in any layout tried, refused token, server error,
 connection, disk full), chosen from the class and `Status` of the
 `neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
@@ -388,8 +391,9 @@ trained here, so there is nothing to download.").
 `{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
 is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
 (the client unloads first through `/api/unload`). Deletes the entry's files
-and leftover `.part` files, except files that another entry on disk, partly on
-disk or downloading also lists, then the folders that became empty, except
+and their parts (`.part` and `.part.info`; `freed_bytes` counts the `.part`
+files), except files that another entry has or is downloading (a part stays
+only for a running download), then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
 outside the checkpoint folder or behind a symbolic link inside it (on Windows
 any reparse point, junctions too), nothing is deleted and the answer is 409

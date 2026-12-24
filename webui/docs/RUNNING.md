@@ -50,6 +50,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
+| `--selftest=NAME,NAME` | Only these sections of the checks, for example `--selftest=models,chat`; an unknown name prints the list (`csWebUISelfTestSections`) |
 | `--help` | Usage |
 
 **ffmpeg.** The server runs ffmpeg for MP3 downloads in Speak, Music,

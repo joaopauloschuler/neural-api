@@ -447,7 +447,7 @@ instead:
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
 | `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
-| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
+| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress goes on from where it stopped when the server allows it." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
 
 Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,

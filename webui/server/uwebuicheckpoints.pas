@@ -254,8 +254,8 @@ type
     function Items(): TWebUICheckpointItems;
     function SnapshotDir(SourcePos: integer): string;
     function ItemPath(const Item: TWebUICheckpointItem): string;
-    // From the checkpoint folder; '.part' files do not count. PresentFiles
-    // (may be nil) receives the absolute paths of the entry's files present.
+    // From the checkpoint folder; a part counts only when it can resume.
+    // PresentFiles (may be nil) receives the paths of the finished files present.
     function DiskState(PresentFiles: TStrings; out BytesOnDisk: int64):
       TWebUIDiskState;
     // Absolute paths of every file the entry may have, present or not.
@@ -1912,8 +1912,9 @@ function TWebUICheckpointEntry.DiskState(PresentFiles: TStrings;
 var
   ItemList: TWebUICheckpointItems;
   ItemPos, FilePos: integer;
-  Found: TStringList;
-  IsComplete: boolean;
+  Found, PossibleFiles: TStringList;
+  PartBytes: int64;
+  IsComplete, HasPart: boolean;
   ProblemPath: string;
 begin
   if ModelFolder <> '' then
@@ -1960,8 +1961,24 @@ begin
       Inc(BytesOnDisk, Max(0, HubLocalFileSize(Found[FilePos])));
     if PresentFiles <> nil then PresentFiles.AddStrings(Found);
     if (ModelFolder <> '') and (not IsComplete or (BytesOnDisk <> SizeBytes)) then Exit(wdsUnusable);
-    if IsComplete then Result := wdsOnDisk
-    else if Found.Count > 0 then Result := wdsPartial
+    if IsComplete then Exit(wdsOnDisk);
+    HasPart := false;
+    PossibleFiles := TStringList.Create;
+    try
+      PossibleFiles.Sorted := true;
+      PossibleFiles.Duplicates := dupIgnore;
+      AddPossibleFiles(PossibleFiles);
+      for FilePos := 0 to PossibleFiles.Count - 1 do
+      begin
+        if Found.IndexOf(PossibleFiles[FilePos]) >= 0 then continue;
+        PartBytes := HubPartFileSize(PossibleFiles[FilePos]);
+        if PartBytes > 0 then HasPart := true;
+        Inc(BytesOnDisk, PartBytes);
+      end;
+    finally
+      PossibleFiles.Free;
+    end;
+    if HasPart or (Found.Count > 0) then Result := wdsPartial
     else Result := wdsMissing;
   finally
     Found.Free;
@@ -3008,7 +3025,7 @@ end;
 
 type
   // One snapshot folder of the catalogue ("repo@revision"): the entries with
-  // a source there and the bytes of their files in it, .part files included.
+  // a source there and the bytes of their files in it, parts included.
   TWebUISnapshotFolder = class(TObject)
   public
     Entries: TFPList;
@@ -3057,8 +3074,9 @@ begin
         if Copy(FileName, 1, Length(Dirs[DirPos]) + 1) =
           IncludeTrailingPathDelimiter(Dirs[DirPos]) then
         begin
-          Inc(Result, Max(0, HubLocalFileSize(FileName)) +
-            Max(0, HubLocalFileSize(FileName + '.part')));
+          // From the folder, as FolderByteCount: a running download locks its part.
+          Inc(Result, StoredFileBytes(FileName) + StoredFileBytes(FileName +
+            '.part') + StoredFileBytes(FileName + '.part.info'));
           break;
         end;
     end;
@@ -4304,7 +4322,7 @@ begin
     KeptFolders.Sorted := true;
     KeptFolders.Duplicates := dupIgnore;
     Entry.DiskState(OwnFiles, BytesOnDisk);
-    // Every possible file too, for its leftover .part file.
+    // Every possible file too, for its part.
     Entry.AddPossibleFiles(OwnFiles);
     // A folder that holds a protected file, or will hold one, stays.
     for FilePos := 0 to ProtectedFiles.Count - 1 do
@@ -4325,7 +4343,8 @@ begin
         FileBytes := Max(0, HubLocalFileSize(OwnFile));
         if DeleteFile(OwnFile) then Inc(FreedBytes, FileBytes);
       end;
-      if FileExists(OwnFile + '.part') then DeleteFile(OwnFile + '.part');
+      FileBytes := StoredFileBytes(OwnFile + '.part');
+      if HubDeletePartFiles(OwnFile) then Inc(FreedBytes, FileBytes);
       RemoveEmptyFolders(Root, ExtractFileDir(OwnFile), KeptFolders);
     end;
     RefreshEntryDiskStates(Entry);
@@ -4458,6 +4477,8 @@ end;
 
 procedure TWebUICheckpointDownloadJob.FetcherProgress(Sender: TObject;
   const Progress: THubFetchProgress; var Cancel: boolean);
+var
+  BytesBefore: int64;
 begin
   if Progress.FileName <> FCurrentFileName then
   begin
@@ -4474,8 +4495,10 @@ begin
     FIsCurrentCompleted := false;
   end;
   if FIsCurrentCompleted then exit;
-  if FIsCurrentTransfer and (Progress.FileBytesReceived > FCurrentFileBytes) then
-    Inc(FTransferredBytes, Progress.FileBytesReceived - FCurrentFileBytes);
+  // Resumed bytes were not transferred now: the speed must not count them.
+  BytesBefore := Max(FCurrentFileBytes, Progress.FileBytesResumed);
+  if FIsCurrentTransfer and (Progress.FileBytesReceived > BytesBefore) then
+    Inc(FTransferredBytes, Progress.FileBytesReceived - BytesBefore);
   FCurrentFileBytes := Progress.FileBytesReceived;
   if Progress.FileBytesTotal >= 0 then FCurrentFileTotal := Progress.FileBytesTotal;
   if (Progress.FileBytesTotal >= 0) and

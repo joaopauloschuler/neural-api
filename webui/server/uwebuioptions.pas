@@ -53,6 +53,14 @@ const
   // Widest prefill window the page may choose (the width-N twin holds N rows
   // of activations per layer).
   csWebUIMaxPrefillWindow = 256;
+  // The parts of --selftest, in the order they run (RunWebUISelfTest).
+  csWebUISelfTestSections: array[0..33] of string = (
+    'options', 'paths', 'content-types', 'jobs', 'slot', 'server',
+    'catalogue', 'catalogue-folder', 'models', 'added-models', 'settings',
+    'chat', 'coder', 'outputs', 'kept-outputs', 'generate', 'speech', 'music',
+    'synth', 'studio', 'ffmpeg', 'video', 'image', 'uploads', 'upscale',
+    'image-edit', 'whisper-parts', 'subtitles', 'transcribe', 'cutout',
+    'datasets', 'folder-uploads', 'classifiers', 'hub-datasets');
 
 type
   // The engine settings the page can change; a flag gives the start value.
@@ -110,6 +118,8 @@ type
     OpenCL: TWebUIOpenCLChoice;
     ShowHelp: boolean;
     SelfTest: boolean;
+    // --selftest=NAME,NAME: the csWebUISelfTestSections to run; nil: all.
+    SelfTestSections: TStringArray;
     ErrorMsg: string;        // set when ParseWebUIOptions returns false
   end;
 
@@ -273,12 +283,12 @@ var
     Result := false;
   end;
 
-  function IsListed(const Names: array of string): boolean;
+  function IsListed(const Name: string; const Names: array of string): boolean;
   var
     NamePos: integer;
   begin
     for NamePos := 0 to High(Names) do
-      if Names[NamePos] = Flag then Exit(true);
+      if Names[NamePos] = Name then Exit(true);
     Result := false;
   end;
 
@@ -324,6 +334,7 @@ begin
     Opt.EngineSettingFlags := [];
     Opt.ShowHelp := false;
     Opt.SelfTest := false;
+    Opt.SelfTestSections := nil;
     Opt.ErrorMsg := '';
     ArgPos := 0;
     while ArgPos < Args.Count do
@@ -331,6 +342,20 @@ begin
       Flag := Args[ArgPos];
       if (Flag = '--help') or (Flag = '-h') then Opt.ShowHelp := true
       else if Flag = '--selftest' then Opt.SelfTest := true
+      else if Copy(Flag, 1, Length('--selftest=')) = '--selftest=' then
+      begin
+        Opt.SelfTest := true;
+        Opt.SelfTestSections := Copy(Flag, Length('--selftest=') + 1,
+          MaxInt).Split([',']);
+        if Opt.SelfTestSections = nil then Opt.SelfTestSections := [''];
+        for Value in Opt.SelfTestSections do
+          if not IsListed(Value, csWebUISelfTestSections) then
+          begin
+            Opt.ErrorMsg := '--selftest has no section "' + Value + '"; it has ' +
+              string.Join(', ', csWebUISelfTestSections);
+            exit;
+          end;
+      end
       else if Flag = '--debug-endpoints' then Opt.DebugEndpoints := true
       else if Flag = '--host' then
       begin
@@ -458,8 +483,8 @@ begin
         if not TakeEngineSettingNumber(wesPrefillTailWindow,
           Opt.EngineSettings.PrefillTailWindow) then exit;
       end
-      else if IsListed(csWebUIChatFlags) then ChatArgs.Add(Flag)
-      else if IsListed(csWebUIChatValueFlags) then
+      else if IsListed(Flag, csWebUIChatFlags) then ChatArgs.Add(Flag)
+      else if IsListed(Flag, csWebUIChatValueFlags) then
       begin
         if not TakeValue(Value) then exit;
         ChatArgs.Add(Flag);
@@ -640,6 +665,7 @@ begin
   WriteLn('  --test-music-frame-rate N  a music job makes N frames per second asked');
   WriteLn('                         (a tiny test model stands in for MusicGen)');
   WriteLn('  --selftest             run the offline checks and exit');
+  WriteLn('  --selftest=NAME,NAME   run only these sections of them, such as models');
   WriteLn('  --help                 show this text');
   WriteLn;
   WriteLn('Engine settings (the page changes them under Speed and memory; a flag');

@@ -1895,10 +1895,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
-      `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
-      at 90% starts over). The page says so ("the file in progress starts
-      again").
+- [ ] Dataset downloads do not resume: their job deletes its `.partial`
+      folder at each start and fetches every picture again.
+- [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
+      may read `<file>.part.info` at the moment `WritePartInfo` replaces it;
+      that download then fails, and "Continue download" fetches the file again.
 - [ ] `TChatEngine.LoadModel` has no cancel point: Stop during a chat load,
       and Ctrl+C during a load, wait until the load ends.
 - [ ] `TQwenImage21VaeDecoder.Create` opens a single-file VAE only. If a
