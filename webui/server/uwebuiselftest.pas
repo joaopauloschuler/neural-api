@@ -16469,6 +16469,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'a .gguf file cut in its header');
       CheckRefusal(FileBytes(FixtureDir + 'tiny_kquant.gguf'),
         'model.gguf cannot be used: ', 'a .gguf file without a chat model');
+      // After the key: u32 type, the value. One of the two blocks is left over.
+      ArrayPos := Pos('llama.block_count', Bytes) + Length('llama.block_count');
+      CheckRefusal(Copy(Bytes, 1, ArrayPos + 3) + #1#0#0#0 +
+        Copy(Bytes, ArrayPos + 8, MaxInt), 'is not supported',
+        'a .gguf file with a tensor the model does not use');
       // After the key: u32 type, u32 element type, u64 count.
       ArrayPos := Pos('tokenizer.ggml.tokens', Bytes) + Length('tokenizer.ggml.tokens');
       CheckRefusal(Copy(Bytes, 1, ArrayPos + 7) + #255#255#255#127#0#0#0#0 +

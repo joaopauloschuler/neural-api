@@ -1957,9 +1957,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 ### Defects and limits in `webui/`
 
 - [ ] A `.gguf` model with a `rope_freqs.weight` tensor (Llama 3.1 and later)
-      imports, but its load fails: `BuildLlamaFromTensorReaderWithConfig`
-      refuses the tensor it does not use, and `CreateLlamaGGUFReader` does not
-      read its frequency factors into `Config.RopeScaling`.
+      runs one rotary and one attention layer per head: `LlamaAttnHoistPlan`
+      never hoists `rsmLongRoPE`, because
+      `TNNetRotaryEmbedding.CreateLongRoPE` takes no head dimension.
 - [ ] Chat with an answer format: measure how long
       `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
       tokens or more. It decodes the whole vocabulary for each reply; the job

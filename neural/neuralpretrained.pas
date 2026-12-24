@@ -1137,7 +1137,8 @@ function CreateLlamaGGUFReader(const FileName: string;
 // so GGUF checkpoints beyond plain Llama import without the caller
 // having to know the family. The Llama-BACKBONE families (no new layer
 // type) are wired:
-//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
+//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear,
+//            or rope_freqs.weight).
 //   qwen2  - the Llama skeleton + q/k/v projection biases (o_proj and the
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
 //            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
@@ -26184,6 +26185,60 @@ var
         FileName);
   end;
 
+  // The factors rope_freqs.weight (Llama 3.1 and later) divides the rotary
+  // frequencies by, as rsmLongRoPE does. The new name is one the builder skips.
+  procedure ReadRopeFreqsTensor;
+  const
+    cRopeFreqs = 'rope_freqs.weight';
+  var
+    Factors: TNNetVolume;
+    FactorPos, MaxFactorPos: integer;
+  begin
+    if (Config.RopeScaling.Mode <> rsmNone) or
+      not Reader.HasTensor(cRopeFreqs) then exit;
+    if (Reader.DimCount(cRopeFreqs) <> 1) or
+      (Reader.DimSize(cRopeFreqs, 0) <> HeadDim div 2) then
+      ImportError('GGUF import: "' + cRopeFreqs + '" must have ' +
+        IntToStr(HeadDim div 2) + ' values, it has the shape ' +
+        Reader.ShapeAsString(cRopeFreqs) + ': ' + FileName);
+    Factors := TNNetVolume.Create();
+    try
+      Reader.LoadTensorFlat(cRopeFreqs, Factors);
+      MaxFactorPos := Factors.Size - 1;
+      SetLength(Config.RopeScaling.LongFactors, Factors.Size);
+      for FactorPos := 0 to MaxFactorPos do
+      begin
+        if not (Factors.FData[FactorPos] > 0) then
+          ImportError('GGUF import: "' + cRopeFreqs + '" has a value that ' +
+            'is not positive: ' + FileName);
+        Config.RopeScaling.LongFactors[FactorPos] := Factors.FData[FactorPos];
+      end;
+    finally
+      Factors.Free;
+    end;
+    Config.RopeScaling.Mode := rsmLongRoPE;
+    Reader.RenameTensor(cRopeFreqs, 'rotary_emb.inv_freq');
+  end;
+
+  // Raises for a tensor no Rename call took: the builder refuses it too, but
+  // only after it has loaded every weight.
+  procedure RefuseUnusedTensors;
+  var
+    UnusedPos, MaxUnusedPos: integer;
+    UnusedName: string;
+  begin
+    MaxUnusedPos := Reader.Count - 1;
+    for UnusedPos := 0 to MaxUnusedPos do
+    begin
+      UnusedName := Reader.TensorName(UnusedPos);
+      if (Pos('model.', UnusedName) <> 1) and
+        (Pos('lm_head.', UnusedName) <> 1) and
+        (Pos('rotary_emb.inv_freq', UnusedName) = 0) then
+        ImportError('GGUF import: a "' + Arch + '" model with the tensor "' +
+          UnusedName + '" is not supported: ' + FileName);
+    end;
+  end;
+
   // Raises when <arch>.attention.sliding_window is set: no GGUF branch wires
   // the window of these families.
   procedure RefuseSlidingWindowMeta;
@@ -26278,7 +26333,10 @@ begin
       Int64(Config.NumHeads) * HeadDim);
 
     if Arch = 'llama' then
-      ReadRopeScalingMeta
+    begin
+      ReadRopeScalingMeta;
+      ReadRopeFreqsTensor;
+    end
     else if Arch = 'granite' then
     begin
       // The defaults of ReadLlamaConfigFromJSONFile for absent keys; bias
@@ -26481,6 +26539,8 @@ begin
           HFPrefix + 'self_attn.k_norm.weight', false);
       end;
     end;
+
+    RefuseUnusedTensors;
 
     // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w; the
     // builder adds the 1 itself (RMSNormAddOne), so the reader serves w.

@@ -723,6 +723,7 @@ type
     procedure TestGGUFKQuantDecodeParity;
     procedure TestGGUFQ3KAndLegacyDecodeParity;
     procedure TestGGUFLlamaLogitParity;
+    procedure TestGGUFLlamaRopeFreqsTensor;
     procedure TestGGUFLlamaQ8AndF16ImportDrift;
     procedure TestGGUFWriterRoundTrip;
     procedure TestGGUFQ4_0PackedRowStreaming;
@@ -8233,6 +8234,8 @@ begin
       'not an integer from 1 to');
     CheckPatched(csLlama, 'llama.block_count', 4, 1000, 4,
       'llama.block_count=1000 exceeds the 21 tensors');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1, 4,
+      'with the tensor "blk.1.');
     CheckPatched(csLlama, 'llama.vocab_size', 4, 12, 4,
       '"token_embd.weight" the shape [12, 8]');
     CheckPatched(csLlama, 'llama.feed_forward_length', 4, 13, 4,
@@ -8801,6 +8804,117 @@ begin
       Config.VocabSize);
   finally
     NN.Free;
+  end;
+end;
+
+// rope_freqs.weight as llama.cpp's converter computes it for rope_type llama3
+// gives the logits of rsmLlama3 on the same weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFLlamaRopeFreqsTensor;
+var
+  Path: string;
+  Config: TLlamaConfig;
+
+  // tiny_llama_f32.gguf with rope_freqs.weight = Factors.
+  procedure WriteFile(const Factors: array of TNeuralFloat);
+  const
+    cMetaKeys: array[0..5] of string = ('block_count', 'context_length',
+      'embedding_length', 'feed_forward_length', 'attention.head_count',
+      'attention.head_count_kv');
+  var
+    Reader: TNNetGGUFReader;
+    Writer: TNNetGGUFWriter;
+    Weights: TNNetVolume;
+    Shape: array of Int64;
+    MetaName, TensorName: string;
+    TensorPos, DimPos: integer;
+  begin
+    Reader := TNNetGGUFReader.Create(FixturePath('tiny_llama_f32.gguf'));
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(Factors);
+    try
+      Writer.AddMetaString('general.architecture', 'llama');
+      for MetaName in cMetaKeys do
+        Writer.AddMetaUInt32('llama.' + MetaName,
+          Reader.GetMetaInt('llama.' + MetaName, 0));
+      Writer.AddTensorFlat('rope_freqs.weight', [Length(Factors)], Weights);
+      for TensorPos := 0 to Reader.Count - 1 do
+      begin
+        TensorName := Reader.TensorName(TensorPos);
+        Reader.LoadTensorFlat(TensorName, Weights);
+        SetLength(Shape, Reader.DimCount(TensorName));
+        for DimPos := 0 to High(Shape) do
+          Shape[DimPos] := Reader.DimSize(TensorName, DimPos);
+        Writer.AddTensorFlat(TensorName, Shape, Weights);
+      end;
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+      Reader.Free;
+    end;
+  end;
+
+  procedure CheckRefused(const Factors: array of TNeuralFloat;
+    const Expected: string);
+  var
+    Message: string;
+  begin
+    WriteFile(Factors);
+    Message := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue(Expected + ': ' + Message, Pos(Expected, Message) > 0);
+  end;
+
+const
+  csFactor = 8;
+  csTrainLen = 1000;
+  csTokens: array[0..15] of TNeuralFloat =
+    (1, 5, 3, 9, 2, 7, 4, 10, 6, 8, 1, 3, 2, 5, 9, 4);
+var
+  Expected, Actual: TNNet;
+  Input: TNNetVolume;
+  Smooth: TNeuralFloat;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_rope_freqs_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Expected := nil;
+  Actual := nil;
+  Input := TNNetVolume.Create(csTokens);
+  try
+    // Pair 1 has the wavelength 2*Pi*100, between the two band edges.
+    Smooth := (csTrainLen / (2 * Pi * 100) - 1) / (4 - 1);
+    WriteFile([1, 1 / ((1 - Smooth) / csFactor + Smooth)]);
+    Actual := BuildLlamaFromGGUFEx(Path, Config);
+    Config := ReadLlamaConfigFromJSONFile(FixturePath('tiny_llama_config.json'));
+    Config.RopeScaling.Mode := rsmLlama3;
+    Config.RopeScaling.Factor := csFactor;
+    Config.RopeScaling.OriginalContextLen := csTrainLen;
+    Config.RopeScaling.YarnAlpha := 1;
+    Config.RopeScaling.YarnBeta := 4;
+    Expected := BuildLlamaFromSafeTensorsWithConfig(
+      FixturePath('tiny_llama.safetensors'), Config);
+    Expected.Compute(Input);
+    Actual.Compute(Input);
+    AssertEquals('logits differ from llama3 rope scaling', 0,
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size, 1e-5);
+    FreeAndNil(Actual);
+    Actual := BuildLlamaFromGGUF(FixturePath('tiny_llama_f32.gguf'));
+    Actual.Compute(Input);
+    AssertTrue('the factors change the logits',
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size > 1e-4);
+    CheckRefused([1, 2, 3], 'must have 2 values');
+    CheckRefused([1, 0], 'not positive');
+  finally
+    Input.Free;
+    Actual.Free;
+    Expected.Free;
+    DeleteFile(Path);
   end;
 end;
 
@@ -10089,8 +10203,11 @@ var
       end
       else
         for TensorName in cBlockTensors do
-          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32);
+          // OLMo-2 has neither of the two norms before a sub-block.
+          if (Arch <> 'olmo2') or
+            ((TensorName <> 'attn_norm') and (TensorName <> 'ffn_norm')) then
+            Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+              Dummy, gwF32);
       if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
