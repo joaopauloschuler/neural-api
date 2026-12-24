@@ -1,7 +1,8 @@
 /*
  * file-several.js -- a list of 2 to 20 files chosen at once: the rows under the drop area, and the
  * entries from which the task screen (taskscreen.js, a named run) uploads and starts them one after
- * another. The kind of file is picture-several.js. See docs/CLIENT.md "Picture screens".
+ * another. picture-several.js says what the list needs to know about pictures. See docs/CLIENT.md
+ * "Picture screens".
  */
 (function () {
   'use strict';
@@ -11,9 +12,8 @@
 
   var MAX_FILES = 20;
 
-  // config: prefix, noun and nouns ('image', 'images'), words (submitLabel, severalLabel), busyText() (why no
-  // file can be taken now, or ''), onOpen() (the single choice gives way), onChange(), and of the kind of file:
-  // readRow(row), problemText(row), detailText(row), makeBody(row, fields), followers(row, fields) (optional).
+  // config: the screen's prefix, words, busyText(), onOpen() and onChange(), and what differs between kinds of
+  // files: noun, nouns, readRow, problemText, detailText, makeBody, followers. See the table in docs/CLIENT.md.
   function createFileSeveral(config) {
     var prefix = config.prefix;
     var block = byId(prefix + '-several');
@@ -188,12 +188,13 @@
       setRows(rows);
     }
 
-    // The first accepted file also takes the refused ones off the list; a stopped one returns to its
-    // place, unless the user chose other files meanwhile. The followers of a file (more jobs of it,
-    // {name, makeBody()} from the kind) bring it back too, once in a run.
+    // The entry of a file in the run (taskscreen.js, isNamedRun). The first accepted file also takes the
+    // refused ones off the list.
     function entryOf(row, rowPos, fields) {
       var serial = chooseSerial;
       var isReturned = false;
+      // A stopped job, also a follower's, brings the file back to its place, once in a run and unless the
+      // user chose other files meanwhile.
       function onStopped() {
         if (serial === chooseSerial && !isReturned) {
           isReturned = true;
