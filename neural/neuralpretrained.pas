@@ -9537,6 +9537,7 @@ type
     FMaxThreads: integer;
     FShareHostOutputs: boolean;
     {$IFDEF OpenCL}
+    FReleaseUploadedHostWeights: boolean;
     // Not owned: the armed net whose OpenCL context Net and WeightOwner use.
     FOpenCLContextNet: TNNet;
     FOpenCLHasSharedKernel, FWeightOwnerOnOpenCL: boolean;
@@ -9577,6 +9578,10 @@ type
     // Raises when the weights cannot be read back: the tower is then unusable.
     procedure DisableOpenCL();
     function OpenCLEnabled(): boolean;
+    // TNNet.ReleaseUploadedHostWeights of WeightOwner, true by default; read
+    // when WeightOwner uploads.
+    property ReleaseUploadedHostWeights: boolean
+      read FReleaseUploadedHostWeights write FReleaseUploadedHostWeights;
     {$ENDIF}
     property Config: TQwen3VLVisionConfig read FConfig;
     property Processor: TQwen3VLImageProcessorConfig read FProcessor;
@@ -118551,6 +118556,7 @@ begin
   FParallel := true;
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL} FReleaseUploadedHostWeights := true; {$ENDIF}
   FConfig := Config;
   FProcessor := Processor;
   if Config.Depth < 1 then
@@ -118617,7 +118623,7 @@ begin
   // for OpenCL memory here, are then never held at once.
   if Assigned(FOpenCLContextNet) and not FWeightOwnerOnOpenCL then
   begin
-    FWeightOwner.ReleaseUploadedHostWeights := true;
+    FWeightOwner.ReleaseUploadedHostWeights := FReleaseUploadedHostWeights;
     ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
       FOpenCLHasSharedKernel);
     FWeightOwnerOnOpenCL := true;

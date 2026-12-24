@@ -319,7 +319,7 @@ pictures and `.wav` clips; multimodal Qwen3.5 checkpoints (`qwen3_5` /
 `qwen3_5_moe` with a `vision_config` and a `preprocessor_config.json`) take
 pictures. The Qwen3.5 vision tower runs FP32 on OpenCL with `--gpu`, in the
 text model's OpenCL context, and on the CPU without it. Its weights leave host
-memory once uploaded. An image whose
+memory once uploaded, unless `--max-fast-memory` keeps them. An image whose
 OpenCL forward fails (for example OpenCL memory running out on a large image) is
 encoded again on the CPU, with a notice and the weights read back from the GPU,
 or from the checkpoint when the GPU cannot return them.

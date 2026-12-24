@@ -971,7 +971,8 @@ type
     // by token and with windows 4 + tail 2: same ids, final logits within 1e-3.
     procedure TestQwen35VLChatOpenCLParity;
     // An image whose OpenCL forward fails is encoded on the CPU, with the
-    // weights read back from OpenCL memory or, when that fails, loaded again.
+    // weights read back from OpenCL memory or, when that fails, loaded again;
+    // --max-fast-memory keeps the host weights of the vision tower.
     procedure TestQwen35VLChatVisionFallback;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
@@ -48516,6 +48517,13 @@ begin
       end;
       FreeAndNil(Engine);
     end;
+    Engine := TVisionFailureEngine(NewChatSlotEngine(Dir, 128, 0,
+      ['--format', 'qwen3_5', '--max-new-tokens', '6', '--gpu',
+      '--max-fast-memory'], TVisionFailureEngine));
+    Reply(Engine, Actual);
+    AssertSameChatTurn(Expected, Actual, '--max-fast-memory');
+    AssertTrue('--max-fast-memory keeps the host weights',
+      OwnerHasHostWeights());
   finally
     Engine.Free;
     CPUEngine.Free;

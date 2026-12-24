@@ -4523,6 +4523,7 @@ begin
   {$IFDEF OpenCL}
   if NN.OpenCLEnabled() then
   begin
+    Qwen3VLVisionTower.ReleaseUploadedHostWeights := Opt.LowMemory;
     Qwen3VLVisionTower.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
     FailureMark := OpenCLFailureCount();
     try
