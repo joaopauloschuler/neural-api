@@ -524,7 +524,7 @@ The coding agent, with the header, the message column and the composer of Chat.
 | `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
 | `#coder-new` | "New task": forgets the conversation; disabled during a turn |
 | `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
-| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. Above the buttons of a file, whether it is created or replaced, with its line counts. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
+| `.coder-card` | "Command", "Save file", "Append to file" or "Change file" with the target path, the whole content with long lines wrapped (of a changed file the removed lines in red and the added ones in green, each with its "-" or "+"), then the result. Above the buttons of a file, whether it is created or replaced, with its line counts. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
 | `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
 | `#coder-no-model` | Without a chat model on disk: a link to Models |
 | `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |

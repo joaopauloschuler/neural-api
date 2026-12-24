@@ -23,12 +23,13 @@
   // In what is approved also the blanks and marks that look like a space or like
   // nothing (no-break space, variation selectors); prose may use them.
   var UNCLEAR_CHARS = new RegExp(HIDDEN_CHARS.source + '|(?! )\\p{Zs}|\\p{Default_Ignorable_Code_Point}|\\u{2800}', 'gu');
-  var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile)(\s[^>\n]*)?>/gi;
+  var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile|replaceinfile)(\s[^>\n]*)?>/gi;
   // csPreviousAnswerTag of neuralcoder/ncprompt.pas: the model confirms that its reply
   // before was the answer.
   var CONFIRMATION = '<previous_reply_is_final_answer/>';
   var BACKTICK = '\x60';
-  var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file' };
+  var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file', replaceinfile: 'Change file' };
+  var DIFF_CLASSES = { '-': 'coder-line-removed', '+': 'coder-line-added' };
   var ENDED_TEXTS = {
     step_limit: 'The task ended at the step limit. Send a message to go on.',
     context_full: 'This conversation is longer than the model can read. Press New task to start again.',
@@ -149,7 +150,10 @@
     var position = 0;
     replyBlocks(text).forEach(function (block) {
       var shownPos = shown.findIndex(function (other) {
-        return other.tag === block.tag && withPlainLineEnds(other.content).trim() === block.content.trim();
+        // The card of a replaceinfile shows lines of the file, not the block; the program
+        // takes these blocks in their order.
+        return other.tag === block.tag && (block.tag === 'replaceinfile' ||
+          withPlainLineEnds(other.content).trim() === block.content.trim());
       });
       if (shownPos >= 0) {
         shown.splice(shownPos, 1);
@@ -218,8 +222,18 @@
   }
 
   function setCardContent(target, content) {
+    var element = webui.field(target.element, 'content');
     webui.field(target.element, 'content-block').hidden = content === null;
-    setMarkedText(webui.field(target.element, 'content'), content || '', UNCLEAR_CHARS);
+    if (target.tag !== 'replaceinfile') {
+      setMarkedText(element, content || '', UNCLEAR_CHARS);
+      return;
+    }
+    element.replaceChildren.apply(element, (content || '').split('\n').map(function (text) {
+      var line = document.createElement('span');
+      line.className = 'coder-line ' + (DIFF_CLASSES[text[0]] || '');
+      setMarkedText(line, text, UNCLEAR_CHARS);
+      return line;
+    }));
   }
 
   function setCardState(target, state, stateText) {
@@ -311,7 +325,8 @@
       (event.file_size === 1 ? ' byte' : ' bytes');
     switch (event.result) {
       case 'done':
-        return event.tag === 'appendtofile' ? 'Appended, the file now has ' + sizeText : 'Saved, ' + sizeText;
+        return { savetofile: 'Saved, ', appendtofile: 'Appended, the file now has ',
+          replaceinfile: 'Changed, the file now has ' }[event.tag] + sizeText;
       case 'failed':
         return 'Not saved. ' + (event.error || '').replace(/^./, function (first) {
           return first.toUpperCase();
@@ -323,8 +338,23 @@
     }
   }
 
+  // The two texts of a replaceinfile block as removed and added lines.
+  function linesOfBlock(content) {
+    var texts = /^\s*<old>([\s\S]*?)<\/old>\s*<new>([\s\S]*?)<\/new>\s*$/.exec(withPlainLineEnds(content));
+    return !texts ? content : [texts[1], texts[2]].map(function (text, index) {
+      return text && text.replace(/\n$/, '').replace(/^/gm, '-+'[index]);
+    }).filter(Boolean).join('\n');
+  }
+
   // The content of a file that never came to an approval, from the reply.
   function replyFileContent(event) {
+    if (event.tag === 'replaceinfile') {
+      var isSameTag = function (other) {
+        return other.tag === event.tag;
+      };
+      var next = reply && replyBlocks(reply.text).filter(isSameTag)[reply.shown.filter(isSameTag).length];
+      return next ? linesOfBlock(next.content) : null;
+    }
     var block = (reply ? replyBlocks(reply.text) : []).filter(function (other) {
       return other.tag === event.tag && ['"', '\''].some(function (quote) {
         return other.attributes.indexOf(quote + event.file_name + quote) >= 0;

@@ -39,7 +39,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  nccommand, ncoutput, neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  nccommand, ncfiles, ncoutput, neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
@@ -6016,6 +6016,24 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(Snapshot);
       Snapshot := ParseJSONObject(Server.Call('GET', csGetPath + '?after=11', ''));
       Check(EventKinds() = 'ended ', 'coder: ?after=N gives the later events');
+
+      IsSeen := RunScript(['<replaceinfile filename="a.txt"><old>hello</old><new>one'#10 +
+        '"two"</new></replaceinfile><replaceinfile filename="a.txt"><old>hello</old>' +
+        '<new>x</new></replaceinfile>', csAnswerReply], 'waiting_for_approval');
+      Check(IsSeen and (LastEvent('approval').Get('tag', '') = 'replaceinfile') and
+        (LastEvent('approval').Get('content', '') = '-hello'#10'+one'#10'+"two"') and
+        (LastEvent('approval').Get('change', '') = 'Replaces line 1 with 2 lines: the' +
+        ' file has 1 line and will have 2'), 'coder: a change of a file waits with its' +
+        ' removed and added lines: ' + LastEvent('approval').AsJSON);
+      IsSeen := (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('file').Get('tag', '') = 'replaceinfile') and
+        (LastEvent('file').Get('result', '') = 'failed') and
+        (Pos('the old text occurs 0 times', LastEvent('file').Get('error', '')) = 1) and
+        (Pos('"result" : "done", "file_name" : "a.txt"', SnapshotText) > 0) and
+        FileExists(WorkFolder + '/a.txt') and
+        (ReadTextFile(WorkFolder + '/a.txt') = 'one'#10'"two"'), 'coder: an approved' +
+        ' change is written, and one that does not match is not asked for: ' +
+        LastEvent('file').AsJSON);
 
       IsSeen := RunScript(['<runcode>touch rejected</runcode>'],
         'waiting_for_approval') and (Answer(PendingId(), 'false') = '200') and

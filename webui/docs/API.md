@@ -4426,7 +4426,7 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `task` | `text`, `model`, `model_name` |
 | `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
 | `commands` | `step`, `text`: a command block, before its approval |
-| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
 | `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |

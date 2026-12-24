@@ -1457,9 +1457,26 @@ h3[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* A changed file: its lines with their "-", "+" or blank in front. */
+.coder-line {
+  display: block;
+  min-height: 1lh;
+}
+
+.coder-line-removed {
+  background: var(--bs-danger-bg-subtle);
+  color: var(--bs-danger-text-emphasis);
+}
+
+.coder-line-added {
+  background: var(--bs-success-bg-subtle);
+  color: var(--bs-success-text-emphasis);
+}
+
 /* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
 .coder-card-path,
 .coder-card-pictures,
+.coder-line,
 .coder-card [data-field="content"] {
   direction: ltr;
   unicode-bidi: bidi-override;
