@@ -122,6 +122,9 @@ function LoadInstructions(const Directory: string; out Notice: string): string;
 // The percentage, with UseStyles green, yellow from csContextWarnPercent on and red
 // from csContextAlertPercent on.
 function ContextPercentText(Percent: integer; UseStyles: boolean): string;
+// 'Steps: 3 | In: 1,200 | Out: 80 | Total: 1,280' for the last turn of AgentLoop,
+// without the tokens when the backend reported none.
+function TurnUsage(AgentLoop: TNCAgentLoop): string;
 // Why a turn ended without an answer, '' for ntrAnswered.
 function TurnProblem(AgentLoop: TNCAgentLoop; TurnResult: TNCTurnResult): string;
 
@@ -302,6 +305,15 @@ end;
 function WithThousands(Value: Int64): string;
 begin
   Result := Format('%.0n', [Value * 1.0]);
+end;
+
+function TurnUsage(AgentLoop: TNCAgentLoop): string;
+begin
+  Result := 'Steps: ' + IntToStr(AgentLoop.TurnSteps);
+  if AgentLoop.TurnInputTokens + AgentLoop.TurnOutputTokens > 0 then
+    Result := Result + ' | In: ' + WithThousands(AgentLoop.TurnInputTokens) +
+      ' | Out: ' + WithThousands(AgentLoop.TurnOutputTokens) + ' | Total: ' +
+      WithThousands(AgentLoop.TurnInputTokens + AgentLoop.TurnOutputTokens);
 end;
 
 function OnOff(Value: boolean): string;
@@ -490,16 +502,9 @@ begin
 end;
 
 procedure TNCRepl.PrintTurnSummary(Seconds: double);
-var
-  Summary: string;
 begin
-  Summary := Format('Turn %d | %.1fs | Steps: %d', [FStats.Turns, Seconds,
-    FAgentLoop.TurnSteps]);
-  if FAgentLoop.TurnInputTokens + FAgentLoop.TurnOutputTokens > 0 then
-    Summary := Summary + ' | In: ' + WithThousands(FAgentLoop.TurnInputTokens) +
-      ' | Out: ' + WithThousands(FAgentLoop.TurnOutputTokens) + ' | Total: ' +
-      WithThousands(FAgentLoop.TurnInputTokens + FAgentLoop.TurnOutputTokens);
-  PrintStyledLine(Summary + ' | Memory: ' + StepsText(FAgentLoop.StepCount()) +
+  PrintStyledLine(Format('Turn %d | %.1fs | ', [FStats.Turns, Seconds]) +
+    TurnUsage(FAgentLoop) + ' | Memory: ' + StepsText(FAgentLoop.StepCount()) +
     ' | Auto-approve: ' + OnOff(FApproval.AutoApprove) + ' | Context: ', ContextUse());
 end;
 

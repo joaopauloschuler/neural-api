@@ -363,26 +363,31 @@ begin
   TNCHttpBackend(Result).OnNotice := OnNotice;
 end;
 
-// Works on the task and prints its outcome; true when it was answered.
+// Works on the task and prints its outcome, then its usage, also after an error of
+// the model; true when it was answered.
 function RunOneShot(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
   const Task: string): boolean;
 var
   TurnResult: TNCTurnResult;
 begin
-  BeginInterruptible(AgentLoop);
   try
-    TurnResult := AgentLoop.RunTurn(Task);
+    BeginInterruptible(AgentLoop);
+    try
+      TurnResult := AgentLoop.RunTurn(Task);
+    finally
+      EndInterruptible();
+    end;
+    Result := TurnResult = ntrAnswered;
+    if Result then
+    begin
+      Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
+      Terminal.PrintModelText(AgentLoop.FinalAnswer);
+      Terminal.PrintText(LineEnding);
+    end
+    else Terminal.PrintNotice(LineEnding + TurnProblem(AgentLoop, TurnResult));
   finally
-    EndInterruptible();
+    Terminal.PrintNotice(TurnUsage(AgentLoop));
   end;
-  Result := TurnResult = ntrAnswered;
-  if Result then
-  begin
-    Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
-    Terminal.PrintModelText(AgentLoop.FinalAnswer);
-    Terminal.PrintText(LineEnding);
-  end
-  else Terminal.PrintNotice(LineEnding + TurnProblem(AgentLoop, TurnResult));
 end;
 
 procedure RunInteractive(AgentLoop: TNCAgentLoop; Backend: TNCBackend;

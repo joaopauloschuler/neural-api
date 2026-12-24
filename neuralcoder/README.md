@@ -28,8 +28,9 @@ NeuralCoder --provider openai --endpoint http://localhost:8080/v1 --model NAME
 NeuralCoder --provider anthropic
 ```
 
-`-p "task"`, or a task piped into stdin, runs one task and ends; otherwise an
-interactive session starts. `--help` lists all options.
+`-p "task"`, or a task piped into stdin, runs one task and ends with a line on
+stderr about its steps and its input and output tokens; otherwise an interactive session
+starts. `--help` lists all options.
 
 ## Tags of the model
 

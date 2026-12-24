@@ -2024,7 +2024,9 @@ begin
         'Content-Length: 0'#13#10#13#10
     else
     begin
-      Chunk := OpenAIText('<runcode>' + FCommands + '</runcode>');
+      Chunk := 'data: {"choices":[],"usage":{"prompt_tokens":1200,' +
+        '"completion_tokens":80}}'#10#10 +
+        OpenAIText('<runcode>' + FCommands + '</runcode>');
       Answer := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
         IntToHex(Length(Chunk), 1) + #13#10 + Chunk + #13#10;
     end;
@@ -2951,6 +2953,8 @@ begin
       Check(Take('/model new-model') = 'Model switched: test-model -> new-model'#10,
         '/model switches');
       Shown := Take('two');
+      Check(Pos('s | Steps: 1 | In: 12 | Out: 5 | Total: 17 | Memory: ', Shown) > 0,
+        'usage of a turn: ' + Shown);
       Check((Pos('"new-model"', Transport.FBody) > 0) and
         (Pos('"one"', Transport.FBody) > 0), 'the new model gets the conversation');
       Check((FLoop.TurnInputTokens > 0) and (FBackend.CountTokens(
@@ -4034,6 +4038,9 @@ begin
     'heir'#10'Stopped lead-1'#10'ended'#10'next'#10'Stopped lead-1'#10'ended'#10,
     'who stops the agents of a leader: ' + Outcome.Output + FileText(Folder + 'second') +
     FileText(Folder + 'lead') + FileText(Folder + 'heir'));
+  Check(Pos(#10'Steps: 1 | In: 1,200 | Out: 80 | Total: 1,280'#10,
+    FileText(Folder + 'second')) > 0, 'one task ends with its usage: ' +
+    FileText(Folder + 'second'));
 end;
 
 // Runs this program ($N with $A) by Launch with a key; its commands start an agent.
