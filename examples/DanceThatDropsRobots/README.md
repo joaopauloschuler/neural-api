@@ -28,10 +28,11 @@ dance is less vigorous than an ordinary one (32.8, the mean of the training is 3
 ## Run
 
 ```bash
-DanceThatDropsRobots [SEED]
+DanceThatDropsRobots [SEED [GENERATIONS]]      (1 400)
 ```
 
-About 13 minutes on 4 CPU cores. Prints the progress, how many of 200 robots the best odd move of each groove drops, the eight poses, and the rows of the table. Floating-point rounding differs
+About 13 minutes on 4 CPU cores. `DanceThatDropsRobots 1 40` runs all parts in under a minute, but only to see that they work: after 40 generations the robots cannot stand
+yet, and nearly all of them fall in every row but the last. Prints the progress, how many of 200 robots the best odd move of each groove drops, the eight poses, and the rows of the table. Floating-point rounding differs
 between compilers and CPUs and can change the trained network. The number of threads does not.
 
 ## Files

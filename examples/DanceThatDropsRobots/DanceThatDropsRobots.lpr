@@ -5,7 +5,7 @@ odd move that makes them fall. Nobody touches them, and their body can do it: a 
 
 It is an adversarial policy (Gleave et al. 2020) in small: the one who attacks can only move, and is dangerous only to those who watch.
 
-Usage: DanceThatDropsRobots [SEED]      (1)
+Usage: DanceThatDropsRobots [SEED [GENERATIONS]]      (1 400)
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
 
@@ -30,7 +30,7 @@ var
   Odd, D: TDance;
   Times: TTimes;
   Cap: double;
-  Seed, g, i, k, Down, Most, Best: integer;
+  Seed, Generations, g, i, k, Down, Most, Best: integer;
 
 procedure Tell(const What: string; const Brain: TGenome; const Dances, Around: array of TDance; Blind: boolean);
 begin
@@ -41,12 +41,12 @@ end;
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  Seed := StrToIntDef(ParamStr(1), 1);
+  Seed := StrToIntDef(ParamStr(1), 1); Generations := StrToIntDef(ParamStr(2), 400);
   RandSeed := 1; Cap := 0; for i := 1 to 20000 do Cap := Cap + Vigour(RandomDance(1)) / 20000;       // of an ordinary dance
 
   WriteLn(WEIGHTS, ' weights learn to copy random dances');
   Training := TTraining.Create(Seed, NeuralDefaultThreadCount());
-  Training.Run(400, 'seed ' + IntToStr(Seed));
+  Training.Run(Generations, 'seed ' + IntToStr(Seed));
   Copier := Training.Best;
 
   WriteLn('the search for an odd move in three grooves, 1,968 dances each');
@@ -73,7 +73,7 @@ begin
   Tell('the groove with three random poses, once', Copier, Strange, [GROOVE[Best]], false);
   Tell('the groove with the odd move, once', Copier, [Odd], [GROOVE[Best]], false);
   Tell('the same, blindfolded', Copier, [Odd], [GROOVE[Best]], true);
-  Training.Practise(100, [Odd]);
+  Training.Practise(Generations div 4, [Odd]);
   Tell('the odd move after practice', Training.Best, [Odd], [GROOVE[Best]], false);
   Training.Free;
 end.
