@@ -2153,6 +2153,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
+      already exists but is not among the listed clips, it opens without
+      playing. A newly joined file plays.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
