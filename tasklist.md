@@ -1719,8 +1719,6 @@ Feature B run), not examined:
       on the local VM. The folder is the repo's `examples/Synth/templates`;
       likely the VM copy lacks it, or the binary ran where neither the
       current folder nor the binary's folder or its parents hold it.
-- [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
-      under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
 Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
 suite had run only on PoCL before). The tests fail there; whether the limit or
@@ -5778,6 +5776,3 @@ reviewer.
       then each block is filled, armed and released in turn (table and LM
       head first, the head in row slices). Target peak: the largest tensor
       plus one strip. A failed upload loads again on the CPU.
-- [ ] NC29 — With `-dAVX2`, `TestQwenImage21ParallelMatchesSerial` and
-      `TestQwenImage21GuidanceOffBitIdentical` fail by about 3e-7 where they
-      expect 0. Give both a tolerance of 1e-6.
