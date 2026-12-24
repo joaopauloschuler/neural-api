@@ -410,19 +410,27 @@
     }
   }
 
+  // Why the view takes no picture now, or ''.
+  function pictureRefusal() {
+    return batch.refusalText() || (pictureScreen.choice.isUploading() ? 'Wait until the image has been sent.' : '');
+  }
+
+  // Shows one picture's layout of the view; an address without a model takes the last used one.
+  function openForPicture() {
+    batch.close();
+    window.location.hash = classifyHash('');
+  }
+
   // Opens the view with a stored picture {url, name, className, part} as its choice; the user presses Classify.
   // Returns '', or why the picture was not taken.
   function takePicture(picture) {
     var choice = pictureScreen.choice;
-    if (batch.isRunning()) {
-      return batch.refusalText();
+    var refusal = pictureRefusal();
+    if (refusal) {
+      return refusal;
     }
     var serial = choice.reserve(picture.name);
-    if (!serial) {
-      return 'Wait until the image has been sent.';
-    }
-    batch.close();
-    window.location.hash = classifyHash('');
+    openForPicture();
     webui.fileChoice.fetchFile(picture.url, picture.name).then(function (file) {
       knownClassOfFile.set(file, { className: picture.className, part: picture.part });
       choice.choose(file, serial);
@@ -430,6 +438,18 @@
       choice.fail(serial, 'This picture could not be read. Choose another picture.');
     });
     return '';
+  }
+
+  // Opens the view with a result of a picture screen as its choice; the user presses Classify.
+  // Returns '', or why the result was not taken.
+  function takeOutput(sourceKind, output, name) {
+    var refusal = pictureRefusal();
+    if (!refusal) {
+      openForPicture();
+      pictureScreen.choice.chooseOutput(sourceKind, output, name);
+      webui.announce(pictureScreen.choice.reason() || 'The image is in the drop area. Press Classify.');
+    }
+    return refusal;
   }
 
   // Opens the view with a sample {text, pictures: [{url, name, className}]} of a dataset in the table; the
@@ -729,6 +749,7 @@
     close: close,
     hash: classifyHash,
     takePicture: takePicture,
+    takeOutput: takeOutput,
     takeSample: takeSample,
     showModelActions: showModelActions
   };

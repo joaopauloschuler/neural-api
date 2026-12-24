@@ -187,6 +187,7 @@
   var uploadQueue = Promise.resolve();      // one upload at a time
   var addQueue = Promise.resolve();         // chosen, dropped and pasted files, one after the other
   var waitingFileCount = 0;                 // files of addQueue not added or refused yet
+  var defaultsWaits = [];                   // the resolve functions of waitForDefaults
   var conversationSwitchCount = 0;          // tells a file read late that another conversation is open
   var replaceTarget = null;                 // {conversation, message, attachment} of "Add it again"
   var replacingAttachments = new window.WeakSet();
@@ -1375,8 +1376,9 @@
     input.focus();
   }
 
-  // Opens a new chat with text in the message box and sends nothing; asks first when that removes unsent files.
-  function startWithText(text) {
+  // Opens a new chat for another screen, then calls onStarted() and shows Chat; asks first when that
+  // removes unsent files. Sends nothing.
+  function startFromOtherScreen(onStarted) {
     if (isStorageBroken) {
       webui.openScreen('chat', function () {});
       return;
@@ -1397,8 +1399,7 @@
         settleScreenState();
       }
       startNewConversation();
-      input.value = text + '\n\n';
-      onInputChange();
+      onStarted();
       webui.openScreen('chat', function () {
         input.focus();
         input.setSelectionRange(input.value.length, input.value.length);
@@ -1407,7 +1408,34 @@
     });
   }
 
-  webui.chatScreen = { startWithText: startWithText };
+  function startWithText(text) {
+    startFromOtherScreen(function () {
+      input.value = text + '\n\n';
+      onInputChange();
+    });
+  }
+
+  // Puts the picture of the server at url in a new chat, once the page knows what the model reads.
+  function startWithPicture(url, name) {
+    startFromOtherScreen(function () {
+      var switchCount = conversationSwitchCount;
+      waitingFileCount++;
+      showAttachError('');
+      renderAttachControls();
+      Promise.all([webui.fileChoice.fetchFile(url, name), waitForDefaults()]).then(function (results) {
+        waitingFileCount--;
+        addFiles([results[0]], switchCount);
+      }, function () {
+        waitingFileCount--;
+        renderAttachControls();
+        if (switchCount === conversationSwitchCount) {
+          showAttachError('This picture could not be read.');
+        }
+      });
+    });
+  }
+
+  webui.chatScreen = { startWithText: startWithText, startWithPicture: startWithPicture };
 
   // Pinning is no use of the conversation: its time stays.
   function togglePinned(conversation) {
@@ -2805,8 +2833,31 @@
     return webui.api.get('/api/chat/defaults/' + encodeURIComponent(modelId), { signal: signal });
   }
 
+  // Ends each waitForDefaults when there is nothing left to wait for, or when isGivenUp.
+  function settleDefaultsWaits(isGivenUp) {
+    if (isGivenUp || selectedDefaults() || isWithoutModel()) {
+      defaultsWaits.splice(0).forEach(function (resolve) {
+        resolve();
+      });
+    }
+  }
+
+  // Resolves when the chosen model's defaults are here or could not be read, no chat model
+  // is on the server, or another conversation is opened.
+  function waitForDefaults() {
+    return new Promise(function (resolve) {
+      defaultsWaits.push(resolve);
+      if (selectedEntry()) {
+        // Asks again after a failure; does nothing while the request runs or has its reply.
+        fetchDefaults(selectedEntry());
+      }
+      settleDefaultsWaits(false);
+    });
+  }
+
   function showDefaults(reply) {
     defaultsReply = reply;
+    settleDefaultsWaits(false);
     renderSettings();
     renderAttachControls();
     renderContextUse();
@@ -2830,6 +2881,7 @@
     }).catch(function () {
       if (defaultsModelId === modelId && !defaultsReply) {
         defaultsModelId = null;
+        settleDefaultsWaits(true);
       }
     });
   }
@@ -3814,6 +3866,11 @@
     return webui.checkpoints ? webui.checkpoints.selected('chat') : null;
   }
 
+  // Whether the list of models has been read and no chat model is on the server.
+  function isWithoutModel() {
+    return Boolean(webui.checkpoints && webui.checkpoints.reply) && !selectedEntry();
+  }
+
   // The defaults reply of the chosen model; null while it is on its way.
   function selectedDefaults() {
     var entry = selectedEntry();
@@ -3893,7 +3950,7 @@
     var readerOnDisk = readers.filter(function (entry) {
       return webui.checkpoints.onDisk('chat').indexOf(entry) >= 0;
     })[0];
-    var text = modelName() + ' cannot read pictures or sounds.';
+    var text = isWithoutModel() ? 'No chat model is on the server.' : modelName() + ' cannot read pictures or sounds.';
     if (readerOnDisk) {
       return text + ' Choose ' + readerOnDisk.name + ' in the model list to ask about a picture or a sound.';
     }
@@ -4232,6 +4289,7 @@
   // The cards belong to the conversation they were added in: another one removes them.
   function dropPendingAttachments() {
     conversationSwitchCount++;
+    settleDefaultsWaits(true);
     if (pendingAttachments.length === 0) {
       return;
     }
@@ -4401,7 +4459,7 @@
   function addRefusal(kind, target) {
     var kinds = modelAttachmentKinds();
     if (kinds === null) {
-      return WAIT_DETAILS_TEXT;
+      return isWithoutModel() ? noAttachmentsText() : WAIT_DETAILS_TEXT;
     }
     if (kinds.length === 0) {
       return noAttachmentsText();
@@ -4477,8 +4535,9 @@
   }
 
   // Adds chosen, dropped or pasted files in their order; the alert is emptied once for all of them.
-  function addFiles(files) {
-    var switchCount = conversationSwitchCount;
+  // askedSwitchCount (optional): conversationSwitchCount when the user asked for them.
+  function addFiles(files, askedSwitchCount) {
+    var switchCount = askedSwitchCount === undefined ? conversationSwitchCount : askedSwitchCount;
     showAttachError('');
     Array.prototype.forEach.call(files, function (file) {
       addQueue = addQueue.then(function () {
@@ -5416,7 +5475,10 @@
     wireSelection();
     updateSendBlocked();
     if (webui.checkpoints) {
-      webui.checkpoints.subscribe(updateSendBlocked);
+      webui.checkpoints.subscribe(function () {
+        updateSendBlocked();
+        settleDefaultsWaits(false);
+      });
     }
     loadInstructions();
     renderInstructionsMenu();

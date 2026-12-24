@@ -334,6 +334,7 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 | Rendering | `answerMarkdown.parse` (a private `marked.Marked`: a single line break is a new line, a raw tag shows as text, except `<br>` and closed pairs of `<sub>`, `<sup>`, `<b>`, `<i>` and `<kbd>` without attributes), then each image is replaced by its alternative text in an inert `<template>`, so no image is requested, then `DOMPurify.sanitize` (forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` in [`API.md`](API.md#chat) and the next row |
 | Speak | `plainAnswerText(message)` parses the `answerText` with `safeHtml`, the parse and sanitize step of `renderMarkdown` (images as their alternative text), and `plainText` walks the result in an inert `<template>`: one line per block, ordered items with their numbers, the cells of a table row joined with ", ", links as their text, code unchanged. The text goes to `webui.speakScreen.takeText` |
 | Text from another screen | `webui.chatScreen.startWithText(text)` asks when there are cards or files being read, drops them, calls `startNewConversation` and fills the message box as typing does. It needs no chat model and may run while a reply streams. When the saved chats could not be read it only opens Chat, which shows that error |
+| Picture from another screen | `webui.chatScreen.startWithPicture(url, name)` asks and starts the new chat as `startWithText` does, fetches the picture and waits for the defaults of the selected model (`waitForDefaults`; a failed request is sent once more), then adds it with `addFiles`, so a refusal is the one for a chosen file. Send waits meanwhile. A picture that arrives after another conversation was opened is not added |
 | Thinking block | One splitter, `splitReasoning(message)`, for two mark pairs. The reply's `reasoningMarks` (from `reasoning_marks` of the defaults when it started: Gemma 4's `<|channel>` / `<channel|>`, special tokens the model cannot write as text) go through `splitModelMarks`: every block between the marks is reasoning (the channel word "thought" after the start mark dropped; the blocks joined by a blank line), the rest the answer, as `Gemma4StripThinking` cuts them; no code-block rule. `<think>` / `</think>` for a reply with `hasReasoning`: the start mark optional, the first end mark outside a fenced code block ends the one block. Without an end mark, a reply with `isReasoningOpen` is all reasoning and its answer is empty; only when it is `done` without `cutOff` does the last end mark inside a code block count, since a block left open in the reasoning must not hide the answer. Without `isReasoningOpen` and a start mark, such a text is the answer. It works on the whole text so far, so a mark cut between two chunks is found once its second part arrives; meanwhile a streaming tail that is a beginning of a mark is not shown. When the defaults had not arrived at Send, `readMissingDefaults` takes those that arrived during the load or asks for them once more after it; Stop ends that wait, and a failure leaves the reply without marks |
 | Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation sidebar |
 | Search | `renderConversationList` applies `#chat-search` with `webui.searchWords` and `webui.matchesWords` to the title and the `answerText` of every message, so each change to the list filters again, and the groups stay; a rename in progress holds the list still until it ends. `foundMessage` picks the message for a row's second line, and again at the press; `fillExcerpt` writes the line from the `answerText`, Markdown marks included, as text nodes and `<mark>`. `selectConversation(id, message)` opens the chat at a message with `showFoundMessage`; on a phone that waits for `hidden.bs.offcanvas`, when Bootstrap has given the focus back to `#chat-sidebar-open`. The search text is not stored. New chat, "Continue in a new chat", restoring chats, and deleting the last conversation, empty it |
@@ -1172,6 +1173,11 @@ view's button with the target's `unusable` sentence or pixel sentence
 buttons use too (key `edit-model`; `image.js` marks them `data-edit-button`).
 `.outputName(kind)` is a picture screen's `words.outputName` ("Enlarged
 image"), `''` for another kind; Reuse settings of an edit uses it.
+`wireResultActions` also wires the large view's `#<prefix>-chat`
+(`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
+(`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
+`#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server, and
+`#<prefix>-classify-error` shows why Classify did not take the picture until the screen is left.
 `.isRefusalForAll(error)` tells a refusal that every later picture would get too, or lost
 contact; Classify's several pictures use it as well.
 
@@ -1677,6 +1683,10 @@ the picture. A file the user chooses before the fetch ends wins. While an
 upload or a run of several pictures goes on it changes nothing and returns the
 sentence that says so, which `dataset-pictures.js` shows above the pictures and
 announces.
+
+`.takeOutput(kind, output, name)` puts a result of a picture screen in the picture
+choice (`chooseOutput`, so the request carries `"output"`) and opens
+`#classifiers/classify`. It refuses in the same cases, with the same sentences.
 
 `.takeSample({text, pictures: [{url, name, className}]})` hands the pictures to
 the table of several pictures (`openSample`) and opens `#classifiers/classify`.
