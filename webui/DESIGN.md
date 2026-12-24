@@ -2029,12 +2029,13 @@ classified”). With pictures left, that is every row that is not Done, the butt
 reads “Classify the 22 pictures left” or “Classify the picture left” and takes
 the focus Stop had; without any, “Choose other pictures” takes it. A press
 classifies only those rows, and the count goes on (“8 of 30”). The table is of
-one model: with another one the button is disabled with “The other pictures were
-classified with Shapes. Choose that model again to classify the rest, or choose
-the pictures again.” (`#classify-batch-submit-reason`). Without contact it is
-disabled with “The program does not answer now. Wait until this page has contact
-with it again.” When the model’s details are late: “The details of this model are
-being read again. Try again in a moment.” “Save as CSV”
+one model: once a row is Done, with another model the button is disabled with
+“The other pictures were classified with Shapes. Choose that model again to
+classify the rest, or choose the pictures again.”
+(`#classify-batch-submit-reason`). Without contact it is disabled with “The
+program does not answer now. Wait until this page has contact with it again.”
+When the model’s details are late: “The details of this model are being read
+again. Try again in a moment.” “Save as CSV”
 saves the table as `classified-pictures.csv` with the columns No., File, Status,
 Best class, Probability (the model’s number, not “over 99%”), Close call, Model
 and Error, and announces “CSV file saved.” One picture chosen or dropped then,

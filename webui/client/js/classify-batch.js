@@ -53,7 +53,7 @@
     var isSample = false;
     // {modelId, modelName, classNames, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
     var run = null;
-    var firstModel = null;    // {id, name}: the model of every run of this table; null before the first run
+    var firstModel = null;    // {id, name}: the model of the last run, so of every Done row; null before the first run
     var keptJobs = readKeptJobs();
     var isRefusalForBusy = false;
 
@@ -190,7 +190,10 @@
     // The table, its CSV file and the agreement are of one model: why the model shown now cannot go on, or ''.
     function otherModelText() {
       var modelId = config.modelId();
-      return firstModel && modelId && modelId !== firstModel.id ? 'The other pictures were classified with ' +
+      var hasDone = rows.some(function (row) {
+        return !isLeft(row);
+      });
+      return hasDone && modelId && modelId !== firstModel.id ? 'The other pictures were classified with ' +
         firstModel.name + '. Choose that model again to classify the rest, or choose the pictures again.' : '';
     }
 
