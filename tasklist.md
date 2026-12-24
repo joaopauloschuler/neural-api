@@ -1975,6 +1975,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
+- [ ] Image, same seed: `TStringList` sorts on the HTTP threads draw from the
+      global `RandSeed`, so a request during the steps can change the step noise
+      of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
+      code. `OnAncestralNoise` with a private generator would avoid it.
 - [ ] Image, "Change only a part": another size can crop the whole marking
       away. The page (`webui/client/js/image.js`) then still allows Generate,
       and the server's `mask_empty` refusal comes only after both uploads.
@@ -2404,9 +2408,10 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       same seed. The web UI does not offer this sampler until it is fixed
       (owner's decision, 2026-12-14).
       Checked 2026-12-14: the web UI drives it as the example does (same
-      `RandSeed := Seed xor $9E3779B9` before Generate, `SelectSampler` does
-      not touch the RNG, same Karras rule, neither sets `OnAncestralNoise`),
-      and by reading the library's noise draw and scaling look right
+      step noise seed `Seed xor $9E3779B9`, which the web UI restarts at the
+      first denoise phase; `SelectSampler` does not touch the RNG, same
+      Karras rule, neither sets `OnAncestralNoise`), and by reading the library's
+      noise draw and scaling look right
       (`EulerAncestralUpdate`, `neural/neuraldiffusion.pas` about 2175).
       The unmodified example (`--sampler euler-a`, same model, size, steps,
       seed, guidance and prompt, OpenCL on the L4) also gives a broken
@@ -2416,10 +2421,9 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       is coherent and matches the web UI's to 4/255. So the fault is in the
       library or the 256 x 256 size, not the web UI nor int8. The example's
       Euler a noise is not the web UI's for the same seed (different
-      picture, both broken): the example encodes the prompt before setting
-      `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
-      `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
-      was not checked.
+      picture, both broken): the example sets `RandSeed` before
+      `GenerateFromEmbeds`, the web UI restarts the RNG later, at the first
+      denoise phase.
       On real `stabilityai/sdxl-turbo` (XL13: "trailing" spacing, guidance
       0, 128x128) the Euler a latents after each of 4 steps match diffusers
       within 1.0e-5 relative when diffusers' step noise is replayed through
