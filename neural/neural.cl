@@ -5405,9 +5405,18 @@ __kernel void cai_triplane_sample
   FDst[g_id] = acc;
 }
 
+// The pixel nearest to x in (-1, 2^22), a half going to the even one: adding
+// 1.5 * 2^23 leaves the integer in the low mantissa bits (rint() may trap, see
+// cai_lower_pixel). The fmax changes no value: it keeps relaxed math from
+// merging that constant into the arithmetic that formed x.
+static inline int cai_nearest_pixel(const float x)
+{
+  return as_int(fmax(x, -1.0f) + 12582912.0f) - 0x4B400000;
+}
+
 // CAI 3-D grid sample (TNNetGridSample3D forward, torch F.grid_sample on 5-D
-// input): FDst[point*FChannels + c] = the trilinear (FNearest: nearest, rint is
-// half-to-even like torch nearbyint) sample of channel c at the point's
+// input): FDst[point*FChannels + c] = the trilinear (FNearest: nearest, a half
+// rounds to even like torch nearbyint) sample of channel c at the point's
 // normalized (x, y, z) in FGrid[point*3..]. FFeatures is (FWidth, FHeight,
 // FFrames*FChannels), frame z on depth [z*FChannels, (z+1)*FChannels).
 // FBorderPad != 0 clips the coordinate, else zero padding. One work-item per
@@ -5446,24 +5455,22 @@ __kernel void cai_grid_sample_3d
   {
     if (FNearest)
     {
-      const int nx = (int)rint(px);
-      const int ny = (int)rint(py);
-      const int nz = (int)rint(pz);
-      if ((nx >= 0) && (nx < FWidth) && (ny >= 0) && (ny < FHeight) &&
-          (nz >= 0) && (nz < FFrames))
+      const int nx = cai_nearest_pixel(px);
+      const int ny = cai_nearest_pixel(py);
+      const int nz = cai_nearest_pixel(pz);
+      // As unsigned, a negative pixel is past every size.
+      if (((uint)nx < (uint)FWidth) && ((uint)ny < (uint)FHeight) &&
+          ((uint)nz < (uint)FFrames))
         acc = FFeatures[ny * RowStride + nx * ColumnStride + nz * FrameStride + Channel];
     }
     else
     {
-      const float x0f = floor(px);
-      const float y0f = floor(py);
-      const float z0f = floor(pz);
-      const int x0 = (int)x0f;
-      const int y0 = (int)y0f;
-      const int z0 = (int)z0f;
-      const float fx = px - x0f;
-      const float fy = py - y0f;
-      const float fz = pz - z0f;
+      const int x0 = cai_lower_pixel(px);
+      const int y0 = cai_lower_pixel(py);
+      const int z0 = cai_lower_pixel(pz);
+      const float fx = px - (float)x0;
+      const float fy = py - (float)y0;
+      const float fz = pz - (float)z0;
       const int InX0 = x0 >= 0;
       const int InX1 = x0 + 1 < FWidth;
       const int InY0 = y0 >= 0;

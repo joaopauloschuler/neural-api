@@ -751,6 +751,9 @@ type
     // TNNetGridSample3D on OpenCL vs the CPU for both modes, both paddings and
     // both align_corners values; features and grid are bound, not downloaded.
     procedure TestGridSample3DOpenCLParity;
+    // The same kernel on pixel centers, on halves and just around the edges,
+    // where floor and half-to-even rounding decide the pixel.
+    procedure TestGridSample3DExactPositionsOpenCL;
     // TNNetTopKGatherTokens on OpenCL vs the CPU over two inputs with different
     // top-K tokens; the gathered features are bound, not downloaded.
     procedure TestTopKGatherTokensOpenCLParity;
@@ -77126,6 +77129,96 @@ begin
       OutCPU[InputPos].Free;
       Inputs[InputPos].Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestGridSample3DExactPositionsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Five pixels on every axis: with align_corners, coordinate p is p / 2 - 1.
+  csSize = 5;
+  csChannels = 2;
+  csPositionCnt = 14;
+  cPositions: array[0..csPositionCnt - 1] of TNeuralFloat = (-1.5, -1, -0.75,
+    -0.5, -0.25, 0, 0.5, 1, 1.5, 2.5, 3.5, 4, 4.5, 5);
+  // Points per column, and the frame count of the grid.
+  csPointFrames = 3;
+var
+  NN: TNNet;
+  Input, OutCPU: TNNetVolume;
+  InputLayer, Features, Grid: TNNetLayer;
+  GridSample: TNNetGridSample3D;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Interp: TNNetGridSampleInterp;
+  Pad: TNNetGridSamplePad;
+  Pos, Axis, MaxPos, FeatureDepth: integer;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  FeatureDepth := csSize * csChannels;
+  Input := TNNetVolume.Create(csSize, csSize, FeatureDepth + 3 * csPointFrames);
+  OutCPU := TNNetVolume.Create();
+  try
+    RandSeed := 20261223;
+    Input.RandomizeGaussian();
+    // The axes step through the positions at different rates.
+    MaxPos := csSize * csSize * csPointFrames - 1;
+    for Pos := 0 to MaxPos do
+      for Axis := 0 to 2 do
+        Input[(Pos div csPointFrames) mod csSize,
+          Pos div (csPointFrames * csSize),
+          FeatureDepth + (Pos mod csPointFrames) * 3 + Axis] :=
+          cPositions[(Pos * (2 * Axis + 1) + Axis * 5) mod csPositionCnt] / 2 - 1;
+    for Interp := gsiBilinear to gsiNearest do
+    for Pad := gspZeros to gspBorder do
+    begin
+      NN := TNNet.Create();
+      try
+        InputLayer := NN.AddLayer(TNNetInput.Create(csSize, csSize, Input.Depth));
+        Features := NN.AddLayerAfter(
+          TNNetSplitChannels.Create(0, FeatureDepth), InputLayer);
+        Grid := NN.AddLayerAfter(
+          TNNetSplitChannels.Create(FeatureDepth, 3 * csPointFrames), InputLayer);
+        GridSample := TNNetGridSample3D.Create(Grid, csChannels, Interp, Pad,
+          {pAlignCorners=}true);
+        NN.AddLayerAfter(GridSample, Features);
+        NN.SetTrainable(False, False);
+        NN.Compute(Input);
+        OutCPU.Copy(GridSample.Output);
+        NN.EnableOpenCL(PlatformId, DeviceId);
+        NN.ForceOpenCL(True);
+        try
+          NN.Compute(Input);
+          GridSample.ForceOutputOnRAM();
+        finally
+          NN.ForceOpenCL(False);
+        end;
+        AssertEquals('grid sample 3D must reach OpenCL', 1,
+          GridSample.ForwardGPUCnt);
+        MaxDiff := 0;
+        MaxPos := OutCPU.Size - 1;
+        for Pos := 0 to MaxPos do
+          MaxDiff := Max(MaxDiff, Abs(OutCPU.Raw[Pos] - GridSample.Output.Raw[Pos]));
+        AssertTrue('interp ' + IntToStr(Ord(Interp)) + ', pad ' +
+          IntToStr(Ord(Pad)) + ': max |diff| = ' + FloatToStr(MaxDiff) +
+          ' must be < 1e-5', MaxDiff < 1e-5);
+      finally
+        NN.Free;
+      end;
+    end;
+  finally
+    OutCPU.Free;
+    Input.Free;
   end;
 end;
 {$ELSE}
