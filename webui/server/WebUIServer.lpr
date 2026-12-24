@@ -219,8 +219,8 @@ begin
   SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
   SynthSessionStore := TWebUISynthSessionStore.Create(
     IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUISynthSessionsFolder);
-  // After LoadAddedModels: lists the trained classifiers that file lacks. A
-  // .partial folder is left by a program killed while training.
+  // After LoadAddedModels: lists the trained classifiers that file lacks,
+  // those of trainings a crash cut off (their .partial folders) too.
   ClassifiersNote := RestoreClassifierFolders(Opt.DataDir, Catalogue,
     RemovedClassifierCount);
   // Found once; when missing only what needs it is off.

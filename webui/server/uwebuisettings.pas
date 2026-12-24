@@ -93,6 +93,9 @@ function ReadEngineSettingFields(Fields: TJSONObject; const IgnoredField: string
   out ErrorCode, ErrorText: string): boolean;
 // Renames TempName over FileName, replacing it (MoveFileEx on Windows).
 function ReplaceFileWith(const TempName, FileName: string): boolean;
+// Writes Text to TempName, creating the folder; false, with no file left, when
+// that fails.
+function WriteTempFile(const TempName, Text: string): boolean;
 // Writes Text to FileName.tmp (creating the folder), then ReplaceFileWith;
 // false, with no .tmp file left, when a step fails.
 function WriteFileReplacing(const FileName, Text: string): boolean;
@@ -223,25 +226,33 @@ begin
   {$ENDIF}
 end;
 
-function WriteFileReplacing(const FileName, Text: string): boolean;
+function WriteTempFile(const TempName, Text: string): boolean;
 var
   Lines: TStringList;
-  TempName: string;
 begin
-  TempName := FileName + '.tmp';
   Lines := TStringList.Create;
   try
     Lines.Text := Text;
     try
-      ForceDirectories(ExtractFileDir(FileName));
+      ForceDirectories(ExtractFileDir(TempName));
       Lines.SaveToFile(TempName);
-      Result := ReplaceFileWith(TempName, FileName);
+      Result := true;
     except
       Result := false;
     end;
   finally
     Lines.Free;
   end;
+  if not Result then SysUtils.DeleteFile(TempName);
+end;
+
+function WriteFileReplacing(const FileName, Text: string): boolean;
+var
+  TempName: string;
+begin
+  TempName := FileName + '.tmp';
+  if not WriteTempFile(TempName, Text) then Exit(false);
+  Result := ReplaceFileWith(TempName, FileName);
   if not Result then SysUtils.DeleteFile(TempName);
 end;
 

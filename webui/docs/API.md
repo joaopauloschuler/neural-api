@@ -3784,8 +3784,11 @@ epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
 of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
-(`<folder>` a time id) and writes `categories.json` there first. When it keeps
-a network, it writes `training.json`, renames the folder to
+(`<folder>` a time id) and writes `categories.json` there first. With each new
+best network it writes `classifier.nn.tmp`, then `training.json.tmp` (whose
+`ended_early` is "The program stopped during the training"), then renames the
+network and last the record, so a crash loses only the epochs after the best
+one. At the end it writes the final `training.json`, renames the folder to
 `<data>/classifiers/<folder>/` and only then adds the item to
 `added-models.json`. When that fails the job ends `failed` and renames the
 folder to `<folder>.kept/`; the error names the folder that holds the network.
@@ -3800,13 +3803,17 @@ At start, after it read `added-models.json`, the server
 | `<folder>/` that no item lists, with a network and a usable record | Lists it again with its id. The name is the one given to the training (a later rename is lost), else the dataset's |
 | `<folder>/` that no item lists, with a network but without a usable record or class names | Renames it to `<folder>.kept/` |
 | `<folder>/` that no item lists, with a network, but one of its files cannot be read now (rights, a disk error) | Leaves it; the next start tries again |
-| `<folder>.partial/` with a network | Renames it to `<folder>.kept/` |
+| `<folder>.partial/` (a crash cut the training off) with a network that loads and a usable record | Deletes the files only a training needs, renames it to `<folder>/` and lists it. When `training.json.tmp` is there without `classifier.nn.tmp`, that record is the network's, and the start takes it first |
+| `<folder>.partial/` with a network that does not load, without a usable record, or beside an existing `<folder>/` | Renames it to `<folder>.kept/` |
+| `<folder>.partial/` with a network, but one of its files cannot be read now | Leaves it; the next start tries again |
 | Either without a network (`classifier.nn` missing or empty) | Deletes it |
 
-It leaves every `<folder>/` alone while `added-models.json` may name a model
-that is not listed (`MayHideAddedModels`: the file could not be read and is
-still in its place, or an item of it was refused). When the list cannot be
-saved, the unlisted folders stay where they are. It never replaces an existing
+It leaves every `<folder>/`, and every `<folder>.partial/` with a network,
+alone while `added-models.json` may name a model that is not listed
+(`MayHideAddedModels`: the file could not be read and is still in its place, or
+an item of it was refused). When the list cannot be saved, the start leaves the
+remaining folders alone; a `.partial` folder it already renamed to `<folder>/`
+keeps that name, and the next start lists it. It never replaces an existing
 `.kept` folder. The start prints one line per listed, kept or left folder, and
 how many it deleted. A file it cannot look at counts as present.
 
@@ -3814,7 +3821,7 @@ how many it deleted. A file it cannot look at counts as present.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:

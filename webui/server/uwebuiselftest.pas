@@ -21709,9 +21709,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         for Name in FolderNames(ClassifiersDir).Split([',']) do
           if ExtractFileExt(Name) = csWebUIPartialClassifierExtension then
             Result := ClassifiersDir + Name + PathDelim;
-        // The result lists the epoch just before its network is saved.
+        // The result lists the epoch just before its network and, last, its
+        // record are saved.
         while (Result <> '') and (GetTickCount64() - StartTick < 60000) and
-          not FileExists(Result + csWebUIClassifierModelFile) do Sleep(1);
+          not FileExists(Result + csWebUIClassifierRecordFile) do Sleep(1);
       end;
 
       procedure CheckListedEarly(const Reason, CheckName: string);
@@ -21770,8 +21771,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       // Four shades: the first epoch does not get all four right.
       ShadesId := SmallDataset('Shades', ['s1', 's2', 's3', 's4']);
       Server.Handler.Options.TestStepDelayMs := 100;
-      ForceDirectories(PartialOfTraining(300) + csWebUIClassifierModelFile +
-        '.tmp');
+      Folder := PartialOfTraining(300);
+      RecordObject := TJSONObject(uwebuioutputs.ReadJSONFile(Folder +
+        csWebUIClassifierRecordFile));
+      Facts := ReadTrainedClassifierFacts(Folder);
+      Check((RecordObject.Get('ended_early', '') =
+        'The program stopped during the training') and (Facts.BestEpoch >= 1) and
+        (Facts.EpochsDone < 300) and (RecordObject.Arrays['epochs'].Count =
+        RecordObject.Get('epochs_done', 0)) and
+        FileExists(Folder + csWebUIClassifierModelFile), 'classifiers: a' +
+        ' running training has a record beside its best network');
+      RecordObject.Free;
+      ForceDirectories(Folder + csWebUIClassifierModelFile + '.tmp');
       Server.Handler.Options.TestStepDelayMs := 200;
       CheckListedEarly('could not be saved', 'a failed save of a better network');
 
@@ -21821,6 +21832,81 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Lines := RestoreClassifierFolders(RestoreDir, Started, RemovedCount);
       end;
 
+      // The record of SomeFolder with another name.
+      function RecordNamed(const Name: string): string;
+      begin
+        TrainingRecord := TJSONObject(uwebuioutputs.ReadJSONFile(
+          IncludeTrailingPathDelimiter(SomeFolder) + csWebUIClassifierRecordFile));
+        TrainingRecord.Strings['name'] := Name;
+        Result := TrainingRecord.FormatJSON();
+        FreeAndNil(TrainingRecord);
+      end;
+
+      // A cut-off training as folder 20200101-000000-<Number>.partial, its
+      // record named "Old record"; its path with the trailing delimiter.
+      function MakePartial(const Number: string): string;
+      begin
+        Result := Folders + '20200101-000000-' + Number +
+          csWebUIPartialClassifierExtension + PathDelim;
+        CopyFixtureTree(SomeFolder, Result);
+        WriteTextFile(Result + csWebUIClassifierRecordFile,
+          RecordNamed('Old record'));
+        WriteTextFile(Result + 'fit.nn', 'x');
+        WriteTextFile(Result + 'fit.csv', 'x');
+      end;
+
+      // True when that folder is listed under Name and holds only its own files.
+      function IsListedAs(const Number, Name: string): boolean;
+      begin
+        Entry := Started.FindById('added.trained-20200101-000000-' + Number);
+        Result := (Entry <> nil) and (Entry.Name = Name) and
+          (FolderNames(Folders + '20200101-000000-' + Number) =
+          FolderNames(SomeFolder)) and not DirectoryExists(Folders +
+          '20200101-000000-' + Number + csWebUIPartialClassifierExtension);
+      end;
+
+      // Trainings a crash cut off at each step of saving a network.
+      procedure CutOffChecks();
+      var
+        PartialFolder, NetworkBytes: string;
+      begin
+        PartialFolder := MakePartial('011');
+        WriteTextFile(PartialFolder + csWebUIClassifierRecordFile + '.tmp',
+          RecordNamed('New record'));
+        PartialFolder := MakePartial('012');
+        WriteTextFile(PartialFolder + csWebUIClassifierRecordFile + '.tmp',
+          RecordNamed('New record'));
+        WriteTextFile(PartialFolder + csWebUIClassifierModelFile + '.tmp', 'x');
+        PartialFolder := MakePartial('013');
+        WriteTextFile(PartialFolder + csWebUIClassifierRecordFile + '.tmp',
+          Copy(RecordNamed('New record'), 1, 200));
+        PartialFolder := MakePartial('014');
+        NetworkBytes := ReadFileBytes(PartialFolder + csWebUIClassifierModelFile);
+        SaveBytes(PartialFolder + csWebUIClassifierModelFile,
+          Copy(NetworkBytes, 1, Length(NetworkBytes) - 20));
+        MakePartial('015');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-015');
+        Start();
+        Check(IsListedAs('011', 'New record'), 'classifiers: a start takes the' +
+          ' new record when the crash fell between the two renames: ' + Lines);
+        Check(IsListedAs('012', 'Old record'), 'classifiers: a start keeps the' +
+          ' earlier network and record when the new network was not renamed');
+        Check(IsListedAs('013', 'Old record'), 'classifiers: a start ignores a' +
+          ' new record that is cut short');
+        Check((Started.FindById('added.trained-20200101-000000-014') = nil) and
+          DirectoryExists(Folders + '20200101-000000-014.kept') and
+          (Pos('is cut short', Lines) > 0), 'classifiers: a start keeps a' +
+          ' network that is cut short unlisted');
+        Check(DirectoryExists(Folders + '20200101-000000-015') and
+          DirectoryExists(Folders + '20200101-000000-015.kept') and
+          (Pos('exists already', Lines) > 0), 'classifiers: a start never' +
+          ' replaces a trained folder with an unfinished one');
+        Start();
+        Check((Lines = '') and (RemovedCount = 0) and (Pos('|Old record|',
+          Loaded) > 0), 'classifiers: the next start reads the cut-off' +
+          ' trainings from the saved file: ' + Lines);
+      end;
+
     begin
       RestoreDir := TempRoot + PathDelim + 'restore' + PathDelim;
       Folders := RestoreDir + csWebUIClassifiersFolder + PathDelim;
@@ -21858,13 +21944,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Before), 'classifiers: a second start after it changes nothing');
 
         ForceDirectories(Folders + '20200101-000000-001');
+        MakePartial('005');
         Before := FolderNames(Folders);
         WriteTextFile(AddedFile, '{"version": 1, "models": [{"id": "added.x"}]}');
         Start();
         Check(Started.MayHideAddedModels() and (TrainedText(Started) = '') and
           (Lines = '') and (RemovedCount = 0) and (FolderNames(Folders) =
           Before), 'classifiers: a refused item leaves every unlisted folder' +
-          ' alone: ' + Lines);
+          ' and cut-off training alone: ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-005.partial');
+        Before := FolderNames(Folders);
 
         DeleteFile(AddedFile);
         ForceDirectories(AddedFile + '.tmp');
@@ -21916,6 +22005,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           csWebUIClassifierRecordFile, '{"epochs_done": 1');
         CopyFixtureTree(SomeFolder, Folders + '20200101-000000-005.partial');
         CopyFixtureTree(SomeFolder, Folders + '20200101-000000-006.partial');
+        DeleteFile(Folders + '20200101-000000-006.partial' + PathDelim +
+          csWebUIClassifierRecordFile);
+        CopyFixtureTree(Folders + '20200101-000000-006.partial', Folders +
+          '20200101-000000-010.partial');
         ForceDirectories(Folders + '20200101-000000-006.kept');
         CopyFixtureTree(SomeFolder, Folders + '20200101-000000-007');
         TrainingRecord := TJSONObject(uwebuioutputs.ReadJSONFile(Folders +
@@ -21931,15 +22024,20 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         TrainingRecord.Free;
         Before := FolderNames(Folders);
         Check((RemovedCount = 3) and (Pos('20200101-000000-004.kept,' +
-          '20200101-000000-005.kept,20200101-000000-006.kept,' +
-          '20200101-000000-006.partial,20200101-000000-007,', Before) = 1) and
+          '20200101-000000-005,20200101-000000-006.kept,' +
+          '20200101-000000-006.partial,20200101-000000-007,' +
+          '20200101-000000-010.kept,', Before) = 1) and
           DirectoryExists(Folders + 'mine') and
           FileExists(Folders + '20200101-000000-004.kept' + PathDelim +
           csWebUIClassifierModelFile) and
           (FolderNames(Folders + '20200101-000000-006.kept') = '') and
-          (Pos('005.kept', Lines) > 0), 'classifiers: a start keeps each' +
-          ' network it cannot list and deletes only folders without one: ' +
-          Before + ' / ' + Lines);
+          (Started.FindById('added.trained-20200101-000000-005') <> nil) and
+          (Pos('was cut off and is listed with its best network', Lines) > 0) and
+          (Pos('010.kept', Lines) > 0), 'classifiers: a start lists a cut-off' +
+          ' training, keeps each network it cannot list and deletes only' +
+          ' folders without one: ' + Before + ' / ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-006.partial');
+        CutOffChecks();
       finally
         Started.Free;
       end;

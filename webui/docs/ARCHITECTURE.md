@@ -1042,12 +1042,15 @@ best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
-`OnEvaluate`) adds each epoch to the result, replaces `classifier.nn` (through
-`classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
+`OnEvaluate`) adds each epoch to the result, calls `SaveBestNetwork` when the
+held-out accuracy is the best so far, and after the last epoch calls
 `TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
 saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
-end. The job writes `categories.json` before it trains and `training.json` after,
-renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
+end. The job writes `categories.json` before it trains. `SaveBestNetwork` writes
+`classifier.nn.tmp` and `training.json.tmp`, then renames the network and last
+the record; the order tells a start which record belongs to the network after a
+crash. `Publish` writes the final `training.json`, renames the folder and lists
+it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
 and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
 folder to `<folder>.kept`. An entry with such a source is
@@ -1062,12 +1065,15 @@ reads a folder back, `ReadTrainedClassifierFacts` its names and record
 has its size, and `LocalFileUnusableText` gives its sentence
 (`TrainedEntryProblemText`). At start `RestoreClassifierFolders` lists the
 trained folders `added-models.json` lacks (`TrainedClassifierItem` builds the
-item, as for `Publish`), renames a network it cannot list to `<folder>.kept`
+item, as for `Publish`) and those a crash cut off (`FinishPartialFolder` checks
+the network and record of a `.partial` folder and renames it to `<folder>`),
+renames a network it cannot list to `<folder>.kept`
 and deletes only folders without a network. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and
-starts with a missing, damaged, partly refused and unsavable list.
+starts with a missing, damaged, partly refused and unsavable list, and with
+trainings cut off at each step of saving a network.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record
