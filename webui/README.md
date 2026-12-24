@@ -55,6 +55,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   refines it. Stable Diffusion can also start from a picture you choose: "How
   much to change" sets whether the result stays close to it or follows the
   description, and "Change only a part" changes only what you paint over.
+  **Add a style** under Advanced uploads a LoRA file for Stable Diffusion 1.5
+  (`.safetensors`, at most 1 GB); then choose it and its strength.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video
@@ -99,7 +101,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Models** lists models by task. Open a model to see its details and
   available actions. **Free up space…** deletes the files of several
   downloaded models at once. **Add a chat model** accepts a folder on the server,
-  a folder on your computer or a Hugging Face model.
+  a folder or a GGUF file on your computer, or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
   time left, and a button to stop it. **Notify me when a task finishes** shows
   a system notification while the page is hidden.
@@ -545,11 +547,17 @@ another address on a network you do not trust. The details are in
 - Only chat models can be added from Hugging Face, in the Transformers layout
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
+- A GGUF model must be one file for a Llama, Qwen 2, Qwen 3, Gemma, Phi-3,
+  OLMo 2 or Granite chat model, from a folder on the server or from your
+  computer. Split GGUF models and Hugging Face repositories with only GGUF
+  files cannot be added. GGUF models are text only.
 - Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
   of at most 30 seconds, at most 10 in a conversation. The program keeps the
   files until no conversation uses them, the program stops, or the limit of
   kept files pushes out the least recently used; then the page asks to add
   them again. Other chat models are text only.
+- An image uses at most one style, and only Stable Diffusion takes one. LCM
+  styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10

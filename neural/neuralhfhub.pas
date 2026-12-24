@@ -296,7 +296,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Math, opensslsockets, uriparser, fpjson, jsonparser, md5;
+  Math, opensslsockets, uriparser, fpjson, jsonparser, md5, neuralvolume;
 
 var
   CacheDirOverride: string = '';
@@ -406,6 +406,7 @@ begin
   try
     Shards.Sorted := True;
     Shards.Duplicates := dupIgnore;
+    RaiseIfJSONNestsTooDeep(IndexJsonText, 'neuralhfhub: index json', EHubError);
     try
       Root := GetJSON(IndexJsonText);
     except

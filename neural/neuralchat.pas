@@ -603,7 +603,7 @@ begin
   Result := '';
   // same fpjson stance as neuralhftokenizer: decode \uXXXX up front and
   // parse raw so non-ASCII survives without a widestring manager.
-  Root := HFParseJSONRaw(HFDecodeUnicodeEscapes(RawJson));
+  Root := HFParseJSONRaw(HFDecodeUnicodeEscapes(RawJson), ConfigFile);
   try
     if not (Root is TJSONObject) then
       raise ENeuralChatError.Create(ConfigFile + ': root is not an object');

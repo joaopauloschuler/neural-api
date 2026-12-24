@@ -25,7 +25,7 @@ Coded by Claude (AI).
 //   POST /api/image  {"prompt", "model"?, "negative_prompt"?, "size"? |
 //                     "width"? + "height"?, "steps"?, "guidance"?, "seed"?,
 //                     "sampler"?, "karras_sigmas"?, "highres_fix"?: {"scale",
-//                     "strength"?}}  -> the job
+//                     "strength"?}, "style"?: {"id", "strength"?}}  -> the job
 //                     and to start from a picture: {"upload", "name"? |
 //                     "output"}, "strength"?, "mask_upload"?
 //   POST /api/image-edit  {"upload": "<id>", "name"? | "output": {"kind",
@@ -48,14 +48,17 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralpretrained, neuraldiffusion,
-  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
+  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
+  uwebuiimagestyles;
 
 type
   // What a pipeline is doing, in the words of the job. wisBuildImageNetwork:
   // the image network and decoder rebuilt for a new size, nothing read.
   // wisReadVisionEncoder..wisEncodeImage: the source image of an edit.
+  // wisApplyStyle: the text encoder and image network read again for a style.
   TWebUIImageStage = (wisReadTextEncoder, wisReadImageNetwork, wisReadDecoder,
-    wisReadVisionEncoder, wisReadImageEncoder, wisEncodePrompt, wisEncodeImage,
+    wisReadVisionEncoder, wisReadImageEncoder, wisApplyStyle, wisEncodePrompt,
+    wisEncodeImage,
     wisBuildImageNetwork, wisDecode);
   TWebUIImageStageEvent = procedure(Stage: TWebUIImageStage) of object;
   // After denoising step StepIndex (0-based) of the StepCount the pipeline runs.
@@ -120,6 +123,10 @@ type
     // The high res fix of the next Generate (Scale 1: off). Base: raises
     // above 1 (the family has none).
     procedure SelectHighResFix(Scale, Strength: double); virtual;
+    // The LoRA file ('': none) of the next images at Strength; loaded weights
+    // are then read again for Width x Height. Base: raises unless ''.
+    procedure SelectStyle(const FileName: string; Strength: double; Width,
+      Height: integer); virtual;
     // During Generate; base: pass 0 of 1.
     function CurrentPass(): TWebUIImagePass; virtual;
     // The step events of a run of StepCount that starts from an image at
@@ -139,6 +146,9 @@ type
     FPipeline: TStableDiffusionPipeline;
     FIsLoaded: boolean;
     FIsEncodingImage: boolean;  // GenerateFromImage before its first step
+    FIsApplyingStyle: boolean;  // SelectStyle reads the weights again
+    FStyleFile: string;         // the selected style; '': none
+    FStyleStrength: double;
     // The scheduler config's choice, which SelectSampler(-1, -1) restores.
     FModelSampler: TNNetSamplerMethod;
     FModelAlgorithm: TNNetDPMSolverAlgorithm;
@@ -179,6 +189,10 @@ type
     function IsKarrasSampling(): boolean; override;
     // Sets the pipeline's HighResScale and HighResStrength.
     procedure SelectHighResFix(Scale, Strength: double); override;
+    // Nothing when unchanged. Raises EPretrainedLoRAMismatch, the loaded
+    // weights kept; after any other exception the pipeline cannot be used.
+    procedure SelectStyle(const FileName: string; Strength: double; Width,
+      Height: integer); override;
     // GeneratePassIndex, GeneratePassCount and GenerateStepOffset.
     function CurrentPass(): TWebUIImagePass; override;
     function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
@@ -237,6 +251,13 @@ type
     FIsEnlarging: boolean;     // the high res fix's first decode has begun
     FIsLoading: boolean;       // inside LoadCheckpoint
     FBuildPhase: string;       // this image's last rebuild line in the log
+    FIsSelectingStyle: boolean;  // a failure leaves the pipeline unusable
+    FStyles: TWebUIImageStyleStore;  // of the reservation of FStyleId
+    FStyleId: string;          // '': no style reserved
+    procedure ReleaseStyle();
+    // Settings.style (or none) for Pipeline; a style that does not fit it
+    // becomes the user's sentence.
+    procedure SelectStyle(Pipeline: TWebUIImagePipeline);
     procedure PipelineStage(Stage: TWebUIImageStage);
     procedure PipelineStep(StepIndex, StepCount: integer);
     // The steps both passes are asked to run, as the user sees them.
@@ -264,12 +285,16 @@ type
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
     function EngineSettingKinds(): TWebUIEngineSettingSet; override;
+    procedure Finished(); override;
   public
     // The OpenCL choice is the engine settings' (EngineSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer);
+    destructor Destroy; override;
+    // Takes over the reservation of Settings.style in Styles; ends with the job.
+    procedure TakeStyle(Styles: TWebUIImageStyleStore);
   end;
 
   // An image job with a source image, kept beside the output as its input;
@@ -333,6 +358,7 @@ type
   TWebUIImageFeature = class(TWebUIGenerateFeature)
   private
     FUploads: TWebUIUploadStore;
+    FStyles: TWebUIImageStyleStore;
     // "mask_upload" for a source of SourceWidth x SourceHeight and the image
     // size of Settings, without taking it; false with the refusal.
     function CheckMask(RequestObject, Settings: TJSONObject; SourceWidth,
@@ -346,7 +372,8 @@ type
       Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
-      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+      AStyles: TWebUIImageStyleStore);
   end;
 
   // POST /api/image-edit. The catalogue and the stores are not owned.
@@ -374,6 +401,8 @@ const
   csWebUIImageEncodingSourceText = 'Reading the image to edit';
   // The phase line and detail of a Stable Diffusion rebuild for a new size.
   csWebUIImageBuildingText = 'Preparing for the new size %d × %d';
+  // The phase line and detail while SelectStyle reads the weights again.
+  csWebUIImageApplyingStyleText = 'Applying the style';
   // The detail after the last step (image decoder, PNG write).
   csWebUIImageFinishingText = 'Finishing the image';
   // The details of the high res fix: a step of the first pass, the decode and
@@ -392,7 +421,9 @@ const
 // Checks a POST /api/image body: true with Entry and Settings (prompt, width,
 // height, the fields given, strengths resolved; caller frees). HasSource: it
 // names a picture to start from, which CheckImageSourceRequest then takes.
+// True with a Settings.style: it is reserved in Styles.
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
+  Styles: TWebUIImageStyleStore;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out HasSource: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
@@ -423,7 +454,7 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, neuraldatasets, neuralhftokenizer, neuralimageresize
+  Math, ncapproval, neuraldatasets, neuralhftokenizer, neuralimageresize
   {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
 
 const
@@ -592,7 +623,8 @@ begin
 end;
 
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
-  RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
+  Styles: TWebUIImageStyleStore; RequestObject: TJSONObject;
+  out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out HasSource: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
@@ -771,6 +803,54 @@ var
     Result := true;
   end;
 
+  // "style" into Fields with its name and strength; reserves the style.
+  function CheckStyle(Fields: TJSONObject): boolean;
+  var
+    StyleNode, IdNode, StrengthNode: TJSONData;
+    Style: TJSONObject;
+    Strength: double;
+  begin
+    StyleNode := FindRequestValue(RequestObject, 'style');
+    if StyleNode = nil then Exit(true);
+    if not Family.HasStyles then
+      Exit(WebUIRefuse(400, 'style_not_offered', Format('%s has no styles.' +
+        ' Leave "style" out for this model.', [Entry.Name]), Status, ErrorCode,
+        ErrorText));
+    IdNode := nil;
+    StrengthNode := nil;
+    if StyleNode is TJSONObject then
+    begin
+      IdNode := TJSONObject(StyleNode).Find('id');
+      StrengthNode := TJSONObject(StyleNode).Find('strength');
+    end;
+    if not (IdNode is TJSONString) or (TJSONObject(StyleNode).Count > 1 +
+      Ord(StrengthNode <> nil)) then
+      Exit(WebUIRefuse(400, 'style_invalid', '"style" must be an object with' +
+        ' "id" and, if wanted, "strength". Choose the style again.', Status,
+        ErrorCode, ErrorText));
+    Strength := csWebUIImageDefaultStyleStrength;
+    if (StrengthNode <> nil) and not (StrengthNode is TJSONNull) then
+    begin
+      Strength := -1;
+      if StrengthNode is TJSONNumber then
+        Strength := WebUISettingNumber(StrengthNode.AsFloat);
+    end;
+    if not ((Strength >= csWebUIImageMinStyleStrength) and
+      (Strength <= csWebUIImageMaxStyleStrength)) then
+      Exit(WebUIRefuse(400, 'style_strength_out_of_range', Format('The style' +
+        ' strength must be a number from %g to %g. Move "Style strength".',
+        [csWebUIImageMinStyleStrength, csWebUIImageMaxStyleStrength]), Status,
+        ErrorCode, ErrorText));
+    Style := Styles.Reserve(IdNode.AsString);
+    if Style = nil then
+      Exit(WebUIRefuse(404, 'style_unknown', csWebUIStyleGoneText, Status,
+        ErrorCode, ErrorText));
+    Fields.Add('style', TJSONObject.Create(['id', Style.Get('id', ''), 'name',
+      Style.Get('name', ''), 'strength', Strength]));
+    Style.Free;
+    Result := true;
+  end;
+
   function RefuseSize(): boolean;
   begin
     Result := WebUIRefuse(400, 'size_invalid', Format('The width and height' +
@@ -849,6 +929,8 @@ begin
     if HasMask then Fields.Booleans['karras_sigmas'] := false;
     if not CheckStartImage(Fields) then Exit(false);
     if not CheckHighResFix(Fields) then Exit(false);
+    // Last: it reserves the style.
+    if not CheckStyle(Fields) then Exit(false);
     Settings := Fields;
     Fields := nil;
     Result := true;
@@ -1005,6 +1087,13 @@ begin
     raise Exception.Create('this model family has no high res fix');
 end;
 
+procedure TWebUIImagePipeline.SelectStyle(const FileName: string;
+  Strength: double; Width, Height: integer);
+begin
+  if FileName <> '' then
+    raise Exception.Create('this model family has no styles');
+end;
+
 function TWebUIImagePipeline.CurrentPass(): TWebUIImagePass;
 begin
   Result.PassIndex := 0;
@@ -1052,6 +1141,11 @@ begin
   // After Load the UNet and the VAE decoder borrow the kept weights
   // (WeightFileLoadCount stays); a longer prompt reads the text encoder again.
   if Phase in [sdphLoadUNet, sdphLoadVae] then ReturnFreedHostMemory();
+  if FIsApplyingStyle then
+  begin
+    if Phase <> sdphDone then DoStage(wisApplyStyle);
+    exit;
+  end;
   case Phase of
     sdphLoadTextEncoder: DoStage(wisReadTextEncoder);
     sdphEncodePrompt: DoStage(wisEncodePrompt);
@@ -1218,6 +1312,26 @@ procedure TWebUIStableDiffusionPipeline.SelectHighResFix(Scale,
 begin
   FPipeline.HighResScale := Scale;
   FPipeline.HighResStrength := Strength;
+end;
+
+procedure TWebUIStableDiffusionPipeline.SelectStyle(const FileName: string;
+  Strength: double; Width, Height: integer);
+begin
+  if (FileName = FStyleFile) and ((FileName = '') or
+    (Strength = FStyleStrength)) then exit;
+  // Before anything is freed: a refused style leaves the loaded weights.
+  if FileName <> '' then FPipeline.CheckLoRA(FileName);
+  FPipeline.ClearLoRAs();
+  if FileName <> '' then FPipeline.AddLoRA(FileName, Strength);
+  FStyleFile := FileName;
+  FStyleStrength := Strength;
+  if not FIsLoaded then exit;
+  FIsApplyingStyle := true;
+  try
+    FPipeline.LoadComponents(Width, Height);
+  finally
+    FIsApplyingStyle := false;
+  end;
 end;
 
 function TWebUIStableDiffusionPipeline.CurrentPass(): TWebUIImagePass;
@@ -1406,6 +1520,59 @@ begin
   FSmallerText := ImageSmallerText();
 end;
 
+destructor TWebUIImageJob.Destroy;
+begin
+  // A job freed without running (the job system was stopping).
+  ReleaseStyle();
+  inherited Destroy;
+end;
+
+procedure TWebUIImageJob.TakeStyle(Styles: TWebUIImageStyleStore);
+begin
+  if Settings.Find('style') = nil then exit;
+  FStyles := Styles;
+  FStyleId := Settings.Objects['style'].Get('id', '');
+end;
+
+procedure TWebUIImageJob.ReleaseStyle();
+begin
+  if FStyleId <> '' then FStyles.Release(FStyleId);
+  FStyleId := '';
+end;
+
+procedure TWebUIImageJob.Finished();
+begin
+  ReleaseStyle();
+end;
+
+procedure TWebUIImageJob.SelectStyle(Pipeline: TWebUIImagePipeline);
+var
+  Style: TJSONObject;
+  FileName: string;
+  Strength: double;
+begin
+  Style := nil;
+  FileName := '';
+  Strength := csWebUIImageDefaultStyleStrength;
+  if FStyleId <> '' then
+  begin
+    Style := Settings.Objects['style'];
+    FileName := FStyles.StyleFileName(FStyleId);
+    Strength := Style.Get('strength', Strength);
+  end;
+  try
+    Pipeline.SelectStyle(FileName, Strength, Settings.Get('width', 0),
+      Settings.Get('height', 0));
+  except
+    on E: EPretrainedLoRAMismatch do
+    begin
+      WriteLn(MarkControlCharacters('Error: ' + E.Message, false));
+      raise EWebUIOutputError.Create(Format('The style %s does not fit %s.' +
+        ' Choose another style or None.', [Style.Get('name', ''), Entry.Name]));
+    end;
+  end;
+end;
+
 function TWebUIImageJob.ImageSmallerText(): string;
 begin
   if Settings.Find('highres_fix') <> nil then
@@ -1425,9 +1592,16 @@ var
   Width, Height: integer;
   Pass: TWebUIImagePass;
 begin
-  FIsReadingWeights := Stage in [wisReadTextEncoder..wisReadImageEncoder];
-  if FIsReadingWeights then AddPhase(csWebUIImagePartPhases[Stage]);
+  FIsReadingWeights := Stage in [wisReadTextEncoder..wisApplyStyle];
+  if Stage in [wisReadTextEncoder..wisReadImageEncoder] then
+    AddPhase(csWebUIImagePartPhases[Stage]);
   Detail := csWebUIImagePreparingText;
+  if Stage = wisApplyStyle then
+  begin
+    Detail := csWebUIImageApplyingStyleText;
+    if Detail <> FBuildPhase then AddPhase(Detail);
+    FBuildPhase := Detail;
+  end;
   if Stage = wisBuildImageNetwork then
   begin
     PassSize(Width, Height);
@@ -1541,6 +1715,8 @@ begin
       Local.SourceDirs[0], OpenCL);
     ReportCompute(Pipeline.IsOnOpenCL(), Pipeline.ComputeDescription);
     AddPhase('Weights: ' + Pipeline.WeightFormat);
+    // Before Load, so the weights are read once.
+    SelectStyle(Pipeline);
     Pipeline.OnStage := @PipelineStage;
     Pipeline.Load(Settings.Get('width', 0), Settings.Get('height', 0));
     Pipeline.OnStage := nil;
@@ -1610,6 +1786,11 @@ begin
       // Stop arrives through ReportStep in these events.
       Pipeline.OnStage := @PipelineStage;
       Pipeline.OnStep := @PipelineStep;
+      FIsSelectingStyle := true;
+      FIsReadingWeights := true;
+      SelectStyle(Pipeline);
+      FIsSelectingStyle := false;
+      FIsReadingWeights := false;
       RunPipeline(Pipeline, AskedStepCount, Guidance, cardinal(Seed), Image, Info);
     finally
       Pipeline.OnStage := nil;
@@ -1639,9 +1820,12 @@ begin
       UnloadCheckpoint();
       raise;
     end;
-    on Exception do
+    on E: Exception do
     begin
       Image.Free;
+      // EWebUIOutputError: the style does not fit, and nothing was changed.
+      if FIsSelectingStyle and not (E is EWebUIOutputError) then
+        UnloadCheckpoint();
       raise;
     end;
   end;
@@ -1697,10 +1881,12 @@ end;
 { TWebUIImageFeature }
 
 constructor TWebUIImageFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
-  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+  AStyles: TWebUIImageStyleStore);
 begin
   inherited Create(ACatalogue, AStore, '/api/image');
   FUploads := AUploads;
+  FStyles := AStyles;
 end;
 
 function TWebUIImageFeature.CheckMask(RequestObject, Settings: TJSONObject;
@@ -1770,54 +1956,74 @@ var
       ErrorCode, ErrorText, IsCheckOnly);
   end;
 
+  // Frees the Settings of a refused request and its style's reservation.
+  procedure DropSettings();
+  begin
+    if Settings.Find('style') <> nil then
+      FStyles.Release(Settings.Objects['style'].Get('id', ''));
+    FreeAndNil(Settings);
+  end;
+
 begin
-  Result := CheckImageRequest(FCatalogue, RequestObject, Entry, Settings,
+  Result := CheckImageRequest(FCatalogue, FStyles, RequestObject, Entry, Settings,
     HasSource, Status, ErrorCode, ErrorText);
   if not (Result and HasSource) then exit;
-  // Every check before the first take: a refusal leaves both uploads waiting.
-  HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
-  if HasMask then
-    try
+  try
+    // Every check before the first take: a refusal leaves both uploads waiting.
+    HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
+    if HasMask then
       Result := CheckSource({IsCheckOnly=}true) and CheckMask(RequestObject,
         Settings, Width, Height, Status, ErrorCode, ErrorText);
-    except
-      // Decoding the mask can run out of memory.
-      FreeAndNil(Settings);
-      raise;
-    end;
-  Result := Result and CheckSource({IsCheckOnly=}false);
-  if Result and HasMask then
-  begin
-    Result := FUploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask);
-    if Result then
+    Result := Result and CheckSource({IsCheckOnly=}false);
+    if Result and HasMask then
     begin
-      Settings.Add('mask', true);
-      Settings.Add(csMaskFileField, Mask.FileName);
-    end
-    else
-    begin
-      DeleteSourceUpload(Source);
-      WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
-        ErrorText);
+      Result := FUploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask);
+      if Result then
+      begin
+        Settings.Add('mask', true);
+        Settings.Add(csMaskFileField, Mask.FileName);
+      end
+      else
+      begin
+        DeleteSourceUpload(Source);
+        WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+          ErrorText);
+      end;
     end;
+  except
+    // Decoding the mask can run out of memory.
+    DropSettings();
+    raise;
   end;
-  if not Result then FreeAndNil(Settings);
+  if not Result then DropSettings();
 end;
 
 function TWebUIImageFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
 var
-  Title: string;
+  Title, StyleId: string;
+  Job: TWebUIImageJob;
 begin
-  Title := WebUIJobTitle('Image', Settings.Get('prompt', ''));
-  if Settings.Find('source') <> nil then
-    Result := TWebUIImageStartJob.Create(Title, FCatalogue,
-      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-      Handler.Options.TestStepDelayMs)
-  else
-    Result := TWebUIImageJob.Create(Title, FCatalogue,
-      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-      Handler.Options.TestStepDelayMs);
+  StyleId := '';
+  if Settings.Find('style') <> nil then
+    StyleId := Settings.Objects['style'].Get('id', '');
+  try
+    Title := WebUIJobTitle('Image', Settings.Get('prompt', ''));
+    if Settings.Find('source') <> nil then
+      Job := TWebUIImageStartJob.Create(Title, FCatalogue,
+        Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+        Handler.Options.TestStepDelayMs)
+    else
+      Job := TWebUIImageJob.Create(Title, FCatalogue,
+        Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+        Handler.Options.TestStepDelayMs);
+  except
+    // No job took over the reservation.
+    FStyles.Release(StyleId);
+    raise;
+  end;
+  Job.TakeStyle(FStyles);
+  Result := Job;
 end;
 
 { TWebUIImageWithInputJob }
@@ -1843,6 +2049,7 @@ end;
 procedure TWebUIImageWithInputJob.Finished();
 begin
   DeleteSourceUpload(FSource);
+  inherited Finished();
 end;
 
 procedure TWebUIImageWithInputJob.ReadSource(Source: TNNetVolume;

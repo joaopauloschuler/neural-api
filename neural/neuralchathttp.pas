@@ -595,6 +595,11 @@ begin
   RequestObject := nil;
   ErrMsg := '';
   Root := nil;
+  if not IsJSONNestingWithin(Body) then
+  begin
+    ErrMsg := Format(csJSONNestsTooDeepText, ['the request body', csMaxJSONDepth]);
+    exit;
+  end;
   try
     Parser := TJSONParser.Create(Body, []);
     try

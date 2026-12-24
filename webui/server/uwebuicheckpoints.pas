@@ -155,6 +155,8 @@ type
     HasHighResFix: boolean;
     // POST /api/image may start from a picture ("strength").
     HasStartImage: boolean;
+    // A request may name a style, a LoRA file of <data>/image-styles ("style").
+    HasStyles: boolean;
     // The pipeline changes a picture by an instruction (POST /api/image-edit).
     CanEdit: boolean;
   end;
@@ -602,6 +604,10 @@ const
   csWebUIImageDefaultHighResStrength = 0.5;
   // How much an image changes the picture it starts from, 0 to 1.
   csWebUIImageDefaultStartStrength = 0.6;
+  // How strongly a style acts: 1 is the LoRA file as its maker trained it.
+  csWebUIImageMinStyleStrength = 0.1;
+  csWebUIImageMaxStyleStrength = 2.0;
+  csWebUIImageDefaultStyleStrength = 1.0;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -1110,13 +1116,13 @@ const
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
      HasSamplers: true; HasHighResFix: true; HasStartImage: true;
-     CanEdit: false),
+     HasStyles: true; CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
      HasSamplers: false; HasHighResFix: false; HasStartImage: false;
-     CanEdit: true));
+     HasStyles: false; CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -1352,6 +1358,11 @@ begin
       'input_pixels_max', csWebUIMaxUploadPixels,
       'input_side_max', csWebUIMaxUploadSide,
       'upload_bytes_max', csWebUIMaxUploadBytes, 'mask', true]));
+  if Info.HasStyles then
+    Result.Add('styles', TJSONObject.Create([
+      'strength_min', WebUISettingNumber(csWebUIImageMinStyleStrength),
+      'strength_max', WebUISettingNumber(csWebUIImageMaxStyleStrength),
+      'strength_default', WebUISettingNumber(csWebUIImageDefaultStyleStrength)]));
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;

@@ -1956,6 +1956,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] A `.gguf` model with a `rope_freqs.weight` tensor (Llama 3.1 and later)
+      runs one rotary and one attention layer per head: `LlamaAttnHoistPlan`
+      never hoists `rsmLongRoPE`, because
+      `TNNetRotaryEmbedding.CreateLongRoPE` takes no head dimension.
 - [ ] Chat with an answer format: measure how long
       `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
       tokens or more. It decodes the whole vocabulary for each reply; the job
@@ -2153,6 +2157,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
+      already exists but is not among the listed clips, it opens without
+      playing. A newly joined file plays.
+- [ ] Chat, a GGUF model whose file is damaged after it was added:
+      `GET /api/chat/defaults/<id>` answers with the technical reason of the
+      reader, not the plain sentence of the import (`HandleDefaults`,
+      `uwebuichat.pas`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2537,15 +2548,6 @@ Open points left by removed tasks:
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
-- [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses
-      recursively, so a deeply nested file overflows the stack. Places:
-      `neural/neuralhfhub.pas` 375 (shard index), `neural/neuralsafetensors.pas`
-      621 (index) and 714 (safetensors header), the config readers in
-      `neural/neuralpretrained.pas`, `neural/neuralchatengine.pas` 1730, 1763
-      and 1798, `neural/neuralhftokenizer.pas` 1516 (`HFParseJSONRaw`),
-      `neural/neuralchat.pas` 559. The web UI checks its own request bodies and
-      the Hub replies first with `IsJSONNestingWithin` (`uwebuihttp`), but the
-      files of a downloaded model reach these parsers unchecked.
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).

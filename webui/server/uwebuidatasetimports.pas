@@ -27,13 +27,17 @@ uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuraldatasets,
   uwebuihttp, uwebuidatasets, uwebuicheckpoints;
 
+const
+  // Refuses an import; a reply of TWebUIFolderImports names its
+  // ErrorSubject() instead of 'dataset'.
+  csInvalidImport = 'dataset_import_invalid';
+
 type
   TWebUIFolderImports = class(TWebUIFeature)
   private
     FStore: TWebUIDatasetStore;
     FModels: TWebUICheckpointCatalogue;
     FRoute: string;
-    FRoot, FStage: string;
     FLock: TCriticalSection;
     FSlots: TWebUIBodySlots;
     FUpload: TJSONObject;
@@ -45,12 +49,12 @@ type
     // Returns the catalogue entry of the new model; the caller owns it.
     function RegisterModel(const Name, Folder, Id: string;
       Uploaded: boolean): TJSONObject;
-    procedure ClearUpload();
-    function IsActiveUpload(const Id: string): boolean;
+    // Adds a checked model to the catalogue; an uploaded Folder moves to its
+    // final place. Takes over Files, the names the catalogue entry lists.
+    function PublishModel(const Name, Folder, Id: string; Files: TJSONArray;
+      Bytes: int64; Uploaded: boolean): TJSONObject;
     // False again once the finished dataset or model was removed.
     function IsFinishedUpload(const Id: string): boolean;
-    // The reply field of a finished import: 'dataset' or 'checkpoint'.
-    function ItemFieldName(): string;
     procedure SendUploadState(Response: TFPHTTPConnectionResponse; const Id: string);
     procedure CancelUnfinished(const Id: string);
     // Writes at FOffset; after a failure the file is cut back to FOffset.
@@ -58,11 +62,35 @@ type
     // Publishes the received files; the upload ends also when this raises.
     procedure FinishUpload();
     function ListImports(): TJSONArray;
-    procedure BeginImport(Request: TJSONObject; Response: TFPHTTPConnectionResponse);
     procedure ReceiveChunk(Request: TFPHTTPConnectionRequest;
       Response: TFPHTTPConnectionResponse; const Id: string);
     procedure Handle(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  protected
+    FRoot, FStage: string;
+    // For a subclass with its own items below Route, kept in Root.
+    constructor CreateAt(const Route, Root: string);
+    // The reply field of a finished import: 'dataset' or 'checkpoint'.
+    function ItemFieldName(): string; virtual;
+    // What the error codes and sentences call an item: 'dataset' or 'model'.
+    function ErrorSubject(): string; virtual;
+    // Answers GET <route>, DELETE <route>/<Id> and a POST <route> body.
+    procedure SendList(Response: TFPHTTPConnectionResponse); virtual;
+    procedure DeleteItem(const Id: string); virtual;
+    procedure BeginImport(Request: TJSONObject;
+      Response: TFPHTTPConnectionResponse); virtual;
+    // Opens the upload of Request.files once CheckManifest accepted them.
+    procedure BeginUpload(const Name, Kind: string; Request: TJSONObject;
+      Response: TFPHTTPConnectionResponse);
+    // Refuses names, types or counts; each entry has a name and a size above 0.
+    procedure CheckManifest(Manifest: TJSONArray; const Kind: string;
+      Bytes: int64); virtual;
+    // The name in FStage of manifest file FileIndex, called Name there.
+    function StagedFileName(FileIndex: integer; const Name: string): string; virtual;
+    // Moves the received FStage to its final place; the reply's item.
+    function PublishUpload(const Id: string; Upload: TJSONObject): TJSONObject; virtual;
+    function IsActiveUpload(const Id: string): boolean;
+    procedure ClearUpload();
   public
     constructor Create(const DataDir: string; Store: TWebUIDatasetStore;
       Models: TWebUICheckpointCatalogue = nil);
@@ -70,6 +98,12 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+// Refuses the import with Reason (csInvalidImport) unless Condition.
+procedure Require(Condition: boolean; const Reason: string);
+// True for the id of an import (a GUID); ImportFolderIds: those of the folders
+// in Root, without links.
+function IsImportId(const Id: string): boolean;
+function ImportFolderIds(const Root: string): TStringArray;
 // Server folders must be absolute, with no linked components.
 function ServerImportFolder(const Path: string): string;
 function ListExternalPictures(const Dataset: TWebUIDataset;
@@ -84,18 +118,42 @@ implementation
 
 uses
   Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
-  neuralpretrained, uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+  neuralpretrained, neuralgguf, neuralhftokenizer, neuralchatengine,
+  uwebuiuploads, uwebuijobs, ncapproval {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
   csRecord = 'import.json';
   csChunkBytes = 8 * 1024 * 1024;
-  csInvalidImport = 'dataset_import_invalid';
+  // Above the largest tokenizer.json of the supported models (Gemma: 32 MB).
+  csMaxModelJSONMiB = 64;
+  csGGUFExtension = '.gguf';
 
 procedure Require(Condition: boolean; const Reason: string);
 begin
   if not Condition then
     raise EWebUIDatasetRefused.Create(400, csInvalidImport, Reason);
+end;
+
+function IsImportId(const Id: string): boolean;
+begin
+  Result := (Length(Id) = 36) and IsWebUIOutputId(Id);
+end;
+
+function ImportFolderIds(const Root: string): SysUtils.TStringArray;
+var
+  Info: TSearchRec;
+begin
+  Result := nil;
+  if FindFirst(Root + PathDelim + '*', faDirectory or faSymLink, Info) <> 0 then exit;
+  try
+    repeat
+      if IsImportId(Info.Name) and ((Info.Attr and faSymLink) = 0) then
+        Insert(Info.Name, Result, Length(Result));
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
 end;
 
 procedure RefuseUnknownUpload();
@@ -306,23 +364,25 @@ begin
     raise EWebUIDatasetSaveError.Create('Cannot save the dataset.');
 end;
 
+constructor TWebUIFolderImports.CreateAt(const Route, Root: string);
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FSlots := TWebUIBodySlots.Create(1);
+  FRoute := Route;
+  FRoot := Root;
+  FStage := FRoot + PathDelim + 'upload.partial';
+  ClearUpload();
+end;
+
 constructor TWebUIFolderImports.Create(const DataDir: string; Store: TWebUIDatasetStore;
   Models: TWebUICheckpointCatalogue);
 begin
-  inherited Create;
+  if Models = nil then CreateAt(csImports, DatasetImportsRoot(DataDir))
+  else CreateAt('/api/model-imports',
+    IncludeTrailingPathDelimiter(DataDir) + 'model-uploads');
   FStore := Store;
-  FLock := TCriticalSection.Create;
-  FSlots := TWebUIBodySlots.Create(1);
   FModels := Models;
-  FRoute := csImports;
-  FRoot := DatasetImportsRoot(DataDir);
-  if FModels <> nil then
-  begin
-    FRoute := '/api/model-imports';
-    FRoot := IncludeTrailingPathDelimiter(DataDir) + 'model-uploads';
-  end;
-  FStage := FRoot + PathDelim + 'upload.partial';
-  ClearUpload();
 end;
 
 destructor TWebUIFolderImports.Destroy;
@@ -354,6 +414,25 @@ end;
 function TWebUIFolderImports.ItemFieldName(): string;
 begin
   if FModels <> nil then Result := 'checkpoint' else Result := 'dataset';
+end;
+
+function TWebUIFolderImports.ErrorSubject(): string;
+begin
+  if FModels <> nil then Result := 'model' else Result := 'dataset';
+end;
+
+procedure TWebUIFolderImports.SendList(Response: TFPHTTPConnectionResponse);
+begin
+  if FModels <> nil then RefuseUnknownUpload();
+  SendJSONWithTime(Response, 200, 'datasets', ListImports());
+end;
+
+procedure TWebUIFolderImports.DeleteItem(const Id: string);
+begin
+  Require(IsImportId(Id), 'Invalid dataset id.');
+  if IsActiveUpload(Id) then ClearUpload()
+  else if FModels <> nil then Require(false, 'Unknown model upload.')
+  else Require(RemoveFolderTree(FRoot + PathDelim + Id), 'Cannot remove the dataset.');
 end;
 
 procedure TWebUIFolderImports.SendUploadState(Response: TFPHTTPConnectionResponse;
@@ -409,25 +488,18 @@ end;
 
 function TWebUIFolderImports.ListImports(): TJSONArray;
 var
-  Info: TSearchRec;
-  FileName: string;
+  Id, FileName: string;
 begin
   Result := TJSONArray.Create;
-  if FindFirst(FRoot + PathDelim + '*', faDirectory or faSymLink, Info) <> 0 then exit;
-  try
-    repeat
-      if (Length(Info.Name) <> 36) or not IsWebUIOutputId(Info.Name) or
-        ((Info.Attr and faSymLink) <> 0) then continue;
-      FileName := FRoot + PathDelim + Info.Name + PathDelim + csRecord;
-      if IsSymbolicLink(FileName) then continue;
-      try
-        Result.Add(ReadJSONFile(FileName));
-      except
-        // An unreadable record must not hide the other datasets.
-      end;
-    until FindNext(Info) <> 0;
-  finally
-    FindClose(Info);
+  for Id in ImportFolderIds(FRoot) do
+  begin
+    FileName := FRoot + PathDelim + Id + PathDelim + csRecord;
+    if IsSymbolicLink(FileName) then continue;
+    try
+      Result.Add(ReadJSONFile(FileName));
+    except
+      // An unreadable record must not hide the other datasets.
+    end;
   end;
 end;
 
@@ -448,17 +520,79 @@ begin
     IsAliasedPathSegment(Name) then exit;
   for Position := 1 to Length(Name) do
     if not (Name[Position] in ['a'..'z','A'..'Z','0'..'9','-','_','.']) then exit;
-  Result := MatchStr(ExtractFileExt(Name), ['.json', '.bin', '.safetensors', '.jinja']);
+  Result := MatchStr(ExtractFileExt(Name), ['.json', '.bin', '.safetensors', '.jinja',
+    csGGUFExtension]);
+end;
+
+// True when the reader found the bytes wrong, not a GGUF feature it lacks.
+function IsGGUFDamage(Problem: Exception): boolean;
+begin
+  Result := (Problem is EReadError) or ((Problem is EGGUFError) and
+    (Pos('gguf: ', Problem.Message) = 1) and
+    (Pos('supported', Problem.Message) = 0));
+end;
+
+// Refuses a .gguf file the chat engine could not load, before it is listed.
+procedure RequireReadableGGUF(const GGUFFile: string);
+var
+  Settings: TGGUFChatSettings;
+  Tokenizer: TNeuralHFTokenizer;
+  Problem: string;
+  TypePos: integer;
+
+  // The engine's sentence names the file by its path on the server.
+  procedure TakeProblem(E: Exception);
+  begin
+    if IsGGUFDamage(E) then
+    begin
+      WriteLn(MarkControlCharacters(Format('Error: %s is damaged: %s: %s',
+        [GGUFFile, E.ClassName, E.Message]), false));
+      Require(false, ExtractFileName(GGUFFile) + ' is damaged or incomplete.' +
+        ' Copy or download the file again.');
+    end;
+    Problem := StringReplace(StringReplace(E.Message, ': ' + GGUFFile, '', []),
+      ExtractFilePath(GGUFFile), '', [rfReplaceAll]);
+  end;
+
+begin
+  Problem := '';
+  Settings := Default(TGGUFChatSettings);
+  try
+    Settings := ReadGGUFChatSettings(GGUFFile);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do TakeProblem(E);
+  end;
+  for TypePos := 0 to High(Settings.MatrixGGMLTypes) do
+    Require(GGMLRowStreamable(Settings.MatrixGGMLTypes[TypePos]), Format(
+      'This GGUF file uses %s weights, which WebUI cannot read. Choose a' +
+      ' Q4_0, Q4_K_M, Q8_0 or F16 file.',
+      [GGMLTypeName(Settings.MatrixGGMLTypes[TypePos])]));
+  if Problem = '' then
+  begin
+    Tokenizer := TNeuralHFTokenizer.Create();
+    try
+      try
+        Tokenizer.LoadFromGGUF(GGUFFile);
+      except
+        on E: EOutOfMemory do raise;
+        on E: Exception do TakeProblem(E);
+      end;
+    finally
+      Tokenizer.Free;
+    end;
+  end;
+  Require(Problem = '', Format('%s cannot be used: %s', [
+    ExtractFileName(GGUFFile), Problem]));
 end;
 
 function TWebUIFolderImports.RegisterModel(const Name, Folder, Id: string;
   Uploaded: boolean): TJSONObject;
 var
-  Item, Source: TJSONObject;
   Files: TJSONArray;
   Config: TJSONData;
-  Entry, Existing: TWebUICheckpointEntry;
-  Layout, FileName, Prefix, Destination, ConfigText: string;
+  Layout, FileName, GGUFFile, Prefix, ConfigText, IndexText: string;
+  IsGGUF: boolean;
   Shards: neuralhfhub.TStringArray;
   Bytes: int64;
   FilePos: integer;
@@ -470,17 +604,36 @@ var
     Require(not IsSymbolicLink(Result) and (HubLocalFileSize(Result) > 0),
       'Missing, empty or linked model file: ' + RelativeName);
   end;
-  function Metadata(const RelativeName: string): string;
+  function Metadata(const RelativeName: string; MaxMiB: integer = 16): string;
   var
     Path: string;
   begin
     Path := ModelFilePath(RelativeName);
-    Require(HubLocalFileSize(Path) <= 16 * 1024 * 1024, 'Model metadata exceeds 16 MiB.');
+    Require(HubLocalFileSize(Path) <= int64(MaxMiB) * 1024 * 1024,
+      Format('%s exceeds %d MiB.', [RelativeName, MaxMiB]));
     Result := ReadFileBytes(Path);
-    Require(IsJSONNestingWithin(Result), 'Model metadata nests too deeply.');
+    Require(IsJSONNestingWithin(Result), Format(csJSONNestsTooDeepText + '.',
+      [RelativeName, csMaxJSONDepth]));
   end;
 begin
   Prefix := IncludeTrailingPathDelimiter(Folder);
+  IsGGUF := false;
+  try
+    IsGGUF := ResolvePretrainedGGUFFile(Folder, GGUFFile);
+  except
+    on EPretrainedImportError do Require(false, 'This folder has more than' +
+      ' one .gguf file. Choose a folder with one.');
+  end;
+  if IsGGUF then
+  begin
+    FileName := ExtractFileName(GGUFFile);
+    Require(IsModelFile(FileName), 'Rename the .gguf file: use only the' +
+      ' letters A to Z, digits, dots, underscores and hyphens.');
+    ModelFilePath(FileName);
+    RequireReadableGGUF(GGUFFile);
+    exit(PublishModel(Name, Folder, Id, TJSONArray.Create([FileName]),
+      HubLocalFileSize(GGUFFile), Uploaded));
+  end;
   ConfigText := Metadata(HubConfigFileName);
   try
     Config := GetJSON(ConfigText);
@@ -507,28 +660,26 @@ begin
   Require(Layout <> '', 'Choose a folder with SafeTensors or PyTorch weights.');
   if HubIsShardIndexName(Layout) then
   begin
+    IndexText := Metadata(Layout);
     try
-      Shards := HubIndexShardPaths(Layout, Metadata(Layout));
+      Shards := HubIndexShardPaths(Layout, IndexText);
     except
       Require(false, 'Cannot read the model weight index.');
     end;
     for FilePos := 0 to High(Shards) do ModelFilePath(Shards[FilePos]);
   end;
   Files := TJSONArray.Create;
-  Source := TJSONObject.Create(['repo', 'local/' + Id, 'files', Files]);
-  Item := TJSONObject.Create(['name', Trim(Name), 'task', 'chat',
-    'family', 'chat-engine', 'description', 'A chat model from a folder.',
-    'maker', 'Local', 'sources', TJSONArray.Create([Source]),
-    'added_by_user', true, 'added_ms', WebUIUnixMs()]);
   try
     Bytes := 0;
     Require(FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0, 'Cannot read model folder.');
     try
       repeat
         FileName := Info.Name;
-        if not IsModelFile(FileName) then continue;
+        if not IsModelFile(FileName) or
+          (ExtractFileExt(FileName) = csGGUFExtension) then continue;
         Require((Info.Attr and (faDirectory or faSymLink)) = 0, 'Choose ordinary model files.');
-        ModelFilePath(FileName);
+        if ExtractFileExt(FileName) = '.json' then Metadata(FileName, csMaxModelJSONMiB)
+        else ModelFilePath(FileName);
         Require((Files.Count < 4096) and (Info.Size <= csWebUIMaxCatalogueBytes - Bytes),
           'The model exceeds the file or size limit.');
         Files.Add(FileName);
@@ -537,6 +688,31 @@ begin
     finally
       FindClose(Info);
     end;
+  except
+    Files.Free;
+    raise;
+  end;
+  Result := PublishModel(Name, Folder, Id, Files, Bytes, Uploaded);
+end;
+
+function TWebUIFolderImports.PublishModel(const Name, Folder, Id: string;
+  Files: TJSONArray; Bytes: int64; Uploaded: boolean): TJSONObject;
+var
+  Item, Source: TJSONObject;
+  Entry, Existing: TWebUICheckpointEntry;
+  Destination, Description: string;
+begin
+  Description := 'A chat model from a folder.';
+  if (Files.Count = 1) and (ExtractFileExt(Files.Strings[0]) = csGGUFExtension) then
+    Description := 'A chat model from a GGUF file.';
+  Source := TJSONObject.Create(['repo', 'local/' + Id, 'files', Files]);
+  Item := TJSONObject.Create(['name', Trim(Name), 'task', 'chat',
+    'family', 'chat-engine', 'description', Description,
+    'maker', 'Local', 'sources', TJSONArray.Create([Source]),
+    'added_by_user', true, 'added_ms', WebUIUnixMs()]);
+  try
+    Require(Bytes <= csWebUIMaxCatalogueBytes,
+      'The model exceeds the file or size limit.');
     Item.Add('size_bytes', TJSONInt64Number.Create(Bytes));
     if Uploaded then
     begin
@@ -566,12 +742,10 @@ var
   Categories: Types.TStringDynArray;
   NameError: string;
   Guid: TGUID;
-  ModelNames: TStringList;
   FilePos: integer;
-  Item, InputFile: TJSONObject;
+  Item: TJSONObject;
   Files: TStringList;
-  Manifest: TJSONArray;
-  Bytes, FileBytes: int64;
+  Bytes: int64;
 begin
   Name := Request.Get('name', '');
   Kind := Request.Get('kind', '');
@@ -601,9 +775,9 @@ begin
     SendJSONWithTime(Response, 200, 'dataset', DatasetJSON(Dataset, true));
     exit;
   end;
-  Require(ForceDirectories(FRoot), 'Cannot create the import folder.');
   if Path <> '' then
   begin
+    Require(ForceDirectories(FRoot), 'Cannot create the import folder.');
     Item := NewDatasetImport(Name, Kind, 'server');
     try
       Files := ScanDataset(Path, Kind, Bytes);
@@ -627,28 +801,55 @@ begin
     end;
     exit;
   end;
+  BeginUpload(Name, Kind, Request, Response);
+end;
+
+procedure TWebUIFolderImports.CheckManifest(Manifest: TJSONArray;
+  const Kind: string; Bytes: int64);
+var
+  Name: string;
+  ModelNames: TStringList;
+  FilePos: integer;
+begin
+  if FModels = nil then
+  begin
+    for FilePos := 0 to Manifest.Count - 1 do
+      Require(AcceptFile(Manifest.Objects[FilePos].Get('name', ''), Kind),
+        'Invalid file type or size.');
+    exit;
+  end;
+  Require(Manifest.Count <= 4096, 'Select at most 4096 model files.');
+  ModelNames := TStringList.Create;
+  try
+    ModelNames.Sorted := true;
+    for FilePos := 0 to Manifest.Count - 1 do
+    begin
+      Name := Manifest.Objects[FilePos].Get('name', '');
+      Require(IsModelFile(Name) and (ModelNames.IndexOf(Name) < 0), 'Invalid or duplicate model file.');
+      Require((ExtractFileExt(Name) <> csGGUFExtension) or
+        (Manifest.Count = 1),
+        'Add a GGUF model as one .gguf file, without other files.');
+      ModelNames.Add(Name);
+    end;
+  finally
+    ModelNames.Free;
+  end;
+end;
+
+procedure TWebUIFolderImports.BeginUpload(const Name, Kind: string;
+  Request: TJSONObject; Response: TFPHTTPConnectionResponse);
+var
+  Manifest: TJSONArray;
+  InputFile: TJSONObject;
+  FilePos: integer;
+  Bytes, FileBytes: int64;
+begin
+  Require(ForceDirectories(FRoot), 'Cannot create the import folder.');
   Require(FUpload = nil, 'Another upload is in progress. Finish or cancel it first.');
   Require(Request.Find('files') is TJSONArray, 'Select files to upload.');
   Manifest := Request.Arrays['files'];
   Require((Manifest.Count > 0) and (Manifest.Count <= csWebUIMaxDatasetPictures),
     'Select a folder with files.');
-  if FModels <> nil then
-  begin
-    Require(Manifest.Count <= 4096, 'Select at most 4096 model files.');
-    ModelNames := TStringList.Create;
-    try
-      ModelNames.Sorted := true;
-      for FilePos := 0 to Manifest.Count - 1 do
-      begin
-        Require(Manifest[FilePos] is TJSONObject, 'Invalid file entry.');
-        Path := Manifest.Objects[FilePos].Get('name', '');
-        Require(IsModelFile(Path) and (ModelNames.IndexOf(Path) < 0), 'Invalid or duplicate model file.');
-        ModelNames.Add(Path);
-      end;
-    finally
-      ModelNames.Free;
-    end;
-  end;
   Bytes := 0;
   for FilePos := 0 to Manifest.Count - 1 do
   begin
@@ -657,10 +858,11 @@ begin
     Require((InputFile.Find('size') is TJSONNumber) and
       IsDecimalDigits(InputFile.Find('size').AsJSON, 19), 'Invalid file size.');
     FileBytes := InputFile.Get('size', int64(-1));
-    Require(((FModels <> nil) or AcceptFile(InputFile.Get('name', ''), Kind)) and (FileBytes > 0)
-      and (FileBytes <= High(int64) - Bytes - 16777216), 'Invalid file type or size.');
+    Require((FileBytes > 0) and (FileBytes <= High(int64) - Bytes - 16777216),
+      'Invalid file type or size.');
     Inc(Bytes, FileBytes);
   end;
+  CheckManifest(Manifest, Kind, Bytes);
   RequireDiskSpace(FRoot, Bytes);
   FUpload := NewDatasetImport(Name, Kind, 'client');
   try
@@ -707,6 +909,22 @@ begin
   end;
 end;
 
+function TWebUIFolderImports.StagedFileName(FileIndex: integer;
+  const Name: string): string;
+begin
+  if FModels <> nil then Result := Name
+  else Result := IntToStr(FileIndex) + LowerCase(ExtractFileExt(Name));
+end;
+
+function TWebUIFolderImports.PublishUpload(const Id: string;
+  Upload: TJSONObject): TJSONObject;
+begin
+  if FModels <> nil then
+    exit(RegisterModel(Upload.Get('name', ''), FStage, Id, true));
+  PublishDatasetImport(FRoot, FStage, Upload);
+  Result := TJSONObject(Upload.Clone);
+end;
+
 procedure TWebUIFolderImports.FinishUpload();
 var
   Id: string;
@@ -715,12 +933,7 @@ begin
   try
     Id := FUpload.Get('id', '');
     FUpload.Delete('files');
-    if FModels <> nil then Item := RegisterModel(FUpload.Get('name', ''), FStage, Id, true)
-    else
-    begin
-      PublishDatasetImport(FRoot, FStage, FUpload);
-      Item := TJSONObject(FUpload.Clone);
-    end;
+    Item := PublishUpload(Id, FUpload);
     FFinishedItem.Free;
     FFinishedItem := Item;
     FFinishedId := Id;
@@ -752,9 +965,8 @@ begin
   Size := InputFile.Get('size', int64(-1));
   Require((Body <> nil) and (Body.Size > 0) and (Body.Size <= Size - FOffset),
     'Unexpected chunk size.');
-  if FModels <> nil then FileName := FStage + PathDelim + InputFile.Get('name', '')
-  else FileName := FStage + PathDelim + IntToStr(FFileIndex) +
-    LowerCase(ExtractFileExt(InputFile.Get('name', '')));
+  FileName := FStage + PathDelim + StagedFileName(FFileIndex,
+    InputFile.Get('name', ''));
   WriteChunk(FileName, Body);
   FLastContactMs := WebUIUnixMs();
   Inc(FOffset, Body.Size);
@@ -786,8 +998,7 @@ begin
         ClearUpload();
       if ARequest.Method = 'GET' then
       begin
-        if (PathRest = '') and (FModels = nil) then
-          SendJSONWithTime(AResponse, 200, 'datasets', ListImports())
+        if PathRest = '' then SendList(AResponse)
         else SendUploadState(AResponse, PathRest);
       end
       else if (ARequest.Method = 'DELETE') and
@@ -798,10 +1009,7 @@ begin
       end
       else if ARequest.Method = 'DELETE' then
       begin
-        Require((Length(PathRest) = 36) and IsWebUIOutputId(PathRest), 'Invalid dataset id.');
-        if IsActiveUpload(PathRest) then ClearUpload()
-        else if FModels <> nil then Require(false, 'Unknown model upload.')
-        else Require(RemoveFolderTree(FRoot + PathDelim + PathRest), 'Cannot remove the dataset.');
+        DeleteItem(PathRest);
         SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
       end
       else if PathRest <> '' then ReceiveChunk(ARequest, AResponse, PathRest)
@@ -813,13 +1021,13 @@ begin
       end;
     except
       on E: EWebUIDatasetRefused do
-        if (FModels <> nil) and (E.Code = csInvalidImport) then
-          SendError(AResponse, E.Status, E.Message, 'model_import_invalid')
+        if E.Code = csInvalidImport then
+          SendError(AResponse, E.Status, E.Message, ErrorSubject() +
+            '_import_invalid')
         else SendError(AResponse, E.Status, E.Message, E.Code);
       on E: Exception do
-        if FModels <> nil then SendError(AResponse, 500, 'Cannot save model. Check files, permissions and disk space.', 'model_not_saved')
-        else SendError(AResponse, 500, 'Cannot save dataset. Check permissions and disk space.',
-        'dataset_not_saved');
+        SendError(AResponse, 500, 'Cannot save ' + ErrorSubject() + '. Check' +
+          ' files, permissions and disk space.', ErrorSubject() + '_not_saved');
     end;
   finally
     FLock.Leave;

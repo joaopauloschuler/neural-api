@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   uwebuiselftest;
 
@@ -123,6 +123,7 @@ var
   OutputStore: TWebUIOutputStore;
   UploadStore: TWebUIUploadStore;
   DatasetStore: TWebUIDatasetStore;
+  StyleStore: TWebUIImageStyleStore;
   SynthSessionStore: TWebUISynthSessionStore;
   CheckpointFeature: TWebUICheckpointFeature;
   OutputsFeature: TWebUIOutputsFeature;
@@ -192,6 +193,7 @@ begin
   DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIDatasetsFolder);
   OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  StyleStore := TWebUIImageStyleStore.Create(Opt.DataDir);
   // The program file is compiled at every build: a rebuilt server renders again.
   SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
   SynthSessionStore := TWebUISynthSessionStore.Create(
@@ -223,7 +225,7 @@ begin
   Handler.AddFeature(TWebUISynthStudioFeature.Create(SynthSessionStore,
     OutputStore, Ffmpeg));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore,
-    UploadStore));
+    UploadStore, StyleStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));
@@ -236,6 +238,7 @@ begin
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));
   Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, DatasetStore));
   Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, nil, Catalogue));
+  Handler.AddFeature(TWebUIImageStylesFeature.Create(StyleStore));
   Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(Opt.DataDir,
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIHubDatasetsFeature.Create(DatasetStore,
@@ -339,11 +342,12 @@ begin
     Handler.Free;
     JobSystem.Free;
     // Download jobs point at catalogue entries until the job system is gone;
-    // generation jobs at the output store too.
+    // generation jobs at the output store and the style store too.
     Catalogue.Free;
     OutputStore.Free;
     UploadStore.Free;
     DatasetStore.Free;
+    StyleStore.Free;
     SynthSessionStore.Free;
     VideoProber.Free;
     Ffmpeg.Free;

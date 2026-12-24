@@ -118,6 +118,10 @@ interface
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralgguf;
 
+const
+  // Names a JSON text that has no file in an error message.
+  csJSONTextName = 'The JSON text';
+
 type
   EHFTokenizerError = class(Exception);
 
@@ -566,9 +570,11 @@ type
 //     widestring manager and mangles non-ASCII to '?' in programs without
 //     LazUTF8/cwstring.
 //   * HFParseJSONRaw parses WITHOUT joUTF8 (TJSONParser.Create(S, [])),
-//     so string values keep their raw UTF-8 bytes.
+//     so string values keep their raw UTF-8 bytes. FileName names the text in
+//     the EHFTokenizerError of one that nests deeper than csMaxJSONDepth.
 function HFDecodeUnicodeEscapes(const S: string): string;
-function HFParseJSONRaw(const S: string): TJSONData;
+function HFParseJSONRaw(const S: string;
+  const FileName: string = csJSONTextName): TJSONData;
 // Reads the 4 hex digits of a JSON \uXXXX escape at HexPos (1-based, just past
 // the 'u'), pairing a high surrogate with a directly following \uDC00-\uDFFF.
 // True: CP and ByteCount (4 or 10) are set. False: ByteCount is the offset of
@@ -1612,10 +1618,12 @@ end;
 // non-ASCII into '?' in programs without a UTF-8 manager. Without it the
 // scanner copies raw bytes, which is exactly right for UTF-8 files whose
 // \uXXXX escapes were already decoded by DecodeUnicodeEscapes.
-function ParseJSONRaw(const S: string): TJSONData;
+function ParseJSONRaw(const S: string;
+  const FileName: string = csJSONTextName): TJSONData;
 var
   Parser: TJSONParser;
 begin
+  RaiseIfJSONNestsTooDeep(S, FileName, EHFTokenizerError);
   Parser := TJSONParser.Create(S, []);
   try
     Result := Parser.Parse;
@@ -1624,9 +1632,9 @@ begin
   end;
 end;
 
-function HFParseJSONRaw(const S: string): TJSONData;
+function HFParseJSONRaw(const S, FileName: string): TJSONData;
 begin
-  Result := ParseJSONRaw(S);
+  Result := ParseJSONRaw(S, FileName);
 end;
 
 // Decodes the two-character escapes of a JSON string body to the bytes
@@ -2296,7 +2304,7 @@ begin
   Root := nil;
   try
     Root := ParseJSONRaw(HFShieldLongJSONKeys(
-      DecodeUnicodeEscapes(RawJson), ShieldedKeys));
+      DecodeUnicodeEscapes(RawJson), ShieldedKeys), FileName);
     if not (Root is TJSONObject) then
       raise EHFTokenizerError.Create('tokenizer.json: root is not an object');
     RootObj := TJSONObject(Root);
@@ -2526,7 +2534,7 @@ begin
   Root := nil;
   try
     Root := ParseJSONRaw(HFShieldLongJSONKeys(
-      DecodeUnicodeEscapes(HFReadFileBytes(VocabFile)), ShieldedKeys));
+      DecodeUnicodeEscapes(HFReadFileBytes(VocabFile)), ShieldedKeys), VocabFile);
     if not (Root is TJSONObject) then
       raise EHFTokenizerError.Create(VocabFile + ': root is not an object');
     LoadBPEVocabObject(TJSONObject(Root), ShieldedKeys);

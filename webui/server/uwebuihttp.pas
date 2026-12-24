@@ -42,7 +42,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
-  neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
+  neuralvolume, neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuisettings;
 
 const
@@ -61,7 +61,7 @@ const
   csWebUIMaxDiscardedBodyBytes = 1024 * 1024;
   // fpjson parses recursively without a limit: deeper text could overflow the
   // stack, so JSON from a client or the hub nests at most this deep.
-  csWebUIMaxJSONDepth = 64;
+  csWebUIMaxJSONDepth = csMaxJSONDepth;
   // Sent with every response: no framing, no type sniffing, no referrer, and
   // scripts, styles, images, media and requests from this server only.
   csWebUISecurityHeaders: array[0..3, 0..1] of string = (
@@ -967,33 +967,8 @@ begin
 end;
 
 function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
-var
-  CharPos, Depth: integer;
-  IsInString: boolean;
 begin
-  Depth := 0;
-  IsInString := false;
-  CharPos := 1;
-  while CharPos <= Length(Text) do
-  begin
-    if IsInString then
-    begin
-      if Text[CharPos] = '\' then Inc(CharPos)
-      else if Text[CharPos] = '"' then IsInString := false;
-    end
-    else
-      case Text[CharPos] of
-        '"': IsInString := true;
-        '[', '{':
-          begin
-            Inc(Depth);
-            if Depth > MaxDepth then Exit(false);
-          end;
-        ']', '}': if Depth > 0 then Dec(Depth);
-      end;
-    Inc(CharPos);
-  end;
-  Result := true;
+  Result := neuralvolume.IsJSONNestingWithin(Text, MaxDepth);
 end;
 
 function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;

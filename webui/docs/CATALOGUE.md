@@ -426,7 +426,7 @@ pages together; a third is 429 `hub_busy`. A check makes at most three
 requests, each with 10 s to connect and 15 s per read, and reads at most 16 MB
 of model information and 4 MB of `config.json` or an index. fpjson parses
 recursively without a depth limit, so before each parse
-`IsJSONNestingWithin` (`uwebuihttp`, also used for every request body) scans
+`IsJSONNestingWithin` (`neural/neuralvolume.pas`, also used for every request body) scans
 the text once and refuses arrays and objects nested deeper than 64
 (`hub_error`; a request body: 400). At most 50000 siblings
 (`csHubMaxSiblings`, else `hub_error`) and 4096 shards of an index
@@ -443,6 +443,14 @@ to 1 TiB counts as not given (null); a sum above 100 TB is `hub_error`:
 3. For sharded weights, the index, for the shard names (`HubIndexShardPaths`).
 
 The endpoints are in [`API.md`](API.md#models): `POST /api/hub/inspect`, `POST /api/added-models`, `POST /api/added-models/<id>` and `DELETE /api/added-models/<id>`.
+
+**From a folder or an upload** (`POST /api/model-imports`): the Transformers
+layout above, or one `.gguf` file, which carries its own configuration,
+tokenizer and chat template. Architectures: `llama`, `qwen2`, `qwen3`,
+`gemma`, `gemma2`, `gemma3`, `olmo2`, `phi3`, `granite`. Weights: F32, F16,
+BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1 and the K types (Q2_K to Q6_K). The
+`files` of such an item name only the `.gguf` file. Split GGUF models, vision
+projector files and Hugging Face repositories with only GGUF files are refused.
 
 ## `added-models.json`
 

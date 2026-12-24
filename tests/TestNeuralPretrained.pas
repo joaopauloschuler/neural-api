@@ -540,6 +540,8 @@ type
     procedure WriteGitLfsPointer(const FileName: string);
     // Asserts that Msg is the Git LFS pointer error naming FileName.
     procedure AssertGitLfsPointerMessage(const What, Msg, FileName: string);
+    // The ESafeTensorsError of opening FileName, '' when it opens.
+    function SafeTensorsOpenError(const FileName: string): string;
     // Shared body for the EnCodec round-trip parity tests, parameterized by
     // fixture base name. MUST stay PRIVATE: a published parameterized method
     // is auto-run by FPCUnit with an empty BaseName and fails on the missing
@@ -669,6 +671,8 @@ type
     procedure TestGitLfsPointerDetection;
     procedure TestGitLfsPointerCheckpointReaders;
     procedure TestGitLfsPointerTokenizerAndConfigs;
+    procedure TestDeeplyNestedJSONNamesTheFile;
+    procedure TestSafeTensorsHeaderLimits;
     procedure TestGPT2LogitParityFromTorchBin;
     procedure TestShardedTorchBinMatchesSingleFile;
     procedure TestShardedTorchBinIndexErrors;
@@ -714,10 +718,12 @@ type
     procedure TestLlamaLogitParity;
     procedure TestNoPELayerWithPartialRotaryCarriesNoRoPE;
     procedure TestGGUFReaderMetadataAndTensors;
+    procedure TestGGUFReaderRefusesFalseCounts;
     procedure TestGGUFTensorDecodeParity;
     procedure TestGGUFKQuantDecodeParity;
     procedure TestGGUFQ3KAndLegacyDecodeParity;
     procedure TestGGUFLlamaLogitParity;
+    procedure TestGGUFLlamaRopeFreqsTensor;
     procedure TestGGUFLlamaQ8AndF16ImportDrift;
     procedure TestGGUFWriterRoundTrip;
     procedure TestGGUFQ4_0PackedRowStreaming;
@@ -2141,6 +2147,7 @@ type
     procedure TestLoRAMergeSDUNetLayouts;
     procedure TestLoRAMergeSDTextEncoder;
     procedure TestStableDiffusionPipelineLoRA;
+    procedure TestStableDiffusionPipelineCheckLoRA;
     procedure TestRaftConfigFromJSONFile;
     procedure TestRaftOpticalFlowParity;
     procedure TestGenerationDefaultsFromJSONFile;
@@ -2518,6 +2525,97 @@ begin
     if ValidFile <> '' then DeleteFile(ValidFile);
     RemoveDir(Dir);
   end;
+end;
+
+function TTestNeuralPretrained.SafeTensorsOpenError(const FileName: string): string;
+begin
+  Result := '';
+  try
+    TNNetSafeTensorsReader.Create(FileName).Free;
+  except
+    on E: ESafeTensorsError do Result := E.Message;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestDeeplyNestedJSONNamesTheFile;
+const
+  csTooDeep = ' nests lists and objects deeper than 64 levels, so it cannot be read';
+var
+  Dir, GoodShard, BadShard, IndexFile, ConfigFile, NestedText, Msg: string;
+begin
+  Dir := GetTempDir(false) + 'cai_nested_' + IntToStr(Random(1000000)) +
+    DirectorySeparator;
+  ForceDirectories(Dir);
+  GoodShard := Dir + 'good.safetensors';
+  BadShard := Dir + 'bad.safetensors';
+  IndexFile := Dir + 'model.safetensors.index.json';
+  ConfigFile := Dir + 'config.json';
+  NestedText := '{"a":[''"'',' + StringOfChar('[', 200000);
+  try
+    AssertTrue(RenameFile(WriteTempSafeTensors(
+      '{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}', [0, 0, 128, 63]),
+      GoodShard));
+    AssertTrue(RenameFile(WriteTempSafeTensors(NestedText, []), BadShard));
+    AssertEquals('header', BadShard + csTooDeep, SafeTensorsOpenError(BadShard));
+
+    WriteTextFile(IndexFile,
+      '{"weight_map": {"w": "good.safetensors", "v": "bad.safetensors"}}');
+    AssertEquals('header of the second shard', BadShard + csTooDeep,
+      SafeTensorsOpenError(IndexFile));
+    WriteTextFile(IndexFile, NestedText);
+    AssertEquals('index', IndexFile + csTooDeep, SafeTensorsOpenError(IndexFile));
+
+    WriteTextFile(ConfigFile, NestedText);
+    Msg := '';
+    try
+      ReadLlamaConfigFromJSONFile(ConfigFile);
+    except
+      on E: EPretrainedImportError do Msg := E.Message;
+    end;
+    AssertEquals('config', ConfigFile + csTooDeep, Msg);
+  finally
+    DeleteFile(GoodShard);
+    DeleteFile(BadShard);
+    DeleteFile(IndexFile);
+    DeleteFile(ConfigFile);
+    RemoveDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestSafeTensorsHeaderLimits;
+const
+  // 2^32 * 2^32 wraps to 0 in Int64, 2^40 is far beyond the 4 data bytes.
+  csBadShapes: array[0..2] of string = ('4294967296,4294967296', '1099511627776',
+    '4294967296,4294967296,2');
+var
+  Path: string;
+  FS: TFileStream;
+  HeaderBytes: Int64;
+  ShapePos: integer;
+begin
+  for ShapePos := 0 to High(csBadShapes) do
+  begin
+    Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[' +
+      csBadShapes[ShapePos] + '],"data_offsets":[0,0]}}', [0, 0, 128, 63]);
+    AssertTrue('shape ' + csBadShapes[ShapePos],
+      Pos('more elements than the data section', SafeTensorsOpenError(Path)) > 0);
+    DeleteFile(Path);
+  end;
+  Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[4294967296,' +
+    '4294967296,0],"data_offsets":[0,0]},"s":{"dtype":"F32","shape":[],' +
+    '"data_offsets":[0,4]}}', [0, 0, 128, 63]);
+  AssertEquals('a zero dimension and a scalar', '', SafeTensorsOpenError(Path));
+  DeleteFile(Path);
+
+  Path := GetTempDir(false) + 'cai_st_header_limit.safetensors';
+  HeaderBytes := 100000001;
+  FS := TFileStream.Create(Path, fmCreate);
+  FS.WriteBuffer(HeaderBytes, 8);
+  FS.Size := HeaderBytes + 8;
+  FS.Free;
+  AssertTrue('a header above the limit',
+    Pos('more than the limit of 100000000', SafeTensorsOpenError(Path)) > 0);
+  DeleteFile(Path);
 end;
 
 procedure TTestNeuralPretrained.TestGitLfsPointerTokenizerAndConfigs;
@@ -8061,6 +8159,108 @@ begin
   end;
 end;
 
+// Counts, shapes and offsets a damaged or hostile .gguf may claim raise a
+// sentence before anything is sized by them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFReaderRefusesFalseCounts;
+var
+  Path: string;
+
+  // The error of reading the file at Path as a Llama-family model, else ''.
+  function ReadError(): string;
+  var
+    Config: TLlamaConfig;
+  begin
+    Result := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: Exception do Result := E.ClassName + ' ' + E.Message;
+    end;
+  end;
+
+  // Expects Expected of FixtureName with ByteCount bytes of Value written
+  // SkipBytes after the first Mark ('': after the start of the file).
+  procedure CheckPatched(const FixtureName, Mark: string; SkipBytes: integer;
+    Value: QWord; ByteCount: integer; const Expected: string;
+    PatchCount: integer = 1);
+  var
+    Stream: TMemoryStream;
+    Text, Message: string;
+    PatchPos: integer;
+  begin
+    Stream := TMemoryStream.Create;
+    try
+      Stream.LoadFromFile(FixturePath(FixtureName));
+      SetString(Text, PChar(Stream.Memory), Stream.Size);
+      if Mark = '' then Stream.Position := SkipBytes
+      else
+      begin
+        AssertTrue('the fixture has ' + Mark, Pos(Mark, Text) > 0);
+        Stream.Position := Pos(Mark, Text) - 1 + Length(Mark) + SkipBytes;
+      end;
+      for PatchPos := 1 to PatchCount do Stream.WriteBuffer(Value, ByteCount);
+      Stream.SaveToFile(Path);
+    finally
+      Stream.Free;
+    end;
+    Message := ReadError();
+    AssertTrue(FixtureName + ' ' + Mark + ' gives "' + Expected + '": ' + Message,
+      Pos(Expected, Message) > 0);
+  end;
+
+const
+  csLlama = 'tiny_llama_f32.gguf';
+  csManyElements = QWord(High(integer));
+var
+  Writer: TNNetGGUFWriter;
+  Weights: TNNetVolume;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_false_counts_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  try
+    CheckPatched(csLlama, '', 8, csManyElements, 8, 'implausible header counts');
+    CheckPatched(csLlama, '', 16, csManyElements, 8, 'implausible header counts');
+    // After an array key: u32 type, u32 element type, u64 count.
+    CheckPatched(csLlama, 'tokenizer.ggml.tokens', 8, csManyElements, 8,
+      'elements) runs past the end of file');
+    CheckPatched('tiny_llama_chat.gguf', 'tokenizer.ggml.token_type', 8,
+      csManyElements, 8, 'elements) runs past the end of file');
+    // After a tensor name: u32 n_dims, two u64 dimensions, u32 dtype, u64 offset.
+    CheckPatched(csLlama, 'token_embd.weight', 4, csManyElements, 8,
+      'too many elements', 2);
+    CheckPatched(csLlama, 'token_embd.weight', 24, QWord(High(Int64)) - 7, 8,
+      'implausible data offset');
+    // After a scalar key: u32 type, the value.
+    CheckPatched(csLlama, 'llama.embedding_length', 4, High(cardinal), 4,
+      'not an integer from 1 to');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1000, 4,
+      'llama.block_count=1000 exceeds the 21 tensors');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1, 4,
+      'with the tensor "blk.1.');
+    CheckPatched(csLlama, 'llama.vocab_size', 4, 12, 4,
+      '"token_embd.weight" the shape [12, 8]');
+    CheckPatched(csLlama, 'llama.feed_forward_length', 4, 13, 4,
+      '"blk.0.ffn_down.weight" the shape [8, 13]');
+    CheckPatched('tiny_gemma3_f32.gguf', 'gemma3.attention.key_length', 4,
+      1000000000, 4, '"blk.0.attn_output.weight" the shape');
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(4, 1, 1);
+    try
+      Writer.AddMetaUInt32('split.count', 2);
+      Writer.AddTensorFlat('blk.1.attn_q.weight', [2, 2], Weights, gwF32);
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+    end;
+    AssertEquals('a later part of a split model', 'EPretrainedImportError ' +
+      'This is one part of a split GGUF model. Choose a model in a single file.',
+      ReadError());
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
 // Tensor decode parity against the safetensors twin of the same weights:
 // F32 must be bit-exact, F16 within half-precision rounding, Q8_0 within
 // the block-quantization error - and llama.cpp's q/k row permute must
@@ -8605,6 +8805,117 @@ begin
       Config.VocabSize);
   finally
     NN.Free;
+  end;
+end;
+
+// rope_freqs.weight as llama.cpp's converter computes it for rope_type llama3
+// gives the logits of rsmLlama3 on the same weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFLlamaRopeFreqsTensor;
+var
+  Path: string;
+  Config: TLlamaConfig;
+
+  // tiny_llama_f32.gguf with rope_freqs.weight = Factors.
+  procedure WriteFile(const Factors: array of TNeuralFloat);
+  const
+    cMetaKeys: array[0..5] of string = ('block_count', 'context_length',
+      'embedding_length', 'feed_forward_length', 'attention.head_count',
+      'attention.head_count_kv');
+  var
+    Reader: TNNetGGUFReader;
+    Writer: TNNetGGUFWriter;
+    Weights: TNNetVolume;
+    Shape: array of Int64;
+    MetaName, TensorName: string;
+    TensorPos, DimPos: integer;
+  begin
+    Reader := TNNetGGUFReader.Create(FixturePath('tiny_llama_f32.gguf'));
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(Factors);
+    try
+      Writer.AddMetaString('general.architecture', 'llama');
+      for MetaName in cMetaKeys do
+        Writer.AddMetaUInt32('llama.' + MetaName,
+          Reader.GetMetaInt('llama.' + MetaName, 0));
+      Writer.AddTensorFlat('rope_freqs.weight', [Length(Factors)], Weights);
+      for TensorPos := 0 to Reader.Count - 1 do
+      begin
+        TensorName := Reader.TensorName(TensorPos);
+        Reader.LoadTensorFlat(TensorName, Weights);
+        SetLength(Shape, Reader.DimCount(TensorName));
+        for DimPos := 0 to High(Shape) do
+          Shape[DimPos] := Reader.DimSize(TensorName, DimPos);
+        Writer.AddTensorFlat(TensorName, Shape, Weights);
+      end;
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+      Reader.Free;
+    end;
+  end;
+
+  procedure CheckRefused(const Factors: array of TNeuralFloat;
+    const Expected: string);
+  var
+    Message: string;
+  begin
+    WriteFile(Factors);
+    Message := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue(Expected + ': ' + Message, Pos(Expected, Message) > 0);
+  end;
+
+const
+  csFactor = 8;
+  csTrainLen = 1000;
+  csTokens: array[0..15] of TNeuralFloat =
+    (1, 5, 3, 9, 2, 7, 4, 10, 6, 8, 1, 3, 2, 5, 9, 4);
+var
+  Expected, Actual: TNNet;
+  Input: TNNetVolume;
+  Smooth: TNeuralFloat;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_rope_freqs_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Expected := nil;
+  Actual := nil;
+  Input := TNNetVolume.Create(csTokens);
+  try
+    // Pair 1 has the wavelength 2*Pi*100, between the two band edges.
+    Smooth := (csTrainLen / (2 * Pi * 100) - 1) / (4 - 1);
+    WriteFile([1, 1 / ((1 - Smooth) / csFactor + Smooth)]);
+    Actual := BuildLlamaFromGGUFEx(Path, Config);
+    Config := ReadLlamaConfigFromJSONFile(FixturePath('tiny_llama_config.json'));
+    Config.RopeScaling.Mode := rsmLlama3;
+    Config.RopeScaling.Factor := csFactor;
+    Config.RopeScaling.OriginalContextLen := csTrainLen;
+    Config.RopeScaling.YarnAlpha := 1;
+    Config.RopeScaling.YarnBeta := 4;
+    Expected := BuildLlamaFromSafeTensorsWithConfig(
+      FixturePath('tiny_llama.safetensors'), Config);
+    Expected.Compute(Input);
+    Actual.Compute(Input);
+    AssertEquals('logits differ from llama3 rope scaling', 0,
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size, 1e-5);
+    FreeAndNil(Actual);
+    Actual := BuildLlamaFromGGUF(FixturePath('tiny_llama_f32.gguf'));
+    Actual.Compute(Input);
+    AssertTrue('the factors change the logits',
+      Expected.GetLastLayer().Output.SumDiff(Actual.GetLastLayer().Output) /
+      Expected.GetLastLayer().Output.Size > 1e-4);
+    CheckRefused([1, 2, 3], 'must have 2 values');
+    CheckRefused([1, 0], 'not positive');
+  finally
+    Input.Free;
+    Actual.Free;
+    Expected.Free;
+    DeleteFile(Path);
   end;
 end;
 
@@ -9849,8 +10160,8 @@ var
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
-    cPhi3BlockTensors: array[0..5] of string = ('attn_norm', 'attn_qkv',
-      'attn_output', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cPhi3BlockTensors: array[0..4] of string = ('attn_norm', 'attn_qkv',
+      'ffn_up', 'ffn_down', 'ffn_norm');
     cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
   var
     Writer: TNNetGGUFWriter;
@@ -9881,13 +10192,23 @@ var
       if ExtraTensor <> '' then
         Writer.AddTensorFlat(ExtraTensor, [4], Dummy, gwF32);
       if Arch = 'phi3' then
+      begin
         for TensorName in cPhi3BlockTensors do
           Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32)
+            Dummy, gwF32);
+        // One head: as wide as attention.key_length, else embedding_length.
+        if KeyLength = 0 then KeyLength := 2;
+        Dummy.ReSize(2 * KeyLength, 1, 1);
+        Writer.AddTensorFlat('blk.0.attn_output.weight', [2, KeyLength],
+          Dummy, gwF32);
+      end
       else
         for TensorName in cBlockTensors do
-          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32);
+          // OLMo-2 has neither of the two norms before a sub-block.
+          if (Arch <> 'olmo2') or
+            ((TensorName <> 'attn_norm') and (TensorName <> 'ffn_norm')) then
+            Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+              Dummy, gwF32);
       if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
@@ -79486,6 +79807,63 @@ begin
   finally
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// CheckLoRA takes both tiny_sd15_lora files, refuses SDXL ones and a file with
+// only text_encoder_2 keys, and leaves the kept nets and the LoRA list alone.
+procedure TTestNeuralPretrained.TestStableDiffusionPipelineCheckLoRA;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Factor: TNNetVolume;
+  Writer: TNNetSafeTensorsWriter;
+  OtherEncoderFile, Refusal: string;
+  LoadCount: integer;
+
+  // The message of the refusal of AdapterFile; '' when it is accepted.
+  function RefusalOf(const AdapterFile: string): string;
+  begin
+    Result := '';
+    try
+      Pipeline.CheckLoRA(AdapterFile);
+    except
+      on E: EPretrainedLoRAMismatch do Result := E.Message;
+    end;
+  end;
+
+begin
+  Pipeline := nil;
+  OtherEncoderFile := GetTempFileName(GetTempDir(false), 'te2lora');
+  Writer := TNNetSafeTensorsWriter.Create(OtherEncoderFile);
+  Factor := TNNetVolume.Create(4, 1, 1, 0.5);
+  try
+    Writer.AddTensorFlat('lora_te2_x.lora_down.weight', [1, 4], Factor);
+    Writer.AddTensorFlat('lora_te2_x.lora_up.weight', [4, 1], Factor);
+    Writer.SaveToFile();
+    Pipeline := CreateSDPipeline('tiny_sd15');
+    Pipeline.LoadComponents(16, 16);
+    LoadCount := Pipeline.WeightFileLoadCount;
+    AssertEquals('PEFT file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/peft.safetensors')));
+    AssertEquals('kohya file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/kohya.safetensors')));
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertTrue('SDXL PEFT file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/kohya.safetensors'));
+    AssertTrue('SDXL kohya file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(OtherEncoderFile);
+    AssertTrue('text encoder 2 keys only: ' + Refusal,
+      Pos('changes no part of this model', Refusal) > 0);
+    Refusal := RefusalOf(OtherEncoderFile + '.absent');
+    AssertTrue('a missing file: ' + Refusal, Pos('not found', Refusal) > 0);
+    AssertEquals('LoRA list', 0, Pipeline.LoRACount);
+    Pipeline.LoadComponents(16, 16);
+    AssertEquals('weights files read', LoadCount, Pipeline.WeightFileLoadCount);
+  finally
+    Pipeline.Free;
+    Factor.Free;
+    Writer.Free;
+    DeleteFile(OtherEncoderFile);
   end;
 end;
 

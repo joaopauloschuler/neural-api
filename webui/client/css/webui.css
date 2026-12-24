@@ -2541,6 +2541,20 @@ h4[tabindex="-1"]:focus {
   margin-bottom: 0.75rem;
 }
 
+.image-style-problem {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+/* The name of a style can be 80 characters without a space. */
+#confirm-dialog .modal-body,
+#image-reuse-note,
+#image-result-detail,
+#image-error-text {
+  overflow-wrap: anywhere;
+}
+
 /* The Image form draws a new image, edits the chosen one or starts from it (data-mode on #image-form). */
 #image-form[data-mode="draw"] [data-show-mode]:not([data-show-mode~="draw"]),
 #image-form[data-mode="edit"] [data-show-mode]:not([data-show-mode~="edit"]),
@@ -4075,6 +4089,7 @@ button.transcript-cue .transcript-cue-time {
 
 .add-model-dialog .form-text {
   margin-top: 0.4rem;
+  overflow-wrap: anywhere;
 }
 
 .add-model-repo {

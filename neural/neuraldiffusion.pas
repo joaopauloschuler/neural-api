@@ -890,6 +890,8 @@ uses
   jsonparser;
 
 const
+  // Names a scheduler configuration passed as text in an error message.
+  csSchedulerConfigName = 'The diffusion scheduler config';
   // Stand-in for an alpha_bar of exactly 0 in reciprocals (diffusers uses 2**-24).
   cMinAlphaBar = 5.9604644775390625e-8;
 
@@ -1016,6 +1018,7 @@ begin
   Root := nil;
   try
     JsonText.LoadFromFile(FileName);
+    RaiseIfJSONNestsTooDeep(JsonText.Text, FileName, Exception);
     Root := GetJSON(JsonText.Text);
     if not (Root is TJSONObject) then
       raise Exception.Create('Diffusion scheduler config ' + FileName +
@@ -2999,6 +3002,7 @@ var
 begin
   Root := nil;
   try
+    RaiseIfJSONNestsTooDeep(ConfigJson, Source, Exception);
     Root := GetJSON(ConfigJson);
     if not (Root is TJSONObject) then
       raise Exception.Create('Flow-matching scheduler config ' + Source +
@@ -3628,6 +3632,7 @@ begin
   Notice := '';
   Result := smDDIM;
   Algorithm := dpaDPMSolverPP;
+  RaiseIfJSONNestsTooDeep(ConfigJson, csSchedulerConfigName, Exception);
   Root := GetJSON(ConfigJson);
   try
     if not (Root is TJSONObject) then
@@ -3692,6 +3697,7 @@ var
   SchedulerClass: string;
 begin
   Result := false;
+  RaiseIfJSONNestsTooDeep(ConfigJson, csSchedulerConfigName, Exception);
   Root := GetJSON(ConfigJson);
   try
     if not (Root is TJSONObject) then Exit;

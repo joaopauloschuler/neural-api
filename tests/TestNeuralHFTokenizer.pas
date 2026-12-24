@@ -101,6 +101,8 @@ type
     // The shield/unshield helpers directly: keys with escapes are restored
     // unescaped, long string VALUES are left alone, short keys untouched.
     procedure TestShieldLongJSONKeysHelpers;
+    procedure TestJSONNestingCheck;
+    procedure TestDeeplyNestedJSONNamesTheFile;
     procedure TestEncodeIntegerArrayHelper;
     procedure TestOffsetMappingRoundTrip;
     procedure TestOffsetMappingWordIds;
@@ -1573,6 +1575,83 @@ begin
     Tok.Free;
     SL.Free;
     DeleteFile(TempFile);
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestJSONNestingCheck;
+var
+  Deep: string;
+begin
+  Deep := StringOfChar('[', 200000);
+  AssertTrue('64 levels', IsJSONNestingWithin(StringOfChar('[', 64) + StringOfChar(']', 64)));
+  AssertFalse('65 levels', IsJSONNestingWithin(StringOfChar('[', 65) + StringOfChar(']', 65)));
+  AssertFalse('unclosed lists', IsJSONNestingWithin(Deep));
+  AssertTrue('closed lists do not add up', IsJSONNestingWithin(StringReplace(
+    StringOfChar('.', 1000), '.', '[{}],', [rfReplaceAll])));
+  AssertTrue('brackets in a string', IsJSONNestingWithin('["' + Deep + '"]'));
+  AssertTrue('brackets in a string with single quotes',
+    IsJSONNestingWithin('[''"' + Deep + ''']'));
+  AssertTrue('an escaped quote does not close the string',
+    IsJSONNestingWithin('["\"' + Deep + '"]'));
+  AssertFalse('an escaped backslash does',
+    IsJSONNestingWithin('["\\",' + Deep));
+  AssertFalse('a double quote in single quotes opens no string',
+    IsJSONNestingWithin('[''"'',' + Deep));
+  AssertFalse('a single quote in double quotes opens no string',
+    IsJSONNestingWithin('["''",' + Deep));
+  AssertTrue('an unclosed string', IsJSONNestingWithin('["' + Deep + '\'));
+  AssertTrue('an empty text', IsJSONNestingWithin(''));
+  AssertTrue('a line break in a string', IsJSONNestingWithin('["a'#10'[" ]'));
+  AssertFalse('fpjson reads the brackets after a line break in a string again',
+    IsJSONNestingWithin('["a'#10 + Deep + '",'));
+  AssertFalse('text after #0 closes no list',
+    IsJSONNestingWithin('["a'#10 + Deep + '",'#0']'));
+end;
+
+procedure TTestNeuralHFTokenizer.TestDeeplyNestedJSONNamesTheFile;
+const
+  // \u0022 becomes the closing quote before the text is parsed.
+  csBadTexts: array[0..2] of string = ('{"a":', '[''"'',', '["\u0022,');
+var
+  Tok: TNeuralHFTokenizer;
+  TempFile, MergesFile, Msg: string;
+  SL: TStringList;
+  TextPos, ReaderPos: integer;
+begin
+  TempFile := GetTempDir(true) + 'nested_tokenizer.json';
+  MergesFile := GetTempDir(true) + 'nested_merges.txt';
+  SL := TStringList.Create();
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    SL.SaveToFile(MergesFile);
+    for TextPos := 0 to High(csBadTexts) do
+    begin
+      SL.Text := csBadTexts[TextPos] + StringOfChar('[', 200000);
+      SL.SaveToFile(TempFile);
+      for ReaderPos := 0 to 2 do
+      begin
+        // LoadFromFile takes a text that does not start with "{" for SentencePiece.
+        if (ReaderPos = 0) and (TextPos > 0) then continue;
+        Msg := '';
+        try
+          case ReaderPos of
+            0: Tok.LoadFromFile(TempFile);
+            1: Tok.LoadCLIPVocabAndMerges(TempFile, MergesFile);
+            2: LoadChatTemplateString(TempFile);
+          end;
+        except
+          on E: EHFTokenizerError do Msg := E.Message;
+        end;
+        AssertEquals('text ' + IntToStr(TextPos) + ', reader ' + IntToStr(ReaderPos),
+          TempFile + ' nests lists and objects deeper than 64 levels, so it' +
+          ' cannot be read', Msg);
+      end;
+    end;
+  finally
+    Tok.Free;
+    SL.Free;
+    DeleteFile(TempFile);
+    DeleteFile(MergesFile);
   end;
 end;
 

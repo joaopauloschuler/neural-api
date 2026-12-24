@@ -16,6 +16,7 @@ are relative to the `webui/` folder.
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
 - [Hugging Face datasets](#hugging-face-datasets)
+- [Model files](#model-files)
 - [Trained classifiers](#trained-classifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
@@ -394,6 +395,30 @@ answers, can make the server do:
   the download's to delete; its next `AddPicture` is refused and the task
   fails), and a server stopped meanwhile leaves it receiving, which the next
   start deletes (as under "Datasets").
+
+## Model files
+
+A downloaded or imported model is data from someone else.
+
+- **JSON nesting.** fpjson parses recursively without a limit, so deep nesting
+  could overflow the stack and end the program. `RaiseIfJSONNestsTooDeep`
+  (`neural/neuralvolume.pas`) refuses text that nests deeper than 64 levels
+  before the parse, with an error that names the file. The readers in
+  `neural/` call it at each load, so it also covers downloads and files that
+  changed after the import. A folder import checks every `.json` file before
+  it lists the model.
+- **SafeTensors headers.** The reader refuses a header above 100,000,000
+  bytes and a tensor shape with more elements than the data section can hold.
+- **Image styles.** An uploaded style is one SafeTensors file of at most 1 GiB.
+  The server keeps it as `<data>/image-styles/<id>/style.safetensors`, never
+  under the name the page sent, and checks its header before listing it. An
+  id must have the form the server makes, and links are not followed. No
+  reply or output record has the path; `/files/` never serves it.
+- **GGUF headers.** `TNNetGGUFReader` refuses a count of metadata pairs,
+  tensors or array elements that the rest of the file cannot hold, before it
+  allocates memory for them, and tensor shapes and offsets that overflow.
+  `CreateLlamaGGUFReader` compares the layer count and the widths in the
+  metadata with the stored tensors before a network is built from them.
 
 ## Trained classifiers
 

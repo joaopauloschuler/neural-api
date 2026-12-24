@@ -1041,7 +1041,7 @@
     try {
       await file.slice(0, 1).arrayBuffer();
     } catch (problem) {
-      throw new Error('The browser cannot read "' + file.name + '" any more. Choose the folder again.');
+      throw new Error('The browser cannot read "' + file.name + '" any more. Choose it again.');
     }
   }
 
@@ -1074,7 +1074,7 @@
         var chunk = file.slice(offset, offset + chunkBytes);
         var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
           { signal: signal, timeoutMs: CHUNK_TIMEOUT_MS });
-        if (reply.dataset || reply.checkpoint) {
+        if (reply.dataset || reply.checkpoint || reply.style) {
           return reply;
         }
         retryCount = 0;
@@ -1110,7 +1110,7 @@
     return target + '?unfinished=1';
   }
 
-  // Resolves null, or the saved dataset or model when the upload had already finished.
+  // Resolves null, or the saved dataset, model or style when the upload had already finished.
   async function cancelFolderUpload(target) {
     try {
       await webui.api.del(unfinishedOnly(target));
@@ -1125,7 +1125,7 @@
     return null;
   }
 
-  // Resolves the reply with the new dataset or checkpoint, also when Stop came too late; null when stopped.
+  // Resolves the reply with the new dataset, checkpoint or style, also when Stop came too late; null when stopped.
   webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent, guard) {
     body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
     var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
@@ -1173,6 +1173,41 @@
       throw failure;
     }
     return reply;
+  };
+
+  // Stops the upload that webui.uploadFolder runs with this operation.
+  webui.cancelUpload = function (operation) {
+    operation.cancelled = true;
+    if (operation.controller) {
+      operation.controller.abort();
+    }
+  };
+
+  // '' for a file with content whose name ends in extension, else the sentence that refuses it.
+  webui.uploadFileProblem = function (file, extension, noun) {
+    if (!file) {
+      return 'Choose a ' + noun + ' on this computer.';
+    }
+    if (!file.name.toLowerCase().endsWith(extension)) {
+      return '"' + file.name + '" is not a ' + noun + '. Choose a file whose name ends in ' + extension + '.';
+    }
+    return file.size ? '' : '"' + file.name + '" is empty. Choose another ' + noun + '.';
+  };
+
+  // suggest(name) fills a name field with at most 80 characters unless the user has typed one.
+  webui.nameSuggestion = function (field) {
+    var suggestedName = '';
+    return {
+      suggest: function (name) {
+        if (!field.value || field.value === suggestedName) {
+          suggestedName = Array.from(name).slice(0, 80).join('');
+          field.value = suggestedName;
+        }
+      },
+      forget: function () {
+        suggestedName = '';
+      }
+    };
   };
 
   // ---------------------------------------------------------------- jobs store

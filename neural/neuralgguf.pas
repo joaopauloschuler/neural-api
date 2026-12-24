@@ -437,6 +437,20 @@ begin
   end;
 end;
 
+// Fewest bytes one value of a GGUF metadata type takes in the file (an empty
+// string is its 8-byte length); 0 for a type the reader does not support.
+function GGUFMetaTypeMinBytes(TypeId: integer): integer;
+begin
+  case TypeId of
+    GGUF_TYPE_UINT8, GGUF_TYPE_INT8, GGUF_TYPE_BOOL: Result := 1;
+    GGUF_TYPE_UINT16, GGUF_TYPE_INT16: Result := 2;
+    GGUF_TYPE_UINT32, GGUF_TYPE_INT32, GGUF_TYPE_FLOAT32: Result := 4;
+    GGUF_TYPE_UINT64, GGUF_TYPE_INT64, GGUF_TYPE_FLOAT64,
+    GGUF_TYPE_STRING: Result := 8;
+    else Result := 0;
+  end;
+end;
+
 // Number of elements one stored block of the given ggml dtype covers (1 for
 // the raw scalar dtypes). A span that starts on a block boundary and spans a
 // whole multiple of this is independently decodable, which is what lets the
@@ -1048,7 +1062,7 @@ var
   F32: single;
   F64: double;
   Cnt: QWord;
-  i, CntM1: integer;
+  i, CntM1, MinElemBytes: integer;
   Buf: TBytes;
   BufLen, BufPos, BufBase, StreamSize: Int64;
 
@@ -1151,6 +1165,16 @@ begin
       raise EGGUFError.CreateFmt(
         'gguf: metadata array "%s" is too large (%d elements): %s',
         [Meta.Key, Cnt, FFileName]);
+    MinElemBytes := GGUFMetaTypeMinBytes(Meta.ArrElemType);
+    if (Cnt > 0) and (MinElemBytes = 0) then
+      raise EGGUFError.CreateFmt(
+        'gguf: metadata key "%s" has unsupported value type %d: %s',
+        [Meta.Key, Meta.ArrElemType, FFileName]);
+    // Before the arrays are sized: a false count must not allocate memory.
+    if Int64(Cnt) * MinElemBytes > Stream.Size - Stream.Position then
+      raise EGGUFError.CreateFmt(
+        'gguf: metadata array "%s" (%d elements) runs past the end of file: %s',
+        [Meta.Key, Cnt, FFileName]);
     CntM1 := integer(Cnt) - 1;
     SetLength(Buf, NeuralGGUFMetaStageBytes);
     BufBase := Stream.Position;
@@ -1198,11 +1222,6 @@ begin
             Meta.ArrNum[i] := PDouble(BufTake(8))^;
             Meta.ArrInt[i] := 0;
           end;
-        else
-          if Cnt > 0 then
-            raise EGGUFError.CreateFmt(
-              'gguf: metadata key "%s" has unsupported value type %d: %s',
-              [Meta.Key, Meta.ArrElemType, FFileName]);
       end;
       // Integer elements are served as numbers too.
       if (Meta.ArrElemType <> GGUF_TYPE_FLOAT32) and
@@ -1220,6 +1239,11 @@ begin
 end;
 
 procedure TNNetGGUFReader.ParseFile(Stream: TFileStream);
+const
+  // Lower bounds of a stored entry: a KV pair is an 8-byte key length, the
+  // u32 type and a value; a tensor an 8-byte name length and 17 bytes or more.
+  csMinKVPairBytes = 13;
+  csMinTensorInfoBytes = 25;
 var
   Magic, U32: cardinal;
   TensorCount, KVCount, U64: QWord;
@@ -1246,7 +1270,10 @@ begin
   Stream.ReadBuffer(TensorCount, 8);
   Stream.ReadBuffer(KVCount, 8);
   if (TensorCount > QWord(High(integer))) or
-     (KVCount > QWord(High(integer))) then
+     (KVCount > QWord(High(integer))) or
+     (Int64(KVCount) * csMinKVPairBytes +
+      Int64(TensorCount) * csMinTensorInfoBytes >
+      Stream.Size - Stream.Position) then
     raise EGGUFError.CreateFmt(
       'gguf: implausible header counts (%d tensors, %d KV pairs): %s',
       [TensorCount, KVCount, FFileName]);
@@ -1306,6 +1333,11 @@ begin
           'gguf: tensor "%s" has implausible dimension %d: %s',
           [FTensors[i].Name, U64, FFileName]);
       Dims[j] := Int64(U64);
+      // Room for the 4 bytes per element of the widest dtype.
+      if NumElements > (High(Int64) div 4) div Dims[j] then
+        raise EGGUFError.CreateFmt(
+          'gguf: tensor "%s" has too many elements: %s',
+          [FTensors[i].Name, FFileName]);
       NumElements := NumElements * Dims[j];
     end;
     // ggml stores the contiguous axis FIRST; the inherited API reports
@@ -1342,6 +1374,10 @@ begin
     Stream.ReadBuffer(U64, 8); // offset relative to the data section
     FTensors[i].DataBegin := Int64(U64);
     ByteSize := GGMLByteSize(FGGMLTypes[i], NumElements);
+    if FTensors[i].DataBegin > High(Int64) - ByteSize then
+      raise EGGUFError.CreateFmt(
+        'gguf: tensor "%s" has implausible data offset %d: %s',
+        [FTensors[i].Name, FTensors[i].DataBegin, FFileName]);
     // Unsupported dtypes keep DataEnd = DataBegin; LoadTensorFlat raises a
     // descriptive error for them, but the table (names/shapes/types) stays
     // inspectable.

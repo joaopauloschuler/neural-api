@@ -598,6 +598,7 @@ begin
   Text := TStringList.Create;
   try
     Text.LoadFromFile(FileName);
+    RaiseIfJSONNestsTooDeep(Text.Text, FileName, EDecisionHeadError);
     try
       Root := GetJSON(Text.Text);
     except
