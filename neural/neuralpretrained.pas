@@ -16337,14 +16337,12 @@ procedure RestormerPackDualPixel(const Config: TRestormerConfig;
 //      film_mul(cond)*out + film_add(cond) (TNNetFiLM, gamma|beta broadcast
 //      over the token axis), then a POST-norm CLIP-style transformer block
 //      (relu MLP) refines it;
-//   4. drop the CLS token, reshape (grid,grid,reduce_dim) and a single
-//      non-overlapping ConvTranspose2d(reduce_dim, 1, patch, stride=patch)
-//      upsamples to the (patch*grid)=image_size logit map. That transposed
-//      conv is realized as PointwiseConvLinear(patch*patch) + TNNetDepthToSpace
-//      (channel patch_w*patch + patch_h carries spatial offset (x=patch_w,
-//      y=patch_h)). v1 covers use_complex_transposed_convolution=false.
-// SCOPE v1: a SINGLE text prompt -> one mask, inference path. Image-prompt
-// conditioning and the 3-stage complex transposed conv are deferred.
+//   4. drop the CLS token, reshape (grid,grid,reduce_dim) and upsample to the
+//      (patch*grid)=image_size logit map with one ConvTranspose2d of stride
+//      patch or, when use_complex_transposed_convolution is true (rd64-refined),
+//      a 3x3 conv and two ConvTranspose2d of stride patch/4. Each one is a
+//      PointwiseConvLinear + TNNetDepthToSpace.
+// SCOPE: a SINGLE text prompt -> one mask, inference path; no image prompts.
 // ---------------------------------------------------------------------------
 type
   TCLIPSegConfig = record
@@ -91014,23 +91012,30 @@ const
 var
   Table, Weights: TNNetVolume;
   GridRows, NativeGrid: integer;
+  IsSquareGrid: boolean;
 begin
   if not Reader.HasTensor(csPositionName) then
     ImportError('CLIPSeg import: missing tensor "' + csPositionName + '".');
   if not Reader.HasTensor(csClassName) then
     ImportError('CLIPSeg import: missing tensor "' + csClassName + '".');
+  NativeGrid := 0;
+  IsSquareGrid := false;
+  if (Reader.DimCount(csPositionName) = 2) and
+     (Reader.DimSize(csPositionName, 1) = Hidden) then
+  begin
+    GridRows := Reader.DimSize(csPositionName, 0) - 1;
+    NativeGrid := Round(Sqrt(Max(GridRows, 0)));
+    IsSquareGrid := (GridRows > 0) and (NativeGrid * NativeGrid = GridRows);
+  end;
+  if not IsSquareGrid then
+    ImportError('CLIPSeg import: "' + csPositionName + '" must hold a cls ' +
+      'row plus a square grid of ' + IntToStr(Hidden) + '-wide rows, got ' +
+      Reader.ShapeAsString(csPositionName) + '.');
   EnsureWritableImportWeights(PosEmb);
   Weights := PosEmb.FArrNeurons[0].Weights;
   Table := TNNetVolume.Create;
   try
     Reader.LoadTensorFlat(csPositionName, Table);
-    GridRows := Table.Size div Hidden - 1;
-    NativeGrid := Round(Sqrt(Max(GridRows, 0)));
-    if (GridRows < 1) or (Table.Size <> (GridRows + 1) * Hidden) or
-       (NativeGrid * NativeGrid <> GridRows) then
-      ImportError('CLIPSeg import: "' + csPositionName + '" must hold a cls ' +
-        'row plus a square grid of ' + IntToStr(Hidden) + '-wide rows, got ' +
-        Reader.ShapeAsString(csPositionName));
     if Weights.Size <> (Grid * Grid + 1) * Hidden then
       ImportError('CLIPSeg import: internal error - the position layer does ' +
         'not hold a cls row and a ' + IntToStr(Grid) + 'x' + IntToStr(Grid) +
@@ -91166,7 +91171,9 @@ begin
       if TextSeqLen <= 0 then SeqLen := Config.TextMaxPositions
       else SeqLen := TextSeqLen;
       if SeqLen > Config.TextMaxPositions then
-        ImportError('CLIPSeg import: TextSeqLen exceeds max_position_embeddings.');
+        ImportError('CLIPSeg import: the text has ' + IntToStr(SeqLen) +
+          ' tokens, but the text tower takes at most ' +
+          IntToStr(Config.TextMaxPositions) + '.');
       NN := TNNet.Create();
       NN.AddLayer( TNNetInput.Create(SeqLen, 1, 1) );
       TokEmb := NN.AddLayer( TNNetEmbedding.Create(

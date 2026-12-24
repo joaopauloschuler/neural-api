@@ -32,6 +32,7 @@ type
     procedure TestWordPieceParityWithHF;
     procedure TestUnigramParityWithHF;
     procedure TestCLIPVocabAndMergesParity;
+    procedure TestEncodeCLIPText;
     // CLIP tokenizer.json (tools/make_clip_fast_tokenizer_fixture.py) and the
     // vocab.json + merges.txt path against HF ids, incl. added tokens.
     procedure TestCLIPTokenizerJsonParity;
@@ -385,6 +386,65 @@ begin
     AssertEquals('decode', 'a photo of an astronaut !', Tok.Decode(Ids, true));
   finally
     Ids.Free;
+    Tok.Free;
+    Root.Free;
+  end;
+end;
+
+// EncodeCLIPText against the 77 ids transformers CLIPTokenizer pads to (eos as pad).
+procedure TTestNeuralHFTokenizer.TestEncodeCLIPText;
+const
+  csContextLength = 77;
+var
+  Tok: TNeuralHFTokenizer;
+  Root: TJSONData;
+  Cases, PaddedIds: TJSONArray;
+  CaseObj: TJSONObject;
+  TokenIds: TNNetVolume;
+  CasePos, IdPos, TokenCount, FittingCount, LongCount: integer;
+  Text, Folder: string;
+begin
+  Root := LoadFixtureJSON(FixturePath('tiny_sd15_pipeline_io.json'));
+  Folder := ExtractFilePath(FixturePath('tiny_sd15' + DirectorySeparator +
+    'tokenizer' + DirectorySeparator + 'vocab.json'));
+  Tok := TNeuralHFTokenizer.Create();
+  TokenIds := TNNetVolume.Create();
+  FittingCount := 0;
+  LongCount := 0;
+  try
+    Tok.LoadCLIPVocabAndMerges(Folder + 'vocab.json', Folder + 'merges.txt');
+    Cases := TJSONObject(Root).Arrays['tokens'];
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := Cases.Objects[CasePos];
+      Text := CaseObj.Get('prompt', '');
+      PaddedIds := CaseObj.Arrays['input_ids'];
+      TokenCount := Tok.EncodeCLIPText(Text, TokenIds, csContextLength);
+      AssertEquals('count of "' + Text + '"',
+        CaseObj.Arrays['raw_ids'].Count + 2, TokenCount);
+      if TokenCount <= csContextLength then
+      begin
+        Inc(FittingCount);
+        AssertEquals('padded size', PaddedIds.Count, TokenIds.SizeX);
+        for IdPos := 0 to PaddedIds.Count - 1 do
+          AssertEquals('"' + Text + '" id[' + IntToStr(IdPos) + ']',
+            PaddedIds.Integers[IdPos], Round(TokenIds.FData[IdPos]));
+      end
+      else
+      begin
+        Inc(LongCount);
+        AssertEquals('a long text is not cut', TokenCount, TokenIds.SizeX);
+        AssertEquals('it ends in eos', Tok.EosId,
+          Round(TokenIds.FData[TokenCount - 1]));
+      end;
+      AssertEquals('same count without filling', TokenCount,
+        Tok.EncodeCLIPText(Text, TokenIds));
+      AssertEquals('size without filling', TokenCount, TokenIds.Size);
+    end;
+    AssertTrue('cases that fit and a longer one', (FittingCount > 0) and
+      (LongCount > 0));
+  finally
+    TokenIds.Free;
     Tok.Free;
     Root.Free;
   end;

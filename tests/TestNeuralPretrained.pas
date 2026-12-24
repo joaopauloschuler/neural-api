@@ -2038,6 +2038,7 @@ type
     procedure TestCLIPSegParity;
     procedure TestCLIPSegComplexUpsampleParity;
     procedure TestCLIPSegResizedParity;
+    procedure TestCLIPSegRefusesNonSquarePositionTable;
     procedure TestStyleGAN2ConfigFromJSONFile;
     procedure TestStyleGAN2GeneratorParity;
     procedure TestStyleGAN2BroadcastNoiseMatchesTiled;
@@ -75420,6 +75421,62 @@ begin
     VisionNet.Free;
     TextNet.Free;
     DecoderNet.Free;
+  end;
+end;
+
+// A position table without a square grid, or with rows of another width, is refused
+// also when pImageSize asks for a resize; the message names the shape.
+procedure TTestNeuralPretrained.TestCLIPSegRefusesNonSquarePositionTable;
+const
+  csEmbeddings = 'clip.vision_model.embeddings.';
+  // (rows, width); the net wants width 8. 8x5 has the elements of a good 5x8.
+  csShapes: array[0..2, 0..1] of integer = ((6, 8), (1, 8), (8, 5));
+var
+  VisionNet, TextNet, DecoderNet: TNNet;
+  Config: TCLIPSegConfig;
+  Writer: TNNetSafeTensorsWriter;
+  Source: TNNetVolume;
+  FileName, Msg, ShapeText: string;
+  ShapePos: integer;
+begin
+  FileName := GetTempFileName('', 'clipseg') + '.safetensors';
+  Source := TNNetVolume.Create;
+  try
+    for ShapePos := 0 to High(csShapes) do
+    begin
+      Writer := TNNetSafeTensorsWriter.Create(FileName);
+      try
+        Source.ReSize(8 * 3 * 4 * 4, 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'patch_embedding.weight',
+          [8, 3, 4, 4], Source);
+        Source.ReSize(csShapes[ShapePos, 0] * csShapes[ShapePos, 1], 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'position_embedding.weight',
+          [csShapes[ShapePos, 0], csShapes[ShapePos, 1]], Source);
+        Source.ReSize(8, 1, 1);
+        Writer.AddTensorFlat(csEmbeddings + 'class_embedding', [8], Source);
+        Writer.SaveToFile;
+      finally
+        Writer.Free;
+      end;
+      Msg := '';
+      try
+        BuildCLIPSegFromSafeTensors(FileName, VisionNet, TextNet, DecoderNet,
+          Config, 5, {pTrainable=}false, FixturePath('tiny_clipseg_config.json'),
+          {pImageSize=}16);
+      except
+        on E: EPretrainedImportError do Msg := E.Message;
+      end;
+      ShapeText := IntToStr(csShapes[ShapePos, 0]) + ', ' +
+        IntToStr(csShapes[ShapePos, 1]);
+      AssertTrue(ShapeText + ' is refused: ' + Msg,
+        Pos('square grid of 8-wide rows', Msg) > 0);
+      AssertTrue(ShapeText + ' is named: ' + Msg, Pos(ShapeText, Msg) > 0);
+      AssertTrue('no net is left', (VisionNet = nil) and (TextNet = nil) and
+        (DecoderNet = nil));
+    end;
+  finally
+    Source.Free;
+    DeleteFile(FileName);
   end;
 end;
 

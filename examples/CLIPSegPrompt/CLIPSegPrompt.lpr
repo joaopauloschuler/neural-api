@@ -168,25 +168,17 @@ begin
       end;
 end;
 
-// The token ids of Words between <|startoftext|> and <|endoftext|>, as the
-// (TokenCount,1,1) text input. Encode itself does not add those two.
+// Fills TokenIds with the text input for Words and prints the ids.
 procedure EncodeWords(const ModelFolder, Words: string; TokenIds: TNNetVolume);
 var
   Tokenizer: TNeuralHFTokenizer;
-  WordIds: TNeuralIntegerArray;
   TokenPos, MaxTokenPos: integer;
 begin
   Tokenizer := TNeuralHFTokenizer.Create();
   try
     Tokenizer.LoadCLIPVocabAndMerges(ModelFolder + 'vocab.json',
       ModelFolder + 'merges.txt');
-    WordIds := Tokenizer.Encode(Words);
-    TokenIds.ReSize(Length(WordIds) + 2, 1, 1);
-    TokenIds.FData[0] := Tokenizer.BosId;
-    MaxTokenPos := High(WordIds);
-    for TokenPos := 0 to MaxTokenPos do
-      TokenIds.FData[TokenPos + 1] := WordIds[TokenPos];
-    TokenIds.FData[MaxTokenPos + 2] := Tokenizer.EosId;
+    Tokenizer.EncodeCLIPText(Words, TokenIds);
   finally
     Tokenizer.Free;
   end;

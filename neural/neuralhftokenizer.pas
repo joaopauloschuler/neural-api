@@ -419,6 +419,10 @@ type
       // Loads a CLIP tokenizer from its slow-tokenizer files (the tokenizer/
       // folder of Stable Diffusion 1.x/2.x); LoadFromFile reads tokenizer.json.
       procedure LoadCLIPVocabAndMerges(const VocabFile, MergesFile: string);
+      // TokenIds := (count,1,1) CLIP text input <bos> Text <eos>, filled with eos up to
+      // MinTokenCount. Result: the count without the filling; a long Text is not cut.
+      function EncodeCLIPText(const Text: string; TokenIds: TNNetVolume;
+        MinTokenCount: integer = 0): integer;
 
       // Loads the tokenizer straight from the tokenizer.ggml.* metadata of a
       // .gguf checkpoint, so a single .gguf file is self-contained for
@@ -2593,6 +2597,25 @@ begin
   FBosId := FAddedTokens[0].Id;
   FEosId := FAddedTokens[1].Id;
   FUnkId := FEosId;
+end;
+
+function TNeuralHFTokenizer.EncodeCLIPText(const Text: string;
+  TokenIds: TNNetVolume; MinTokenCount: integer = 0): integer;
+var
+  TextIds: TNeuralIntegerArray;
+  TokenPos, MaxTokenPos: integer;
+begin
+  if (FBosId < 0) or (FEosId < 0) then
+    raise EHFTokenizerError.Create('EncodeCLIPText: the tokenizer has no start ' +
+      'or end token.');
+  TextIds := Encode(Text);
+  Result := Length(TextIds) + 2;
+  TokenIds.ReSize(Max(Result, MinTokenCount), 1, 1);
+  TokenIds.Fill(FEosId);
+  TokenIds.FData[0] := FBosId;
+  MaxTokenPos := High(TextIds);
+  for TokenPos := 0 to MaxTokenPos do
+    TokenIds.FData[TokenPos + 1] := TextIds[TokenPos];
 end;
 
 type
