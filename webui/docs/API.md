@@ -2730,8 +2730,8 @@ with see-through parts is laid over white first. The input is `<id>.input.png`.
 The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
 surer than `min_confidence`. The numbers are whole pixels of the result, inside
 it. A class without a name in the model's `config.json` is "class N". The picture
-shows at most 24 characters of a label, `label` all of them. An empty list is
-a successful result: nothing was sure enough. `settings` holds
+shows at most 24 characters of a label, a letter outside ASCII as "?"; `label` holds
+the whole text. An empty list is a successful result: nothing was sure enough. `settings` holds
 `min_confidence` (the default when none was sent), `words` (`owlvit` only: the names
 used, joined with ", ") and `source` as Image Enlarge's. The result is a source for the other picture routes too.
 
