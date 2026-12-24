@@ -49,6 +49,8 @@ type
     FHandle: THandle;
     FIsWhole: boolean;
     function FileName(Number: integer): string;
+    procedure RemoveFile(Number: integer);
+    function PrepareFolder(): boolean;
     procedure RemoveOldest();
     procedure RemoveNewest();
   public
@@ -106,9 +108,13 @@ type
 //   warning, note or hint.
 // A line of a passed test ("ok 1 - ...", "... ok") does not count.
 function FailurePos(const Line: string): integer;
-// Finds the next part of a cut line that names the file with the whole output.
+// Finds the next part of a cut line that names a file with the whole output that this
+// program wrote, also when the file is gone. Other text that looks like one is skipped:
+// it came from a command or a user.
 function FindOutputFileNote(const Text: string; FromPos: integer;
   out NotePos, NoteLength: integer; out FileName: string): boolean;
+// Whether FileName is a file with a whole output that this program wrote and still has.
+function HasOutputFile(const FileName: string): boolean;
 // Whether this program has output files.
 function HasOutputFolders(): boolean;
 {$IFDEF UNIX}
@@ -133,7 +139,11 @@ type
   TOutputFolder = record
     IsTaken: longint;
     FirstNumber, LastNumber: integer; // the files are 1.txt, 2.txt, ...
-    Path: array[0..csMaxFolderPathBytes] of char; // with a path delimiter; '' for none
+    {$IFDEF UNIX}
+    Device: dev_t;
+    Inode: ino_t;
+    {$ENDIF}
+    Path: array[0..csMaxFolderPathBytes] of char; // no path delimiter at its end; '' for none
   end;
 
 var
@@ -148,6 +158,43 @@ begin
     Result := Result or (Folders[FolderPos].Path[0] <> #0);
 end;
 
+function FolderPath(const Folder: TOutputFolder): string;
+begin
+  Result := string(PChar(@Folder.Path[0]));
+end;
+
+// Whether Path is still the folder that this program created. A command may have put
+// another folder or a link in its place: nothing there is deleted or written. System
+// calls only.
+function IsOwnFolder(const Folder: TOutputFolder): boolean;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  Result := (Folder.Path[0] <> #0) and (FpLstat(PChar(@Folder.Path[0]), Info) = 0) and
+    FpS_ISDIR(Info.st_mode) and (Info.st_dev = Folder.Device) and
+    (Info.st_ino = Folder.Inode) and (Info.st_uid = FpGetEUid());
+end;
+{$ELSE}
+begin
+  Result := (Folder.Path[0] <> #0) and DirectoryExists(FolderPath(Folder));
+end;
+{$ENDIF}
+
+procedure TakeIdentity(var Folder: TOutputFolder);
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  if FpLstat(PChar(@Folder.Path[0]), Info) <> 0 then exit;
+  Folder.Device := Info.st_dev;
+  Folder.Inode := Info.st_ino;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
 {$IFDEF UNIX}
 procedure RemoveOutputFoldersNow();
 var
@@ -156,13 +203,15 @@ var
 begin
   for FolderPos := 0 to High(Folders) do
   begin
+    if not IsOwnFolder(Folders[FolderPos]) then continue;
     FolderEnd := 0;
     while Folders[FolderPos].Path[FolderEnd] <> #0 do
     begin
       Path[FolderEnd] := Folders[FolderPos].Path[FolderEnd];
       Inc(FolderEnd);
     end;
-    if FolderEnd = 0 then continue;
+    Path[FolderEnd] := PathDelim;
+    Inc(FolderEnd);
     for Number := Folders[FolderPos].FirstNumber to Folders[FolderPos].LastNumber do
     begin
       PathEnd := FolderEnd;
@@ -183,7 +232,7 @@ begin
       Path[PathEnd + Length(csFileExtension)] := #0;
       FpUnlink(PChar(@Path[0]));
     end;
-    Path[FolderEnd] := #0;
+    Path[FolderEnd - 1] := #0;
     FpRmdir(PChar(@Path[0]));
   end;
 end;
@@ -208,8 +257,13 @@ end;
 
 function TNCOutputFiles.FileName(Number: integer): string;
 begin
-  Result := string(PChar(@Folders[FFolderPos].Path[0])) + IntToStr(Number) +
+  Result := FolderPath(Folders[FFolderPos]) + PathDelim + IntToStr(Number) +
     csFileExtension;
+end;
+
+procedure TNCOutputFiles.RemoveFile(Number: integer);
+begin
+  if IsOwnFolder(Folders[FFolderPos]) then DeleteFile(FileName(Number));
 end;
 
 function TNCOutputFiles.FileCount(): integer;
@@ -219,7 +273,7 @@ end;
 
 procedure TNCOutputFiles.RemoveOldest();
 begin
-  DeleteFile(FileName(Folders[FFolderPos].FirstNumber));
+  RemoveFile(Folders[FFolderPos].FirstNumber);
   Inc(Folders[FFolderPos].FirstNumber);
   Delete(FSizes, 0, 1);
 end;
@@ -229,21 +283,19 @@ begin
   FileClose(FHandle);
   FHandle := feInvalidHandle;
   // Its number stays taken: an earlier text may name it.
-  DeleteFile(FileName(Folders[FFolderPos].LastNumber));
+  RemoveFile(Folders[FFolderPos].LastNumber);
   FSizes[High(FSizes)] := 0;
 end;
 
 procedure TNCOutputFiles.Clear();
-var
-  Path: string;
 begin
   if FHandle <> feInvalidHandle then FileClose(FHandle);
   FHandle := feInvalidHandle;
   FSizes := nil;
   if FFolderPos < 0 then exit;
   // Until the folder is gone a signal removes it too.
-  Path := string(PChar(@Folders[FFolderPos].Path[0]));
-  if Path <> '' then DeleteFolder(Path);
+  if IsOwnFolder(Folders[FFolderPos]) then
+    DeleteFolder(FolderPath(Folders[FFolderPos]) + PathDelim);
   Folders[FFolderPos].Path[0] := #0;
   InterlockedExchange(Folders[FFolderPos].IsTaken, 0);
   FFolderPos := -1;
@@ -252,39 +304,61 @@ begin
   {$ENDIF}
 end;
 
-procedure TNCOutputFiles.StartFile();
+// False when there is no place for a file.
+function TNCOutputFiles.PrepareFolder(): boolean;
 var
   Path: string;
   FolderPos: integer;
 begin
-  // A command may have deleted the folder.
-  if (FFolderPos >= 0) and
-    not DirectoryExists(string(PChar(@Folders[FFolderPos].Path[0]))) then Clear();
-  if FFolderPos < 0 then
+  if FFolderPos >= 0 then
   begin
-    // Not a name that was used before: a loaded session may still name its files.
-    Path := CreatePrivateFolder(csFolderPrefix + IntToHex(
-      (Round(Now() * MSecsPerDay) * 1000 + GetProcessID()) and $FFFFFFFF, 8));
-    if Path = '' then exit;
-    FolderPos := 0;
-    while (FolderPos <= High(Folders)) and
-      (InterlockedExchange(Folders[FolderPos].IsTaken, 1) <> 0) do Inc(FolderPos);
-    if (FolderPos > High(Folders)) or (Length(Path) > csMaxFolderPathBytes) then
-    begin
-      if FolderPos <= High(Folders) then Folders[FolderPos].IsTaken := 0;
-      RemoveDir(Path);
-      exit;
-    end;
-    Folders[FolderPos].FirstNumber := 1;
-    Folders[FolderPos].LastNumber := 0;
-    StrPCopy(@Folders[FolderPos].Path[0], Path);
-    FFolderPos := FolderPos;
+    if IsOwnFolder(Folders[FFolderPos]) then exit(true);
+    // A command deleted the folder. The new one has the same name and goes on with the
+    // numbers, so that the names of the lost files stay known as such.
+    Path := FolderPath(Folders[FFolderPos]);
+    {$IFDEF UNIX}
+    if FpMkdir(Path, &700) <> 0 then exit(false);
+    {$ELSE}
+    if not CreateDir(Path) then exit(false);
+    {$ENDIF}
+    FSizes := nil;
+    Folders[FFolderPos].FirstNumber := Folders[FFolderPos].LastNumber + 1;
+    TakeIdentity(Folders[FFolderPos]);
+    exit(true);
   end;
+  Path := ExcludeTrailingPathDelimiter(CreatePrivateFolder(csFolderPrefix));
+  if Path = '' then exit(false);
+  FolderPos := 0;
+  while (FolderPos <= High(Folders)) and
+    (InterlockedExchange(Folders[FolderPos].IsTaken, 1) <> 0) do Inc(FolderPos);
+  if (FolderPos > High(Folders)) or (Length(Path) > csMaxFolderPathBytes) then
+  begin
+    if FolderPos <= High(Folders) then Folders[FolderPos].IsTaken := 0;
+    RemoveDir(Path);
+    exit(false);
+  end;
+  Folders[FolderPos].FirstNumber := 1;
+  Folders[FolderPos].LastNumber := 0;
+  StrPCopy(@Folders[FolderPos].Path[0], Path);
+  TakeIdentity(Folders[FolderPos]);
+  FFolderPos := FolderPos;
+  Result := true;
+end;
+
+procedure TNCOutputFiles.StartFile();
+begin
+  if not PrepareFolder() then exit;
   Inc(Folders[FFolderPos].LastNumber);
   SetLength(FSizes, Length(FSizes) + 1);
   FSizes[High(FSizes)] := 0;
   FIsWhole := true;
+  {$IFDEF UNIX}
+  // Never into a file or through a link that a command put there.
+  FHandle := FpOpen(FileName(Folders[FFolderPos].LastNumber),
+    O_WRONLY or O_CREAT or O_EXCL, &600);
+  {$ELSE}
   FHandle := FileCreate(FileName(Folders[FFolderPos].LastNumber), fmShareDenyNone, &600);
+  {$ENDIF}
 end;
 
 procedure TNCOutputFiles.WriteText(const S: string);
@@ -320,7 +394,7 @@ begin
   FHandle := feInvalidHandle;
   Result := FileName(Folders[FFolderPos].LastNumber);
   // The commands may have deleted it.
-  if not FileExists(Result) then Result := '';
+  if not HasOutputFile(Result) then Result := '';
   FolderBytes := 0;
   for Size in FSizes do Inc(FolderBytes, Size);
   if (FileCount() <= csMaxOutputFiles) and (FolderBytes <= MaxFolderBytes) then exit;
@@ -736,10 +810,55 @@ begin
   Result := Result + CutNote() + FailureNote() + FTail;
 end;
 
+// The folder and the number of the output file whose name starts at Position of Text,
+// and the position behind the name; false for any other name.
+function FindOutputFile(const Text: string; Position: integer;
+  out FolderPos, Number, NameEnd: integer): boolean;
+const
+  csMaxDigits = 9;
+var
+  Path: string;
+  TriedPos, DigitCount: integer;
+begin
+  for TriedPos := 0 to High(Folders) do
+  begin
+    if Folders[TriedPos].Path[0] = #0 then continue;
+    FolderPos := TriedPos;
+    Path := FolderPath(Folders[FolderPos]) + PathDelim;
+    if not IsWordAt(Text, Path, Position) then continue;
+    NameEnd := Position + Length(Path);
+    Number := 0;
+    DigitCount := 0;
+    while (NameEnd <= Length(Text)) and (Text[NameEnd] in ['0'..'9']) and
+      (DigitCount < csMaxDigits) do
+    begin
+      Number := 10 * Number + Ord(Text[NameEnd]) - Ord('0');
+      Inc(NameEnd);
+      Inc(DigitCount);
+    end;
+    if (Number > 0) and (Number <= Folders[FolderPos].LastNumber) and
+      IsWordAt(Text, csFileExtension, NameEnd) then
+    begin
+      Inc(NameEnd, Length(csFileExtension));
+      exit(true);
+    end;
+  end;
+  Result := false;
+end;
+
+function HasOutputFile(const FileName: string): boolean;
+var
+  FolderPos, Number, NameEnd: integer;
+begin
+  Result := FindOutputFile(FileName, 1, FolderPos, Number, NameEnd) and
+    (NameEnd > Length(FileName)) and IsOwnFolder(Folders[FolderPos]) and
+    FileExists(FileName);
+end;
+
 function FindOutputFileNote(const Text: string; FromPos: integer;
   out NotePos, NoteLength: integer; out FileName: string): boolean;
 var
-  NameStart, NameEnd, NoteEnd: integer;
+  NameStart, NameEnd, NoteEnd, FolderPos, Number: integer;
 begin
   Result := false;
   NoteLength := 0;
@@ -748,16 +867,15 @@ begin
   while NotePos > 0 do
   begin
     NameStart := NotePos + Length(csNoteStart);
-    NameEnd := PosEx(csFileExtension, Text, NameStart) + Length(csFileExtension);
-    NoteEnd := PosEx('] ...', Text, NameStart);
-    if (NameEnd > NameStart) and (NoteEnd >= NameEnd) then
+    if FindOutputFile(Text, NameStart, FolderPos, Number, NameEnd) then
     begin
-      FileName := Copy(Text, NameStart, NameEnd - NameStart);
-      NoteLength := NoteEnd - NotePos;
-      // Other text may look like a note.
-      Result := (Pos(#10, Copy(Text, NotePos, NoteLength)) = 0) and
-        AnsiStartsStr(csFolderPrefix, ExtractFileName(ExtractFileDir(FileName)));
-      if Result then exit;
+      NoteEnd := PosEx('] ...', Text, NameEnd);
+      if (NoteEnd > 0) and (Pos(#10, Copy(Text, NotePos, NoteEnd - NotePos)) = 0) then
+      begin
+        FileName := Copy(Text, NameStart, NameEnd - NameStart);
+        NoteLength := NoteEnd - NotePos;
+        exit(true);
+      end;
     end;
     NotePos := PosEx(csNoteStart, Text, NameStart);
   end;
@@ -769,8 +887,8 @@ var
   FolderPos: integer;
 begin
   for FolderPos := 0 to High(Folders) do
-    if Folders[FolderPos].Path[0] <> #0 then
-      DeleteFolder(string(PChar(@Folders[FolderPos].Path[0])));
+    if IsOwnFolder(Folders[FolderPos]) then
+      DeleteFolder(FolderPath(Folders[FolderPos]) + PathDelim);
 end;
 
 finalization

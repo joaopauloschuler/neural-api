@@ -727,7 +727,7 @@ var
   Current: TNCConversation;
 begin
   Current := Conversation();
-  ForgetRemovedOutputs(Current);
+  ForgetOutputFiles(Current, {OnlyRemoved=}true);
   FMessages := Current.Messages;
   FSteps := Current.Steps;
 end;

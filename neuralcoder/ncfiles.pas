@@ -325,7 +325,10 @@ var
 begin
   for TryCnt := 1 to csMaxTries do
   begin
-    Result := GetTempFileName('', Prefix);
+    // Not a name that others can foresee, or take with a link to nowhere. FpMkdir follows
+    // no link and takes no folder that exists.
+    Result := ExpandFileName(GetTempFileName('', Prefix + IntToHex(
+      (Round(Now() * MSecsPerDay) * 1000 + GetProcessID() + TryCnt) and $FFFFFFFF, 8)));
     {$IFDEF UNIX}
     if FpMkdir(Result, &700) = 0 then exit(Result + PathDelim);
     {$ELSE}

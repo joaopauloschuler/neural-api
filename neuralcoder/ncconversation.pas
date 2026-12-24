@@ -112,9 +112,10 @@ procedure LeaveOutOldSteps(var Conversation: TNCConversation; FirstKept: integer
 // Takes out the oldest pictures but KeptCount and names them in the text. Returns how
 // many; the arrays of other copies of Conversation stay as they are.
 function DropPictures(var Conversation: TNCConversation; KeptCount: integer): integer;
-// Where the text names an output file that is gone, it says so instead; other copies of
-// Conversation stay as they are.
-procedure ForgetRemovedOutputs(var Conversation: TNCConversation);
+// Where the text names an output file that is gone, or any without OnlyRemoved, it says
+// so instead; other copies of Conversation stay as they are. The names are those that
+// this program wrote, not text of a command or a user that looks like them.
+procedure ForgetOutputFiles(var Conversation: TNCConversation; OnlyRemoved: boolean);
 // The bytes to which a command output is cut. ContextLength is 0 when unknown.
 function OutputLimit(ContextLength: integer): integer;
 // Tokens as a percentage of ContextLength, which is above 0.
@@ -345,7 +346,7 @@ begin
   Note := '';
   if FindOutputFileNote(S, 1, NotePos, NoteLength, FileName) then
   begin
-    if FileExists(FileName) then Note := Copy(S, NotePos, NoteLength);
+    if HasOutputFile(FileName) then Note := Copy(S, NotePos, NoteLength);
     Delete(Text, NotePos, NoteLength);
   end;
   Result := CutHeadAndTail(Text, MaxBytes, What, Note);
@@ -362,24 +363,24 @@ begin
   Result := S;
   NotePos := 1;
   while FindOutputFileNote(Result, NotePos, NotePos, NoteLength, FileName) do
-    if OnlyRemoved and FileExists(FileName) then Inc(NotePos, NoteLength)
+    if OnlyRemoved and HasOutputFile(FileName) then Inc(NotePos, NoteLength)
     else Result := StuffString(Result, NotePos, NoteLength, csRemovedNote);
 end;
 
-procedure ForgetRemovedOutputs(var Conversation: TNCConversation);
+procedure ForgetOutputFiles(var Conversation: TNCConversation; OnlyRemoved: boolean);
 var
   MessagePos, StepPos: integer;
   Text, NewText, Start: string;
 begin
   Conversation.PendingReport := WithoutOutputFiles(Conversation.PendingReport,
-    {OnlyRemoved=}true);
+    OnlyRemoved);
   Conversation.Messages := Copy(Conversation.Messages);
   Conversation.Steps := Copy(Conversation.Steps);
   for MessagePos := 1 to High(Conversation.Messages) do
   begin
     if Conversation.Messages[MessagePos].Role <> nrUser then continue;
     Text := Conversation.Messages[MessagePos].Content;
-    NewText := WithoutOutputFiles(Text, {OnlyRemoved=}true);
+    NewText := WithoutOutputFiles(Text, OnlyRemoved);
     if NewText = Text then continue;
     Conversation.Messages[MessagePos].Content := NewText;
     for StepPos := 0 to High(Conversation.Steps) do
@@ -387,12 +388,12 @@ begin
         if MessageCount = MessagePos + 1 then
         begin
           Start := Copy(Text, 1, LastLength);
-          LastLength := Length(WithoutOutputFiles(Start, {OnlyRemoved=}true));
+          LastLength := Length(WithoutOutputFiles(Start, OnlyRemoved));
         end;
   end;
   for StepPos := 0 to High(Conversation.Steps) do
     with Conversation.Steps[StepPos] do
-      PendingReport := WithoutOutputFiles(PendingReport, {OnlyRemoved=}true);
+      PendingReport := WithoutOutputFiles(PendingReport, OnlyRemoved);
 end;
 
 function ShortenFiles(const Reply: string): string;

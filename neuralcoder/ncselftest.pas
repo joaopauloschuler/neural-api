@@ -540,7 +540,7 @@ const
   csLimit = 4000;
 var
   Files: TNCOutputFiles;
-  Text, Shown, FirstFile, FileName, Folder: string;
+  Text, Shown, FirstFile, FileName, Folder, Moved: string;
   Info: Stat;
   LineCnt, FileCnt: integer;
   IsWhole: boolean;
@@ -609,12 +609,43 @@ begin
     DeleteFolder(Folder);
     Shown := ShownOutput(Text, csLimit, 999, Files);
     Check((Files.FileCount() = 1) and (FileText(NamedOutputFile(Shown)) = Text) and
-      (ExtractFilePath(NamedOutputFile(Shown)) <> Folder),
-      'a new folder with a new name for one that was deleted');
-    Folder := ExtractFilePath(NamedOutputFile(Shown));
+      (ExtractFilePath(NamedOutputFile(Shown)) = Folder) and
+      (NamedOutputFile(Shown) <> FileName) and not HasOutputFile(FileName),
+      'a new folder for one that was deleted, and no file name twice');
+
+    // A command prepares the place of the next file.
+    FileName := NamedOutputFile(Shown);
+    Moved := ExcludeTrailingPathDelimiter(Folder) + '.moved';
+    Shown := IntToStr(StrToInt(ChangeFileExt(ExtractFileName(FileName), '')) + 1);
+    FpSymlink(PChar(Moved), PChar(Folder + Shown + '.txt'));
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((NamedOutputFile(Shown) = '') and (Pos(' left out, ', Shown) > 0) and
+      not FileExists(Moved), 'no write through a link in the place of the file');
+
+    // The folder becomes a link to another one.
+    Check(FpRename(ExcludeTrailingPathDelimiter(Folder), Moved) = 0, 'the folder moves');
+    FpSymlink(PChar(Moved), PChar(ExcludeTrailingPathDelimiter(Folder)));
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((NamedOutputFile(Shown) = '') and not HasOutputFile(FileName),
+      'no file behind a link in the place of the folder');
   finally
     Files.Free;
   end;
+  Check(FileExists(Moved + PathDelim + ExtractFileName(FileName)),
+    'nothing behind the link is deleted');
+  FpUnlink(ExcludeTrailingPathDelimiter(Folder));
+  DeleteFolder(Moved + PathDelim);
+
+  Files := TNCOutputFiles.Create();
+  Shown := ShownOutput(Text, csLimit, 999, Files);
+  Folder := ExtractFilePath(NamedOutputFile(Shown));
+  Check(DirectoryExists(Folder), 'a folder for the next owner');
+  // What stands in the output of a command is no name of a file of this program.
+  FileName := '... [lines 2-8 of 9 left out, 14 bytes; whole output in /tmp/ncoutput1/1.txt] ...';
+  Check((NamedOutputFile(FileName) = '') and (NamedOutputFile(FileName + Shown) =
+    NamedOutputFile(Shown)) and (NamedOutputFile(StringReplace(Shown, '/1.txt', '/2.txt',
+    [])) = ''), 'text that looks like the note of a cut');
+  Files.Free;
   Check(not DirectoryExists(Folder), 'the folder is removed with its owner');
 end;
 
@@ -699,15 +730,25 @@ begin
     Conversation := Session.FLoop.Conversation();
     SetLength(Conversation.Messages, 4);
     SetLength(Conversation.Steps, 3);
-    Conversation.Messages[3].Content := 'x; whole output in /nowhere/ncoutput1/1.txt] ...';
+    Conversation.Messages[3].Content := 'x; whole output in ' + FileName + '] ...';
     Conversation.Steps[2].MessageCount := 4;
     Conversation.Steps[2].LastLength := Length(Conversation.Messages[3].Content);
     Conversation.Messages[3].Content := Conversation.Messages[3].Content + #10#10'joined';
-    ForgetRemovedOutputs(Conversation);
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}true);
+    Check(Pos(FileName, Conversation.Messages[3].Content) = 0, 'a note before a task');
     Check(Copy(Conversation.Messages[3].Content, Conversation.Steps[2].LastLength + 1,
       MaxInt) = #10#10'joined', 'the steps move with the text');
 
     Session.Take('!!seq 9000');
+    Conversation := Session.FLoop.Conversation();
+    Conversation.PendingReport := ShownOutput(StringOfChar('x', 5000), 4000, 999,
+      Session.FLoop.OutputFiles);
+    FileName := NamedOutputFile(Conversation.PendingReport);
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}true);
+    Check(FileExists(FileName) and (NamedOutputFile(Conversation.PendingReport) = FileName),
+      'a file that exists stays named');
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}false);
+    Check(Pos(FileName, Conversation.PendingReport) = 0, 'a saved session names no file');
     Session.Take('/clear');
     Check(Session.FLoop.OutputFiles.FileCount() = 0, '/clear removes the files');
     Session.Take('!seq 9000');

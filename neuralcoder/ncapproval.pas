@@ -418,7 +418,7 @@ end;
 procedure RestoreTerminalAndExit(Signal: cint); cdecl;
 begin
   TCSetAttr(RawTerminalHandle, TCSADRAIN, SavedTerminalState);
-  EndBySignal(Signal);
+  KillCommandsAndExit(Signal);
 end;
 
 // One key press without Enter. Raw mode delivers Ctrl-C as csCtrlC.

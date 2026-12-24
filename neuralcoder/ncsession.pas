@@ -74,6 +74,8 @@ var
 begin
   Conversation := AgentLoop.Conversation();
   DropPictures(Conversation, {KeptCount=}0);
+  // The files end with the conversation of this program.
+  ForgetOutputFiles(Conversation, {OnlyRemoved=}false);
   Root := TJSONObject.Create();
   try
     Root.Add('version', csSessionVersion);

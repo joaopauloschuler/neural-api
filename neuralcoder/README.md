@@ -92,11 +92,11 @@ line numbers and up to an eighth of the limit. A line looks like a failure when 
   warning, note or hint.
 
 The whole output goes to a file that the cut names, so that the model can search it.
-It is in a temporary folder that only your user can enter and has everything the command
-printed, secrets too. Each agent keeps up to 20 such files of up to 32 MB each and 128 MB
-together; above that the oldest go until half is left, and the conversation no longer
-names them. `/clear`, `/session-load` and the end of NeuralCoder, also by Ctrl-C or
-SIGTERM, remove the files; SIGKILL leaves them.
+It is in a temporary folder that only your user can enter and has everything the
+command printed, secrets too. Each agent keeps up to 20 such files of up to 32 MB each
+and 128 MB together; above that the oldest go until half is left, and the conversation
+no longer names them; a saved session names none. `/clear`, `/session-load` and the
+end of NeuralCoder, also by Ctrl-C or SIGTERM, remove the files; SIGKILL leaves them.
 
 ## Tools
 
