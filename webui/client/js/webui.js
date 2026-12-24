@@ -1041,7 +1041,7 @@
     try {
       await file.slice(0, 1).arrayBuffer();
     } catch (problem) {
-      throw new Error('The browser cannot read "' + file.name + '" any more. Choose the folder again.');
+      throw new Error('The browser cannot read "' + file.name + '" any more. Choose it again.');
     }
   }
 

@@ -3160,6 +3160,7 @@
               <option value="">Choose a source</option>
               <option value="server">Folder on the server</option>
               <option value="client">Folder on this computer</option>
+              <option value="gguf">GGUF file on this computer</option>
               <option value="hub">Hugging Face</option>
             </select>
             <p class="form-text">WebUI supports adding chat models.</p>
@@ -3167,14 +3168,20 @@
               <div id="add-model-server">
                 <label class="form-label" for="add-model-path">Folder on the server</label>
                 <input class="form-control" id="add-model-path" autocomplete="off" spellcheck="false" placeholder="/home/user/models/my-model">
-                <p class="form-text">Enter an absolute path. WebUI reads the files in place and leaves them there when you remove the model.</p>
+                <p class="form-text">Choose a folder with config.json, tokenizer.json and weights, or with one GGUF file. Enter an absolute path. WebUI reads the files in place and leaves them there when you remove the model.</p>
               </div>
               <div id="add-model-client">
                 <label class="form-label" for="add-model-upload">Folder on this computer</label>
                 <input type="file" class="form-control" id="add-model-upload" webkitdirectory multiple>
                 <p class="form-text" id="add-model-selection"></p>
+                <p class="form-text">Choose the folder containing config.json, tokenizer.json and SafeTensors or PyTorch weights.</p>
               </div>
-              <p class="form-text">Choose the folder containing config.json, tokenizer.json and SafeTensors or PyTorch weights.</p>
+              <div id="add-model-gguf-box">
+                <label class="form-label" for="add-model-gguf">GGUF file</label>
+                <input type="file" class="form-control" id="add-model-gguf" accept=".gguf" aria-describedby="add-model-gguf-selection add-model-gguf-help">
+                <p class="form-text" id="add-model-gguf-selection"></p>
+                <p class="form-text" id="add-model-gguf-help">One .gguf file with a Llama, Qwen 2, Qwen 3, Gemma, Phi-3, OLMo 2 or Granite chat model. The file stays unchanged on this computer; WebUI keeps a copy.</p>
+              </div>
               <label class="form-label" for="add-model-folder-name">Model name</label>
               <input class="form-control" id="add-model-folder-name" autocomplete="off">
             </div>

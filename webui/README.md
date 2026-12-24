@@ -99,7 +99,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Models** lists models by task. Open a model to see its details and
   available actions. **Free up space…** deletes the files of several
   downloaded models at once. **Add a chat model** accepts a folder on the server,
-  a folder on your computer or a Hugging Face model.
+  a folder or a GGUF file on your computer, or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
   time left, and a button to stop it. **Notify me when a task finishes** shows
   a system notification while the page is hidden.
@@ -545,6 +545,10 @@ another address on a network you do not trust. The details are in
 - Only chat models can be added from Hugging Face, in the Transformers layout
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
+- A GGUF model must be one file for a Llama, Qwen 2, Qwen 3, Gemma, Phi-3,
+  OLMo 2 or Granite chat model, from a folder on the server or from your
+  computer. Split GGUF models and Hugging Face repositories with only GGUF
+  files cannot be added. GGUF models are text only.
 - Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
   of at most 30 seconds, at most 10 in a conversation. The program keeps the
   files until no conversation uses them, the program stops, or the limit of

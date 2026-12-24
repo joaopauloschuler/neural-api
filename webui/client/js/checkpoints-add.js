@@ -17,6 +17,7 @@
     ' the risk of using this model.';
 
   var folderOperation = null;
+  var suggestedName = '';     // the model name taken from the chosen folder or file
   var guard = null;           // asks before an upload is thrown away
   var opener = null;          // the element that had the focus when the dialog opened
   var isOpenedByRoute = false; // the route came by a hash change, so closing goes Back
@@ -109,17 +110,44 @@
     });
   }
 
+  // Fills the model name unless the user has typed one.
+  function suggestName(name) {
+    var field = byId('add-model-folder-name');
+    if (!field.value || field.value === suggestedName) {
+      suggestedName = Array.from(name).slice(0, 80).join('');
+      field.value = suggestedName;
+    }
+  }
+
+  // '' for a file with content whose name ends in .gguf, else the sentence that refuses it.
+  function ggufFileProblem(file) {
+    if (!file) {
+      return 'Choose a GGUF file on this computer.';
+    }
+    if (!/\.gguf$/i.test(file.name)) {
+      return '"' + file.name + '" is not a GGUF file. Choose a file whose name ends in .gguf.';
+    }
+    return file.size ? '' : '"' + file.name + '" is empty. Choose another GGUF file.';
+  }
+
+  // The chosen file under a name the server accepts: ASCII letters, digits, ".", "_" and "-".
+  function ggufUpload(file) {
+    var baseName = file.name.slice(0, -5).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^\.+/, '').slice(0, 200);
+    return new File([file], (baseName || 'model') + '.gguf');
+  }
+
   function showSource() {
     var selected = source();
     clearErrors();
     showError('add-model-folder-error', '');
     byId('add-model-hub').hidden = selected !== 'hub';
-    byId('add-model-folder').hidden = selected !== 'server' && selected !== 'client';
+    byId('add-model-folder').hidden = !selected || selected === 'hub';
     byId('add-model-server').hidden = selected !== 'server';
     byId('add-model-client').hidden = selected !== 'client';
+    byId('add-model-gguf-box').hidden = selected !== 'gguf';
     var button = byId('add-model-check');
     button.hidden = !selected;
-    button.textContent = selected === 'hub' ? 'Check' : selected === 'client' ? 'Upload model' : 'Add model';
+    button.textContent = selected === 'hub' ? 'Check' : selected === 'server' ? 'Add model' : 'Upload model';
   }
 
   function cancelFolder() {
@@ -134,9 +162,13 @@
 
   async function addFolder() {
     var body = { name: parts.trimAddedName(byId('add-model-folder-name').value) };
+    var ggufFile = byId('add-model-gguf').files[0];
     var files = source() === 'client' ? folderFiles() : null;
     var problem = parts.addedNameProblem(body.name);
-    if (!files) {
+    if (source() === 'gguf') {
+      problem = ggufFileProblem(ggufFile) || problem;
+      files = problem ? null : [ggufUpload(ggufFile)];
+    } else if (!files) {
       body.path = byId('add-model-path').value.trim();
       if (!body.path) {
         problem = 'Enter a folder path on the server.';
@@ -174,6 +206,7 @@
         folderOperation = null;
         setStep('ask');
         setStatus('');
+        byId('add-model-check').focus();
       }
     }
   }
@@ -366,6 +399,8 @@
     setStep('ask');
     byId('add-model-form').reset();
     byId('add-model-selection').textContent = '';
+    byId('add-model-gguf-selection').textContent = '';
+    suggestedName = '';
     byId('add-model-source').value = MODEL_NAME_TEXT.test(search) ? 'hub' : '';
     showSource();
     byId('add-model-input').value = MODEL_NAME_TEXT.test(search) ? search : '';
@@ -416,8 +451,17 @@
       var bytes = files.reduce(function (sum, file) { return sum + file.size; }, 0);
       byId('add-model-selection').textContent = files.length + ' of ' + this.files.length +
         ' files · ' + webui.formatBytes(bytes) + '. WebUI uploads supported model files in the top folder only.';
-      if (files.length && !byId('add-model-folder-name').value) {
-        byId('add-model-folder-name').value = files[0].webkitRelativePath.split('/')[0];
+      if (files.length) {
+        suggestName(files[0].webkitRelativePath.split('/')[0]);
+      }
+    });
+    byId('add-model-gguf').addEventListener('change', function () {
+      var file = this.files[0];
+      var problem = file ? ggufFileProblem(file) : '';
+      byId('add-model-gguf-selection').textContent = file ? file.name + ' · ' + webui.formatBytes(file.size) : '';
+      showError('add-model-folder-error', problem);
+      if (file && !problem) {
+        suggestName(file.name.slice(0, -5));
       }
     });
     dialogElement.addEventListener('shown.bs.modal', function () {

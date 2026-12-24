@@ -2130,7 +2130,8 @@ to the opening link or the Models heading. Closing the dialog during an upload
 asks first: “Keep sending” or “Stop and close”. Back closes it without asking.
 
 Choose a source in `#add-model-source`. “Folder on the server” takes an
-absolute path and a model name. “Folder on this computer” uploads a copy.
+absolute path and a model name. “Folder on this computer” and “GGUF file on
+this computer” upload a copy; the page shows the chosen file's name and size.
 After a successful import the dialog opens the model’s pane. “Hugging Face”
 starts with the search text if it looks like `owner/name` or a model URL.
 

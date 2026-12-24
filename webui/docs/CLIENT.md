@@ -276,9 +276,13 @@ states reply sent after the last deletion (`store.statesCount`).
 dialog `#add-model-dialog` ([`DESIGN.md`](../DESIGN.md), "Add a chat model"). The
 route `#checkpoints/add` opens it, any other route closes it, so Back closes it
 on a phone. For chat models, choose a folder on the server, a folder on this
-computer or Hugging Face. WebUI registers absolute server paths in place.
-For browser folders it sends the supported files at the top level in chunks to
-`/api/model-imports` with `webui.uploadFolder` (see [Datasets](#datasets)).
+computer, a GGUF file on this computer or Hugging Face. WebUI registers absolute
+server paths in place. For browser folders it sends the supported files at the
+top level in chunks to `/api/model-imports` with `webui.uploadFolder` (see
+[Datasets](#datasets)). A GGUF file goes the same way as the upload's only file.
+The page replaces characters the server refuses in file names with "-", and
+refuses an empty file or one without the `.gguf` ending before any request.
+The folder or file name becomes the model name while the user has not typed one.
 Closing the dialog asks, then cancels the upload; a route change cancels it at
 once. A model that had already finished stays and is announced. Removing
 a server reference leaves its files intact. Removing an uploaded model deletes

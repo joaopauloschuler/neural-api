@@ -4075,6 +4075,7 @@ button.transcript-cue .transcript-cue-time {
 
 .add-model-dialog .form-text {
   margin-top: 0.4rem;
+  overflow-wrap: anywhere;
 }
 
 .add-model-repo {
