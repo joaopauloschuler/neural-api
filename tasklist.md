@@ -4883,13 +4883,12 @@ Open points left by removed tasks:
             layer-range split.
 - [ ] LaMa large-mask inpainting follow-ups. `BuildLaMaFromSafeTensors`
       (neuralpretrained.pas, `TestLaMaParity` on the pico fixture from
-      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint are coded; the
-      real `anyisalin/big-lama` checkpoint is untested.
-      - [ ] Real 512x512 run on the user's box, then promote the README status
-            from "coded, real checkpoint untested". Memory estimate from the pico
-            net scaled to big-lama: about 8.6 GB at 512x512, of which 3.3 GB is the
-            im2col column matrix of the 7x7 64->3 output conv and 3.4 GB the
-            column matrices of the 36 FFC-unit 3x3 convs; releasing
+      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint run the real
+      `anyisalin/big-lama` checkpoint: 1953 MB and 5 s at 192x192, 2731 MB and
+      7-8 s at 232x232; 248x248 and larger exceed 3 GB.
+      - [ ] Real 512x512 run on the user's box. The im2col column matrices alone
+            are estimated at 7.2 GB: 3.3 GB for the 7x7 64->3 output conv and
+            3.4 GB for the 36 FFC-unit 3x3 convs; releasing
             `FInputPrepared` is the user-decision item under "Layer follow-ups".
 - [ ] RAFT real-checkpoint support (`BuildRaftFromSafeTensors` /
       `RaftPredictFlow`, examples/OpticalFlow). Today only the pico
@@ -5477,8 +5476,8 @@ cannot pay for its own transfer.
 - [ ] Decision for the user: inference-time release of the convolution im2col
       matrix (`FInputPrepared`). Every CPU, int8, Winograd or explicit-OpenCL
       convolution keeps it after the forward in both memory modes (the FP32
-      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is ~6.7 GB of the ~8.6 GB
-      estimate (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
+      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is an
+      estimated ~6.7 GB (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
       and RT-DETR r18vd peaks at 1.86 GB at 640x640).
       Options: free/share it when the net is not trainable, or tile the
       im2col along Y. Library-wide; propose and wait for approval before coding.
