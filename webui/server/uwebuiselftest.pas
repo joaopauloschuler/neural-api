@@ -39,7 +39,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  nccommand, neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  nccommand, ncoutput, neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
@@ -5740,6 +5740,8 @@ function RunWebUISelfTest(): integer;
     LocalServer: TWebUIHTTPServer;
     IsSeen: boolean;
     StartTick: QWord;
+    OutputFile: string;
+    NotePos, NoteLength: integer;
 
     procedure SaveTestPicture(const FileName: string);
     var
@@ -6119,8 +6121,18 @@ function RunWebUISelfTest(): integer;
         (LastEvent('ended').Get('error', '') = 'the script has no reply left'),
         'coder: an error of the model ends the turn with its text');
 
+      // The whole of a long output is in a file until the conversation ends.
+      IsSeen := RunScript(['<runcode>seq 9000</runcode>', csAnswerReply],
+        'waiting_for_approval') and (Answer(PendingId(), 'true') = '200') and
+        WaitForCoder('idle') and FindOutputFileNote(LastEvent('output').Get('text', ''),
+        1, NotePos, NoteLength, OutputFile) and FileExists(OutputFile) and
+        (Server.Refusal(csNewPath, '{}') = '200');
+      Check(IsSeen and not FileExists(OutputFile), 'coder: a cut output names the file' +
+        ' of the whole output, which a new conversation removes');
+
+      IsSeen := RunScript([csAnswerReply], 'idle');
       OldSession := Snapshot.Get('session', Int64(0));
-      IsSeen := Server.Refusal(csNewPath, '{}') = '200';
+      IsSeen := IsSeen and (Server.Refusal(csNewPath, '{}') = '200');
       Look();
       Check(IsSeen and (EventKinds() = '') and
         (Snapshot.Get('session', Int64(0)) <> OldSession),

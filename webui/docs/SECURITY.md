@@ -835,5 +835,9 @@ updated from the system's packages.
   network can steer the model. The page shows the whole content as plain text
   with such characters marked ([`CLIENT.md`](CLIENT.md#coder)).
 
+- **Long outputs are on disk for a while.** The whole text of an output that was cut
+  is in a file in the temporary folder that only this user can read. A new
+  conversation and the end of the program remove these files.
+
 Stop and the end of the program reject the pending request and kill the running
 command with everything it started in its session.
