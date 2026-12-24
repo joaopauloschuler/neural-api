@@ -2344,8 +2344,9 @@ of soft edges stay mixed with the old background (RVM estimates foreground
 colours instead), so a thin rim of it can show over another colour.
 
 Memory between requests with BiRefNet (`TWebUIBiRefNetMatter`): the net's
-weights and the outputs that cannot share memory; `ReleaseHostOutputs` frees
-the others after each picture. With RVM (`TWebUIRVMMatter`): the open checkpoint (a file
+weights, the working buffers of its convolutions and the outputs that cannot
+share memory, together most of the peak; `ReleaseHostOutputs` frees only the
+shared outputs after each picture. With RVM (`TWebUIRVMMatter`): the open checkpoint (a file
 handle and its tensor table; the weights are read into a net only when one is
 built) and its config. After a picture of at most 512 pixels on its longest
 side, the net of that size is kept too: its weights and the outputs of the
