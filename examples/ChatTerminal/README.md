@@ -426,7 +426,9 @@ program than the one you are profiling.
 
 With `--fp32 --gpu`, `--low-memory` (the default) uploads the embedding table
 and the linear layers one at a time and frees their host weights, so GPU memory
-holds the only copy. Host memory peaks at about one copy of the weights, while
+holds the only copy. When copying the model to the GPU fails, for example because
+GPU memory runs out, a notice says so and the model is loaded again to run on
+the CPU, as with `--cpu`. Host memory peaks at about one copy of the weights, while
 the checkpoint is read. A layer that runs on the CPU, such as the embedding of a
 prompt with pictures, reads its weights back from the GPU first and keeps them.
 `--max-fast-memory` keeps every host copy: about three times the weights.

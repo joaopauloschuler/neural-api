@@ -68,6 +68,8 @@
     { pattern: /^Tokenizer loaded/, text: 'Reading the word list' },
     { pattern: /^Loading .* \.\.\.$/, text: 'Reading the model files' },
     { pattern: /^Model loaded in/, text: 'Reading the model files' },
+    { pattern: /^--gpu: .* loaded again/,
+      text: 'The graphics card could not take the model; reading it again to run on the CPU, which is much slower' },
     { pattern: /^GPU weights uploaded/, text: 'Copying the model to the graphics card' },
     { pattern: /^(Model: |int8 KV cache|KV-cache reuse|conversation slots|cache checkpoints)/, text: 'Preparing memory' }
   ];

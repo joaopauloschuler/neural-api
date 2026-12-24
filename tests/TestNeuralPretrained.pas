@@ -974,6 +974,10 @@ type
     // weights read back from OpenCL memory or, when that fails, loaded again;
     // --max-fast-memory keeps the host weights of the vision tower.
     procedure TestQwen35VLChatVisionFallback;
+    // A --gpu load whose arming fails (NN's weights, a twin, an exception) ends
+    // as a --cpu load does; a harmless OpenCL message changes nothing; a failed
+    // second load gives an error.
+    procedure TestChatLoadOpenCLFallback;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
@@ -48757,6 +48761,209 @@ begin
     RemoveChatModelDir(Dir);
     RefRoot.Free;
     RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+type
+  TLoadFailure = (lfNone, lfHarmless, lfWeights, lfTwin, lfTwinRaises,
+    lfCPULoadToo);
+
+  TLoadFailureEngine = class(TChatEngine)
+  private
+    // NN's first linear is armed again and its weight upload fails.
+    procedure FailWeightUpload();
+  protected
+    procedure ArmNNOnOpenCL(); override;
+    procedure ArmTwinsOnOpenCL(); override;
+  public
+    Failure: TLoadFailure;
+    NNArmings, TwinArmings: integer;
+  end;
+
+procedure TLoadFailureEngine.FailWeightUpload();
+var
+  Failing: TFailingUploadDotCL;
+  Layer: TConvolutionUploadAccess;
+  LayerPos: integer;
+begin
+  LayerPos := 1;
+  while NN.Layers[LayerPos].ClassType <> TNNetPointwiseConvLinear do
+    Inc(LayerPos);
+  Layer := TConvolutionUploadAccess(NN.Layers[LayerPos]);
+  Layer.EnsureHostWeights();
+  Failing := TFailingUploadDotCL.Create(Layer.FDotCL.DotProductKernel,
+    Layer.FInt8Kernel);
+  Failing.HideMessages();
+  Failing.RangesBeforeFailure := 0;
+  NN.RegisterOpenCLOwned(Failing);
+  Layer.FreeDotProductCL(Layer.FDotCL);
+  Layer.FDotCL := Failing;
+  Layer.EnableOpenCL(Failing.DotProductKernel);
+end;
+
+procedure TLoadFailureEngine.ArmNNOnOpenCL();
+begin
+  Inc(NNArmings);
+  inherited ArmNNOnOpenCL();
+  if Failure in [lfWeights, lfCPULoadToo] then FailWeightUpload();
+  if Failure = lfCPULoadToo then DeleteFile(Opt.ModelDir + 'model.safetensors');
+end;
+
+procedure TLoadFailureEngine.ArmTwinsOnOpenCL();
+var
+  EasyCL: TEasyOpenCL;
+begin
+  Inc(TwinArmings);
+  inherited ArmTwinsOnOpenCL();
+  if Failure = lfNone then exit;
+  // A buffer asked of no context: CreateBuffer counts the failure, while
+  // TryCreateBuffer, whose callers do without the buffer, only prints it.
+  EasyCL := TEasyOpenCL.Create();
+  if Failure = lfHarmless then EasyCL.TryCreateBuffer(CL_MEM_READ_WRITE, 4)
+  else EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4);
+  EasyCL.Free;
+  if Failure = lfTwinRaises then raise Exception.Create('forced');
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestChatLoadOpenCLFallback;
+{$IFDEF OpenCL}
+const
+  csFallback = 'The model is loaded again and runs on the CPU';
+var
+  Dir, Mode, ErrorMsg, WeightFlag: string;
+  CPUEngine: TChatEngine;
+  Engine: TLoadFailureEngine;
+  Expected, Actual: TChatTurnRecord;
+  Prompt: TNeuralIntegerArray;
+  Failure: TLoadFailure;
+  TokenPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  function Load(ChatEngine: TChatEngine; const Device: string): boolean;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+  begin
+    FNotices := '';
+    ChatEngine.OnNotice := @CaptureNotice;
+    Args := TStringList.Create();
+    try
+      Args.Add(Dir); Args.Add('--greedy'); Args.Add(WeightFlag);
+      Args.Add(Device); Args.Add('--serial');
+      Args.Add('--ctx'); Args.Add('32');
+      Args.Add('--max-new-tokens'); Args.Add('6');
+      Args.Add('--prefill-window'); Args.Add('4');
+      Args.Add('--prefill-tail-window'); Args.Add('2');
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      Result := ChatEngine.LoadModel(Opt, ErrorMsg);
+    finally
+      Args.Free;
+    end;
+  end;
+
+  procedure Reply(ChatEngine: TChatEngine; out Turn: TChatTurnRecord);
+  begin
+    Turn.Reply := ChatEngine.GenerateFromIds(Prompt, ChatEngine.Opt);
+    Turn.Completion := ChatEngine.LastCompletionTokens;
+    Turn.Cached := Copy(ChatEngine.CachedTokens);
+  end;
+
+  procedure CheckPlainCPUNet(Net, CPUNet: TNNet; const What: string);
+  var
+    LayerPos: integer;
+  begin
+    AssertFalse(Mode + What + ': OpenCL is off', Net.OpenCLEnabled());
+    AssertEquals(Mode + What + ': releases host weights',
+      CPUNet.ReleaseUploadedHostWeights, Net.ReleaseUploadedHostWeights);
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+      if Net.Layers[LayerPos].Neurons.Count > 0 then
+        AssertTrue(Mode + What + ': host weights of layer ' + IntToStr(LayerPos),
+          Net.Layers[LayerPos].Neurons[0].Weights.HasData());
+    AssertEquals(Mode + What + ': the last output', 0,
+      MaxAbsVolumeDiff(CPUNet.GetLastLayer().Output,
+      Net.GetLastLayer().Output), 0);
+  end;
+
+  procedure CheckMode();
+  var
+    FellBack: boolean;
+  begin
+    WriteStr(Mode, Failure);
+    Mode := Mode + ' ' + WeightFlag;
+    FellBack := Failure > lfHarmless;
+    Engine := TLoadFailureEngine.Create();
+    Engine.Failure := Failure;
+    AssertTrue(Mode + ': LoadModel: ' + ErrorMsg, Load(Engine, '--gpu'));
+    AssertEquals(Mode + ': the notice', FellBack, Pos(csFallback, FNotices) > 0);
+    AssertEquals(Mode + ': the reason is kept', FellBack,
+      Engine.OpenCLProblem <> '');
+    AssertEquals(Mode + ': OpenCL is on', not FellBack, Assigned(Engine.GpuCL));
+    AssertEquals(Mode + ': Opt.Gpu', not FellBack, Engine.Opt.Gpu);
+    AssertEquals(Mode + ': NN armed once', 1, Engine.NNArmings);
+    AssertEquals(Mode + ': twins armed only after a good NN',
+      Ord(Failure <> lfWeights), Engine.TwinArmings);
+    Reply(Engine, Actual);
+    AssertSameChatTurn(Expected, Actual, Mode);
+    if FellBack then
+    begin
+      AssertEquals(Mode + ': cache checkpoints',
+        CPUEngine.Opt.CacheCheckpoints, Engine.Opt.CacheCheckpoints);
+      CheckPlainCPUNet(Engine.NN, CPUEngine.NN, ' NN');
+      CheckPlainCPUNet(Engine.WindowNN, CPUEngine.WindowNN, ' window');
+      CheckPlainCPUNet(Engine.TailNN, CPUEngine.TailNN, ' tail');
+    end;
+    FreeAndNil(Engine);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  SetLength(Prompt, 9);
+  for TokenPos := 0 to High(Prompt) do
+    Prompt[TokenPos] := (5 * TokenPos + 2) mod 13;
+  Dir := MakeQwen35ChatModelDir();
+  CPUEngine := nil;
+  Engine := nil;
+  try
+    WeightFlag := '--fp32';
+    CPUEngine := TChatEngine.Create();
+    AssertTrue('CPU LoadModel: ' + ErrorMsg, Load(CPUEngine, '--cpu'));
+    AssertEquals('no reason on --cpu', '', CPUEngine.OpenCLProblem);
+    Reply(CPUEngine, Expected);
+    for Failure := lfNone to lfTwinRaises do CheckMode();
+    FreeAndNil(CPUEngine);
+
+    WeightFlag := '--int8';
+    CPUEngine := TChatEngine.Create();
+    AssertTrue('int8 CPU LoadModel: ' + ErrorMsg, Load(CPUEngine, '--cpu'));
+    Reply(CPUEngine, Expected);
+    Failure := lfTwin;
+    CheckMode();
+
+    WeightFlag := '--fp32';
+    Engine := TLoadFailureEngine.Create();
+    Engine.Failure := lfCPULoadToo;
+    AssertFalse('no checkpoint for the second load', Load(Engine, '--gpu'));
+    AssertTrue('the notice comes first: ' + FNotices,
+      Pos(csFallback, FNotices) > 0);
+    AssertTrue('the error names both failures: ' + ErrorMsg,
+      Pos('loading it for the CPU failed too: ', ErrorMsg) > 0);
+    AssertFalse('not loaded', Engine.Loaded or Assigned(Engine.NN));
+  finally
+    Engine.Free;
+    CPUEngine.Free;
+    RemoveChatModelDir(Dir);
   end;
 end;
 {$ELSE}

@@ -650,7 +650,7 @@ begin
         Engine.GpuCL.PlatformNames[Engine.Opt.GpuPlatform] + ' / ' +
         Engine.GpuCL.DeviceNames[Engine.Opt.GpuDevice])
     else
-      FEngineSettings.NoteOpenCLOutcome(false, 'no OpenCL device could be used');
+      FEngineSettings.NoteOpenCLOutcome(false, Engine.OpenCLProblem);
   end;
   {$ENDIF}
   Loaded := TWebUIChatCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);

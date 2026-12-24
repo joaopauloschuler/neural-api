@@ -634,6 +634,8 @@ type
     {$IFDEF OpenCL}
     GpuCL: TEasyOpenCL;          // platform/device handle for OpenCL offload
     {$ENDIF}
+    // Why a load with Opt.Gpu runs on the CPU; '' when it does not. Set by LoadModel.
+    OpenCLProblem: string;
     OnToken: TChatTextEvent;
     OnNotice: TChatTextEvent;
     // Fired once per successful GenerateFromIds, after the last OnToken and
@@ -658,6 +660,8 @@ type
     // directory or a .gguf checkpoint file) and resolves the sampling
     // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
     // a hard error (no tokenizer, unknown --format name). Call once.
+    // When the GPU cannot take the model, a notice says so and the model is
+    // loaded again as with Opt.Gpu = false.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
@@ -723,6 +727,12 @@ type
       LastMessagePos: integer; const GenOpt: TChatOptions;
       out PrefixIds: TNeuralIntegerArray): boolean;
     procedure Notice(const S: string);
+    // LoadModel without the second load: raises EChatOpenCLLoadError when the
+    // nets could not be put on the GPU.
+    function LoadModelOnce(const AOpt: TChatOptions;
+      out ErrorMsg: string): boolean;
+    // Frees all that LoadModelOnce and the calls after it made.
+    procedure FreeLoadedModel();
     procedure EmitToken(const S: string);
     // Emits U+FFFD for anything still held in PendingUtf8 at reply end.
     procedure FlushPendingUtf8();
@@ -858,6 +868,13 @@ type
     // make it fail.
     procedure EncodeQwen3VLPatchesOnOpenCL(Patches: TNNetVolume;
       GridH, GridW: integer; Merged: TNNetVolume); virtual;
+    // Raises EChatOpenCLLoadError when an OpenCL call failed since
+    // OpenCLFailureCount() was FailureMark, or when NN is not armed.
+    procedure CheckOpenCLLoad(FailureMark: integer);
+    // The two arming steps of LoadModel: NN, then the prefill twins. Virtual
+    // so that a test can make them fail.
+    procedure ArmNNOnOpenCL(); virtual;
+    procedure ArmTwinsOnOpenCL(); virtual;
   {$ENDIF}
   public
     // The Qwen3.5 vision tower; nil before the first image attachment.
@@ -980,6 +997,7 @@ const
 implementation
 
 uses
+  {$IFDEF OpenCL} neuralhostmemory, {$ENDIF}
   {$IFDEF UNIX}{$IFDEF LINUX}Linux, UnixType,{$ELSE}Unix,{$ENDIF}{$ENDIF}
   neuraldatasets, neuralaudio, neuralgguf;
 
@@ -2569,6 +2587,7 @@ begin
   {$IFDEF OpenCL}
   GpuCL := nil;
   {$ENDIF}
+  OpenCLProblem := '';
   OnToken := nil;
   OnNotice := nil;
   OnReplyDone := nil;
@@ -2576,6 +2595,14 @@ end;
 
 destructor TChatEngine.Destroy();
 begin
+  FreeLoadedModel();
+  inherited Destroy();
+end;
+
+procedure TChatEngine.FreeLoadedModel();
+begin
+  Loaded := false;
+  ActiveSession := nil;
   FreeCheckpoints(); // OpenCL slots in NN's context: free before the nets
   FreeKVSlots();
   FreeAndNil(DecisionPrefixState);
@@ -2599,7 +2626,6 @@ begin
   {$IFDEF OpenCL}
   FreeAndNil(GpuCL); // after NN.Free; nil when GPU was off or fell back to CPU
   {$ENDIF}
-  inherited Destroy();
 end;
 
 procedure TChatEngine.Notice(const S: string);
@@ -3085,7 +3111,115 @@ begin
   ActiveSession := Session;
 end;
 
+{$IFDEF OpenCL}
+type
+  // The nets of a load could not be put on the GPU; the message says why.
+  // TChatEngine.LoadModel answers it with a load for the CPU.
+  EChatOpenCLLoadError = class(Exception);
+
+// False when the device takes no context or no neural.cl kernel. The process
+// keeps the compiled program, so the arming does not compile it again.
+function OpenCLStarts(EasyCL: TEasyOpenCL;
+  PlatformIdx, DeviceIdx: integer): boolean;
+var
+  Kernel: TNeuralKernel;
+begin
+  Kernel := TNeuralKernel.Create(EasyCL.PlatformIds[PlatformIdx],
+    EasyCL.Devices[DeviceIdx], 'cai_dot_product', {pHideMessages=}true);
+  Result := Assigned(Kernel.Commands) and Assigned(Kernel.Kernel);
+  Kernel.Free;
+end;
+
+// The count is of the whole process: a failure in another thread meanwhile
+// only costs a load on the CPU that was not needed.
+procedure TChatEngine.CheckOpenCLLoad(FailureMark: integer);
+var
+  FailureCount: integer;
+begin
+  FailureCount := OpenCLFailureCount() - FailureMark;
+  if FailureCount <> 0 then
+    raise EChatOpenCLLoadError.Create(Format('%d OpenCL call(s) failed while' +
+      ' the model was copied to the GPU, most likely because GPU memory ran' +
+      ' out', [FailureCount]));
+  if not NN.OpenCLEnabled() then
+    raise EChatOpenCLLoadError.Create('OpenCL could not be started');
+end;
+
+procedure TChatEngine.ArmNNOnOpenCL();
+begin
+  NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+    GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+end;
+
+procedure TChatEngine.ArmTwinsOnOpenCL();
+begin
+  if Assigned(WindowNN) then
+  begin
+    WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
+    // A borrowing twin must live in NN's OpenCL context to retain
+    // NN's resident codes (a context of its own cannot share cl_mem).
+    if WindowBorrowsWeights then
+      WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
+    else
+      WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+        GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+  end;
+  if Assigned(TailNN) then // only built when it borrows
+  begin
+    TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
+    TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
+  end;
+end;
+
 function TChatEngine.LoadModel(const AOpt: TChatOptions;
+  out ErrorMsg: string): boolean;
+const
+  csCPULoadFailure = 'the GPU could not take the model, and loading it for' +
+    ' the CPU failed too: ';
+var
+  CPUOpt: TChatOptions;
+  Advice: string;
+begin
+  CPUOpt := AOpt; // AOpt may be Opt itself, which the load changes
+  CPUOpt.Gpu := false;
+  try
+    exit(LoadModelOnce(AOpt, ErrorMsg));
+  except
+    on E: EChatOpenCLLoadError do OpenCLProblem := E.Message;
+  end;
+  // Everything of the failed load goes first, so that neither host nor OpenCL
+  // memory holds two models. The program cache holds the OpenCL context.
+  FreeLoadedModel();
+  ClearOpenCLProgramCache();
+  ReturnFreedHostMemory();
+  case CPUOpt.WeightMode of
+    cwmFP32: Advice := '; --int8 and --int4 need less GPU memory';
+    cwmInt8: Advice := '; --int4 needs less GPU memory';
+  else Advice := '';
+  end;
+  Notice('[--gpu: ' + OpenCLProblem + '. The model is loaded again and runs' +
+    ' on the CPU, which is much slower' + Advice + ']');
+  try
+    Result := LoadModelOnce(CPUOpt, ErrorMsg);
+    if not Result then ErrorMsg := csCPULoadFailure + ErrorMsg;
+  except
+    on E: Exception do
+    begin
+      Result := false;
+      ErrorMsg := csCPULoadFailure + E.Message;
+    end;
+  end;
+  if not Result then FreeLoadedModel();
+end;
+{$ELSE}
+function TChatEngine.LoadModel(const AOpt: TChatOptions;
+  out ErrorMsg: string): boolean;
+begin
+  Result := LoadModelOnce(AOpt, ErrorMsg);
+end;
+{$ENDIF}
+
+function TChatEngine.LoadModelOnce(const AOpt: TChatOptions;
   out ErrorMsg: string): boolean;
 var
   TokenizerFile, TokenizerConfigFile, Marker, Line: string;
@@ -3106,7 +3240,7 @@ var
   PrefillWindowIsDefault: boolean; // csDefaultPrefillWindow, not typed
   OpenCLOn: boolean;            // OpenCL offload is live (not fallen back)
   {$IFDEF OpenCL}
-  OpenCLProblem: string;        // why --gpu fell back to the CPU
+  FailureMark: integer;         // OpenCLFailureCount before the arming
   Int4Layers, HalfScaleLayers: integer; // int4 layers of NN after the
                                 // upload; of those, with half block scales
   {$ENDIF}
@@ -3239,8 +3373,12 @@ begin
   if Opt.Gpu then
   begin
     GpuCL := TEasyOpenCL.Create();
-    if not GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
-      OpenCLProblem) then
+    if GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
+      OpenCLProblem) and
+      (not OpenCLStarts(GpuCL, Opt.GpuPlatform, Opt.GpuDevice)) then
+      OpenCLProblem := 'OpenCL could not start: neural.cl is missing or did' +
+        ' not compile, or the GPU has no memory left';
+    if OpenCLProblem <> '' then
     begin
       Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
       FreeAndNil(GpuCL);
@@ -3583,24 +3721,21 @@ begin
     // No chat code reads a linear's output: the hidden state is the final
     // norm's. The twins are not armed: their tiled grid never fuses.
     NN.FuseOpenCLResidualSums := true;
-    NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-      GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-    if Assigned(WindowNN) then
-    begin
-      WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
-      // A borrowing twin must live in NN's OpenCL context to retain
-      // NN's resident codes (a context of its own cannot share cl_mem).
-      if WindowBorrowsWeights then
-        WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
-      else
-        WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-          GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+    FailureMark := OpenCLFailureCount();
+    try
+      ArmNNOnOpenCL();
+      // A twin would upload again what failed here.
+      CheckOpenCLLoad(FailureMark);
+      ArmTwinsOnOpenCL();
+    except
+      // Weights that cannot be read back raise: that is a failed call too.
+      on Exception do
+      begin
+        CheckOpenCLLoad(FailureMark);
+        raise;
+      end;
     end;
-    if Assigned(TailNN) then // only built when it borrows
-    begin
-      TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
-      TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
-    end;
+    CheckOpenCLLoad(FailureMark);
     Notice(Format('GPU weights uploaded in %.1fs.',
       [(GetTickCount64() - LoadStart) / 1000]));
     // After EnableOpenCL, which decides per layer whether the half kernel runs.

@@ -5772,8 +5772,6 @@ reviewer.
       of 16 MB. Scope: the Llama builder as used by `TChatEngine` for FP32,
       `--gpu`, low memory, inference; every other path stays as it is. Each
       step keeps greedy replies identical.
-      (c) `LoadModel` checks the OpenCL failure count of the text net after
-      arming and loads again on the CPU, with a notice, when it rose.
       (d) `TNNet.EnableOpenCL` in steps: begin, arm a range of layers,
       finish; the existing call becomes those three.
       (e) Streaming load: rows of a block are released right after the build,

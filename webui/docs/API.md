@@ -162,9 +162,9 @@ setting is off), `not_built` (built without OpenCL; the CPU is used),
 `not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
 `in_use` (`detail`: the load's description, "OpenCL on <platform> /
 <device>" with what the task adds, e.g. Speak's " (stage A; stages B and C on
-the CPU)") or `unusable` (the last load found no usable device
-and used the CPU; `detail` says why). A program built without OpenCL
-reports `not_built` whatever the setting. `reload_pending` is true when the
+the CPU)") or `unusable` (the last load found no usable device, or the
+device could not take the model, and used the CPU; `detail` says why). A
+program built without OpenCL reports `not_built` whatever the setting. `reload_pending` is true when the
 checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
 values of the settings it uses than the ones this reply shows.
 
