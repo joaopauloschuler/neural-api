@@ -1263,6 +1263,13 @@ begin
   Check((FpStat(Folder + 'old', Info) = 0) and (Info.st_mode and &7777 = &751) and
     (FileText(Folder + 'old') = 'new') and (FpReadLink(Folder + 'link') = 'old'),
     'a save keeps the mode and a symbolic link');
+  // The file that a killed program left is longer than the new text.
+  WriteTextFile(Folder + 'old.bpsa-save.tmp', 'left there', false);
+  WriteTextFile(Folder + 'old', 'new', false);
+  Check((FileText(Folder + 'old') = 'new') and
+    not FileExists(Folder + 'old.bpsa-save.tmp') and
+    (FpStat(Folder + 'old', Info) = 0) and (Info.st_mode and &7777 = &751),
+    'a save uses up the new file of a killed program');
   WriteTextFile(Folder + 'linked', 'four', false);
   FpLink(Folder + 'linked', Folder + 'other');
   CheckLinkedSave('longer', 'a longer text');

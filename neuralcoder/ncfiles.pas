@@ -67,7 +67,7 @@ function WriteTextFile(const WriteTarget, Content: string;
 // when Target has to be written in place; raises an exception when writing fails.
 function ReplaceByRename(const Target, Content: string;
   FlushesToDisk: boolean): boolean;
-// feInvalidHandle when the file cannot be created; on Unix also when it exists.
+// feInvalidHandle when the file exists or cannot be created.
 function CreateNewFile(const Path: string): THandle;
 // Waits for the exclusive lock, which ends when the file is closed.
 function LockFile(Handle: THandle): boolean;
@@ -367,9 +367,14 @@ end;
 // The locked file at NewPath, also one that a killed program left there;
 // feInvalidHandle when there can be none.
 function OpenNewFile(const NewPath, Target: string; out IsCreated: boolean): THandle;
+var
+  Mode: TMode;
 begin
+  // Nobody may open the new bytes of a private file before it has its mode.
+  Mode := &666;
+  if FileExists(Target) then Mode := &600;
   repeat
-    Result := CreateNewFile(NewPath);
+    Result := FpOpen(NewPath, O_WRONLY or O_CREAT or O_EXCL, Mode);
     IsCreated := Result <> feInvalidHandle;
     if not IsCreated then
     begin
@@ -405,7 +410,7 @@ begin
   if Handle = feInvalidHandle then exit(false);
   Result := false;
   try
-    FpFtruncate(Handle, 0);
+    if FpFtruncate(Handle, 0) <> 0 then RaiseSystemError();
     WriteAll(Handle, Content);
     if FlushesToDisk then FlushToDisk(Handle);
     // A file that is a mount point cannot be renamed over, only written.
@@ -437,7 +442,8 @@ end;
 {$ELSE}
 function CreateNewFile(const Path: string): THandle;
 begin
-  Result := FileCreate(Path);
+  Result := CreateFileW(PWideChar(UnicodeString(Path)), GENERIC_WRITE, 0, nil,
+    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
 end;
 
 // bpsa has no lock on Windows either: one process per agent name is safe.
@@ -457,7 +463,8 @@ begin
   if (Attributes <> -1) and
     (Attributes and (faSymLink or faDirectory or faReadOnly) <> 0) then exit(false);
   NewPath := Target + csNewFileSuffix;
-  Handle := CreateNewFile(NewPath);
+  // Also takes the file that a killed program left; fails while one writes it.
+  Handle := FileCreate(NewPath);
   if Handle = feInvalidHandle then exit(false);
   Result := false;
   try
@@ -478,9 +485,13 @@ end;
 // Opens a regular file for writing and keeps its bytes.
 function OpenInPlace(const Target: string; out IsCreated: boolean): THandle;
 begin
-  IsCreated := not FileExists(Target);
-  if IsCreated then Result := CreateNewFile(Target)
-  else Result := FileOpen(Target, fmOpenWrite or fmShareDenyNone);
+  IsCreated := false;
+  Result := FileOpen(Target, fmOpenWrite or fmShareDenyNone);
+  if (Result = feInvalidHandle) and (GetLastOSError() = ERROR_FILE_NOT_FOUND) then
+  begin
+    Result := CreateNewFile(Target);
+    IsCreated := Result <> feInvalidHandle;
+  end;
   if Result = feInvalidHandle then RaiseSystemError();
   if GetFileType(Result) = FILE_TYPE_DISK then exit;
   FileClose(Result);
