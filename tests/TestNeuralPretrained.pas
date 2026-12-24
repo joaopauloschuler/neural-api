@@ -1449,6 +1449,9 @@ type
     // ReleaseUploadedWeightCaches frees both host weight copies of an armed
     // owner; borrowers, a new arming and the CPU forward give the same output.
     procedure TestReleaseUploadedWeightCaches;
+    // ReleaseUploadedHostWeights leaves the only copy in OpenCL memory; every
+    // reader of the weights gets them back bit for bit, or an exception.
+    procedure TestReleaseUploadedHostWeights;
     procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
     procedure TestQwen35VLLogitParity;
     procedure TestQwen35VLStreamedDecodeParity;
@@ -46643,6 +46646,178 @@ begin
     ReleasingOwner.Free;
     KeepingOwner.Free;
     OtherContextNet.Free;
+    ContextNet.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestReleaseUploadedHostWeights;
+{$IFDEF OpenCL}
+const
+  TokenCount = 5;
+  VocabSize = 11;
+  EmbeddingDepth = 16;
+  LastLayer = 3;
+var
+  ContextNet, KeepingNet, ReleasingNet, OtherNet: TNNet;
+  Tokens, ExpectedOutput, OverrideRow: TNNetVolume;
+  ExpectedData, FileName: string;
+  LayerPos, NeuronPos, WeightPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  WasRaised: boolean;
+
+  function BuildNet(WeightOwner: TNNet): TNNet;
+  begin
+    Result := TNNet.Create();
+    Result.BuildWeightOwner := WeightOwner;
+    Result.AddLayer(TNNetInput.Create(TokenCount, 1, 1));
+    Result.AddLayer(TNNetEmbedding.Create(VocabSize, EmbeddingDepth,
+      {EncodeZero=}1, 0.02, {pTrainable=}false));
+    // More neurons than one read-back block, and not a multiple of it.
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(150).SetTrainable(false));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(7).SetTrainable(false));
+    Result.BuildWeightOwner := nil;
+    Result.SetTrainable(false);
+  end;
+
+  procedure Arm();
+  var
+    ArmedPos: integer;
+  begin
+    ReleasingNet.ReleaseUploadedHostWeights := true;
+    ReleasingNet.ForceOpenCL(true);
+    ReleasingNet.EnableOpenCLInContextOf(ContextNet, true);
+    for ArmedPos := 1 to LastLayer do
+      AssertFalse('armed: layer ' + IntToStr(ArmedPos) +
+        ' has no host weights',
+        ReleasingNet.Layers[ArmedPos].Neurons[0].Weights.HasData());
+  end;
+
+  procedure CheckForward(NN: TNNet; const What: string; OnOpenCL: boolean);
+  var
+    Tolerance: TNeuralFloat;
+    GPUCount: integer;
+  begin
+    GPUCount := NN.GetLastLayer().ForwardGPUCnt;
+    NN.Compute(Tokens);
+    NN.GetLastLayer().ForceOutputOnRAM();
+    AssertEquals(What + ': last layer on OpenCL', OnOpenCL,
+      NN.GetLastLayer().ForwardGPUCnt > GPUCount);
+    if OnOpenCL then Tolerance := 1e-5 else Tolerance := 0;
+    AssertEquals(What + ': output', 0,
+      MaxAbsVolumeDiff(ExpectedOutput, NN.GetLastLayer().Output), Tolerance);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  OtherNet := nil;
+  FileName := GetTempFileName('', 'hostweights') + '.safetensors';
+  KeepingNet := BuildNet(nil);
+  ReleasingNet := BuildNet(nil);
+  ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+  Tokens := TNNetVolume.Create(TokenCount, 1, 1);
+  ExpectedOutput := TNNetVolume.Create;
+  OverrideRow := TNNetVolume.Create(EmbeddingDepth, 1, 1);
+  try
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    for LayerPos := 1 to LastLayer do
+    begin
+      for NeuronPos := 0 to KeepingNet.Layers[LayerPos].Neurons.Count - 1 do
+        with KeepingNet.Layers[LayerPos].Neurons[NeuronPos] do
+          for WeightPos := 0 to Weights.Size - 1 do
+            Weights.FData[WeightPos] :=
+              0.2 * Sin(LayerPos * 1.3 + NeuronPos * 0.7 + WeightPos * 0.31);
+      KeepingNet.Layers[LayerPos].FlushWeightCache();
+    end;
+    for WeightPos := 0 to TokenCount - 1 do
+      Tokens.FData[WeightPos] := (WeightPos * 4 + 1) mod VocabSize;
+    KeepingNet.Compute(Tokens);
+    ExpectedOutput.Copy(KeepingNet.GetLastLayer().Output);
+    AssertTrue('the output is not zero', ExpectedOutput.GetSumSqr() > 0);
+    ExpectedData := KeepingNet.SaveDataToString();
+    ReleasingNet.CopyWeights(KeepingNet);
+
+    Arm();
+    CheckForward(ReleasingNet, 'armed', true);
+    OtherNet := BuildNet(ReleasingNet);
+    OtherNet.ForceOpenCL(true);
+    OtherNet.EnableOpenCLInContextOf(ContextNet, true);
+    CheckForward(OtherNet, 'borrower', true);
+    FreeAndNil(OtherNet);
+    AssertFalse('the forwards bring no weights back',
+      ReleasingNet.Layers[2].Neurons[0].Weights.HasData());
+
+    AssertTrue('SaveDataToString',
+      ExpectedData = ReleasingNet.SaveDataToString());
+    ReleasingNet.DisableOpenCL();
+    Arm();
+    ReleasingNet.DisableOpenCL();
+    ReleasingNet.ForceOpenCL(false);
+    CheckForward(ReleasingNet, 'disarmed', false);
+
+    Arm();
+    SaveNNetToSafeTensors(ReleasingNet, FileName);
+    OtherNet := BuildNet(nil);
+    LoadNNetFromSafeTensors(OtherNet, FileName);
+    AssertTrue('safetensors', ExpectedData = OtherNet.SaveDataToString());
+    FreeAndNil(OtherNet);
+    ReleasingNet.DisableOpenCL();
+
+    Arm();
+    OtherNet := BuildNet(nil);
+    OtherNet.CopyWeights(ReleasingNet);
+    AssertTrue('CopyWeights', ExpectedData = OtherNet.SaveDataToString());
+    FreeAndNil(OtherNet);
+    ReleasingNet.DisableOpenCL();
+
+    Arm();
+    for LayerPos := 1 to LastLayer do
+      ReleasingNet.Layers[LayerPos].FlushWeightCache();
+    CheckForward(ReleasingNet, 'after a weight update', true);
+    ReleasingNet.DisableOpenCL();
+
+    // Overridden rows take the host gather, which reads the table back.
+    Arm();
+    OverrideRow.Fill(0.25);
+    TNNetEmbedding(KeepingNet.Layers[1]).OverrideNextRows([2],
+      [OverrideRow.GetRawPtr(0)]);
+    TNNetEmbedding(ReleasingNet.Layers[1]).OverrideNextRows([2],
+      [OverrideRow.GetRawPtr(0)]);
+    KeepingNet.Compute(Tokens);
+    ExpectedOutput.Copy(KeepingNet.GetLastLayer().Output);
+    CheckForward(ReleasingNet, 'row override', true);
+
+    // Weights that are nowhere raise instead of reading as zeros.
+    for LayerPos := 1 to 2 do
+    begin
+      KeepingNet.Layers[LayerPos].Neurons[0].Weights.ReleaseData();
+      WasRaised := false;
+      try
+        KeepingNet.Layers[LayerPos].SaveDataToString();
+      except
+        on Error: Exception do
+          WasRaised := Pos('EnsureHostWeights', Error.Message) > 0;
+      end;
+      AssertTrue('layer ' + IntToStr(LayerPos) + ' raises', WasRaised);
+      KeepingNet.Layers[LayerPos].Neurons[0].Weights.UnshareData();
+    end;
+  finally
+    if FileExists(FileName) then DeleteFile(FileName);
+    OverrideRow.Free;
+    ExpectedOutput.Free;
+    Tokens.Free;
+    OtherNet.Free;
+    ReleasingNet.Free;
+    KeepingNet.Free;
     ContextNet.Free;
   end;
 end;

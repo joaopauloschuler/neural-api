@@ -1584,6 +1584,7 @@ var
   LayerIdx, j, Cursor, NeuronCount, MaxNeurons, LayerMax: integer;
   Base: string;
 begin
+  NN.EnsureHostWeights();
   Writer := TNNetSafeTensorsWriter.Create(pFileName);
   Tmp := TNNetVolume.Create;
   // Build the fast neuron mirror so the indexed FArrNeurons access below is

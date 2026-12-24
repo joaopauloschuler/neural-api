@@ -291,9 +291,9 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. For a `.gguf` checkpoint file the startup notice of each load states the count of 2-D tensors per ggml dtype, and the `--int4` notice counts the int4 layers by route (loaded directly from the Q4_0 blocks, quantized from the rows by the loader, requantized from int8). On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
 | `--kv-int8` | int8-quantized KV cache (per-row scale = max\|row\|/127): ~1/4 the KV RAM at long context, identical on CPU and GPU. Slightly lossy logits (drift on the order of e-2, greedy argmax stable); the FP32 K/V buffers are never allocated | **on** whenever the weights are int8 |
 | `--kv-fp32` | keep the bit-exact FP32 KV cache while the weights stay int8 | off |
-| `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). **Overridden by `--gpu`** (see below) | **on** |
-| `--max-fast-memory` | keep the concatenated weight cache for a faster forward at the cost of more RAM — required for GPU offload | off |
-| `--gpu` | OpenCL offload of the conv/linear matmuls (only when built with `-dOpenCL`) — overrides `--low-memory` (see below) | **on** when built with `-dOpenCL`, else off |
+| `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). With `--gpu`, FP32 weights leave host memory once uploaded (see below) | **on** |
+| `--max-fast-memory` | keep the concatenated weight cache for a faster forward at the cost of more RAM; with `--gpu`, also keep the FP32 weights in host memory | off |
+| `--gpu` | OpenCL offload of the conv/linear matmuls (only when built with `-dOpenCL`) | **on** when built with `-dOpenCL`, else off |
 | `--cpu` | force CPU even when built with `-dOpenCL` | — |
 | `--gpu-platform N` | OpenCL platform index | 0 |
 | `--gpu-device N` | OpenCL device index within the platform | 0 |
@@ -422,13 +422,12 @@ per-layer rows, charged to the layer that waited rather than the layer that
 computed. Read the ranking, not the total: the private-queue run is a slower
 program than the one you are profiling.
 
-GPU offload of an fp32 layer needs its concatenated weight cache, which
-`--low-memory` (the default) drops. Combining it with `--gpu` therefore
-*overrides* it (`[--low-memory ignored: incompatible with --gpu]`): the cache
-is rebuilt and the low-memory forward is turned off on the accelerated layers
-(more RAM, the GPU's cost of entry). Since both `--low-memory` and `--gpu`
-default to on, the default GPU run keeps the cache; pass `--cpu` to honor
-low-memory on CPU, or `--max-fast-memory` to keep the cache explicitly.
+With `--fp32 --gpu`, `--low-memory` (the default) uploads the embedding table
+and the linear layers one at a time and frees their host weights, so GPU memory
+holds the only copy. Host memory peaks at about one copy of the weights, while
+the checkpoint is read. A layer that runs on the CPU, such as the embedding of a
+prompt with pictures, reads its weights back from the GPU first and keeps them.
+`--max-fast-memory` keeps every host copy: about three times the weights.
 
 **int8 + `--gpu`** (both defaults) run together: quantized layers use a
 dedicated int8 device forward (`cai_dot_product_int8`) instead of the fp32

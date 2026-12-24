@@ -1406,7 +1406,8 @@ begin
   WriteLn('                        convolution/projection layers, int8 elsewhere;');
   WriteLn('                        half the weight RAM of --int8; CPU path;');
   WriteLn('                        output quality below --int8');
-  WriteLn('  --low-memory          drop conv/linear weight cache; per-neuron forward (DEFAULT)');
+  WriteLn('  --low-memory          drop conv/linear weight cache; per-neuron forward (DEFAULT);');
+  WriteLn('                        with --gpu, FP32 weights leave host memory once uploaded');
   WriteLn('  --max-fast-memory     keep the concatenated weight cache (faster forward, more RAM)');
   WriteLn('  --kv-int8             int8-quantized KV cache: ~1/4 the KV RAM at long context');
   WriteLn('                        (per-row scales; slightly lossy logits, argmax stable).');
@@ -3338,13 +3339,6 @@ begin
     exit;
   end;
 
-  {$IFDEF OpenCL}
-  if Opt.Gpu and Opt.LowMemory then
-  begin
-    Notice('[--low-memory ignored: incompatible with --gpu]');
-    Opt.LowMemory := false;
-  end;
-  {$ENDIF}
   // The half B operand exists only inside the OpenCL matmuls. Reported and
   // cleared here: without OpenCL nothing would read the flag.
   if Opt.ExperimentalFP16 and (not Opt.Gpu) then
@@ -3375,13 +3369,16 @@ begin
       ' output quality below int8]');
   end;
   if IsGGUF then Notice(GGUFWeightDTypeNotice(GGUFSettings, Opt.WeightMode));
-  if Opt.LowMemory then
-    Notice('[low-memory forward (default) - concatenated weight cache dropped,' +
-      ' per-neuron compute, not compatible with GPU,' +
-      ' pass --max-fast-memory to keep the (faster) cache and/or use GPU.]')
+  if not Opt.LowMemory then
+    Notice('[--max-fast-memory: concatenated weight cache kept - faster CPU' +
+      ' forward, more RAM]')
+  else if Opt.Gpu then
+    Notice('[low-memory (default) - FP32 weights are freed from host memory' +
+      ' once uploaded to the GPU; --max-fast-memory keeps them]')
   else
-    Notice('[--max-fast-memory: concatenated weight cache kept - faster forward,' +
-      ' more RAM, GPU compatible]');
+    Notice('[low-memory forward (default) - concatenated weight cache dropped,' +
+      ' per-neuron compute; pass --max-fast-memory to keep the (faster)' +
+      ' cache]');
 
   // Fused multi-head attention A/B (bit-identical output, performance only).
   // The global gates the importer's per-block fused-vs-per-head decision, so
@@ -3547,11 +3544,10 @@ begin
   end;
 
   {$IFDEF OpenCL}
-  // OpenCL offload of the conv/linear matmuls. Enabling it rebuilds each
-  // accelerated layer's concatenated weight cache and turns its low-memory
-  // forward path off (the GPU kernel needs the cache), so --gpu effectively
-  // overrides --low-memory on those layers. With --int8 the layers instead
-  // arm the resident int8 device mode (cai_dot_product_int8): the quantized
+  // OpenCL offload of the conv/linear matmuls. Enabling it builds each FP32
+  // layer's concatenated weight cache for the upload; low memory frees it and
+  // the host weights again layer by layer (ReleaseUploadedHostWeights), and a
+  // pass that stays on the CPU reads them back. With --int8 the layers instead arm the resident int8 device mode (cai_dot_product_int8): the quantized
   // codes + per-row scales are uploaded once and stay on the device.
   if Assigned(GpuCL) then
   begin
@@ -3568,6 +3564,12 @@ begin
     // half kernel, so it must be assigned before the call below: that is
     // what sizes the half B buffer, and a later write does nothing.
     NN.OpenCLFP16 := Opt.ExperimentalFP16;
+    // Before the arming too; a borrowing twin uses NN's uploaded weights.
+    NN.ReleaseUploadedHostWeights := Opt.LowMemory;
+    if Assigned(WindowNN) then
+      WindowNN.ReleaseUploadedHostWeights := Opt.LowMemory;
+    if Assigned(TailNN) then
+      TailNN.ReleaseUploadedHostWeights := Opt.LowMemory;
     // No chat code reads a linear's output: the hidden state is the final
     // norm's. The twins are not armed: their tiled grid never fuses.
     NN.FuseOpenCLResidualSums := true;

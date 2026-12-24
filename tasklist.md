@@ -5796,6 +5796,7 @@ reviewer.
 - [ ] NC24 — Prompt caching for the Anthropic provider: `cache_control` on
       the request, and the cached tokens counted in the usage so the context
       estimate stays right; the usage line shows the cached share.
-- [ ] NC25 — Host memory of FP32 models on OpenCL: Qwen3.5-4B with
-      `--fp32 --gpu` passed 52 GB of host memory with no picture, about three
-      times its weights. Measure where the copies are, then remove them.
+- [ ] NC25 — Host memory of FP32 models on OpenCL: the whole checkpoint is
+      read into host memory before the first upload, so loading peaks at one
+      copy of the weights (20 GB for Qwen3.5-4B). Upload and free each layer
+      as it is read.

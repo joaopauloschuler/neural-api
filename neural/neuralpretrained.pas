@@ -19897,6 +19897,7 @@ var
   NeuronCnt, MaxNeuronPos: integer;
   ScaleRow: TNeuralFloatArrPtr;
 begin
+  Layer.EnsureHostWeights();
   if Layer is TNNetLayerConcatedWeights then
   begin
     QLayer := TNNetLayerConcatedWeights(Layer);
@@ -23994,8 +23995,8 @@ end;
 // folds into the head rows instead. Tmp is the caller's scratch volume.
 //
 // Direct-to-int8 vocab-table streaming: the vocab table is the single largest
-// tensor of the checkpoint, and the FP32 route below briefly holds up to THREE
-// copies of it (Tmp + dequantized embedding + dequantized tied head). When the
+// tensor of the checkpoint, and the FP32 route below holds up to TWO copies of
+// it (dequantized embedding + dequantized tied head). When the
 // embedding (and, when tied, the LM head) already sits in the armed int8
 // container and the tensor is dense F32/F16/BF16, each row chunk is read once
 // and quantized straight into BOTH containers - the codes are identical (a
@@ -24008,13 +24009,13 @@ procedure LoadEmbeddingAndLMHead(Reader: TNNetSafeTensorsReader;
   pQuantizeInt8: boolean; Tmp: TNNetVolume; Consumed: TStringList;
   const ErrPrefix: string);
 var
-  i, j, iHi, Base, VocabSizeM1: integer;
+  i, j, iHi, Base: integer;
   EmbChunkRows, EmbRowsInChunk: integer;
   EmbFold: TNeuralFloat;
   EmbDirect: boolean;
   EmbFan: TQuantRowChunkFan;
   QHeadCW: TNNetLayerConcatedWeights;
-  WV: TNNetVolume;
+  EmbWeights, WV: TNNetVolume;
 begin
   EmbFold := 1.0;
   if (EmbedScale <> 0) and (EmbedScale <> 1.0) then
@@ -24096,13 +24097,48 @@ begin
   end;
   // Vocab table -> embedding (vocab rows of d floats, row-major both in the
   // checkpoint and in TNNetEmbedding).
-  Reader.LoadTensorFlat(EmbName, Tmp);
   EnsureWritableImportWeights(EmbeddingLayer);
-  if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
+  if TieWordEmbeddings then EnsureWritableImportWeights(LMHead);
+  EmbWeights := EmbeddingLayer.FArrNeurons[0].Weights;
+  if (EmbWeights.Size <> Reader.ElementCount(EmbName)) or
+    (EmbWeights.Size <> VocabSize * HiddenSize) then
     ImportError(ErrPrefix + '"' + EmbName + '" element count ' +
-      IntToStr(Tmp.Size) + ' does not match the embedding table size ' +
-      IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
-  EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
+      IntToStr(Reader.ElementCount(EmbName)) +
+      ' does not match the embedding table size ' +
+      IntToStr(EmbWeights.Size) + '.');
+  // Chunks of ~4 MB of FP32 rows where the reader streams, so the table never
+  // has a second FP32 copy; else one chunk with every row.
+  EmbChunkRows := VocabSize;
+  if Reader.CanStreamTensorRows(EmbName) then
+    EmbChunkRows := Max(1, Min(VocabSize,
+      (4 * 1024 * 1024) div (HiddenSize * csNeuralFloatSize)));
+  j := 0;
+  while j < VocabSize do
+  begin
+    EmbRowsInChunk := Min(EmbChunkRows, VocabSize - j);
+    if EmbRowsInChunk < VocabSize then
+      Reader.LoadTensorRowsFlat(EmbName, j, EmbRowsInChunk, HiddenSize, Tmp)
+    else Reader.LoadTensorFlat(EmbName, Tmp);
+    Move(Tmp.FData[0], EmbWeights.FData[j * HiddenSize],
+      Tmp.Size * csNeuralFloatSize);
+    if TieWordEmbeddings then
+    begin
+      // Tied LM head: logits = (h . embed^T) / logits_scaling (rows copied
+      // with the 1/logits_scaling fold, bias-free).
+      iHi := j + EmbRowsInChunk - 1;
+      Base := 0;
+      for i := j to iHi do
+      begin
+        WV := LMHead.FArrNeurons[i].Weights;
+        Move(Tmp.FData[Base], WV.FData[0], HiddenSize * csNeuralFloatSize);
+        if LogitScaleFold <> 1.0 then
+          TNNetVolume.Mul(WV.GetRawPtr(0), LogitScaleFold, HiddenSize);
+        LMHead.FArrNeurons[i].BiasWeight := 0;
+        Inc(Base, HiddenSize);
+      end;
+    end;
+    Inc(j, EmbRowsInChunk);
+  end;
   // Two separate Muls (not one EmbFold multiply): keeps this FP32 path
   // bit-identical to its historical rounding.
   if (EmbedScale <> 0) and (EmbedScale <> 1.0) then
@@ -24113,20 +24149,6 @@ begin
   Consumed.Add(EmbName);
   if TieWordEmbeddings then
   begin
-    // Tied LM head: logits = (h . embed^T) / logits_scaling (rows copied with
-    // the 1/logits_scaling fold, bias-free).
-    EnsureWritableImportWeights(LMHead);
-    VocabSizeM1 := VocabSize - 1;
-    Base := 0;
-    for j := 0 to VocabSizeM1 do
-    begin
-      WV := LMHead.FArrNeurons[j].Weights;
-      Move(Tmp.FData[Base], WV.FData[0], HiddenSize * csNeuralFloatSize);
-      if LogitScaleFold <> 1.0 then
-        TNNetVolume.Mul(WV.GetRawPtr(0), LogitScaleFold, HiddenSize);
-      LMHead.FArrNeurons[j].BiasWeight := 0;
-      Inc(Base, HiddenSize);
-    end;
     LMHead.FlushWeightCache();
     // A redundant serialized lm_head.weight is ignorable when tied.
     if Reader.HasTensor(LMHeadName) then Consumed.Add(LMHeadName);
@@ -27112,6 +27134,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   // ---- reject the out-of-scope architecture deltas (mirror SaveLlamaToGGUFEx
   //      so the wired stack is guaranteed to be the plain-Llama layout this
   //      walker understands; the emitter rejects them again, but a clear
@@ -27518,6 +27541,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   // ---- reject the out-of-scope architecture deltas. Qwen3 is the plain
   //      Llama stack PLUS per-head q/k RMSNorm (QKNorm); everything else
   //      (MoE, fused projections, sandwich norms, partial/interleaved rotary,

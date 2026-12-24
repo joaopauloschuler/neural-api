@@ -74,7 +74,8 @@ weight cache (FConcatedWeights) and computes per-neuron straight from the
 weights: less resident RAM, a somewhat slower forward. --max-fast-memory keeps
 the concatenated cache for a faster forward at the cost of more RAM. (The two
 settings are orthogonal; low memory only touches the forward weight cache,
-trainability only the backprop buffers.) Weight-only int8 storage
+trainability only the backprop buffers.) With --gpu, low memory also frees the
+FP32 weights from host memory once they are uploaded. Weight-only int8 storage
 (pQuantizeInt8) is the DEFAULT: less RAM AND faster than fp32 on both CPU
 (fused int8 kernels, AVX2-accelerated) and GPU. Pass --fp32 for
 full-precision FP32 weights (more RAM, slower). Combined with --gpu the

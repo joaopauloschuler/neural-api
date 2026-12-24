@@ -835,6 +835,9 @@ type
       /// Uploads VAs into the A buffer PrepareForCompute created, and VBias
       /// (nil: none); returns when both are in OpenCL memory. Coded by Claude (AI).
       function UploadResidentWeights(VAs, VBias: TNNetVolume): boolean;
+      /// Reads the FP32 A buffer (own or borrowed) back into VAs, bit for bit as
+      /// it was uploaded; False when there is none of that size or the read fails.
+      function DownloadResidentWeights(VAs: TNNetVolume): boolean;
       /// True when BorrowCodesKeepingBuffers(Owner) applies: both armed in the
       /// same weight mode, same rows and row size, same OpenCL context.
       function CanBorrowCodesKeepingBuffers(
@@ -1895,6 +1898,14 @@ begin
   err := err or FDotProductKernel.WriteBuffer(FInputBufferAs, VAs, CL_TRUE);
   FUpsampleFoldStale := true;
   Result := err = CL_SUCCESS;
+end;
+
+function TDotProductSharedKernel.DownloadResidentWeights(
+  VAs: TNNetVolume): boolean;
+begin
+  Result := Assigned(FInputBufferAs) and (not FInt8Ready) and
+    (not FInt4Ready) and (VAs.Size = FNumAs * FSize) and
+    (FDotProductKernel.ReadBuffer(FInputBufferAs, VAs, CL_TRUE) = CL_SUCCESS);
 end;
 
 function TDotProductSharedKernel.CanBorrowCodesKeepingBuffers(
