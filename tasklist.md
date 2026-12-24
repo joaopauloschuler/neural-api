@@ -3013,7 +3013,8 @@ Open points left by removed tasks:
       reassemble+fusion neck + 3-conv depth head, TDPTConfig.OutIndices block
       selection, pico parity TestDepthAnythingV2Parity max|diff|<1e-4 vs
       transformers float64 DepthAnythingForDepthEstimation; examples/DepthAnythingV2):
-  - [ ] real-checkpoint parity not run (no weights downloaded).
+  - [ ] compare the depth map of the real Small checkpoint with transformers
+        (the checkpoint loads and runs in examples/DepthAnythingV2).
   - [ ] metric-depth Depth-Anything-V2 (indoor/outdoor, depth_estimation_type
         "metric") untested on a real ckpt.
   - [ ] register-token DINOv2 backbones still rejected by BuildDPT:

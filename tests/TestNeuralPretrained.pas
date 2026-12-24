@@ -1487,6 +1487,7 @@ type
     procedure TestSegformerConfigFromJSONFile;
     procedure TestSegformerSemanticSegmentationParity;
     procedure TestDPTConfigFromJSONFile;
+    procedure TestDepthAnythingV2SmallConfigDefaults;
     procedure TestDPTDepthEstimationParity;
     procedure TestDPTHybridConfigFromJSONFile;
     procedure TestDPTHybridDepthEstimationParity;
@@ -50466,6 +50467,72 @@ begin
   AssertEquals('bk heads', 2, Config.Backbone.NumHeads);
   AssertEquals('bk image', 12, Config.Backbone.ImageSize);
   AssertEquals('bk patch', 2, Config.Backbone.PatchSize);
+end;
+
+// The config.json of depth-anything/Depth-Anything-V2-Small-hf: its
+// backbone_config leaves out every value equal to the Dinov2Config default.
+procedure TTestNeuralPretrained.TestDepthAnythingV2SmallConfigDefaults;
+
+  function ReadSmallConfig(const ExtraBackboneFields: string): TDPTConfig;
+  var
+    Path: string;
+  begin
+    Path := WriteTempJSON(
+      '{"_commit_hash": null, ' +
+      '"architectures": ["DepthAnythingForDepthEstimation"], ' +
+      '"backbone": null, "backbone_config": {' + ExtraBackboneFields +
+      '"architectures": ["Dinov2Model"], "hidden_size": 384, ' +
+      '"image_size": 518, "model_type": "dinov2", "num_attention_heads": 6, ' +
+      '"out_features": ["stage3", "stage6", "stage9", "stage12"], ' +
+      '"out_indices": [3, 6, 9, 12], "patch_size": 14, ' +
+      '"reshape_hidden_states": false, "torch_dtype": "float32"}, ' +
+      '"fusion_hidden_size": 64, "head_hidden_size": 32, ' +
+      '"head_in_index": -1, "initializer_range": 0.02, ' +
+      '"model_type": "depth_anything", ' +
+      '"neck_hidden_sizes": [48, 96, 192, 384], "patch_size": 14, ' +
+      '"reassemble_factors": [4, 2, 1, 0.5], "reassemble_hidden_size": 384, ' +
+      '"torch_dtype": "float32", "transformers_version": null, ' +
+      '"use_pretrained_backbone": false}');
+    try
+      Result := ReadDPTConfigFromJSONFile(Path);
+    finally
+      DeleteFile(Path);
+    end;
+  end;
+
+  procedure AssertLayerCountRefused(const LayerCountJson: string);
+  var
+    ErrorText: string;
+  begin
+    ErrorText := '';
+    try
+      ReadSmallConfig('"num_hidden_layers": ' + LayerCountJson + ', ');
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('num_hidden_layers ' + LayerCountJson + ' must be refused: ' +
+      ErrorText, Pos('"num_hidden_layers" must be a positive', ErrorText) > 0);
+  end;
+
+var
+  Config: TDPTConfig;
+  StagePos: integer;
+begin
+  Config := ReadSmallConfig('');
+  AssertEquals('layers', 12, Config.Backbone.NumLayers);
+  AssertEquals('mlp_ratio', 4, Config.Backbone.MlpRatio);
+  AssertEquals('ffn', 1536, Config.Backbone.IntermediateSize);
+  AssertEquals('channels', 3, Config.Backbone.NumChannels);
+  AssertEquals('layer_norm_eps', 1e-6, Config.Backbone.LayerNormEps, 1e-9);
+  AssertTrue('hidden_act gelu', Config.Backbone.HiddenAct = chaGeluExact);
+  for StagePos := 0 to 3 do
+    AssertEquals('out_indices[' + IntToStr(StagePos) + ']',
+      3 * (StagePos + 1), Config.OutIndices[StagePos]);
+
+  Config := ReadSmallConfig('"num_hidden_layers": 24, ');
+  AssertEquals('a present value wins', 24, Config.Backbone.NumLayers);
+  AssertLayerCountRefused('0');
+  AssertLayerCountRefused('-1');
 end;
 
 // HF Depth-Anything monocular-depth parity (the FIRST dense per-pixel REGRESSION

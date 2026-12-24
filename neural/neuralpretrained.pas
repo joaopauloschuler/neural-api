@@ -16797,8 +16797,8 @@ type
   end;
 
 // Reads a HF DINOv2 config.json (model_type "dinov2" / "dinov2_with_registers").
-// Required: hidden_size, num_hidden_layers, num_attention_heads, image_size,
-// patch_size. Defaults follow Dinov2Config: hidden_act "gelu" (exact erf),
+// Required: hidden_size, num_attention_heads, image_size, patch_size. Defaults
+// follow Dinov2Config: num_hidden_layers 12, hidden_act "gelu" (exact erf),
 // layer_norm_eps 1e-6, num_channels 3, mlp_ratio 4, num_register_tokens 0 (4 for
 // dinov2_with_registers), use_swiglu_ffn false. IntermediateSize is DERIVED
 // (mlp_ratio * hidden_size, or the SwiGLU half width).
@@ -93104,7 +93104,11 @@ begin
     ImportError(Ctx + ': model_type is "' + Result.ModelType +
       '" - only "dinov2" / "dinov2_with_registers" is supported.');
   Result.HiddenSize := ReqInt('hidden_size');
-  Result.NumLayers := ReqInt('num_hidden_layers');
+  // transformers omits a value equal to its default from a backbone_config.
+  if Obj.IndexOfName('num_hidden_layers') < 0 then
+    Result.NumLayers := 12
+  else
+    Result.NumLayers := ReqInt('num_hidden_layers');
   Result.NumHeads := ReqInt('num_attention_heads');
   Result.ImageSize := ReqInt('image_size');
   Result.PatchSize := ReqInt('patch_size');
