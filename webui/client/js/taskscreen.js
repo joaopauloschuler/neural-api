@@ -2510,7 +2510,7 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect' | 'erase', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }

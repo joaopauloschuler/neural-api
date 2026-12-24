@@ -1259,7 +1259,7 @@
     var startEpochs = startEpochsOf(job);
     var epochsDone = ownEpochs(job).length;
     var epochWord = startEpochs ? 'more epoch' : 'epoch';
-    if (job.state === 'done') {
+    if (job.state === 'done' && !result.ended_early) {
       return parts().count(epochsDone, epochWord);
     }
     return result.epoch_count ? epochsDone + ' of ' + parts().count(result.epoch_count - startEpochs, epochWord) : '';

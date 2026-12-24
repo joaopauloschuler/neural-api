@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "group": "big-lama",
+  "name": "LaMa",
+  "maker": "Samsung AI Center",
+  "task": "erase",
+  "family": "lama",
+  "licence_kind": "other",
+  "variants": [
+    {
+      "id": "big-lama",
+      "variant": "Big",
+      "name": "Big LaMa",
+      "description": "Removes a marked thing from a picture and fills the gap from what is around it. A large gap can look soft.",
+      "recommended": true,
+      "size_bytes": 496800380,
+      "ram_bytes": 2900000000,
+      "licence": "Licence: the page of this copy on Hugging Face states none; the original LaMa project is Apache 2.0.",
+      "sources": [
+        {"repo": "anyisalin/big-lama", "revision": "77454256cf9ba493b3ddda9cc62afdc575872c65", "files": ["big-lama.safetensors"]}
+      ]
+    }
+  ]
+}

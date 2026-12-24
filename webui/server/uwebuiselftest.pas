@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -2814,13 +2814,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'detect') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'erase') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), detect last; Qwen3 has' +
+        ' pictures and sounds), erase last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -17564,6 +17564,291 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/erase with the pico LaMa fixture: refusals, the filled pixels,
+  // the kept pixels and alpha, a result erased again, Stop, uploads.
+  procedure EraseChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csLaMaEntry = '{"id": "%0:s", "name": "%1:s", "task": "erase",' +
+      ' "family": "lama", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["big-lama.safetensors"]}]}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixturesDir, TempRoot, OldCacheDir, EraseDir, Body, ErrorText, UploadId,
+      MaskId, SmallMaskId, EmptyMaskId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    IsDone: boolean;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    function IsWaiting(const Id: string): boolean;
+    begin
+      Result := FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    function EraseBody(const SourceId, MarkingId: string): string;
+    begin
+      Result := '{"upload": "' + SourceId + '", "name": "park.png",' +
+        ' "mask_upload": "' + MarkingId + '"}';
+    end;
+
+    // '' when Item's picture is its input but for the marked pixels, and these
+    // are a new net's without shared outputs on the W x H part at (PartX,
+    // PartY) (W = 0: not compared); else the first difference.
+    function PixelDifference(Item: TJSONObject; PartX, PartY, W,
+      H: integer): string;
+    var
+      NN: TNNet;
+      Config: TLaMaConfig;
+      Served, Input, Mask, Part, PartMask, NetInput: TNNetVolume;
+      X, Y, Channel, MarkedCount: integer;
+      IsPart: boolean;
+      Expected: TNeuralFloat;
+    begin
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Input := TNNetVolume.Create;
+      Mask := TNNetVolume.Create;
+      Part := TNNetVolume.Create;
+      PartMask := TNNetVolume.Create;
+      NetInput := TNNetVolume.Create;
+      try
+        if not (Server.LoadPicture(Item.Get('url', ''), Served) and
+          Server.LoadPicture(Item.Get('input_url', ''), Input) and
+          Server.LoadPicture(Item.Get('mask_url', ''), Mask)) or
+          (Served.Size <> Input.Size) or (Mask.Size <> Input.Size) then
+          Exit('a picture is missing or has another size');
+        if W > 0 then
+        begin
+          Part.ReSize(W, H, 3);
+          PartMask.ReSize(W, H, 1);
+          for Y := 0 to H - 1 do
+            for X := 0 to W - 1 do
+            begin
+              for Channel := 0 to 2 do
+                Part[X, Y, Channel] := Input[PartX + X, PartY + Y, Channel] / 255;
+              PartMask[X, Y, 0] := Mask[PartX + X, PartY + Y, 0] / 255;
+            end;
+          LaMaBuildInput(Part, PartMask, NetInput, csWebUIEraseNetSide,
+            csWebUIEraseNetSide);
+          // Trainable: its layers share no output.
+          NN := BuildLaMaFromSafeTensors(FixturesDir + 'tiny_lama.safetensors',
+            csWebUIEraseNetSide, csWebUIEraseNetSide, Config);
+          NN.Compute(NetInput);
+        end;
+        MarkedCount := 0;
+        for Y := 0 to Input.SizeY - 1 do
+          for X := 0 to Input.SizeX - 1 do
+            for Channel := 0 to 3 do
+            begin
+              Expected := Input[X, Y, Channel];
+              if (Channel < 3) and (Mask[X, Y, 0] > 0) then
+              begin
+                Inc(MarkedCount);
+                if W = 0 then continue;
+                IsPart := (X >= PartX) and (X < PartX + W) and (Y >= PartY) and
+                  (Y < PartY + H);
+                if not IsPart then Exit('a marked pixel outside the part');
+                Expected := 255 *
+                  NN.GetLastLayer().Output[X - PartX, Y - PartY, Channel];
+                if Abs(Served[X, Y, Channel] - Expected) <= 1 then continue;
+              end;
+              if Served[X, Y, Channel] <> Expected then
+                Exit(Format('(%d, %d, %d) is %g, expected %g', [X, Y, Channel,
+                  Served[X, Y, Channel], Expected]));
+            end;
+        Result := '';
+        if MarkedCount = 0 then Result := 'nothing is marked';
+      finally
+        NN.Free;
+        NetInput.Free;
+        PartMask.Free;
+        Part.Free;
+        Mask.Free;
+        Input.Free;
+        Served.Free;
+      end;
+    end;
+
+    // Erases that mark (Right and Bottom included) from a new W x H upload and
+    // checks its record and pixels; the part as in PixelDifference.
+    procedure CheckPicture(W, H: integer; WithAlpha: boolean; Left, Top, Right,
+      Bottom, PartX, PartY, PartWidth, PartHeight: integer);
+    var
+      Difference: string;
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      MaskId := Server.PostUpload(MaskPng(W, H, Left, Top, Right, Bottom));
+      IsDone := RunJob(csWebUIErasePath, EraseBody(UploadId, MaskId), 'done');
+      Difference := 'not done';
+      if IsDone then
+        Difference := PixelDifference(Output, PartX, PartY, PartWidth, PartHeight);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        (Output.Objects['info'].Get('has_alpha', not WithAlpha) = WithAlpha) and
+        (Difference = '') and not IsWaiting(UploadId) and
+        not IsWaiting(MaskId), Format('erase: a %d x %d picture (alpha: %s)' +
+        ' marked from (%d, %d) to (%d, %d) is filled by the net there and' +
+        ' stays as it is elsewhere %s: %s', [W, H, BoolToStr(WithAlpha, 'yes',
+        'no'), Left, Top, Right, Bottom, Difference, Phases]));
+    end;
+
+    // Two pictures of the store have the same pixels.
+    function HasSamePixels(const FirstUrl, SecondUrl: string): boolean;
+    var
+      First, Second: TNNetVolume;
+    begin
+      First := TNNetVolume.Create;
+      Second := TNNetVolume.Create;
+      try
+        Result := Server.LoadPicture(FirstUrl, First) and
+          Server.LoadPicture(SecondUrl, Second) and
+          (First.Size = Second.Size) and (First.SumDiff(Second) = 0);
+      finally
+        Second.Free;
+        First.Free;
+      end;
+    end;
+
+  begin
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-erase-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    // WriteTextFile makes the folder that CopyFixture needs.
+    WriteTextFile(HubLocalPath('test/pico-lama', 'big-lama.safetensors',
+      csRevision), '');
+    CopyFixture(FixturesDir + 'tiny_lama.safetensors', HubLocalPath(
+      'test/pico-lama', 'big-lama.safetensors', csRevision));
+    // The weights of another model.
+    WriteTextFile(HubLocalPath('test/wrong-lama', 'big-lama.safetensors',
+      csRevision), '');
+    CopyFixture(FixturesDir + 'tiny_detr.safetensors', HubLocalPath(
+      'test/wrong-lama', 'big-lama.safetensors', csRevision));
+    WriteTextFile(TempRoot + '/catalogue/erase-test.json', TestCatalogueText(', ' +
+      Format(csLaMaEntry, ['pico-lama', 'Pico LaMa', 'true']) + ', ' +
+      Format(csLaMaEntry, ['wrong-lama', 'Wrong LaMa', 'false']) + ', ' +
+      Format(csLaMaEntry, ['missing-lama', 'Missing LaMa', 'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(TempRoot + '/catalogue/erase-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIEraseFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      EraseDir := Server.Store.KindDir('erase');
+      Server.Start('erase');
+      Check(Server.Code = 200, 'erase: GET /api/outputs/erase answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-lama', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'erase: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      MaskId := Server.PostUpload(MaskPng(44, 36, 10, 8, 17, 15));
+      SmallMaskId := Server.PostUpload(MaskPng(16, 16, 0, 0, 15, 15));
+      EmptyMaskId := Server.PostUpload(MaskPng(44, 36, 0, 0, -1, -1));
+      ErrorText := Server.Refusal(csWebUIErasePath, '{"mask_upload": "' +
+        MaskId + '"}') + '|' +
+        Server.Refusal(csWebUIErasePath, EraseBody('nope', MaskId)) + '|' +
+        Server.Refusal(csWebUIErasePath, '{"output": {"kind": "erase", "id":' +
+        ' "20200101-000000-000"}, "mask_upload": "' + MaskId + '"}') + '|' +
+        Server.Refusal(csWebUIErasePath, '{"upload": "' + UploadId + '"}') + '|' +
+        Server.Refusal(csWebUIErasePath, EraseBody(UploadId, EmptyMaskId)) + '|' +
+        Server.Refusal(csWebUIErasePath, EraseBody(UploadId, UploadId)) + '|' +
+        Server.Refusal(csWebUIErasePath, EraseBody(UploadId, 'nope')) + '|' +
+        Server.Refusal(csWebUIErasePath, EraseBody(UploadId, SmallMaskId)) + '|' +
+        Server.Refusal(csWebUIErasePath, '{"model": "missing-lama", "upload": "' +
+        UploadId + '", "mask_upload": "' + MaskId + '"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|404' +
+        ' source_unknown|400 mask_empty|400 mask_empty|400 mask_invalid|404' +
+        ' mask_unknown|400 mask_size_mismatch|409 model_not_downloaded') and
+        IsWaiting(UploadId) and IsWaiting(MaskId) and IsWaiting(SmallMaskId) and
+        IsWaiting(EmptyMaskId), 'erase: the refusals; the uploads stay: ' +
+        ErrorText);
+
+      // The part is the whole picture, mirrored up to the net's side.
+      CheckPicture(44, 36, true, 10, 8, 17, 15, 0, 0, 44, 36);
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+        Check((Info.Find('elapsed_seconds') is TJSONNumber) and
+          (Output.Objects['settings'].AsJSON = '{ "source" : { "kind" :' +
+          ' "upload", "name" : "park.png" } }') and
+          (Output.Get('url', '') = '/files/erase/' + FirstId + '.png') and
+          (Output.Get('input_url', '') = '/files/erase/' + FirstId +
+          '.input.png') and (Output.Get('mask_url', '') = '/files/erase/' +
+          FirstId + '.mask.png') and (Pos('"Loaded Pico LaMa"', Phases) > 0) and
+          (Pos('"Running on CPU"', Phases) > 0) and
+          (Pos('"Erasing"', Phases) > 0) and
+          (Pos('Erase · park.png', Phases) > 0) and
+          (FilesIn(EraseDir, '.tmp') = ''), 'erase: an upload gives its' +
+          ' record, input_url, mask_url, phases and title: ' + Phases);
+      end;
+      // A mark in the corner: the part is moved inside the picture.
+      CheckPicture(300, 260, false, 290, 250, 299, 259, 76, 36, 224, 224);
+      // 1000 x 2: the part is 224 x 2, from 500 - (224 - 10) div 2.
+      CheckPicture(1000, 2, false, 500, 0, 509, 1, 393, 0, 224, 2);
+
+      // A part of 480 x 480, which the net sees at 224 x 224. The result as the
+      // source differs from the first input only below the marking.
+      CheckPicture(600, 500, false, 101, 103, 340, 291, 0, 0, 0, 0);
+      if IsDone then
+      begin
+        FirstId := Output.Get('id', '');
+        IsDone := RunJob(csWebUIErasePath, '{"output": {"kind": "erase", "id": "' +
+          FirstId + '"}, "mask_upload": "' + Server.PostUpload(MaskPng(600, 500,
+          101, 103, 340, 291)) + '"}', 'done');
+        Check(IsDone and (Pos('Erase · image with an erased part', Phases) > 0) and
+          HasSamePixels('/files/erase/' + FirstId + '.png',
+          Output.Get('url', '')) and not HasSamePixels('/files/erase/' +
+          FirstId + '.png', '/files/erase/' + FirstId + '.input.png'),
+          'erase: a result can be erased again, and what was below the marking' +
+          ' does not change the filled pixels: ' + Phases);
+      end;
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      MaskId := Server.PostUpload(MaskPng(8, 8, 1, 1, 3, 3));
+      IsDone := RunJob(csWebUIErasePath, '{"model": "wrong-lama", "upload": "' +
+        UploadId + '", "mask_upload": "' + MaskId + '"}', 'failed');
+      Check(IsDone and (Pos('Wrong LaMa could not be loaded', Phases) > 0) and
+        not IsWaiting(UploadId) and not IsWaiting(MaskId) and
+        (FilesIn(EraseDir, '.tmp') = ''), 'erase: the file of another model' +
+        ' fails the load with its sentence, and the uploads are gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      MaskId := Server.PostUpload(MaskPng(44, 36, 1, 1, 3, 3));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIErasePath, EraseBody(UploadId, MaskId));
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and not IsWaiting(UploadId) and not IsWaiting(MaskId) and
+        (FilesIn(EraseDir, '.tmp') = ''), 'erase: Stop ends the job cancelled,' +
+        ' no temporary file, the uploads gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
   // strength, flat depths, transparent pixels, the automatic focus.
   procedure BlurByDepthChecks();
@@ -19749,7 +20034,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
       FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
-      LateId, ContinuedId, ChainId: string;
+      LateId, ContinuedId, ChainId, KeptFolders, KeptName: string;
     Store: TWebUIDatasetStore;
     Uploads: TWebUIUploadStore;
     Catalogue, Restarted: TWebUICheckpointCatalogue;
@@ -20405,6 +20690,108 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (JobResult().Find('classifier') is TJSONNull) and
         (Pos('changed', JobResult().Get('summary', '')) > 0),
         'classifiers: the queued job rejects a replaced held-out picture');
+    end;
+
+    // A training that fails after its first epoch keeps that epoch's network:
+    // listed, or in <folder>.kept when it cannot be listed.
+    procedure EarlyEndChecks();
+    var
+      ShadesId, Folder, Summary, AddedTempName: string;
+      Facts: TWebUITrainedClassifierFacts;
+      RecordObject: TJSONObject;
+
+      // Starts a training and waits for its first saved network; its folder.
+      function PartialOfTraining(Epochs: integer): string;
+      var
+        Name: string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          ShadesId + '", "batch_size": 4, "epochs": ' + IntToStr(Epochs) +
+          ', "flip": false, "layers": ' + csHandBuiltLayers + '}');
+        if not WaitEpochs(1) then exit;
+        for Name in FolderNames(ClassifiersDir).Split([',']) do
+          if ExtractFileExt(Name) = csWebUIPartialClassifierExtension then
+            Result := ClassifiersDir + Name + PathDelim;
+        // The result lists the epoch just before its network is saved.
+        while (Result <> '') and (GetTickCount64() - StartTick < 60000) and
+          not FileExists(Result + csWebUIClassifierModelFile) do Sleep(1);
+      end;
+
+      procedure CheckListedEarly(const Reason, CheckName: string);
+      var
+        ModelId: string;
+        IsLoaded: boolean;
+      begin
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        Summary := Outcome.Get('summary', '');
+        IsLoaded := false;
+        if Outcome.Find('classifier') is TJSONObject then
+        begin
+          ModelId := Outcome.Objects['classifier'].Get('id', '');
+          Folder := Catalogue.FindById(ModelId).SnapshotDir(0);
+          Facts := ReadTrainedClassifierFacts(Folder);
+          LoadTrainedClassifierNetwork(Folder, Facts).Free;
+          RecordObject := TJSONObject(uwebuioutputs.ReadJSONFile(
+            IncludeTrailingPathDelimiter(Folder) + csWebUIClassifierRecordFile));
+          IsLoaded := (Facts.BestEpoch = Outcome.Get('best_epoch', 0)) and
+            (Pos(Reason, RecordObject.Get('ended_early', '')) > 0) and
+            (Pos('fit.', FolderNames(Folder)) = 0);
+          RecordObject.Free;
+        end;
+        Check(IsLoaded and (Server.JobObject.Get('state', '') = 'done') and
+          (Pos('Training ended early after ', Summary) = 1) and
+          (Pos(Reason, Summary) > 0) and (Pos('Kept the network of epoch ',
+          Summary) > 0) and (Pos('nothing was kept', Summary) = 0) and
+          (Pos(Reason, Outcome.Get('ended_early', '')) > 0),
+          'classifiers: ' + CheckName + ' ends the training early and lists the' +
+          ' best network: ' + Summary);
+      end;
+
+      procedure CheckKeptUnlisted(const CheckName: string);
+      var
+        Entries: integer;
+      begin
+        Entries := Catalogue.Count();
+        Server.WaitJob(JobId, 'failed', 60000);
+        Summary := JobResult().Get('summary', '');
+        Folder := '';
+        if Pos('in the folder ', Summary) > 0 then
+          Folder := Copy(Summary, Pos('in the folder ', Summary) + 14, MaxInt);
+        SetLength(Folder, Max(0, Length(Folder) - 1));
+        Check((Server.JobObject.Get('state', '') = 'failed') and
+          (ExtractFileExt(Folder) = csWebUIKeptClassifierExtension) and
+          FileExists(Folder + PathDelim + csWebUIClassifierModelFile) and
+          (Catalogue.Count() = Entries) and
+          (Pos(csWebUIPartialClassifierExtension, FolderNames(ClassifiersDir)) = 0),
+          'classifiers: ' + CheckName + ' leaves the network in a .kept folder: ' +
+          Summary);
+        KeptFolders := KeptFolders + ExtractFileName(Folder) + ',';
+      end;
+
+    begin
+      // Four shades: the first epoch does not get all four right.
+      ShadesId := SmallDataset('Shades', ['s1', 's2', 's3', 's4']);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      ForceDirectories(PartialOfTraining(300) + csWebUIClassifierModelFile +
+        '.tmp');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      CheckListedEarly('could not be saved', 'a failed save of a better network');
+
+      ForceDirectories(PartialOfTraining(2) + csWebUIClassifierRecordFile + '.tmp');
+      CheckKeptUnlisted('a record that cannot be written');
+
+      AddedTempName := TempRoot + PathDelim + csWebUIAddedModelsFile + '.tmp';
+      ForceDirectories(AddedTempName);
+      PartialOfTraining(1);
+      CheckKeptUnlisted('a model list that cannot be written');
+      RemoveDir(AddedTempName);
+
+      if PartialOfTraining(50) <> '' then
+        RemoveFolderTree(Store.PartFolder(ShadesId, wdpTraining) + '000');
+      CheckListedEarly('000001.png', 'a deleted training picture');
+      Server.Handler.Options.TestStepDelayMs := 25;
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -21902,6 +22289,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if LateId <> '' then ClassifierCheckChecks();
       if LateId <> '' then ExplanationChecks();
       CheckTrainingSizes();
+      KeptFolders := '';
+      EarlyEndChecks();
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
@@ -22014,6 +22403,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'classifiers: a restart lists the trained classifier again and' +
           ' deletes a partial training folder and an unlisted trained one: ' +
           FolderNames(ClassifiersDir) + ' / ' + Answer);
+        IsSeen := KeptFolders <> '';
+        for KeptName in KeptFolders.TrimRight(',').Split([',']) do
+          IsSeen := IsSeen and FileExists(ClassifiersDir + KeptName + PathDelim +
+            csWebUIClassifierModelFile);
+        Check(IsSeen, 'classifiers: a restart leaves the .kept folders: ' +
+          KeptFolders);
       finally
         Restarted.Free;
       end;
@@ -23239,6 +23634,7 @@ begin
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

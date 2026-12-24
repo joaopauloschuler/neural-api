@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -742,9 +742,9 @@ that run (`PlannedStepCount`). With `mask_upload` the same job calls
 The pipeline class seeds the picture's sample noise (`SetSampleNoise`) and,
 at the first denoise phase, the step noise itself, because the tokenizer load
 and the UNet build also draw from the global `RandSeed`.
-`TWebUIImageFeature.CheckRequest` first checks the source (`IsCheckOnly`) and
-the mask (`CheckMask`, which decodes and fits it) and only then takes both
-uploads. `FitMask` and `FitStartImage` share the crop rectangle
+`CheckMaskedImageSourceRequest` (`uwebuiuploads`, shared with Erase) first checks
+the source (`IsCheckOnly`) and the mask (`CheckMaskUpload`, which decodes and fits
+it) and only then takes both uploads. `FitMask` and `FitStartImage` share the crop rectangle
 (`CentredCrop`). The library reads one pixel per latent cell, so
 `GenerateInpaint` marks every cell with a marked pixel whole; the job then
 restores the unmarked pixels with the exact mask (`PasteInpaintCrop`). It
@@ -754,11 +754,11 @@ routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Cut Out, Colorize, Blur Background and Find Objects share them all, Transcribe all but the image
+`DeleteSourceUpload`; Cut Out, Colorize, Blur Background, Find Objects and Erase share them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
-`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`, `detect`), and
+`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`), and
 `ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out,
-Colorize, Blur Background, Find Objects and Classify. `limits.edit` of the details reply is added by
+Colorize, Blur Background, Find Objects, Erase and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -817,7 +817,7 @@ which a restore names again.
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
 the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
-the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects share the bases
+the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
@@ -910,6 +910,18 @@ square, as the model was trained. `FindObjects` turns the boxes of
 (`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
+
+**Erase (`server/uwebuierase.pas`)**: `TWebUIEraseFeature` serves `POST /api/erase` for
+the entries of task `erase` (family `lama`) on the same bases, with a `CheckRequest` of
+its own because the marking must have the source's size. `TWebUIEraseJob` loads the
+entry into a `TWebUILaMaEraser`, kept in the slot between requests: LaMa at 224 × 224,
+always on the CPU. The box filter that makes the part smaller and `FitMaskPart` read the
+same pixels, so no colour of the erased thing reaches a pixel the net takes as known.
+`LaMaComposite` puts the known pixels back before the part is enlarged, and
+`PasteInpaintCrop` writes only the marked pixels. The net's memory is most of the peak,
+so a photo of 2048 × 2048 pixels adds only about 0.2 GB; the kept net holds about 2.1 GB.
+The selftest compares the filled pixels of `tests/fixtures/tiny_lama.safetensors` with
+a net without shared outputs, and erases a result again: it must not change.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
@@ -1014,12 +1026,15 @@ best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
-`OnEvaluate`) adds each epoch to the result, writes `classifier.nn` when the
-held-out accuracy is the best so far, and after the last epoch calls
-`TWebUIJob.EndCancel`, so a late Stop leaves the job done. The job then writes `categories.json` and `training.json`,
+`OnEvaluate`) adds each epoch to the result, replaces `classifier.nn` (through
+`classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
+`TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
+saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
+end. The job then writes `categories.json` and `training.json`,
 renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
-and it share `ListUserEntry`). An entry with such a source is
+and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
+folder to `<folder>.kept`. An entry with such a source is
 `IsTrainedByUser`: never downloaded, its files not deleted by `DELETE
 /api/checkpoints/<id>`, and `TWebUICheckpointFeature.RemoveTrainedEntry`
 deletes its folder when it is removed from the list. `LoadTrainedClassifier`
