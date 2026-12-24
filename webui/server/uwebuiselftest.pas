@@ -4824,6 +4824,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   // The grammars of the answer formats, on whole texts, without a model.
   procedure AnswerFormatChecks();
+  const
+    csObjectFormat = '"response_format": {"type": "json_object"}';
+    csSchema = '{"type": "object", "properties": {"'#$C3#$A9' \"\\":' +
+      ' {"type": "integer", "description": "d"}, "b": {"type": "string"}},' +
+      ' "required": ["'#$C3#$A9' \"\\"]}';
   var
     AcceptedText: string;     // of the choice under test, for the report
 
@@ -4860,6 +4865,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     function AcceptsList(const Text: string): boolean;
     begin
       Result := Accepts('"answer_format": "list"', Text);
+    end;
+
+    // "response_format" with Schema.
+    function SchemaFormat(const Schema: string): string;
+    begin
+      Result := '"response_format": {"type": "json_schema", "json_schema":' +
+        ' {"name": "Test-1_a", "strict": false, "schema": ' + Schema + '}}';
     end;
 
     // Each printable ASCII character and some longer ones, alone and in a
@@ -4923,6 +4935,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       not AcceptsJSON('[' + StringOfChar(' ', 17) + ']'),
       'chat: the JSON grammar accepts an object or a list and refuses control' +
       ' characters, bytes that are not UTF-8, bad escapes and loose commas');
+    Check(Accepts('"response_format": null, "answer_format": "yes_no"', 'Yes'),
+      'chat: "response_format": null counts as absent');
+    Check(Accepts(csObjectFormat, '{"a": [1]}') and Accepts(csObjectFormat, '{}')
+      and not Accepts(csObjectFormat, '[]') and
+      not Accepts(csObjectFormat, '{} '),
+      'chat: the json_object format accepts one object only');
+    Check(Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\": 7}') and
+      Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":7,"b":"x"}') and
+      not Accepts(SchemaFormat(csSchema), '{"b":"x"}') and
+      not Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":7,"c":1}') and
+      not Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":"7"}'),
+      'chat: a json_schema format accepts the objects of its schema only');
   end;
 
   // The chat feature end to end on tests/fixtures' tiny random-weight
@@ -5272,6 +5296,59 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' without a job: ' + Body);
     end;
 
+    // ErrorCode for a json_schema format whose "json_schema" object is Fields.
+    procedure CheckBadSchema(const Fields, ErrorCode: string);
+    begin
+      CheckBadFormat('/v1/chat/completions', '"response_format": {"type":' +
+        ' "json_schema", "json_schema": {' + Fields + '}}', ErrorCode);
+    end;
+
+    // Replies under a schema without free text end by themselves and match it.
+    procedure SchemaReplyChecks();
+    const
+      csFields = '"model": "tiny-chat", "max_tokens": 300, "response_format":' +
+        ' {"type": "json_schema", "json_schema": {"name": "weather",' +
+        ' "schema": {"type": "object", "properties": {' +
+        '"windy": {"type": "boolean"}, "unit \"'#$C3#$A9'\"": {"enum":' +
+        ' ["C", "F"]}, "days": {"type": "array", "items": {"type":' +
+        ' ["integer", "null"]}, "minItems": 1, "maxItems": 3}},' +
+        ' "required": ["unit \"'#$C3#$A9'\"", "days"]}}},';
+    var
+      ReplyPos, MemberPos: integer;
+      Answer: TJSONObject;
+      TemperatureUnit, Days: TJSONData;
+      IsMatch: boolean;
+    begin
+      for ReplyPos := 1 to 6 do
+      begin
+        Body := PostJSON('/v1/chat/completions', ChatBody(csFields,
+          'The weather, please'));
+        Answer := ParseJSONObject(ReplyContent(Body));
+        try
+          IsMatch := (Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+            (Answer <> nil);
+          if IsMatch then
+          begin
+            TemperatureUnit := Answer.Find('unit "'#$C3#$A9'"');
+            Days := Answer.Find('days');
+            IsMatch := (TemperatureUnit is TJSONString) and
+              ((TemperatureUnit.AsString = 'C') or (TemperatureUnit.AsString = 'F')) and
+              (Days is TJSONArray) and (Days.Count in [1..3]);
+            for MemberPos := 0 to Answer.Count - 1 do
+              IsMatch := IsMatch and ((Answer.Items[MemberPos] = TemperatureUnit) or
+                (Answer.Items[MemberPos] = Days) or
+                ((Answer.Names[MemberPos] = 'windy') and
+                (Answer.Items[MemberPos] is TJSONBoolean)));
+          end;
+          Check(IsMatch, 'chat: a json_schema answer ends and matches its' +
+            ' schema: ' + Body);
+        finally
+          Answer.Free;
+        end;
+      end;
+      CheckFreeAfterFormat('a json_schema answer');
+    end;
+
     procedure AnswerFormatReplyChecks();
     const
       csChatPath = '/v1/chat/completions';
@@ -5325,6 +5402,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'chat: "max_tokens" cuts a JSON answer: ' + Body);
       CheckFreeAfterFormat('an answer cut by its length');
 
+      SchemaReplyChecks();
       CheckReplyStop(csListStream, 'Tell me a story', 'EWebUIJobCancelled', 200);
       CheckFreeAfterFormat('a stopped answer');
 
@@ -5373,6 +5451,31 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ', "answer_choices": ["a", "b", "a"]', 'answer_choice_repeated');
       CheckBadFormat('/v1/completions', '"answer_format": "yes_no"',
         'answer_format_not_supported');
+      CheckBadFormat('/v1/completions', '"response_format": {"type": "text"}',
+        'answer_format_not_supported');
+      CheckBadFormat(csChatPath, '"answer_format": "json", "response_format":' +
+        ' {"type": "text"}', 'answer_format_conflict');
+      CheckBadFormat(csChatPath, '"response_format": "json_object"',
+        'response_format_invalid');
+      CheckBadFormat(csChatPath, '"response_format": {"type": "xml"}',
+        'response_format_invalid');
+      CheckBadFormat(csChatPath, '"response_format": {"type": "json_schema"}',
+        'response_format_invalid');
+      CheckBadSchema('"schema": {"type": "object"}', 'response_format_invalid');
+      CheckBadSchema('"name": "a b", "schema": {"type": "object"}',
+        'response_format_invalid');
+      CheckBadSchema('"name": "' + StringOfChar('a', 65) +
+        '", "schema": {"type": "object"}', 'response_format_invalid');
+      CheckBadSchema('"name": "a", "schema": true', 'response_format_invalid');
+      CheckBadSchema('"name": "a", "schema": {"type": "array"}',
+        'response_schema_not_supported');
+      CheckBadSchema('"name": "a", "schema": {"type": "object",' +
+        ' "properties": {"b": {"type": "string", "pattern": "x"}}}',
+        'response_schema_not_supported');
+      Check(Pos('#/properties/b: \"pattern\"', Body) > 0,
+        'chat: the refusal of a schema names the place and the keyword: ' + Body);
+      CheckBadSchema('"name": "a", "schema": {"type": "object", "title": "' +
+        StringOfChar('a', 16384) + '"}', 'response_schema_not_supported');
     end;
 
     // The probe holds the lane while a model switch waits ahead of this

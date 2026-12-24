@@ -673,6 +673,36 @@ free text.
 | `"list"` | 1 to 50 lines that start with `- `, without a line break at the end |
 | `"json"` | One JSON object or array |
 
+The route also accepts the OpenAI field `response_format`, not together with
+`answer_format`:
+
+| `response_format` | The reply |
+| --- | --- |
+| `null` or `{"type": "text"}` | Free text |
+| `{"type": "json_object"}` | One JSON object |
+| `{"type": "json_schema", "json_schema": {"name": "weather", "schema": {...}}}` | One JSON object that matches the schema, whatever `strict` says |
+
+The rules for `json_schema`:
+
+- `name` has 1 to 64 letters `A` to `Z` in either case, digits, `_` or `-`.
+- The root of `schema` has `"type": "object"`.
+- Supported: `type` (also a list of types), `properties`, `required`,
+  `additionalProperties` (`true` or `false`), `items`, `minItems`, `maxItems`,
+  `enum`, `const`, `anyOf`, and `$ref` to an entry of `$defs` or `definitions` at
+  the root, also a recursive one. `$ref`, `anyOf`, `enum` and `const` stand alone;
+  only `type` may stand beside `enum` or `const`.
+- `title`, `description`, `default`, `examples`, `$schema` and `$id` have no
+  effect. The server refuses every other keyword, for example `pattern`,
+  `minimum` and `oneOf`.
+- Without `additionalProperties` an object has only the members in `properties`.
+  JSON Schema itself would allow others.
+- The members of the reply come in the order of `properties`, others last.
+- Limits: 16 KiB for the schema without white space, 100 properties, 10 levels,
+  arrays of 100 items in `minItems` and `maxItems`, 100 values in an `enum` or
+  schemas in an `anyOf`, and 254 bytes for a name.
+
+The rules for all formats:
+
 - `answer_choices` holds 2 to 20 different texts of 1 to 100 UTF-8 bytes. A
   choice has no space at either end, line break, control character or
   text-direction mark.
@@ -680,8 +710,8 @@ free text.
   whole only when `finish_reason` is `stop`.
 - The format holds from the first token, so the reply has no reasoning, also for
   a model with `"reasoning_in_prompt": true`: the prompt turns reasoning off.
-- The server does not tell the model about the format: name the format or the
-  choices in the last message.
+- The server does not tell the model about the format: name the format, the
+  choices or the fields in the last message.
 
 | Status and `error.code` | When |
 | --- | --- |
@@ -690,7 +720,10 @@ free text.
 | 400 `answer_choices_count` | `answer_choices` is missing, not a list, or not 2 to 20 long |
 | 400 `answer_choice_invalid` | A choice breaks the rule above; the sentence gives its number |
 | 400 `answer_choice_repeated` | A choice repeats an earlier one |
-| 400 `answer_format_not_supported` | Either field sent to `/v1/completions`, or the tokenizer of the model has no single token that ends a reply (the job then fails) |
+| 400 `answer_format_conflict` | `answer_format` and `response_format` in one request |
+| 400 `response_format_invalid` | `response_format` or its `json_schema` has a wrong shape, `type` or `name` |
+| 400 `response_schema_not_supported` | The schema breaks a rule or limit above; the sentence names the place and the keyword |
+| 400 `answer_format_not_supported` | One of these fields sent to `/v1/completions`, or the tokenizer of the model has no single token that ends a reply (the job then fails) |
 
 Both routes use job kind `chat` and detail `N tokens` while generating.
 As in ChatServer, whole replies and the `stream_options.include_usage`

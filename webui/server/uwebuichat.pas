@@ -28,7 +28,8 @@ Coded by Claude (AI).
 //   POST /api/chat/stop        {"request_id": id} -> cancels that reply's job
 //   GET  /api/chat/defaults/<id>  the sampling defaults and context length of id
 //   POST /v1/chat/completions  and POST /v1/completions (streamed or not);
-//        a chat request may ask for an answer format (TWebUIAnswerFormat)
+//        a chat request may ask for an answer format (TWebUIAnswerFormat or
+//        the OpenAI field "response_format")
 //   GET  /v1/models            the chat entries that are on disk
 // The HTTP thread of a completion checks the request, borrows the picture
 // and sound uploads its image_upload / audio_upload parts name (the store
@@ -259,14 +260,15 @@ function ReadUploadParts(RequestObject: TJSONObject;
 // wafChoices only, are checked by ReadAnswerFormat.
 function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
   const Choices: TStringArray): string;
-// Reads "answer_format" and "answer_choices" into the grammar of the reply.
+// Reads "answer_format" and "answer_choices", or "response_format", into the
+// grammar of the reply.
 function ReadAnswerFormat(RequestObject: TJSONObject;
   out GBNFText, ErrorCode, ErrMsg: string): boolean;
 
 implementation
 
 uses
-  neuralvolume, neuraldatasets, neuralpretrained,
+  neuralvolume, neuraldatasets, neuralpretrained, neuraldecode,
   neuralgemma4mm;
 
 const
@@ -288,31 +290,19 @@ const
   csAnswerFormatNames: array[TWebUIAnswerFormat] of string = ('', 'yes_no',
     'choices', 'list', 'json');
   csAnswerFormatNotSupported = 'answer_format_not_supported';
-  // One UTF-8 character above ASCII, C1 controls and surrogates left out.
-  csWideCharacterRules =
-    'wide ::= "'#$C2'" ['#$A0'-'#$BF'] | ['#$C3'-'#$DF'] cont' +
-    ' | "'#$E0'" ['#$A0'-'#$BF'] cont' +
-    ' | ['#$E1'-'#$EC#$EE#$EF'] cont cont | "'#$ED'" ['#$80'-'#$9F'] cont' +
-    ' | "'#$F0'" ['#$90'-'#$BF'] cont cont' +
-    ' | ['#$F1'-'#$F3'] cont cont cont | "'#$F4'" ['#$80'-'#$8F'] cont cont'#10 +
-    'cont ::= ['#$80'-'#$BF']'#10;
   // "- " lines that start with something other than a space. %d = lines after
   // the first.
   csListGrammar =
     'root ::= item ("\n" item){0,%d}'#10 +
-    'item ::= "- " ([!-~] | wide) ([ -~] | wide)*'#10 + csWideCharacterRules;
-  // RFC 8259 with bounded white space and numbers, so neither can go on forever.
-  csJSONGrammar =
-    'root ::= object | array'#10 +
-    'object ::= "{" ws (pair ("," ws pair)*)? "}"'#10 +
-    'pair ::= string ":" ws value'#10 +
-    'array ::= "[" ws (value ("," ws value)*)? "]"'#10 +
-    'value ::= (object | array | string | number | "true" | "false" | "null") ws'#10 +
-    'string ::= "\"" ([ !#-\[\]-~] | wide | "\\" escape)* "\""'#10 +
-    'escape ::= ["\\/bfnrt] | "u" [0-9a-fA-F]{4}'#10 +
-    'number ::= "-"? ("0" | [1-9] [0-9]{0,15}) ("." [0-9]{1,16})?' +
-    ' ([eE] [-+]? [0-9]{1,2})?'#10 +
-    'ws ::= [ \n]{0,16}'#10 + csWideCharacterRules;
+    'item ::= "- " ([!-~] | wide) ([ -~] | wide)*'#10 +
+    csGBNFWideCharacterRules;
+  csJSONGrammar = 'root ::= object | array'#10 + csGBNFJSONRules;
+  csJSONObjectGrammar = 'root ::= object'#10 + csGBNFJSONRules;
+
+  csResponseFormatField = 'response_format';
+  csResponseFormatInvalid = 'response_format_invalid';
+  csResponseSchemaNotSupported = 'response_schema_not_supported';
+  csResponseSchemaMaxNameBytes = 64;
 
 var
   // Completion ids ("chatcmpl-N") count across the per-request handlers.
@@ -560,9 +550,93 @@ begin
   end;
 end;
 
+// The "response_format" of a request, nil when it is absent or null.
+function SentResponseFormat(RequestObject: TJSONObject): TJSONData;
+begin
+  Result := RequestObject.Find(csResponseFormatField);
+  if (Result <> nil) and (Result.JSONType = jtNull) then Result := nil;
+end;
+
+// Reads the OpenAI field "response_format" into the grammar of the reply; '' in
+// ErrorCode means that it is fine.
+procedure ReadResponseFormat(FormatNode: TJSONData;
+  out GBNFText, ErrorCode, ErrMsg: string);
+var
+  TypeNode, SchemaNode, NameNode: TJSONData;
+  SchemaFormat: TJSONObject;
+  FormatType, SchemaName, SchemaText: string;
+  IsNameValid: boolean;
+  NameChar: char;
+
+  procedure Refuse(const ACode, AText: string);
+  begin
+    ErrorCode := ACode;
+    ErrMsg := AText;
+  end;
+
+begin
+  GBNFText := '';
+  ErrorCode := '';
+  ErrMsg := '';
+  FormatType := '';
+  if FormatNode is TJSONObject then
+  begin
+    TypeNode := TJSONObject(FormatNode).Find('type');
+    if TypeNode is TJSONString then FormatType := TypeNode.AsString;
+  end;
+  case FormatType of
+    'text': exit;
+    'json_object':
+      begin
+        GBNFText := csJSONObjectGrammar;
+        exit;
+      end;
+    'json_schema': ;
+  else
+    Refuse(csResponseFormatInvalid, '"response_format" must be null or an' +
+      ' object with "type": "text", "json_object" or "json_schema".');
+    exit;
+  end;
+
+  NameNode := nil;
+  SchemaNode := nil;
+  if TJSONObject(FormatNode).Find('json_schema') is TJSONObject then
+  begin
+    SchemaFormat := TJSONObject(FormatNode).Objects['json_schema'];
+    NameNode := SchemaFormat.Find('name');
+    SchemaNode := SchemaFormat.Find('schema');
+  end;
+  SchemaName := '';
+  if NameNode is TJSONString then SchemaName := NameNode.AsString;
+  IsNameValid := (SchemaName <> '') and
+    (Length(SchemaName) <= csResponseSchemaMaxNameBytes);
+  for NameChar in SchemaName do
+    IsNameValid := IsNameValid and
+      (NameChar in ['A'..'Z', 'a'..'z', '0'..'9', '_', '-']);
+  if not IsNameValid then
+    Refuse(csResponseFormatInvalid, Format('"response_format.json_schema.name"' +
+      ' must be a text of 1 to %d letters A to Z, digits, "_" or "-".',
+      [csResponseSchemaMaxNameBytes]))
+  else if not (SchemaNode is TJSONObject) then
+    Refuse(csResponseFormatInvalid, '"response_format.json_schema.schema" must' +
+      ' be a JSON Schema object.')
+  else
+  begin
+    SchemaText := SchemaNode.FormatJSON(AsCompressedJSON);
+    ErrMsg := JSONSchemaProblem(SchemaText);
+    TypeNode := TJSONObject(SchemaNode).Find('type');
+    if (ErrMsg = '') and
+      not ((TypeNode is TJSONString) and (TypeNode.AsString = 'object')) then
+      ErrMsg := 'The root of the JSON Schema must have "type": "object".';
+    if ErrMsg = '' then GBNFText := CompileJSONSchemaToGBNF(SchemaText)
+    else ErrorCode := csResponseSchemaNotSupported;
+  end;
+end;
+
 function ReadAnswerFormat(RequestObject: TJSONObject;
   out GBNFText, ErrorCode, ErrMsg: string): boolean;
 var
+  ResponseFormatNode: TJSONData;
   FormatNode, ChoicesNode: TJSONData;
   AnswerFormat, NamedFormat: TWebUIAnswerFormat;
   Choices: TStringArray;
@@ -584,6 +658,10 @@ begin
   AnswerFormat := wafFreeText;
   Choices := nil;
   FormatNode := RequestObject.Find(csAnswerFormatField);
+  ResponseFormatNode := SentResponseFormat(RequestObject);
+  if (FormatNode <> nil) and (ResponseFormatNode <> nil) then
+    exit(Refuse('answer_format_conflict', 'Send "answer_format" or' +
+      ' "response_format", not both.'));
   if FormatNode is TJSONString then
     for NamedFormat := wafYesNo to High(TWebUIAnswerFormat) do
       if FormatNode.AsString = csAnswerFormatNames[NamedFormat] then
@@ -625,7 +703,12 @@ begin
       Choices := Concat(Choices, [Choice]);
     end;
   end;
-  GBNFText := AnswerFormatGrammar(AnswerFormat, Choices);
+  if ResponseFormatNode <> nil then
+  begin
+    ReadResponseFormat(ResponseFormatNode, GBNFText, ErrorCode, ErrMsg);
+    Result := ErrorCode = '';
+  end
+  else GBNFText := AnswerFormatGrammar(AnswerFormat, Choices);
 end;
 
 // The upload ids of Attachments, in order.
@@ -1302,12 +1385,13 @@ begin
     Result := RequestObject.Find('prompt') is TJSONString;
     if not Result then ErrMsg := '"prompt" must be a string'
     else if (RequestObject.Find(csAnswerFormatField) <> nil) or
-      (RequestObject.Find(csAnswerChoicesField) <> nil) then
+      (RequestObject.Find(csAnswerChoicesField) <> nil) or
+      (SentResponseFormat(RequestObject) <> nil) then
     begin
       Result := false;
       ErrorCode := csAnswerFormatNotSupported;
-      ErrMsg := '"answer_format" and "answer_choices" work only with POST' +
-        ' /v1/chat/completions.';
+      ErrMsg := '"answer_format", "answer_choices" and "response_format"' +
+        ' work only with POST /v1/chat/completions.';
     end;
   end;
   if Result then

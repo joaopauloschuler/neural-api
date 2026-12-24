@@ -2506,33 +2506,67 @@ function NeedleInHaystackReport(NN: TNNet;
 // ---------------------------------------------------------------------------
 // JSON-SCHEMA -> GBNF compiler for structured / function-calling output.
 //
-// Parses a JSON Schema (the OpenAI-function-call / structured-output subset)
-// and EMITS a GBNF grammar string the existing TNNetGrammar consumes, so a
-// model can be constrained to emit ONLY schema-valid JSON (see
-// CreateJSONSchemaConstraint). Parsing uses the repo's TJSONParser(s,[])
-// convention (NOT GetJSON) so UTF-8 bytes survive intact.
+// CompileJSONSchemaToGBNF turns a JSON Schema into a grammar for TNNetGrammar,
+// so a model can write only JSON that the schema allows (see
+// CreateJSONSchemaConstraint). JSONSchemaProblem tells whether the grammar
+// holds a value to the whole schema: call it first for a schema from outside.
 //
-// SUPPORTED SUBSET (v1):
-//   - object: "properties" emit ordered prop rules; "required" controls which
-//     props are optional (a non-required prop and its trailing comma are wrapped
-//     in '?'); additionalProperties:false (the default here) emits no open tail,
-//     additionalProperties:true (or a schema) allows arbitrary extra members.
-//   - array: "items" schema, "minItems"/"maxItems" -> explicit repetition (a
-//     bounded count desugared to required + optional element slots).
-//   - string: plain quoted string; "enum" -> alternation of quoted literals;
-//     "pattern" -> a single character-class rule (the chars inside the FIRST
-//     [...] of the regex; full regex is out of scope).
-//   - number / integer / boolean / null primitives.
-//   - anyOf / oneOf -> alternation of the branch grammars (treated alike; v1
-//     does not enforce oneOf's exactly-one semantics).
-//   - $ref "#/$defs/Name" (and legacy "#/definitions/Name") + $defs/definitions
-//     -> named rules, enabling recursion.
+// SUPPORTED (JSONSchemaProblem returns ''):
+//   - object: "properties" in declared order, "required", and
+//     "additionalProperties" true or false. An absent "additionalProperties"
+//     counts as false, unlike in JSON Schema. Other members come last.
+//   - array: "items", "minItems", "maxItems".
+//   - string / number / integer / boolean / null, and a list of types.
+//   - "enum" and "const", with or without "type"; anyOf.
+//   - "$ref" to "#/$defs/Name" or "#/definitions/Name", recursion included.
+//   - "title", "description", "default", "examples", "$schema" and "$id" have
+//     no effect. {} is any JSON value.
 //
-// OUT OF SCOPE for v1 (documented, not enforced): allOf, format validators
-// (date-time/email/uuid/...), and numeric minimum/maximum/multipleOf bound
-// enforcement (numbers are matched structurally, not range-checked). An empty
-// or unrecognised schema falls back to the permissive JSON value rule.
+// A schema outside that list still compiles, but the grammar may allow more
+// than the schema: oneOf counts as anyOf, "pattern" as the first [...] class of
+// the regex, and an unknown keyword as absent. A cycle of "$ref" and "anyOf"
+// alone gives a grammar that never ends: do not run it.
 // Coded by Claude (AI).
+
+const
+  // Bounds of JSONSchemaProblem. Choices: the values of one "enum" or the
+  // schemas of one "anyOf".
+  csJSONSchemaMaxBytes = 16384;
+  csJSONSchemaMaxProperties = 100;
+  csJSONSchemaMaxDepth = 10;
+  csJSONSchemaMaxItems = 100;
+  csJSONSchemaMaxChoices = 100;
+
+  // GBNF rule "wide": one UTF-8 character above ASCII, C1 controls and
+  // surrogates left out.
+  csGBNFWideCharacterRules =
+    'wide ::= "'#$C2'" ['#$A0'-'#$BF'] | ['#$C3'-'#$DF'] cont' +
+    ' | "'#$E0'" ['#$A0'-'#$BF'] cont' +
+    ' | ['#$E1'-'#$EC#$EE#$EF'] cont cont | "'#$ED'" ['#$80'-'#$9F'] cont' +
+    ' | "'#$F0'" ['#$90'-'#$BF'] cont cont' +
+    ' | ['#$F1'-'#$F3'] cont cont cont | "'#$F4'" ['#$80'-'#$8F'] cont cont'#10 +
+    'cont ::= ['#$80'-'#$BF']'#10;
+  // GBNF rules for RFC 8259 JSON without a root: "any" is a value. White space
+  // and numbers are bounded, so neither can go on forever.
+  csGBNFJSONRules =
+    'any ::= object | array | string | number | boolean | null'#10 +
+    'object ::= "{" ws (pair ("," ws pair)*)? "}"'#10 +
+    'pair ::= string ws ":" ws any ws'#10 +
+    'array ::= "[" ws (any ws ("," ws any ws)*)? "]"'#10 +
+    'string ::= "\"" char* "\""'#10 +
+    'char ::= [ !#-\[\]-~] | wide | "\\" escape'#10 +
+    'escape ::= ["\\/bfnrt] | "u" [0-9a-fA-F]{4}'#10 +
+    'number ::= integer ("." [0-9]{1,16})? ([eE] [-+]? [0-9]{1,2})?'#10 +
+    'integer ::= "-"? ("0" | [1-9] [0-9]{0,15})'#10 +
+    'boolean ::= "true" | "false"'#10 +
+    'null ::= "null"'#10 +
+    'ws ::= [ \n]{0,16}'#10 + csGBNFWideCharacterRules;
+
+// The first thing in SchemaJSON that CompileJSONSchemaToGBNF does not hold a
+// value to, or a bound above, as a sentence with its path; '' when all is fine.
+function JSONSchemaProblem(const SchemaJSON: string): string;
+
+// The GBNF grammar of the compact or spaced JSON texts that SchemaJSON allows.
 function CompileJSONSchemaToGBNF(const SchemaJSON: string): string;
 
 // Convenience: compile SchemaJSON to GBNF and wrap it in a
@@ -4775,80 +4809,228 @@ end;
 
 { JSON-Schema -> GBNF compiler }
 
-// Stateful single-pass compiler: walks a parsed JSON Schema tree and appends
-// GBNF rule definitions to a builder, returning the rule NAME each node should
-// be referenced by. The fixed primitive rules (string/number/.../value, and
-// the optional-whitespace 'ws') are emitted once, lazily. $defs are pre-bound
-// to rule names so a $ref forward-references them (recursion -> the pushdown
-// stack). Everything is desugared into the GBNF subset TNNetGrammar accepts
-// (sequence/alternation/literals/classes/'?'/'*'/'+'/refs); no construct the
-// grammar can't parse is ever emitted. Coded by Claude (AI).
+const
+  // Longest literal in one rule body: longer ones go into groups, because a
+  // body holds at most KGrammarStride elements.
+  csGBNFLiteralChunkBytes = 1000;
+  csJSONSchemaTypes: array[0..6] of string = ('object', 'array', 'string',
+    'number', 'integer', 'boolean', 'null');
+  csJSONSchemaAnnotations: array[0..5] of string = ('title', 'description',
+    'default', 'examples', '$schema', '$id');
+  csJSONSchemaKeywords: array[0..12] of string = ('type', 'properties',
+    'required', 'additionalProperties', 'items', 'minItems', 'maxItems', 'enum',
+    'const', 'anyOf', '$ref', '$defs', 'definitions');
+  // The keywords that name the instances of a schema by themselves.
+  csJSONSchemaWholeKeywords: array[0..3] of string = ('$ref', 'anyOf', 'enum',
+    'const');
+
 type
+  // Walks a parsed JSON Schema and appends one GBNF rule per node; the shared
+  // rules are csGBNFJSONRules. A $ref binds its rule name before it compiles
+  // the definition, so recursion ends there. Coded by Claude (AI).
   TJSONSchemaCompiler = class(TObject)
     private
+      FRoot: TJSONData;             // the parsed schema (not owned)
       FRules: TStringList;          // emitted "name ::= body" lines (ordered)
-      FAnonCount: integer;          // anon rule counter for inline subschemas
-      FDefRuleName: TStringList;    // def name -> emitted rule name (memo)
-      FHaveWS, FHaveStr, FHaveNum, FHaveInt, FHaveBool, FHaveNull,
-        FHaveValue: boolean;       // primitive-rule emitted flags
+      FAnonCount: integer;          // makes every emitted name unique
+      FDefRuleNames: TStringList;   // rule names; Objects: definition nodes
       function NewAnonName(const Hint: string): string;
       procedure Emit(const Name, Body: string);
-      // Lazily emit and return the name of each shared primitive rule.
-      function WSRule(): string;
-      function StringRule(): string;
-      function NumberRule(): string;
-      function IntegerRule(): string;
-      function BoolRule(): string;
-      function NullRule(): string;
-      function ValueRule(): string;
-      // Quotes S as a GBNF "..." literal (escaping " and \).
-      function GBNFLiteral(const S: string): string;
+      // The rule that matches one of Alternates, each a rule name or a group.
+      function EmitAlternation(Alternates: TStringList;
+        const Hint: string): string;
+      // What follows the first Depth characters of a member name that is none of
+      // Declared, which all share those characters.
+      function EmitOtherNameTail(const Declared: TStringArray;
+        Depth: integer): string;
       function CompileObject(Obj: TJSONObject; const Hint: string): string;
       function CompileArray(Obj: TJSONObject; const Hint: string): string;
       function CompileStringNode(Obj: TJSONObject; const Hint: string): string;
       function CompileEnum(Arr: TJSONArray; const Hint: string): string;
       function CompileAnyOf(Arr: TJSONArray; const Hint: string): string;
       function CompileRef(const Ref: string): string;
+      function CompileType(Obj: TJSONObject; const TypeName,
+        Hint: string): string;
     public
-      FDefs: TJSONObject;           // $defs/definitions block (not owned)
-      constructor Create();
+      constructor Create(ARoot: TJSONData);
       destructor Destroy(); override;
       // Compiles one schema node to a rule and returns its NAME (a referenceable
-      // GBNF symbol). Hint seeds a readable anon-rule name.
+      // GBNF symbol). Hint seeds a readable rule name.
       function Compile(Node: TJSONData; const Hint: string): string;
-      // The accumulated "root ::= ..." grammar text (root first).
+      // The whole grammar text, root first.
       function Grammar(const RootRuleName: string): string;
   end;
 
-constructor TJSONSchemaCompiler.Create();
+// Parses SchemaJSON, raw UTF-8 or escaped. fpjson needs a widestring manager
+// for an escape above ASCII, so this decodes those first.
+function ParseJSONSchema(const SchemaJSON: string): TJSONData;
+var
+  Decoded: string;
+  CharPos, EscapeLen, HexLen: integer;
+  CodePoint: cardinal;
+begin
+  Decoded := '';
+  CharPos := 1;
+  while CharPos <= Length(SchemaJSON) do
+  begin
+    EscapeLen := 1;
+    if SchemaJSON[CharPos] = '\' then
+    begin
+      EscapeLen := 2;
+      if (Copy(SchemaJSON, CharPos + 1, 1) = 'u') and
+        HFReadUnicodeEscape(SchemaJSON, CharPos + 2, CodePoint, HexLen) and
+        (CodePoint >= 128) then
+      begin
+        Decoded := Decoded + CodePointToUTF8(CodePoint);
+        Inc(CharPos, 2 + HexLen);
+        continue;
+      end;
+    end;
+    Decoded := Decoded + Copy(SchemaJSON, CharPos, EscapeLen);
+    Inc(CharPos, EscapeLen);
+  end;
+  Result := HFParseJSONRaw(Decoded);
+end;
+
+// The node "#/$defs/Name" or "#/definitions/Name" names, nil when there is none.
+function JSONSchemaDefinition(Root: TJSONData; const Ref: string): TJSONData;
+var
+  Block: TJSONData;
+  BlockName, DefName: string;
+begin
+  Result := nil;
+  if not (Root is TJSONObject) then exit;
+  for BlockName in TStringArray.Create('$defs', 'definitions') do
+    if Copy(Ref, 1, Length(BlockName) + 3) = '#/' + BlockName + '/' then
+    begin
+      Block := TJSONObject(Root).Find(BlockName);
+      DefName := Copy(Ref, Length(BlockName) + 4, Length(Ref));
+      DefName := StringReplace(DefName, '~1', '/', [rfReplaceAll]);
+      DefName := StringReplace(DefName, '~0', '~', [rfReplaceAll]);
+      if Block is TJSONObject then Result := TJSONObject(Block).Find(DefName);
+      exit;
+    end;
+end;
+
+function QuotedJSONString(const S: string): string;
+begin
+  Result := '"' + StringToJSONString(S) + '"';
+end;
+
+// Node as compact JSON. fpjson writes a float with 17 digits and an exponent;
+// this writes the short form when it reads back as the same number.
+function CompactJSONLiteral(Node: TJSONData): string;
+var
+  ItemPos: integer;
+  PointFormat: TFormatSettings;
+  ReadBack: double; // StrToFloatDef gives an extended, which never compares equal
+begin
+  case Node.JSONType of
+    jtString: Result := QuotedJSONString(Node.AsString);
+    jtBoolean: if Node.AsBoolean then Result := 'true' else Result := 'false';
+    jtNull: Result := 'null';
+    jtArray, jtObject:
+      begin
+        Result := '';
+        for ItemPos := 0 to Node.Count - 1 do
+        begin
+          if ItemPos > 0 then Result := Result + ',';
+          if Node.JSONType = jtObject then
+            Result := Result +
+              QuotedJSONString(TJSONObject(Node).Names[ItemPos]) + ':';
+          Result := Result + CompactJSONLiteral(Node.Items[ItemPos]);
+        end;
+        if Node.JSONType = jtArray then Result := '[' + Result + ']'
+        else Result := '{' + Result + '}';
+      end;
+  else
+    Result := Node.AsJSON;
+    if Node is TJSONFloatNumber then
+    begin
+      PointFormat := DefaultFormatSettings;
+      PointFormat.DecimalSeparator := '.';
+      Result := FloatToStrF(Node.AsFloat, ffGeneral, 15, 0, PointFormat);
+      ReadBack := StrToFloatDef(Result, 0, PointFormat);
+      if ReadBack <> Node.AsFloat then Result := Node.AsJSON;
+    end;
+  end;
+end;
+
+// S as GBNF "..." literals; S holds no control characters.
+function GBNFLiteral(const S: string): string;
+var
+  ChunkStart: integer;
+
+  function Quoted(const Chunk: string): string;
+  begin
+    Result := '"' + StringReplace(StringReplace(Chunk, '\', '\\',
+      [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
+  end;
+
+begin
+  if Length(S) <= csGBNFLiteralChunkBytes then exit(Quoted(S));
+  Result := '';
+  ChunkStart := 1;
+  while ChunkStart <= Length(S) do
+  begin
+    Result := Result + '(' +
+      Quoted(Copy(S, ChunkStart, csGBNFLiteralChunkBytes)) + ') ';
+    Inc(ChunkStart, csGBNFLiteralChunkBytes);
+  end;
+end;
+
+// The names in a "type" node: a text or a list of texts.
+function JSONSchemaTypeNames(TypeNode: TJSONData): TStringArray;
+var
+  ItemPos: integer;
+begin
+  Result := nil;
+  if TypeNode is TJSONString then Result := [TypeNode.AsString]
+  else if TypeNode is TJSONArray then
+    for ItemPos := 0 to TypeNode.Count - 1 do
+      if TypeNode.Items[ItemPos] is TJSONString then
+        Result := Concat(Result, [TypeNode.Items[ItemPos].AsString]);
+end;
+
+function IsNameInList(const Name: string; const List: array of string): boolean;
+var
+  ListPos: integer;
+begin
+  Result := true;
+  for ListPos := 0 to High(List) do
+    if List[ListPos] = Name then exit;
+  Result := false;
+end;
+
+constructor TJSONSchemaCompiler.Create(ARoot: TJSONData);
 begin
   inherited Create();
+  FRoot := ARoot;
   FRules := TStringList.Create();
-  FDefRuleName := TStringList.Create();
-  FAnonCount := 0;
+  FDefRuleNames := TStringList.Create();
 end;
 
 destructor TJSONSchemaCompiler.Destroy();
 begin
-  FDefRuleName.Free;
+  FDefRuleNames.Free;
   FRules.Free;
   inherited Destroy();
 end;
 
 function TJSONSchemaCompiler.NewAnonName(const Hint: string): string;
+const
+  csMaxHintBytes = 40;
 var
-  Clean: string;
-  I, LenHint: integer;
+  CharPos: integer;
 begin
-  // Keep only [A-Za-z0-9_] from the hint so the name is a legal GBNF symbol.
-  Clean := '';
-  LenHint := Length(Hint);
-  for I := 1 to LenHint do
-    if Hint[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']
-    then Clean := Clean + Hint[I];
-  if Clean = '' then Clean := 'r';
+  // The number keeps the name apart from the rules of csGBNFJSONRules.
+  Result := '';
+  for CharPos := 1 to Min(Length(Hint), csMaxHintBytes) do
+    if Hint[CharPos] in ['A'..'Z', 'a'..'z', '0'..'9', '_'] then
+      Result := Result + Hint[CharPos];
+  if (Result = '') or (Result[1] in ['0'..'9']) then Result := 'r' + Result;
   Inc(FAnonCount);
-  Result := Clean + '_' + IntToStr(FAnonCount);
+  Result := Result + '_' + IntToStr(FAnonCount);
 end;
 
 procedure TJSONSchemaCompiler.Emit(const Name, Body: string);
@@ -4856,179 +5038,137 @@ begin
   FRules.Add(Name + ' ::= ' + Body);
 end;
 
-function TJSONSchemaCompiler.WSRule(): string;
-begin
-  Result := 'ws';
-  if not FHaveWS then
-  begin
-    // Optional insignificant JSON whitespace.
-    Emit('ws', '[ ' + #9 + #10 + #13 + ']*');
-    FHaveWS := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.StringRule(): string;
-begin
-  Result := 'jstring';
-  if not FHaveStr then
-  begin
-    // A JSON string: quote, any non-control-non-"-non-\ char or an escape,
-    // quote. Mirrors the free-form JSON constraint's string acceptance.
-    Emit('jstring',
-      '"\"" ( [^"\\] | "\\" ["\\/bfnrt] )* "\""');
-    FHaveStr := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.NumberRule(): string;
-begin
-  Result := 'jnumber';
-  if not FHaveNum then
-  begin
-    // Optional sign, integer part, optional fraction, optional exponent.
-    Emit('jnumber',
-      '"-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [-+]? [0-9]+)?');
-    FHaveNum := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.IntegerRule(): string;
-begin
-  Result := 'jinteger';
-  if not FHaveInt then
-  begin
-    Emit('jinteger', '"-"? ("0" | [1-9] [0-9]*)');
-    FHaveInt := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.BoolRule(): string;
-begin
-  Result := 'jbool';
-  if not FHaveBool then
-  begin
-    Emit('jbool', '"true" | "false"');
-    FHaveBool := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.NullRule(): string;
-begin
-  Result := 'jnull';
-  if not FHaveNull then
-  begin
-    Emit('jnull', '"null"');
-    FHaveNull := true;
-  end;
-end;
-
-function TJSONSchemaCompiler.ValueRule(): string;
-begin
-  // Permissive any-JSON-value fallback (schema-less / unknown node). Recursive
-  // through arrays/objects via the pushdown stack.
-  Result := 'jvalue';
-  if not FHaveValue then
-  begin
-    FHaveValue := true; // set first: the body references jvalue (recursion)
-    Emit('jvalue',
-      StringRule() + ' | ' + NumberRule() + ' | ' + BoolRule() + ' | ' +
-      NullRule() + ' | jvarray | jvobject');
-    Emit('jvarray',
-      '"[" ' + WSRule() + ' ( jvalue ' + WSRule() +
-      ' ("," ' + WSRule() + ' jvalue ' + WSRule() + ')* )? "]"');
-    Emit('jvmember', StringRule() + ' ' + WSRule() + ' ":" ' + WSRule() +
-      ' jvalue');
-    Emit('jvobject',
-      '"{" ' + WSRule() + ' ( jvmember ' + WSRule() +
-      ' ("," ' + WSRule() + ' jvmember ' + WSRule() + ')* )? "}"');
-  end;
-end;
-
-function TJSONSchemaCompiler.GBNFLiteral(const S: string): string;
+function TJSONSchemaCompiler.EmitAlternation(Alternates: TStringList;
+  const Hint: string): string;
 var
-  I, LenS: integer;
+  AlternatePos: integer;
+  Body: string;
 begin
-  Result := '"';
-  LenS := Length(S);
-  for I := 1 to LenS do
+  Body := '';
+  for AlternatePos := 0 to Alternates.Count - 1 do
   begin
-    if (S[I] = '"') or (S[I] = '\') then Result := Result + '\';
-    Result := Result + S[I];
+    if AlternatePos > 0 then Body := Body + ' | ';
+    Body := Body + Alternates[AlternatePos];
   end;
-  Result := Result + '"';
+  Result := NewAnonName(Hint);
+  Emit(Result, Body);
+end;
+
+function TJSONSchemaCompiler.EmitOtherNameTail(const Declared: TStringArray;
+  Depth: integer): string;
+const
+  csAnyTail = ' char* "\""';
+var
+  NextChars, FreeChars: set of char;
+  IsDeclared, HasWideNext: boolean;
+  Name, Body, CharClass: string;
+  Sharing: TStringArray;
+  C, RunEnd: char;
+begin
+  NextChars := [];
+  IsDeclared := false;
+  HasWideNext := false;
+  for Name in Declared do
+    if Length(Name) = Depth then IsDeclared := true
+    else if Name[Depth + 1] >= #128 then HasWideNext := true
+    else Include(NextChars, Name[Depth + 1]);
+  // An escape could spell a declared name, so none stands before the first
+  // difference; nor does a wide character where a declared name has one.
+  FreeChars := [' '..'~'] - ['"', '\'] - NextChars;
+  CharClass := '';
+  C := ' ';
+  while C <= '~' do
+  begin
+    if C in FreeChars then
+    begin
+      RunEnd := C;
+      while Succ(RunEnd) in FreeChars do RunEnd := Succ(RunEnd);
+      if C in ['a'..'z', 'A'..'Z', '0'..'9'] then CharClass := CharClass + C
+      else CharClass := CharClass + '\' + C;
+      if RunEnd > C then
+        if RunEnd in ['a'..'z', 'A'..'Z', '0'..'9'] then
+          CharClass := CharClass + '-' + RunEnd
+        else CharClass := CharClass + '-\' + RunEnd;
+      C := RunEnd;
+    end;
+    C := Succ(C);
+  end;
+  Body := '[' + CharClass + ']' + csAnyTail;
+  if not HasWideNext then Body := Body + ' | wide' + csAnyTail;
+  if not IsDeclared then Body := Body + ' | "\""';
+  for C in NextChars - ['"', '\', #0..#31, #127] do
+  begin
+    Sharing := nil;
+    for Name in Declared do
+      if (Length(Name) > Depth) and (Name[Depth + 1] = C) then
+        Sharing := Concat(Sharing, [Name]);
+    Body := Body + ' | "' + C + '" ' + EmitOtherNameTail(Sharing, Depth + 1);
+  end;
+  Result := NewAnonName('other_name');
+  Emit(Result, Body);
 end;
 
 function TJSONSchemaCompiler.CompileRef(const Ref: string): string;
 var
-  DefName: string;
-  P, Idx: integer;
-  Node: TJSONData;
+  DefPos: integer;
+  Definition: TJSONData;
 begin
-  // Resolve "#/$defs/Name" or legacy "#/definitions/Name" to a named rule.
-  P := LastDelimiter('/', Ref);
-  DefName := Copy(Ref, P + 1, Length(Ref));
-  // Already bound? (memoised so a recursive $ref does not re-expand.)
-  Idx := FDefRuleName.IndexOfName(DefName);
-  if Idx >= 0 then exit(FDefRuleName.ValueFromIndex[Idx]);
-  if (FDefs = nil) or (FDefs.IndexOfName(DefName) < 0) then
-    // Unknown $ref -> permissive value (keeps the grammar well-formed).
-    exit(ValueRule());
-  // Bind the name BEFORE compiling so a self-recursive def references itself.
-  Result := 'def_' + NewAnonName(DefName);
-  FDefRuleName.Values[DefName] := Result;
-  Node := FDefs.Find(DefName);
-  Emit(Result, Compile(Node, DefName));
+  Definition := JSONSchemaDefinition(FRoot, Ref);
+  // Unknown $ref -> permissive value (keeps the grammar well-formed).
+  if Definition = nil then exit('any');
+  DefPos := FDefRuleNames.IndexOfObject(Definition);
+  if DefPos >= 0 then exit(FDefRuleNames[DefPos]);
+  Result := NewAnonName('def_' + Copy(Ref, LastDelimiter('/', Ref) + 1, 40));
+  FDefRuleNames.AddObject(Result, Definition);
+  Emit(Result, Compile(Definition, Result));
 end;
 
 function TJSONSchemaCompiler.CompileEnum(Arr: TJSONArray;
   const Hint: string): string;
 var
-  I: integer;
-  Body, Lit: string;
-  Item: TJSONData;
-  ArrCnt, ArrCntM1: integer;
+  ValuePos: integer;
+  Alternate: string;
+  Alternates: TStringList;
 begin
-  // Each enum value -> its exact JSON literal; the rule is their alternation.
-  Body := '';
-  ArrCnt := Arr.Count;
-  ArrCntM1 := ArrCnt - 1;
-  for I := 0 to ArrCntM1 do
-  begin
-    Item := Arr.Items[I];
-    case Item.JSONType of
-      jtString: Lit := GBNFLiteral('"' + Item.AsString + '"'); // quoted string
-      jtBoolean: if Item.AsBoolean then Lit := '"true"' else Lit := '"false"';
-      jtNull: Lit := '"null"';
-    else
-      Lit := GBNFLiteral(Item.AsJSON); // number: its textual form
+  // Each value is a group, so a long list still fits in one rule body.
+  Alternates := TStringList.Create();
+  try
+    Alternates.CaseSensitive := true;
+    for ValuePos := 0 to Arr.Count - 1 do
+    begin
+      Alternate := '(' + GBNFLiteral(CompactJSONLiteral(Arr.Items[ValuePos])) +
+        ')';
+      if Alternates.IndexOf(Alternate) < 0 then Alternates.Add(Alternate);
     end;
-    if Body = '' then Body := Lit else Body := Body + ' | ' + Lit;
+    if Alternates.Count = 0 then exit('any');
+    Result := EmitAlternation(Alternates, Hint + '_enum');
+  finally
+    Alternates.Free;
   end;
-  if Body = '' then Body := StringRule();
-  Result := NewAnonName(Hint + '_enum');
-  Emit(Result, Body);
 end;
 
 function TJSONSchemaCompiler.CompileAnyOf(Arr: TJSONArray;
   const Hint: string): string;
 var
-  I: integer;
-  Body, Sub: string;
-  ArrCnt, ArrCntM1: integer;
+  BranchPos: integer;
+  Alternate: string;
+  Alternates: TStringList;
 begin
-  // anyOf / oneOf -> alternation of branch rules. (v1 does NOT enforce oneOf's
-  // exactly-one-match semantics; both map to '|'.)
-  Body := '';
-  ArrCnt := Arr.Count;
-  ArrCntM1 := ArrCnt - 1;
-  for I := 0 to ArrCntM1 do
-  begin
-    Sub := Compile(Arr.Items[I], Hint + '_alt' + IntToStr(I));
-    if Body = '' then Body := Sub else Body := Body + ' | ' + Sub;
+  // oneOf comes here too: nothing keeps a value from matching two branches.
+  Alternates := TStringList.Create();
+  try
+    Alternates.CaseSensitive := true;
+    for BranchPos := 0 to Arr.Count - 1 do
+    begin
+      Alternate := Compile(Arr.Items[BranchPos],
+        Hint + '_alt' + IntToStr(BranchPos));
+      if Alternates.IndexOf(Alternate) < 0 then Alternates.Add(Alternate);
+    end;
+    if Alternates.Count = 0 then exit('any');
+    Result := EmitAlternation(Alternates, Hint + '_anyof');
+  finally
+    Alternates.Free;
   end;
-  if Body = '' then Body := ValueRule();
-  Result := NewAnonName(Hint + '_anyof');
-  Emit(Result, Body);
 end;
 
 function TJSONSchemaCompiler.CompileStringNode(Obj: TJSONObject;
@@ -5058,168 +5198,104 @@ begin
       end;
     end;
   end;
-  Result := StringRule();
+  Result := 'string';
 end;
 
 function TJSONSchemaCompiler.CompileArray(Obj: TJSONObject;
   const Hint: string): string;
 var
-  ItemRule, Body, WS: string;
-  MinItems, MaxItems, I, MinItemsP1: integer;
-  ItemsNode: TJSONData;
+  ItemRule, Bounds, Items: string;
+  MinItems, MaxItems: integer;
 begin
-  WS := WSRule();
-  ItemsNode := Obj.Find('items');
-  if (ItemsNode <> nil) and (ItemsNode.JSONType = jtObject)
-  then ItemRule := Compile(ItemsNode, Hint + '_item')
-  else ItemRule := ValueRule();
+  ItemRule := Compile(Obj.Find('items'), Hint + '_item');
   MinItems := Obj.Get('minItems', 0);
   MaxItems := Obj.Get('maxItems', -1); // -1 = unbounded
   Result := NewAnonName(Hint + '_arr');
-  // Build the element list with explicit min/max counts. A comma precedes
-  // every element past the first.
-  if (MinItems <= 0) and (MaxItems < 0) then
+  if MaxItems = 0 then
   begin
-    // Unbounded, zero or more.
-    Body := '"[" ' + WS + ' ( ' + ItemRule + ' ' + WS +
-      ' ("," ' + WS + ' ' + ItemRule + ' ' + WS + ')* )? "]"';
-  end
-  else
-  begin
-    Body := '"[" ' + WS;
-    if MinItems > 0 then
-    begin
-      // First MinItems elements are mandatory.
-      Body := Body + ' ' + ItemRule + ' ' + WS;
-      for I := 2 to MinItems do
-        Body := Body + ' "," ' + WS + ' ' + ItemRule + ' ' + WS;
-      if MaxItems < 0 then
-        // Then any number more.
-        Body := Body + ' ("," ' + WS + ' ' + ItemRule + ' ' + WS + ')*'
-      else
-      begin
-        // Up to (MaxItems - MinItems) more, each optional.
-        MinItemsP1 := MinItems + 1;
-        for I := MinItemsP1 to MaxItems do
-          Body := Body + ' ("," ' + WS + ' ' + ItemRule + ' ' + WS + ')?';
-      end;
-    end
-    else
-    begin
-      // MinItems = 0 but bounded above: 0..MaxItems optional slots.
-      Body := Body + ' ( ' + ItemRule + ' ' + WS;
-      for I := 2 to MaxItems do
-        Body := Body + ' ("," ' + WS + ' ' + ItemRule + ' ' + WS + ')?';
-      Body := Body + ' )?';
-    end;
-    Body := Body + ' "]"';
+    Emit(Result, '"[" ws "]"');
+    exit;
   end;
-  Emit(Result, Body);
+  // The first item stands outside the repetition: it has no comma.
+  Bounds := IntToStr(Max(MinItems - 1, 0)) + ',';
+  if MaxItems > 0 then Bounds := Bounds + IntToStr(MaxItems - 1);
+  Items := ItemRule + ' ws ("," ws ' + ItemRule + ' ws){' + Bounds + '}';
+  if MinItems <= 0 then Items := '(' + Items + ')?';
+  Emit(Result, '"[" ws ' + Items + ' "]"');
 end;
 
 function TJSONSchemaCompiler.CompileObject(Obj: TJSONObject;
   const Hint: string): string;
 var
   Props: TJSONObject;
-  Required: TJSONArray;
-  WS, Body, MemberRule, KeyLit, PropName: string;
-  I, PropCnt, PropNameCnt, PropCntM1, PropNameCntM1: integer;
-  IsReq, ExtraAllowed: boolean;
-  ReqFlags: array of boolean;
-  PropNames: TStringList;
-  ExtraNode: TJSONData;
-
-  function PropIsRequired(const AName: string): boolean;
-  var K, ReqCnt, ReqCntM1: integer;
-  begin
-    Result := false;
-    if Required = nil then exit;
-    ReqCnt := Required.Count;
-    ReqCntM1 := ReqCnt - 1;
-    for K := 0 to ReqCntM1 do
-      if (Required.Items[K].JSONType = jtString) and
-         (Required.Items[K].AsString = AName) then exit(true);
-  end;
-
+  Extra: TJSONData;
+  PropPos, PropCount: integer;
+  // Members: the rule of a non-empty member list of the properties from PropPos
+  // on; '' when there are none left.
+  Members, LaterMembers, Rest, Body, ExtraMember, OtherNameTail: string;
+  PropNames, RequiredNames: TStringArray;
+  IsRequired, IsAnyLaterRequired: boolean;
 begin
-  WS := WSRule();
-  if Obj.Find('properties') is TJSONObject
-  then Props := TJSONObject(Obj.Find('properties'))
-  else Props := nil;
-  if Obj.Find('required') is TJSONArray
-  then Required := TJSONArray(Obj.Find('required'))
-  else Required := nil;
-  // additionalProperties: default false here (strict structured output). A
-  // value of true (or a schema object) re-opens the object to extra members.
-  ExtraAllowed := false;
-  ExtraNode := Obj.Find('additionalProperties');
-  if ExtraNode <> nil then
-    if (ExtraNode.JSONType = jtBoolean) then ExtraAllowed := ExtraNode.AsBoolean
-    else if (ExtraNode.JSONType = jtObject) then ExtraAllowed := true;
-
-  Result := NewAnonName(Hint + '_obj');
-
-  if (Props = nil) or (Props.Count = 0) then
+  Props := nil;
+  PropCount := 0;
+  if Obj.Find('properties') is TJSONObject then
   begin
-    // No declared properties: either a closed empty object or a permissive one.
-    if ExtraAllowed
-    then Emit(Result, ValueRule()) // any object (jvobject is inside jvalue)
-    else Emit(Result, '"{" ' + WS + ' "}"');
-    exit;
+    Props := TJSONObject(Obj.Find('properties'));
+    PropCount := Props.Count;
+  end;
+  // Same shape as a "type" list: the texts of an array.
+  RequiredNames := JSONSchemaTypeNames(Obj.Find('required'));
+  Extra := Obj.Find('additionalProperties');
+  Members := '';
+  if (Extra is TJSONObject) or
+    ((Extra is TJSONBoolean) and Extra.AsBoolean) then
+  begin
+    if PropCount = 0 then exit('object');
+    SetLength(PropNames, PropCount);
+    for PropPos := 0 to PropCount - 1 do
+      PropNames[PropPos] := Props.Names[PropPos];
+    OtherNameTail := EmitOtherNameTail(PropNames, 0);
+    ExtraMember := NewAnonName(Hint + '_extra');
+    Emit(ExtraMember, '"\"" ' + OtherNameTail + ' ws ":" ws any ws');
+    Members := NewAnonName(Hint + '_extras');
+    Emit(Members, ExtraMember + ' ("," ws ' + ExtraMember + ')*');
   end;
 
-  // Collect property names + compile a value rule per property.
-  PropNames := TStringList.Create();
-  try
-    PropCnt := Props.Count;
-    PropCntM1 := PropCnt - 1;
-    for I := 0 to PropCntM1 do PropNames.Add(Props.Names[I]);
-    PropNameCnt := PropNames.Count;
-    PropNameCntM1 := PropNameCnt - 1;
-    SetLength(ReqFlags, PropNameCnt);
-    for I := 0 to PropNameCntM1 do
-      ReqFlags[I] := PropIsRequired(PropNames[I]);
-
-    // Linear object body in declared property order. A comma precedes every
-    // member except the first one EMITTED; since optional members may be
-    // absent, each non-first member wraps its own leading comma inside the
-    // same optional group, and the FIRST member is comma-free. A required
-    // first member is mandatory; an optional first member is wrapped in '?'.
-    Body := '"{" ' + WS + ' ';
-    for I := 0 to PropNameCntM1 do
+  IsAnyLaterRequired := false;
+  for PropPos := PropCount - 1 downto 0 do
+  begin
+    IsRequired := IsNameInList(Props.Names[PropPos], RequiredNames);
+    LaterMembers := Members;
+    Rest := '';
+    if LaterMembers <> '' then
     begin
-      PropName := PropNames[I];
-      KeyLit := GBNFLiteral('"' + PropName + '"');
-      MemberRule := Compile(Props.Items[I], Hint + '_' + PropName);
-      IsReq := ReqFlags[I];
-      if I = 0 then
-      begin
-        if IsReq then
-          Body := Body + KeyLit + ' ' + WS + ' ":" ' + WS + ' ' +
-            MemberRule + ' ' + WS
-        else
-          Body := Body + '( ' + KeyLit + ' ' + WS + ' ":" ' + WS + ' ' +
-            MemberRule + ' ' + WS + ' )?';
-      end
-      else
-      begin
-        if IsReq then
-          Body := Body + ' "," ' + WS + ' ' + KeyLit + ' ' + WS + ' ":" ' +
-            WS + ' ' + MemberRule + ' ' + WS
-        else
-          Body := Body + ' ( "," ' + WS + ' ' + KeyLit + ' ' + WS + ' ":" ' +
-            WS + ' ' + MemberRule + ' ' + WS + ' )?';
-      end;
+      Rest := ' "," ws ' + LaterMembers;
+      if not IsAnyLaterRequired then Rest := ' (' + Rest + ')?';
     end;
+    Body := GBNFLiteral(QuotedJSONString(Props.Names[PropPos])) +
+      ' ws ":" ws ' + Compile(Props.Items[PropPos],
+      Hint + '_' + Props.Names[PropPos]) + ' ws' + Rest;
+    // Without this property the list starts at a later one.
+    if (LaterMembers <> '') and not IsRequired then
+      Body := Body + ' | ' + LaterMembers;
+    Members := NewAnonName(Hint + '_from_' + Props.Names[PropPos]);
+    Emit(Members, Body);
+    IsAnyLaterRequired := IsAnyLaterRequired or IsRequired;
+  end;
+  if (Members <> '') and not IsAnyLaterRequired then Members := Members + '?';
+  Result := NewAnonName(Hint + '_obj');
+  Emit(Result, '"{" ws ' + Members + ' "}"');
+end;
 
-    if ExtraAllowed then
-      // Allow trailing arbitrary members after the declared ones.
-      Body := Body + ' ( "," ' + WS + ' ' + StringRule() + ' ' + WS +
-        ' ":" ' + WS + ' ' + ValueRule() + ' ' + WS + ' )*';
-    Body := Body + ' "}"';
-    Emit(Result, Body);
-  finally
-    PropNames.Free;
+function TJSONSchemaCompiler.CompileType(Obj: TJSONObject; const TypeName,
+  Hint: string): string;
+begin
+  case TypeName of
+    'object': Result := CompileObject(Obj, Hint);
+    'array': Result := CompileArray(Obj, Hint);
+    'string': Result := CompileStringNode(Obj, Hint);
+    'number', 'integer', 'boolean', 'null': Result := TypeName;
+  else Result := 'any';
   end;
 end;
 
@@ -5227,95 +5303,411 @@ function TJSONSchemaCompiler.Compile(Node: TJSONData;
   const Hint: string): string;
 var
   Obj: TJSONObject;
-  TypeStr: string;
-  TypeNode: TJSONData;
-begin
-  if (Node = nil) or (Node.JSONType <> jtObject) then exit(ValueRule());
-  Obj := TJSONObject(Node);
+  TypeNames: TStringArray;
+  TypePos: integer;
+  Alternate: string;
+  Alternates: TStringList;
 
-  // $ref takes precedence (a ref node usually has nothing else of interest).
+  function HasOneOf(const Keywords: array of string): boolean;
+  var
+    Keyword: string;
+  begin
+    Result := true;
+    for Keyword in Keywords do
+      if Obj.IndexOfName(Keyword) >= 0 then exit;
+    Result := false;
+  end;
+
+begin
+  if not (Node is TJSONObject) then exit('any');
+  Obj := TJSONObject(Node);
   if Obj.IndexOfName('$ref') >= 0 then
     exit(CompileRef(Obj.Get('$ref', '')));
-
-  // anyOf / oneOf -> alternation.
   if Obj.Find('anyOf') is TJSONArray then
     exit(CompileAnyOf(TJSONArray(Obj.Find('anyOf')), Hint));
   if Obj.Find('oneOf') is TJSONArray then
     exit(CompileAnyOf(TJSONArray(Obj.Find('oneOf')), Hint));
-
-  // enum (independent of "type").
   if Obj.Find('enum') is TJSONArray then
     exit(CompileEnum(TJSONArray(Obj.Find('enum')), Hint));
+  if Obj.Find('const') <> nil then
+  begin
+    Result := NewAnonName(Hint + '_const');
+    Emit(Result, GBNFLiteral(CompactJSONLiteral(Obj.Find('const'))));
+    exit;
+  end;
 
-  // "type": a single string here (a type ARRAY would be anyOf-like; v1 takes
-  // the first entry).
-  TypeStr := '';
-  TypeNode := Obj.Find('type');
-  if TypeNode <> nil then
-    if TypeNode.JSONType = jtString then TypeStr := TypeNode.AsString
-    else if (TypeNode.JSONType = jtArray) and (TJSONArray(TypeNode).Count > 0)
-      and (TJSONArray(TypeNode).Items[0].JSONType = jtString)
-    then TypeStr := TJSONArray(TypeNode).Items[0].AsString;
+  TypeNames := JSONSchemaTypeNames(Obj.Find('type'));
+  // Without a "type", the keywords tell which one is meant.
+  if Length(TypeNames) = 0 then
+    if HasOneOf(['properties', 'required', 'additionalProperties']) then
+      TypeNames := ['object']
+    else if HasOneOf(['items', 'minItems', 'maxItems']) then
+      TypeNames := ['array']
+    else exit('any');
+  if Length(TypeNames) = 1 then exit(CompileType(Obj, TypeNames[0], Hint));
 
-  // A node carrying "properties" but no explicit type is an object.
-  if (TypeStr = '') and (Obj.IndexOfName('properties') >= 0) then
-    TypeStr := 'object';
-  if (TypeStr = '') and (Obj.IndexOfName('items') >= 0) then
-    TypeStr := 'array';
-
-  if TypeStr = 'object' then exit(CompileObject(Obj, Hint));
-  if TypeStr = 'array' then exit(CompileArray(Obj, Hint));
-  if TypeStr = 'string' then exit(CompileStringNode(Obj, Hint));
-  if TypeStr = 'number' then exit(NumberRule());
-  if TypeStr = 'integer' then exit(IntegerRule());
-  if TypeStr = 'boolean' then exit(BoolRule());
-  if TypeStr = 'null' then exit(NullRule());
-  // Unknown / schema-less node -> permissive value.
-  Result := ValueRule();
+  Alternates := TStringList.Create();
+  try
+    Alternates.CaseSensitive := true;
+    for TypePos := 0 to High(TypeNames) do
+    begin
+      if IsNameInList(TypeNames[TypePos], Copy(TypeNames, 0, TypePos)) then
+        continue;
+      // A number may be an integer, so the second rule would only repeat it.
+      if (TypeNames[TypePos] = 'integer') and
+        IsNameInList('number', TypeNames) then continue;
+      Alternate := CompileType(Obj, TypeNames[TypePos], Hint);
+      if Alternates.IndexOf(Alternate) < 0 then Alternates.Add(Alternate);
+    end;
+    Result := EmitAlternation(Alternates, Hint + '_types');
+  finally
+    Alternates.Free;
+  end;
 end;
 
 function TJSONSchemaCompiler.Grammar(const RootRuleName: string): string;
-var
-  I, RuleCnt, RuleCntM1: integer;
 begin
-  // root first (TNNetGrammar requires a 'root' rule; it may appear anywhere,
-  // but emitting it first reads best), then every emitted rule.
-  Result := 'root ::= ' + WSRule() + ' ' + RootRuleName + ' ' + WSRule() +
-    LineEnding;
-  RuleCnt := FRules.Count;
-  RuleCntM1 := RuleCnt - 1;
-  for I := 0 to RuleCntM1 do
-    Result := Result + FRules[I] + LineEnding;
+  Result := 'root ::= ' + RootRuleName + LineEnding + FRules.Text +
+    csGBNFJSONRules;
 end;
 
 function CompileJSONSchemaToGBNF(const SchemaJSON: string): string;
 var
   Root: TJSONData;
-  Obj: TJSONObject;
   Compiler: TJSONSchemaCompiler;
-  RootRule: string;
-  DefsNode: TJSONData;
 begin
-  Root := HFParseJSONRaw(SchemaJSON);
-  Compiler := TJSONSchemaCompiler.Create();
+  Root := ParseJSONSchema(SchemaJSON);
+  Compiler := TJSONSchemaCompiler.Create(Root);
   try
-    if (Root = nil) or (Root.JSONType <> jtObject) then
-    begin
-      // Degenerate schema: fall back to free-form JSON value.
-      RootRule := Compiler.ValueRule();
-    end
-    else
-    begin
-      Obj := TJSONObject(Root);
-      // Bind $defs / definitions for $ref resolution (the block is not owned).
-      DefsNode := Obj.Find('$defs');
-      if not (DefsNode is TJSONObject) then DefsNode := Obj.Find('definitions');
-      if DefsNode is TJSONObject then Compiler.FDefs := TJSONObject(DefsNode);
-      RootRule := Compiler.Compile(Root, 'schema');
-    end;
-    Result := Compiler.Grammar(RootRule);
+    Result := Compiler.Grammar(Compiler.Compile(Root, 'schema'));
   finally
     Compiler.Free;
+    Root.Free;
+  end;
+end;
+
+type
+  // Finds what CompileJSONSchemaToGBNF would not hold a value to. Each function
+  // returns the problem as one sentence, '' for none. Coded by Claude (AI).
+  TJSONSchemaChecker = class(TObject)
+    private
+      FRoot: TJSONObject;           // the parsed schema (not owned)
+      FPropertyCount: integer;      // in all objects so far
+      // Definitions on the way to the current one, and those without a cycle.
+      FOpenDefinitions, FDoneDefinitions: TFPList;
+      function Problem(const Path, Text: string): string;
+      function CheckKeywords(Obj: TJSONObject; const Path: string): string;
+      function CheckTypes(Obj: TJSONObject; const Path: string): string;
+      function CheckObject(Obj: TJSONObject; const Path: string;
+        Depth: integer): string;
+      function CheckArray(Obj: TJSONObject; const Path: string;
+        Depth: integer): string;
+      // The nodes of the object that Keyword names, each a schema of Depth.
+      function CheckNamedNodes(Obj: TJSONObject; const Keyword, Path: string;
+        Depth: integer): string;
+      function CheckNode(Node: TJSONData; const Path: string;
+        Depth: integer): string;
+      // True when "$ref" and "anyOf" alone lead from Node back to Node.
+      function IsRefCycle(Node: TJSONData): boolean;
+    public
+      constructor Create(ARoot: TJSONObject);
+      destructor Destroy(); override;
+      function Check(): string;
+  end;
+
+constructor TJSONSchemaChecker.Create(ARoot: TJSONObject);
+begin
+  inherited Create();
+  FRoot := ARoot;
+  FOpenDefinitions := TFPList.Create();
+  FDoneDefinitions := TFPList.Create();
+end;
+
+destructor TJSONSchemaChecker.Destroy();
+begin
+  FDoneDefinitions.Free;
+  FOpenDefinitions.Free;
+  inherited Destroy();
+end;
+
+function TJSONSchemaChecker.Problem(const Path, Text: string): string;
+begin
+  Result := Format('JSON Schema at %s: %s.', [Path, Text]);
+end;
+
+function TJSONSchemaChecker.CheckKeywords(Obj: TJSONObject;
+  const Path: string): string;
+var
+  KeywordPos: integer;
+  Keyword, WholeKeyword: string;
+begin
+  Result := '';
+  WholeKeyword := '';
+  for Keyword in csJSONSchemaWholeKeywords do
+    if (WholeKeyword = '') and (Obj.IndexOfName(Keyword) >= 0) then
+      WholeKeyword := Keyword;
+  for KeywordPos := 0 to Obj.Count - 1 do
+  begin
+    Keyword := Obj.Names[KeywordPos];
+    if IsNameInList(Keyword, csJSONSchemaAnnotations) then continue;
+    if not IsNameInList(Keyword, csJSONSchemaKeywords) then
+      exit(Problem(Path, Format('"%s" is not supported', [Keyword])));
+    if (Keyword = '$defs') or (Keyword = 'definitions') then
+    begin
+      if Obj <> FRoot then
+        exit(Problem(Path, Format('"%s" is supported only at the root',
+          [Keyword])));
+    end
+    else if (WholeKeyword <> '') and (Keyword <> WholeKeyword) and
+      not ((Keyword = 'type') and
+      ((WholeKeyword = 'enum') or (WholeKeyword = 'const'))) then
+      exit(Problem(Path, Format('"%s" together with "%s" is not supported',
+        [Keyword, WholeKeyword])));
+  end;
+end;
+
+function TJSONSchemaChecker.CheckTypes(Obj: TJSONObject;
+  const Path: string): string;
+var
+  TypeNode, Values: TJSONData;
+  TypeNames: TStringArray;
+  TypeName: string;
+  ValuePos: integer;
+
+  function HasType(Value: TJSONData): boolean;
+  begin
+    case Value.JSONType of
+      jtObject: Result := IsNameInList('object', TypeNames);
+      jtArray: Result := IsNameInList('array', TypeNames);
+      jtString: Result := IsNameInList('string', TypeNames);
+      jtBoolean: Result := IsNameInList('boolean', TypeNames);
+      jtNull: Result := IsNameInList('null', TypeNames);
+    else
+      Result := IsNameInList('number', TypeNames) or
+        (IsNameInList('integer', TypeNames) and
+        (not (Value is TJSONFloatNumber) or (Frac(Value.AsFloat) = 0)));
+    end;
+  end;
+
+begin
+  Result := '';
+  TypeNode := Obj.Find('type');
+  TypeNames := JSONSchemaTypeNames(TypeNode);
+  if TypeNode <> nil then
+  begin
+    if (Length(TypeNames) = 0) or
+      ((TypeNode is TJSONArray) and (TypeNode.Count <> Length(TypeNames))) then
+      exit(Problem(Path, '"type" must be the name of a type or a list of them'));
+    for TypeName in TypeNames do
+      if not IsNameInList(TypeName, csJSONSchemaTypes) then
+        exit(Problem(Path, Format('the type "%s" is not supported', [TypeName])));
+  end;
+  Values := Obj.Find('enum');
+  if Values <> nil then
+  begin
+    if not (Values is TJSONArray) or (Values.Count = 0) or
+      (Values.Count > csJSONSchemaMaxChoices) then
+      exit(Problem(Path, Format('"enum" must be a list of 1 to %d values',
+        [csJSONSchemaMaxChoices])));
+    if TypeNode <> nil then
+      for ValuePos := 0 to Values.Count - 1 do
+        if not HasType(Values.Items[ValuePos]) then
+          exit(Problem(Path, Format('value %d of "enum" is not of the "type"',
+            [ValuePos + 1])));
+  end;
+  Values := Obj.Find('const');
+  if (Values <> nil) and (TypeNode <> nil) and not HasType(Values) then
+    exit(Problem(Path, '"const" is not of the "type"'));
+end;
+
+function TJSONSchemaChecker.CheckNamedNodes(Obj: TJSONObject; const Keyword,
+  Path: string; Depth: integer): string;
+var
+  Nodes: TJSONData;
+  NodePos: integer;
+  NodeName: string;
+begin
+  Result := '';
+  Nodes := Obj.Find(Keyword);
+  if Nodes = nil then exit;
+  if not (Nodes is TJSONObject) then
+    exit(Problem(Path, Format('"%s" must be an object', [Keyword])));
+  for NodePos := 0 to Nodes.Count - 1 do
+  begin
+    NodeName := TJSONObject(Nodes).Names[NodePos];
+    // fpjson cuts a longer name at 255 bytes without a word.
+    if Length(NodeName) >= 255 then
+      exit(Problem(Path, Format('a name in "%s" is longer than 254 bytes',
+        [Keyword])));
+    Result := CheckNode(Nodes.Items[NodePos], Path + '/' + Keyword + '/' +
+      NodeName, Depth);
+    if Result <> '' then exit;
+  end;
+end;
+
+function TJSONSchemaChecker.CheckObject(Obj: TJSONObject; const Path: string;
+  Depth: integer): string;
+var
+  Props, Required, Extra: TJSONData;
+  NamePos: integer;
+begin
+  Extra := Obj.Find('additionalProperties');
+  if (Extra <> nil) and not (Extra is TJSONBoolean) then
+    exit(Problem(Path, '"additionalProperties" must be true or false'));
+  Props := Obj.Find('properties');
+  if Props is TJSONObject then Inc(FPropertyCount, Props.Count);
+  if FPropertyCount > csJSONSchemaMaxProperties then
+    exit(Problem(Path, Format('the schema has more than %d properties',
+      [csJSONSchemaMaxProperties])));
+  Result := CheckNamedNodes(Obj, 'properties', Path, Depth + 1);
+  Required := Obj.Find('required');
+  if (Result <> '') or (Required = nil) then exit;
+  if not (Required is TJSONArray) then
+    exit(Problem(Path, '"required" must be a list of names'));
+  for NamePos := 0 to Required.Count - 1 do
+  begin
+    if not (Required.Items[NamePos] is TJSONString) then
+      exit(Problem(Path, '"required" must be a list of names'));
+    if not (Props is TJSONObject) or
+      (TJSONObject(Props).IndexOfName(Required.Items[NamePos].AsString) < 0) then
+      exit(Problem(Path, Format('"required" names "%s", which is not in' +
+        ' "properties"', [Required.Items[NamePos].AsString])));
+  end;
+end;
+
+function TJSONSchemaChecker.CheckArray(Obj: TJSONObject; const Path: string;
+  Depth: integer): string;
+var
+  Bounds: array[0..1] of int64;
+  BoundPos: integer;
+  Node: TJSONData;
+const
+  csBoundNames: array[0..1] of string = ('minItems', 'maxItems');
+begin
+  Bounds[0] := 0;
+  Bounds[1] := csJSONSchemaMaxItems;
+  for BoundPos := 0 to 1 do
+  begin
+    Node := Obj.Find(csBoundNames[BoundPos]);
+    if Node = nil then continue;
+    Bounds[BoundPos] := -1;
+    if (Node is TJSONIntegerNumber) or (Node is TJSONInt64Number) then
+      Bounds[BoundPos] := Node.AsInt64;
+    if (Bounds[BoundPos] < 0) or (Bounds[BoundPos] > csJSONSchemaMaxItems) then
+      exit(Problem(Path, Format('"%s" must be a whole number from 0 to %d',
+        [csBoundNames[BoundPos], csJSONSchemaMaxItems])));
+  end;
+  if Bounds[0] > Bounds[1] then
+    exit(Problem(Path, '"minItems" is above "maxItems"'));
+  Result := '';
+  Node := Obj.Find('items');
+  if Node <> nil then Result := CheckNode(Node, Path + '/items', Depth + 1);
+end;
+
+function TJSONSchemaChecker.CheckNode(Node: TJSONData; const Path: string;
+  Depth: integer): string;
+var
+  Obj: TJSONObject;
+  Ref, Branches: TJSONData;
+  BranchPos: integer;
+begin
+  if not (Node is TJSONObject) then
+    exit(Problem(Path, 'a schema must be an object'));
+  if Depth > csJSONSchemaMaxDepth then
+    exit(Problem(Path, Format('the schema is nested deeper than %d levels',
+      [csJSONSchemaMaxDepth])));
+  Obj := TJSONObject(Node);
+  Result := CheckKeywords(Obj, Path);
+  if Result = '' then Result := CheckTypes(Obj, Path);
+  if Result = '' then Result := CheckObject(Obj, Path, Depth);
+  if Result = '' then Result := CheckArray(Obj, Path, Depth);
+  if Result <> '' then exit;
+  Ref := Obj.Find('$ref');
+  if (Ref <> nil) and (not (Ref is TJSONString) or
+    (JSONSchemaDefinition(FRoot, Ref.AsString) = nil)) then
+    exit(Problem(Path, '"$ref" must name an entry of "$defs" or "definitions",' +
+      ' as in "#/$defs/name"'));
+  Branches := Obj.Find('anyOf');
+  if Branches = nil then exit;
+  if not (Branches is TJSONArray) or (Branches.Count = 0) or
+    (Branches.Count > csJSONSchemaMaxChoices) then
+    exit(Problem(Path, Format('"anyOf" must be a list of 1 to %d schemas',
+      [csJSONSchemaMaxChoices])));
+  for BranchPos := 0 to Branches.Count - 1 do
+  begin
+    Result := CheckNode(Branches.Items[BranchPos],
+      Path + '/anyOf/' + IntToStr(BranchPos), Depth + 1);
+    if Result <> '' then exit;
+  end;
+end;
+
+function TJSONSchemaChecker.IsRefCycle(Node: TJSONData): boolean;
+var
+  Next: TJSONData;
+  BranchPos: integer;
+begin
+  if FOpenDefinitions.IndexOf(Node) >= 0 then exit(true);
+  if FDoneDefinitions.IndexOf(Node) >= 0 then exit(false);
+  Result := false;
+  FOpenDefinitions.Add(Node);
+  Next := TJSONObject(Node).Find('$ref');
+  if Next <> nil then
+    Result := IsRefCycle(JSONSchemaDefinition(FRoot, Next.AsString));
+  Next := TJSONObject(Node).Find('anyOf');
+  if Next <> nil then
+    for BranchPos := 0 to Next.Count - 1 do
+      Result := Result or IsRefCycle(Next.Items[BranchPos]);
+  FOpenDefinitions.Remove(Node);
+  FDoneDefinitions.Add(Node);
+end;
+
+function TJSONSchemaChecker.Check(): string;
+var
+  Definitions: TJSONData;
+  BlockName: string;
+  DefPos: integer;
+begin
+  Result := CheckNode(FRoot, '#', 1);
+  for BlockName in TStringArray.Create('$defs', 'definitions') do
+    if Result = '' then
+      Result := CheckNamedNodes(FRoot, BlockName, '#', 1);
+  if Result <> '' then exit;
+  for BlockName in TStringArray.Create('$defs', 'definitions') do
+  begin
+    Definitions := FRoot.Find(BlockName);
+    if Definitions = nil then continue;
+    for DefPos := 0 to Definitions.Count - 1 do
+      if IsRefCycle(Definitions.Items[DefPos]) then
+        exit(Problem('#/' + BlockName + '/' +
+          TJSONObject(Definitions).Names[DefPos],
+          '"$ref" leads back to itself'));
+  end;
+end;
+
+function JSONSchemaProblem(const SchemaJSON: string): string;
+var
+  Root: TJSONData;
+  Checker: TJSONSchemaChecker;
+begin
+  if Length(SchemaJSON) > csJSONSchemaMaxBytes then
+    exit(Format('The JSON Schema is longer than %d bytes.',
+      [csJSONSchemaMaxBytes]));
+  if UTF8Encode(UTF8Decode(SchemaJSON)) <> SchemaJSON then
+    exit('The JSON Schema is not UTF-8 text.');
+  Root := nil;
+  Checker := nil;
+  try
+    try
+      Root := ParseJSONSchema(SchemaJSON);
+    except
+      on E: Exception do exit('The JSON Schema is not valid JSON.');
+    end;
+    if not (Root is TJSONObject) then
+      exit('The JSON Schema must be an object.');
+    Checker := TJSONSchemaChecker.Create(TJSONObject(Root));
+    Result := Checker.Check();
+  finally
+    Checker.Free;
     Root.Free;
   end;
 end;

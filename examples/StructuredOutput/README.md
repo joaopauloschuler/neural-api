@@ -38,21 +38,19 @@ As in ConstrainedDecoding, a small hand-set bias toward structural characters
 trained model's preferences and plays **no** part in correctness — validity
 comes from the compiled grammar alone.
 
-## Supported JSON-Schema subset (v1)
+## Supported JSON Schema subset
 
-- `object` with `properties` + `required` (ordered property rules; non-required
-  props are optional), `additionalProperties: false` (default here) /
-  `true`/schema (re-opens the object to extra members)
-- `array` with `items` + `minItems` / `maxItems`
-- `string` (+ `enum` → literal alternation, + `pattern` → char-class rule)
-- `number` / `integer`, `boolean`, `null`
-- `anyOf` / `oneOf` → alternation
-- `$ref` / `$defs` (and legacy `definitions`) for recursion
+- `object` with `properties` (in declared order), `required`, and
+  `additionalProperties` `true` or `false` (absent counts as `false`)
+- `array` with `items`, `minItems`, `maxItems`
+- `string`, `number`, `integer`, `boolean`, `null`, and a list of types
+- `enum`, `const`, `anyOf`
+- `$ref` to `$defs` or `definitions`, also recursive
 
-**Out of scope for v1** (documented in the `neuraldecode` unit header, not
-enforced): `allOf`, `format` validators (date-time / email / uuid / …), and
-numeric `minimum` / `maximum` / `multipleOf` bound enforcement (numbers are
-matched structurally, not range-checked).
+`JSONSchemaProblem` returns `''` when the grammar holds a value to the whole
+schema, else a sentence that names the place and the keyword. Call it first for
+a schema from outside: `CompileJSONSchemaToGBNF` also compiles other schemas, but
+then the grammar may allow more than the schema.
 
 Typical output:
 
