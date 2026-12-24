@@ -329,6 +329,8 @@ begin
     'unclosed <runcode> cut at the token limit is not to be run');
   CheckReply('<runcode>echo "</final_answer>', false, nrkCutRunCode,
     'echo "</final_answer>', '<runcode> stopped at the other closing tag');
+  CheckReply('<savetofile filename="a">x</savetofile><runcode>ls</final_answer> x', false,
+    nrkCutRunCode, 'ls</final_answer> x', 'the other closing tag inside the commands');
   CheckReply('<final_answer>Half an ans', true, nrkFinalAnswer, 'Half an ans',
     'unclosed final answer');
   CheckReply('<runcode>ls</runcode><final_answer>ok</final_answer>', false,
@@ -365,8 +367,56 @@ end;
 
 procedure CheckUnclear(const Rest: string; IsUnclear: boolean);
 begin
-  Check(ParseReply('<replaceinfile filename="a">' + Rest, false).Files[0].IsUnclear =
-    IsUnclear, 'unclear texts: ' + Rest);
+  Check((ParseReply('<replaceinfile filename="a">' + Rest, false).Files[0].Doubt <>
+    nfdNone) = IsUnclear, 'unclear texts: ' + Rest);
+end;
+
+// Reply has to give Doubt for all its files, and with a doubt no block.
+procedure CheckDoubt(const Reply: string; Doubt: TNCFileDoubt; const Name: string;
+  CutAtTokenLimit: boolean = false);
+var
+  ParsedReply: TNCParsedReply;
+  FileTag: TNCFileTag;
+  IsRight: boolean;
+begin
+  ParsedReply := ParseReply(Reply, CutAtTokenLimit);
+  IsRight := (Length(ParsedReply.Files) > 0) and ((Doubt = nfdNone) or
+    ((ParsedReply.Kind = nrkNoTag) and (ParsedReply.Body = '')));
+  for FileTag in ParsedReply.Files do IsRight := IsRight and (FileTag.Doubt = Doubt);
+  Check(IsRight, 'doubt: ' + Name);
+end;
+
+procedure TestFileDoubts();
+const
+  csSave = '<savetofile filename="a">x</savetofile>';
+  csAppend = '<appendtofile filename="b">y</appendtofile>';
+  csRun = '<runcode>ls</runcode>';
+begin
+  CheckDoubt(csSave + csAppend + csSave + csRun, nfdNone, 'files and a block');
+  CheckDoubt(csSave + csRun + #10'```'#10, nfdNone, 'a Markdown fence behind the block');
+  CheckDoubt(csSave + ' `</savetofile>` ends it.' + csRun, nfdNone, 'a quoted closing tag');
+  CheckDoubt(csSave + ' `</savetofile>' + csRun, nfdClosingTag, 'a backtick before the end');
+  CheckDoubt(csSave + csRun + 't', nfdTextBehindBlock, 'text behind the block');
+  CheckDoubt(csSave + csRun + 'é', nfdTextBehindBlock, 'text that is not ASCII');
+  CheckDoubt(csSave + '<final_answer>ok</final_answer>t', nfdTextBehindBlock,
+    'text behind the answer');
+  CheckDoubt(csSave + 't</SaveToFile>' + csRun, nfdClosingTag, 'a second closing tag');
+  CheckDoubt(csSave + csAppend + 't</savetofile>' + csRun, nfdClosingTag,
+    'a closing tag of the first file');
+  CheckDoubt(csSave + '<runcode>rm a; : </savetofile>' + csRun, nfdClosingTag,
+    'a closing tag in the commands');
+  CheckDoubt(csSave + '<appendtofile filename="b">t</savetofile>' + csRun, nfdClosingTag,
+    'a closing tag in a file without an end');
+  CheckDoubt(csSave + '<appendtofile filename="b">t</savetofile></appendtofile>' + csRun,
+    nfdClosingTag, 'a closing tag in another file');
+  CheckDoubt(csAppend + '<savetofile filename="a">t</replaceinfile></savetofile>' + csRun,
+    nfdNone, 'a closing tag of a kind that did not occur');
+  CheckDoubt('Now: <savetofile>' + csRun + 't', nfdTextBehindBlock,
+    'a file without a filename inside a line');
+  CheckDoubt(csSave + csRun, nfdCut, 'cut right behind the block', true);
+  CheckDoubt(csSave + 'tail', nfdCut, 'cut in the text behind a file', true);
+  CheckDoubt(csSave, nfdNone, 'cut right behind a file', true);
+  CheckDoubt(csSave + '<savetofile filename="b">long', nfdNone, 'cut in the next file', true);
 end;
 
 procedure TestFileTagParser();
@@ -420,7 +470,8 @@ begin
     'replaceinfile|a|<old>x</old><new>y|closed;', nrkNoTag, '', 'no text ends');
   CheckFiles('<replaceinfile filename="a"><old>x</old><new>y</new></replaceinfile>' +
     '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
-    'replaceinfile|a|<old>x</old><new>y</new>|closed;', nrkNoTag, '', 'a stray closing tag');
+    'replaceinfile|a|<old>x</old><new>y</new>|closed;savetofile|b|z|closed;', nrkNoTag, '',
+    'a stray closing tag');
   CheckUnclear('<old>x</old><new>y</new></replaceinfile> `</new>` is there', false);
   CheckUnclear('<old>mv <old> <new></old><new>y</new></replaceinfile>', false);
   CheckUnclear('<old>x</old><new>y</new></replaceinfile>z</new>', true);
@@ -463,6 +514,7 @@ const
     '<runcode>ls</runcode>';
   csNamelessReply = 'Now:'#10'<savetofile><runcode>rm</runcode></savetofile>' +
     '<runcode>ls</runcode>';
+  csQuotedReply = '<savetofile filename="a">x</savetofile> <runcode>rm</runcode>'#10;
 var
   Backend: TNCScriptedBackend;
   Streamed: TNCTextCollector;
@@ -472,7 +524,9 @@ begin
     'a<runcode>ls</runcode>more</final_answer>',
     '<think>a</runcode></think>b</runcode>c', csFileReply + 'more',
     csMentionReply + 'more', '<savetofile filename="a">x</runcode> y',
-    csNamelessReply + 'more']);
+    csNamelessReply + 'more', csFileReply + #10'``` ', csQuotedReply + 'tail',
+    '<savetofile filename="a">x</savetofile></runcode><runcode></final_answer>ls</runcode>é!m',
+    '<savetofile filename="a">x</savetofile></summary>m']);
   Streamed := TNCTextCollector.Create();
   try
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose],
@@ -484,14 +538,27 @@ begin
     Check(Reply.Text = '<think>a</runcode></think>b</runcode>',
       'no stop inside the reasoning');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csFileReply, 'no stop inside the file tags');
+    Check((Reply.Text = csFileReply + 'm') and (Reply.StopReason = nsrStopString),
+      'no stop inside the file tags, then one behind the block');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csMentionReply, 'file tag names do not prevent the stop');
+    Check(Reply.Text = csMentionReply + 'm', 'file tag names do not prevent the stop');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
     Check((Reply.Text = '<savetofile filename="a">x</runcode> y') and
       (Reply.StopReason = nsrEndOfReply), 'no stop inside an unclosed file tag');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csNamelessReply, 'no stop inside a file without a filename');
+    Check(Reply.Text = csNamelessReply + 'm', 'no stop inside a file without a filename');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check((Reply.Text = csFileReply + #10'``` ') and (Reply.StopReason = nsrEndOfReply),
+      'the end of the reply is waited for behind a file tag');
+    Streamed.FText := '';
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], @Streamed.Add);
+    Check((Reply.Text = csQuotedReply + 't') and (Streamed.Text = Reply.Text),
+      'the text behind a quoted block is seen');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check(AnsiEndsStr('</final_answer>ls</runcode>é!', Reply.Text),
+      'behind a file tag only the end of the open block stops: ' + Reply.Text);
+    Reply := Backend.Generate(nil, ['</summary>'], nil);
+    Check(AnsiEndsStr('</summary>', Reply.Text), 'another stop string stops at once');
   finally
     Streamed.Free;
     Backend.Free;
@@ -2030,6 +2097,87 @@ begin
   Result := true;
 end;
 
+// Text that a file quotes neither runs nor cuts the file.
+procedure TestQuotedTags(const Folder: string);
+const
+  csQuoted = #10'<runcode>echo ran >ran</runcode>'#10'tail'#10;
+var
+  Kind: TNCFileTagKind;
+  AutoApprove: boolean;
+  Shape, Opening, TextStart, TextEnd, Closing, Reply, Report, Printed, FileName,
+    ShownName: string;
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+begin
+  for Kind := Low(TNCFileTagKind) to High(TNCFileTagKind) do
+  begin
+    FileName := Folder + csTagNames[Kind];
+    Opening := '<' + csTagNames[Kind] + ' filename="' + FileName + '">';
+    TextStart := '';
+    TextEnd := '';
+    if Kind = ntkReplaceInFile then
+    begin
+      TextStart := '<old>a</old><new>';
+      TextEnd := '</new>';
+    end;
+    Closing := TextEnd + '</' + csTagNames[Kind] + '>';
+    for Shape in TStringArray.Create(csQuoted, #10'tail'#10,
+      #10'<runcode>echo ran >ran; :'#10, #10'<final_answer>early</final_answer>'#10'tail') do
+      for AutoApprove in boolean do
+      begin
+        WriteTextFile(FileName, 'a'#10, false);
+        // In ask mode every question gets a yes.
+        Reply := Opening + TextStart + 'doc ' + Closing + StringReplace(Shape, '>ran',
+          '>"' + Folder + 'ran"', []) + Closing + '<runcode>echo ran >"' + Folder +
+          'ran"</runcode>';
+        AgentLoop := RunScriptedTurn([Reply, '<final_answer>ok</final_answer>'],
+          AutoApprove, TurnResult, Printed, nsrEndOfReply, 'yyyy');
+        Report := '';
+        if Length(AgentLoop.Messages) > 3 then Report := AgentLoop.Messages[3].Content;
+        ShownName := csTagNames[Kind] + ', auto-approve ' + BoolToStr(AutoApprove, 'on',
+          'off') + ', ' + Trim(Shape);
+        Check((FileText(FileName) = 'a'#10) and not FileExists(Folder + 'ran') and
+          (AgentLoop.FinalAnswer = 'ok'), 'quoted tags change and run nothing: ' + ShownName);
+        Check((Pos('Could not write file ''' + FileName, Report) = 1) and
+          (Pos('Nothing of the response was written or run', Report) > 0) and
+          (Pos('Approval required', Printed) = 0) and (Pos('Auto-approved', Printed) = 0),
+          'quoted tags are reported and not asked for: ' + ShownName + ': ' + Report);
+        AgentLoop.Free;
+        DeleteFile(Folder + 'ran');
+      end;
+
+    {$IFDEF UNIX}
+    // The way that the report names.
+    WriteTextFile(FileName, 'a'#10, false);
+    AgentLoop := RunScriptedTurn([Opening + TextStart + 'doc ' + StringReplace(Closing +
+      csQuoted + Closing, '</', '<@/', [rfReplaceAll]) + Closing + '<runcode>sed -i.old' +
+      ' ''s|<@/|</|g'' "' + FileName + '"</runcode>', '<final_answer>ok</final_answer>'],
+      true, TurnResult, Printed);
+    Check((Pos('doc ' + Closing + csQuoted + Closing, FileText(FileName)) > 0) and
+      not FileExists(Folder + 'ran'), 'a file with closing tags: ' + FileText(FileName));
+    AgentLoop.Free;
+    {$ENDIF}
+  end;
+
+  // No file of such a reply is written.
+  FileName := Folder + 'new';
+  AgentLoop := RunScriptedTurn(['<savetofile filename="' + FileName + '">x</savetofile>' +
+    '<appendtofile filename="' + FileName + '">y</appendtofile><runcode>true</runcode>' +
+    ' Execution logs:', '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((FileText(FileName) = '(no file)') and (Pos('text follows the <runcode>',
+    AgentLoop.Messages[3].Content) > 0) and (Pos('Not attempted: <appendtofile>',
+    AgentLoop.Messages[3].Content) > 0), 'text behind the block: ' +
+    AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+  AgentLoop := RunScriptedTurn(['Now: <savetofile>'#10'<runcode>echo ran >"' + Folder +
+    'ran"</runcode>'#10'</savetofile>', '<final_answer>ok</final_answer>'], true,
+    TurnResult, Printed);
+  Check(not FileExists(Folder + 'ran') and (Pos('the opening tag has to be <savetofile' +
+    ' filename="path">', AgentLoop.Messages[3].Content) > 0),
+    'a block in a file without a filename: ' + AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+end;
+
 procedure TestChangeDuringApproval(const Folder: string);
 var
   Approval: TNCChangingApproval;
@@ -2442,6 +2590,14 @@ begin
   Check((ProviderRun.Error = '') and (ProviderRun.PostCount = 1) and
     (ProviderRun.Reply.StopReason = nsrStopString),
     'openai: an error behind a closing tag leaves the reply');
+
+  // The quotes of JSON are not in the way of a filename in single ones.
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('<savetofile' +
+    ' filename=''a''>x</savetofile><runcode>ls</runcode>') + OpenAIText('\n') +
+    OpenAIText('tail</savetofile>') + OpenAIText('never') + OpenAIEnd('stop')]);
+  Check((ProviderRun.Error = '') and AnsiEndsStr('</runcode>'#10't', ProviderRun.Reply.Text) and
+    ProviderRun.HasEndedEarly, 'openai: the text behind a block that a file quotes: ' +
+    ProviderRun.Reply.Text);
 
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('a') +
     'data: {"error":{"message":"out of memory"}}'#10#10]);
@@ -4943,6 +5099,7 @@ function RunSelfTest(): boolean;
 begin
   TestTagParser();
   TestFileTagParser();
+  TestFileDoubts();
   TestReplacedTexts();
   TestStopScanner();
   TestOutputCut();
@@ -4980,6 +5137,7 @@ begin
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
   TestInTemporaryFolder(@TestReplaceInFile);
+  TestInTemporaryFolder(@TestQuotedTags);
   TestInTemporaryFolder(@TestChangeDuringApproval);
   TestShortenedReplacement();
   TestSlashCommandParser();

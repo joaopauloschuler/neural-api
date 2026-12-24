@@ -89,8 +89,23 @@ only one of the two texts is written this way, the line break before its closing
 no difference. The last line break of the old text also matches the end of a file that has
 none there, and the file keeps its end.
 
-A text that holds `</old>`, `</new>` or a `<replaceinfile>` tag itself needs a command
-instead: the tag fails, and nothing behind it in the reply is read.
+A file may quote these tags, so its text may end too early and the rest of it look like
+commands. Nothing of a reply with file tags is written or run when:
+
+- text follows its `<runcode>` or `<final_answer>` block. NeuralCoder reads on behind the
+  block to see this;
+- a closing tag of a file tag is left over anywhere behind that file, other than in
+  backticks on both sides;
+- a `<replaceinfile>` holds more than its two texts, or a `<replaceinfile>` tag;
+- the token limit cut the reply behind a file, other than inside the next file tag.
+
+The model is told why, and to write `<@/` for the `</` of such tags and to put them right
+with a command. Two cases look like what the model means and are not refused:
+
+- a quoted closing tag with a whole quoted opening tag of the same kind behind it. The
+  second file is written, or asked for; quoted commands still do not run;
+- a reply that ends right behind the quoted block, without the real closing tag. The
+  block runs, or is asked for.
 
 The new content goes to a temporary file in the same folder, which then takes the place of
 the old one, so a full disk leaves the old file. A file with several hard links, of another

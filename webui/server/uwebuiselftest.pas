@@ -6142,6 +6142,18 @@ function RunWebUISelfTest(): integer;
         (LastEvent('file').Get('file_size', 0) = 3), 'coder: a file with a NUL' +
         ' byte is asked for and written');
 
+      IsSeen := RunScript(['<savetofile filename="quoted.txt">a</savetofile>' +
+        '<runcode>touch quoted</runcode>b</savetofile><runcode>touch quoted</runcode>',
+        csAnswerReply], 'idle');
+      Text := 'task reply file reply answer ended ';
+      Check(IsSeen and (Copy(EventKinds(), Length(EventKinds()) - Length(Text) + 1,
+        MaxInt) = Text) and (LastEvent('file').Get('result', '') = 'failed') and
+        (Pos('Nothing of the response was written or run',
+        LastEvent('file').Get('error', '')) > 0) and
+        not FileExists(WorkFolder + '/quoted.txt') and
+        not FileExists(WorkFolder + '/quoted'), 'coder: a file that quotes tags is' +
+        ' not written and its commands are not asked for: ' + EventKinds());
+
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
         (LastEvent('ended').Get('error', '') = 'the script has no reply left'),

@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctools, ncmessages;
+  nctags, nctools, ncmessages;
 
 const
   // Sent when a reply has neither <runcode> nor <final_answer>.
@@ -75,6 +75,11 @@ const
   csLongReplacementAdvice =
     'Make a long change in parts, with several <replaceinfile> tags or steps.';
 
+  // The outcome of a <replaceinfile> without its two texts.
+  csReplacedTextsAdvice =
+    'write <old>the old text</old><new>the new text</new> between the tags of' +
+    ' <replaceinfile>, once each and nothing else.';
+
   // Follows the outcomes of the file tags when a write failed.
   csWriteFailedMessage =
     'Because of this error, any <runcode> block or final answer in your' +
@@ -98,6 +103,8 @@ const
   // The files --load-instructions looks for, the first one found wins.
   csInstructionFiles: array[0..1] of string = ('AGENTS.md', 'CLAUDE.md');
 
+// Why nothing of a reply was written or run, and how to write such a file.
+function FileDoubtText(Doubt: TNCFileDoubt): string;
 // The text that shows an instruction file to the model.
 function InstructionNotes(const FileName, Content: string): string;
 // Task behind Instructions, which may be empty.
@@ -127,7 +134,7 @@ function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
 implementation
 
 uses
-  SysUtils, Math, nccommand, nctags;
+  SysUtils, Math, nccommand;
 
 const
   // The summary prompt of bpsa without its knowledge store, for shell commands.
@@ -471,6 +478,27 @@ begin
   TagPos := Pos(csSummaryTagClose, Result);
   if TagPos > 0 then SetLength(Result, TagPos - 1);
   Result := Trim(Result);
+end;
+
+function FileDoubtText(Doubt: TNCFileDoubt): string;
+const
+  csTooEarly = 'so a file may have ended too early, at a closing tag in its own text. ';
+begin
+  case Doubt of
+    nfdNone: exit('');
+    nfdTexts: Result := csReplacedTextsAdvice + ' ';
+    nfdClosingTag: Result := 'the response holds one more closing tag of a file, ' +
+      csTooEarly;
+    nfdTextBehindBlock: Result := 'text follows the <runcode> or <final_answer> block, ' +
+      csTooEarly + 'End a response with file tags right behind that block. ';
+    nfdCut: Result := 'the response was cut at the output token limit, ' + csTooEarly +
+      csLongFileAdvice + ' ';
+  end;
+  Result := Result + 'Nothing of the response was written or run. To write a text that' +
+    ' holds </savetofile>, </appendtofile>, </replaceinfile>, </old> or </new>, write' +
+    ' <@/ for the </ of these tags, and put them right with a command' +
+    {$IFDEF UNIX}' such as sed -i ''s|<@/|</|g'' FILE' + {$ENDIF}
+    '. An old text has to do without them.';
 end;
 
 function InstructionNotes(const FileName, Content: string): string;

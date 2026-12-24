@@ -797,11 +797,8 @@ var
   Request: TNCReplaceRequest;
   Content, OldText, NewText: string;
 begin
-  if FileTag.IsUnclear or not ReadReplacedTexts(FileTag.Content, OldText, NewText) then
-    raise EEditError.Create('write <old>the old text</old><new>the new text</new>' +
-      ' between its tags, once each and nothing else. A text that holds </old>, </new>' +
-      ' or a <replaceinfile> tag itself needs a command instead.' + IfThen(
-      FileTag.IsUnclear, ' Nothing behind this tag was read.'));
+  if not ReadReplacedTexts(FileTag.Content, OldText, NewText) then
+    raise EEditError.Create(csReplacedTextsAdvice);
   Request := TagReplaceRequest(OldText, NewText);
   if Request.OldText = '' then
     raise EEditError.Create('the old text is empty. Use <appendtofile> to add to the' +
@@ -851,7 +848,10 @@ begin
   if FileTag.FileName = '' then
     exit(Failure('the opening tag has to be <' + TagName +
       ' filename="path">, with the path on one line' + IfThen(IsReplacement,
-      '; startline="N" and endline="N", line numbers from 1, may follow') + '.'));
+      '; startline="N" and endline="N", line numbers from 1, may follow') + '.' +
+      IfThen(FileTag.Doubt <> nfdNone, ' Also: ' + FileDoubtText(FileTag.Doubt))));
+  // It is the same for all files of the reply, so the first one ends the step.
+  if FileTag.Doubt <> nfdNone then exit(Failure(FileDoubtText(FileTag.Doubt)));
   if not FileTag.HasClosingTag then
     exit(Failure('the response has no ' + ClosingTag(FileTag.Kind) + ' for it.' +
       ' ' + IfThen(IsReplacement, csLongReplacementAdvice, csLongFileAdvice)));
