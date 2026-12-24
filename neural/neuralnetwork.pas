@@ -21919,6 +21919,9 @@ type
       procedure StartOpenCLArming();
       // Arms the layers of the range this arming has not reached yet.
       procedure ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+      // FinishOpenCLArming; after an exception it tries DisableOpenCL, so that a
+      // caller who keeps the net can still run it, and raises again.
+      procedure FinishOpenCLArmingOrDisable();
       // Raises between BeginOpenCLArming and FinishOpenCLArming.
       procedure RefuseUnfinishedOpenCLArming(const Caller: string);
       // Gives each layer that CanShareOpenCLOutput a net-owned buffer reused by
@@ -23973,8 +23976,10 @@ type
 
       {$IFDEF OpenCL}
       procedure DisableOpenCL();
-      // Arms the whole net: BeginOpenCLArming, ArmOpenCLLayers over every layer,
-      // FinishOpenCLArming.
+      // Arms the whole net, as BeginOpenCLArming, ArmOpenCLLayers over every layer
+      // and FinishOpenCLArming do. After an exception from a layer the net is
+      // back on the CPU, or unfinished if weights could not be read back.
+      // EnableOpenCLInContextOf does the same.
       procedure EnableOpenCL(platform_id: cl_platform_id; device_id: cl_device_id; pHasSharedKernel:boolean = true);
       // EnableOpenCL in steps, for a net whose later layers have no weights yet:
       // begin, any number of layer ranges, finish, all from one thread and never
@@ -152949,7 +152954,7 @@ begin
   FBorrowedOpenCLContext := Owner.FDotProductKernel.Context;
   FBorrowedOpenCLProgram := Owner.FDotProductKernel.Prog;
   StartOpenCLArming();
-  FinishOpenCLArming();
+  FinishOpenCLArmingOrDisable();
 end;
 
 function TNNet.BeginOpenCLArming(platform_id: cl_platform_id;
@@ -153056,6 +153061,27 @@ begin
   FOpenCLArmingUnfinished := false;
 end;
 
+procedure TNNet.FinishOpenCLArmingOrDisable();
+
+  procedure TryDisable();
+  begin
+    try
+      DisableOpenCL();
+    except
+      // Weights in OpenCL memory only: the net stays unfinished.
+      on Exception do ;
+    end;
+  end;
+
+begin
+  try
+    FinishOpenCLArming();
+  except
+    TryDisable();
+    raise;
+  end;
+end;
+
 procedure TNNet.RefuseUnfinishedOpenCLArming(const Caller: string);
 begin
   if FOpenCLArmingUnfinished then
@@ -153066,9 +153092,9 @@ end;
 procedure TNNet.EnableOpenCL(platform_id: cl_platform_id;
   device_id: cl_device_id; pHasSharedKernel:boolean = true);
 begin
-  if not BeginOpenCLArming(platform_id, device_id, pHasSharedKernel) then exit;
-  ArmOpenCLLayers(0, GetLastLayerIdx());
-  FinishOpenCLArming();
+  // The finish arms every layer no range had: here all of them.
+  if BeginOpenCLArming(platform_id, device_id, pHasSharedKernel) then
+    FinishOpenCLArmingOrDisable();
 end;
 
 function TNNet.OpenCLEnabled(): boolean;

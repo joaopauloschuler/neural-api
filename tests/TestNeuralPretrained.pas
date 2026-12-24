@@ -47102,10 +47102,10 @@ procedure TTestNeuralPretrained.TestOpenCLArmingInStepsFailures;
 var
   Reference, Stepwise: TNNet;
   Expected, Output: TNNetVolume;
-  ExpectedData, Tag: string;
+  ExpectedData, Tag, Message: string;
   Failing: TRaisingUploadDotCL;
-  EndPos, FailureMark: integer;
-  IsRaising: boolean;
+  EndPos, FailureMark, NeuronPos: integer;
+  IsRaising, IsInContextOf: boolean;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
 
@@ -47249,6 +47249,54 @@ begin
             end;
         end;
       end;
+
+    // The whole-net calls go back to the CPU, so a net that is kept still runs.
+    for IsInContextOf := false to true do
+    begin
+      WriteStr(Tag, 'whole net, in the context of another ', IsInContextOf, ': ');
+      Failing := TRaisingUploadDotCL.Create(
+        Reference.GetSharedKernel('cai_dot_product'),
+        Reference.GetSharedKernel('cai_dot_product_int8'));
+      Failing.HideMessages();
+      Failing.IsRaising := true;
+      Stepwise.RegisterOpenCLOwned(Failing);
+      TConvolutionUploadAccess(Stepwise.Layers[4]).FDotCL := Failing;
+      Message := '';
+      try
+        if IsInContextOf then Stepwise.EnableOpenCLInContextOf(Reference)
+        else Stepwise.EnableOpenCL(PlatformId, DeviceId);
+      except
+        on Error: Exception do Message := Error.Message;
+      end;
+      AssertEquals(Tag + 'raised', 'forced', Message);
+      AssertFalse(Tag + 'not armed', Stepwise.OpenCLEnabled() or
+        Stepwise.OpenCLArmingUnfinished);
+      AssertTrue(Tag + 'weights read back',
+        ExpectedData = Stepwise.SaveDataToString());
+      Stepwise.ClearTime();
+      ComputeArmingTestNet(Stepwise, Output);
+      AssertEquals(Tag + 'no layer ran on OpenCL', 0,
+        Stepwise.GetLastLayer().ForwardGPUCnt);
+      AssertEquals(Tag + 'output on the CPU', 0,
+        MaxAbsVolumeDiff(Expected, Output), 1e-5);
+      if IsInContextOf then Stepwise.EnableOpenCLInContextOf(Reference)
+      else Stepwise.EnableOpenCL(PlatformId, DeviceId);
+      CheckForward();
+      CheckDisabled();
+    end;
+
+    Tag := 'a layer without weights: ';
+    FreeAndNil(Stepwise);
+    Stepwise := BuildArmingTestNet(nil, {IsReleasing=}true);
+    for NeuronPos := 0 to Stepwise.Layers[4].Neurons.Count - 1 do
+      Stepwise.Layers[4].Neurons[NeuronPos].Weights.ReleaseData();
+    BeginArming();
+    CheckRefused(2, 5, 'layer 4 keeps its weights in OpenCL memory only');
+    AssertTrue(Tag + 'no forward', RefusesForwards(Stepwise, Reference));
+    // Filled now, the finish arms it.
+    FillArmingTestLayer(Stepwise, 4);
+    Stepwise.FinishOpenCLArming();
+    CheckForward();
   finally
     Stepwise.Free;
     Reference.Free;
