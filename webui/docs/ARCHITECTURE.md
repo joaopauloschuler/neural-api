@@ -375,8 +375,11 @@ so the ETA counts steps only.
 `ReportStep` reports the progress, waits `--test-step-delay`, then raises
 `EWebUIJobCancelled` when Stop was pressed: call it from the library's
 per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
-the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
-(`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+the user; it is shown as is. `CheckpointLoadExceptionText(Name, E, SmallerText)`
+(`uwebuicheckpoints`) is the shared sentence for a loader that raises `E`:
+`EOutOfMemory` and `EAccessViolation` (an allocation nobody checked) advise
+less memory, anything else gives `CheckpointLoadFailureText`, the damaged-files
+advice.
 
 **Synth (`server/uwebuisynth.pas`)**: `TWebUISynthFeature` (a
 `TWebUIOutputFeature`) serves `POST /api/synth`, `GET /api/synth/catalogue`

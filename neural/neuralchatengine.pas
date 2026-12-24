@@ -3126,6 +3126,9 @@ begin
     IsGGUF := ResolvePretrainedGGUFFile(Opt.ModelDir, GGUFFile);
     if IsGGUF then GGUFSettings := ReadGGUFChatSettings(GGUFFile);
   except
+    // Too little memory is no fault of the file: the caller words it.
+    on E: EOutOfMemory do raise;
+    on E: EAccessViolation do raise;
     on E: Exception do
     begin
       ErrorMsg := E.Message;
@@ -3952,6 +3955,8 @@ begin
       Grammar := TChatGrammarProcessor.Create(
         ReadGrammarFile(Opt.GrammarFile), Tokenizer, GrammarStopIds());
     except
+      on E: EOutOfMemory do raise;
+      on E: EAccessViolation do raise;
       on E: Exception do
       begin
         ErrorMsg := '--grammar ' + Opt.GrammarFile + ': ' + E.Message;

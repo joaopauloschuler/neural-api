@@ -591,7 +591,10 @@ A load that fails ends the job `failed` with two sentences: when the network
 builder refuses the kind of model (`EPretrainedImportError`, for example an
 unknown `model_type`), `CheckpointKindFailureText`: "<name> could not be
 loaded: this program cannot run this kind of model (<engine words>). Choose
-another model on the Models screen." Any other exception from the engine, or
+another model on the Models screen." Running out of memory gives "The server
+ran out of memory while loading <name>. Free some memory or choose a smaller
+model."; an access violation gives the sentence of the generation features
+(`CheckpointLoadExceptionText`). Any other exception from the engine, or
 `LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
 not be loaded (<words>). If its files are damaged, delete it on the Models
 screen and download it again." When <words> contain "missing tensor", its last
@@ -1158,11 +1161,14 @@ or choose a shorter length, then press Generate again."
 
 All three generation features share these failure rules in
 `TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "The
-server ran out of memory while <loading the model | making the image |
+server ran out of memory while <loading <name> | making the image |
 making the music | speaking the text>. <a smaller-settings advice>", never the
 damaged-download sentence; any other exception of `LoadCheckpoint`, or of
 `Generate` while the job's `FIsReadingWeights` is set, gives
-`CheckpointLoadFailureText`.
+`CheckpointLoadFailureText`, but `EAccessViolation` gives "<name> could not be
+loaded: the program hit an internal error (Access violation). Too little free
+memory can cause this. Free some memory or choose a smaller model, then try
+again."
 
 
 Music entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":

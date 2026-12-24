@@ -1414,7 +1414,21 @@ begin
   Inc(Count);
 end;
 
+const
+  // What follows the model's name when its load ends in an access violation.
+  csAccessViolationText = ' could not be loaded: the program hit an internal' +
+    ' error (Access violation). Too little free memory can cause this. Free' +
+    ' some memory or choose a smaller model, then try again.';
+
 type
+  // A load whose first engine notice raises FailureClass.
+  TFailingChatLoadJob = class(TWebUIChatLoadJob)
+  protected
+    procedure NoticeToPhase(const S: string); override;
+  public
+    FailureClass: ExceptClass;
+  end;
+
   // A TWebUIGenerateJob with a stand-in loader and generator: StepCount
   // steps through ReportStep, then a short file; FailAtStep > 0 raises there.
   TDummyGenerateJob = class(TWebUIGenerateJob)
@@ -1427,10 +1441,18 @@ type
     StepCount, FailAtStep: integer;
     FailLoad: boolean;
     TempFileSeen: boolean;
-    // EOutOfMemory in the load or at that step; a read failure at that step.
-    IsLoadOutOfMemory: boolean;
+    // The class of a failure in the load (nil: none).
+    LoadFailureClass: ExceptClass;
+    // EOutOfMemory at that step; a read failure at that step, an
+    // EAccessViolation when IsReadAccessViolation.
+    IsReadAccessViolation: boolean;
     OutOfMemoryAtStep, ReadFailAtStep: integer;
   end;
+
+procedure TFailingChatLoadJob.NoticeToPhase(const S: string);
+begin
+  raise FailureClass.Create('dummy load failure');
+end;
 
 function TDummyGenerateJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
   TWebUILoadedCheckpoint;
@@ -1438,7 +1460,8 @@ begin
   if FailLoad then
     raise Exception.Create('Gen Music could not be loaded (dummy). Delete it' +
       ' and download it again.');
-  if IsLoadOutOfMemory then raise EOutOfMemory.Create('Out of memory');
+  if LoadFailureClass <> nil then
+    raise LoadFailureClass.Create('dummy load failure');
   AddPhase('Reading dummy weights');
   Result := TWebUILoadedCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
 end;
@@ -1461,6 +1484,8 @@ begin
       if StepIndex = ReadFailAtStep then
       begin
         FIsReadingWeights := true;
+        if IsReadAccessViolation then
+          raise EAccessViolation.Create('Access violation');
         raise Exception.Create('dummy read failure');
       end;
       ReportStep(StepIndex / StepCount, StepIndex, StepCount, '');
@@ -5617,6 +5642,67 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A load of tiny-chat-2 whose engine raises FailureClass fails with Wanted
+    // and empties the slot.
+    procedure CheckFailedChatLoad(FailureClass: ExceptClass; const Wanted: string);
+    var
+      LoadJob: TFailingChatLoadJob;
+      StateName, LoadedId: string;
+    begin
+      LoadJob := TFailingChatLoadJob.Create('chat-load', 'Failing load',
+        Catalogue, JobSystem.CheckpointSlot, Catalogue.FindById('tiny-chat-2'),
+        Handler.EngineSettings);
+      LoadJob.FailureClass := FailureClass;
+      JobSystem.SubmitHeld(LoadJob);
+      LoadJob.WaitUntilFinished(30000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((LoadJob.State = wjsFailed) and (LoadJob.ErrorText() = Wanted) and
+        (StateName = 'empty'), 'chat: ' + FailureClass.ClassName + ' in the' +
+        ' load empties the slot and fails with: ' + LoadJob.ErrorText());
+      LoadJob.Release();
+    end;
+
+    // The sentence of each kind of failed load; then a load that works.
+    procedure CheckFailedChatLoads();
+    var
+      LoadJob: TWebUIChatLoadJob;
+      ModelFile, WeightsText: string;
+    begin
+      CheckFailedChatLoad(EOutOfMemory, 'The server ran out of memory while' +
+        ' loading Tiny Chat Two. Free some memory or choose a smaller model.');
+      CheckFailedChatLoad(EAccessViolation, 'Tiny Chat Two' +
+        csAccessViolationText);
+      CheckFailedChatLoad(EStreamError, 'Tiny Chat Two could not be loaded' +
+        ' (dummy load failure). If its files are damaged, delete it on the' +
+        ' Models screen and download it again.');
+      ModelFile := HubLocalPath('test/tiny-chat-2', 'model.safetensors');
+      WeightsText := FileBytes(ModelFile);
+      SaveBytes(ModelFile, Copy(WeightsText, 1, Length(WeightsText) div 2));
+      try
+        LoadJob := TWebUIChatLoadJob.Create('chat-load', 'Truncated load',
+          Catalogue, JobSystem.CheckpointSlot,
+          Catalogue.FindById('tiny-chat-2'), Handler.EngineSettings);
+        JobSystem.SubmitHeld(LoadJob);
+        LoadJob.WaitUntilFinished(30000);
+        Check((LoadJob.State = wjsFailed) and
+          (Pos('Tiny Chat Two could not be loaded (', LoadJob.ErrorText()) = 1) and
+          (Pos('). If its files are damaged, delete it on the Models screen' +
+          ' and download it again.', LoadJob.ErrorText()) > 0),
+          'chat: a truncated weights file keeps the damaged-files advice: ' +
+          LoadJob.ErrorText());
+        LoadJob.Release();
+      finally
+        SaveBytes(ModelFile, WeightsText);
+      end;
+      LoadJob := TWebUIChatLoadJob.Create('chat-load', 'Load', Catalogue,
+        JobSystem.CheckpointSlot, Catalogue.FindById('tiny-chat-2'),
+        Handler.EngineSettings);
+      JobSystem.SubmitHeld(LoadJob);
+      Check(LoadJob.WaitUntilFinished(30000) and (LoadJob.State = wjsDone),
+        'chat: the load after the failed ones works ' + LoadJob.ErrorText());
+      LoadJob.Release();
+    end;
+
     // Puts deeply nested JSON into FileName of tiny-chat-2, asks for its chat
     // defaults and its load, then restores the file.
     procedure CheckNestedModelFile(const FileName: string);
@@ -5855,6 +5941,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
       for FilePos := 0 to High(csNestedFiles) do
         CheckNestedModelFile(csNestedFiles[FilePos]);
+      CheckFailedChatLoads();
 
       // Attachments: the catalogue field, the files' answer, the refusals.
       Check((Pos('field "attachments" belongs to a "chat" entry.',
@@ -7665,6 +7752,33 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       FreeAndNil(Items);
     end;
 
+    // A load of tiny-kokoro that raises FailureClass fails with Wanted and
+    // empties the slot; the next load works.
+    procedure CheckFailedLoad(FailureClass: ExceptClass; const Wanted: string);
+    var
+      StateName, LoadedId: string;
+    begin
+      Job := TDummyGenerateJob.Create('speech', 'Speak · x', Catalogue,
+        JobSystem.CheckpointSlot, Store, Catalogue.FindById('tiny-kokoro'),
+        nil, 'wav', 0);
+      Job.LoadFailureClass := FailureClass;
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = Wanted) and
+        (StateName = 'empty'), 'generate: ' + FailureClass.ClassName +
+        ' in the load empties the slot and fails with: ' + Job.ErrorText());
+      Job.Release();
+      Job := NewJob(1, 0);
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((Job.State = wjsDone) and (StateName = 'loaded') and
+        (LoadedId = 'gen-music'), 'generate: the load after ' +
+        FailureClass.ClassName + ' works ' + Job.ErrorText());
+      Job.Release();
+    end;
+
   begin
     Snapshot := nil;
     Items := nil;
@@ -7775,19 +7889,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "Unloaded Gen Music": ' + Job.ErrorText());
       Job.Release();
 
-      // Out of memory is never worded as a damaged download.
-      Job := TDummyGenerateJob.Create('speech', 'Speak · x', Catalogue,
-        JobSystem.CheckpointSlot, Store, Catalogue.FindById('tiny-kokoro'),
-        nil, 'wav', 0);
-      Job.IsLoadOutOfMemory := true;
-      JobSystem.SubmitHeld(Job);
-      Job.WaitUntilFinished(10000);
-      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'The server ran' +
-        ' out of memory while loading ' + Catalogue.FindById('tiny-kokoro').Name +
-        '. Choose smaller settings or a smaller model.'),
-        'generate: running out of memory in the load gives the memory sentence: ' +
-        Job.ErrorText());
-      Job.Release();
+      // Too little memory is never worded as a damaged download.
+      CheckFailedLoad(EOutOfMemory, 'The server ran out of memory while' +
+        ' loading Tiny Kokoro. Choose smaller settings or a smaller model.');
+      CheckFailedLoad(EAccessViolation, 'Tiny Kokoro' + csAccessViolationText);
+      CheckFailedLoad(EStreamError, 'Tiny Kokoro could not be loaded (dummy' +
+        ' load failure). If its files are damaged, delete it on the Models' +
+        ' screen and download it again.');
       Job := NewJob(3, 0);
       Job.OutOfMemoryAtStep := 2;
       JobSystem.SubmitHeld(Job);
@@ -7806,6 +7914,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' (dummy read failure)', Job.ErrorText()) = 1),
         'generate: a failure while the job reads weights gives the load' +
         ' sentence: ' + Job.ErrorText());
+      Job.Release();
+      Job := NewJob(3, 0);
+      Job.ReadFailAtStep := 2;
+      Job.IsReadAccessViolation := true;
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'Gen Music' +
+        csAccessViolationText),
+        'generate: an access violation while the job reads weights gives the' +
+        ' internal error sentence: ' + Job.ErrorText());
       Job.Release();
     finally
       FreeAndNil(Snapshot);

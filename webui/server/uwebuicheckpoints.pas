@@ -709,6 +709,10 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
+// The job error when the loader of Name raised E: too little memory is never
+// worded as damaged files. SmallerText: the advice when memory ran out.
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
 // The two sentences of a bundled or trained entry whose file is missing or
 // damaged (a trained one's record: the registered problem, read again).
 function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
@@ -1490,6 +1494,21 @@ begin
   else
     Result := Result + 'If its files are damaged, delete it on the Models' +
       ' screen and download it again.';
+end;
+
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
+begin
+  if E is EOutOfMemory then
+    Result := 'The server ran out of memory while loading ' + Name + '. ' +
+      SmallerText
+  else if E is EAccessViolation then
+    // Code that does not check an allocation meets a nil pointer.
+    Result := Name + ' could not be loaded: the program hit an internal error' +
+      ' (Access violation). Too little free memory can cause this. Free some' +
+      ' memory or choose a smaller model, then try again.'
+  else
+    Result := CheckpointLoadFailureText(Name, E.Message);
 end;
 
 function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;

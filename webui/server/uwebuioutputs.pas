@@ -2026,7 +2026,7 @@ end;
 function TWebUIGenerateJob.OutputFailureText(E: Exception): string;
 begin
   if FIsReadingWeights then
-    Result := CheckpointLoadFailureText(FEntry.Name, E.Message)
+    Result := CheckpointLoadExceptionText(FEntry.Name, E, FSmallerText)
   else
     Result := inherited OutputFailureText(E);
 end;
@@ -2084,12 +2084,9 @@ begin
   except
     on E: EWebUIJobCancelled do raise;
     on E: EWebUIOutputError do raise;
-    on E: EOutOfMemory do
-      raise EWebUIOutputError.Create(OutOfMemoryText('loading ' +
-        Local.Entry.Name));
     on E: Exception do
-      raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
-        E.Message));
+      raise Exception.Create(CheckpointLoadExceptionText(Local.Entry.Name, E,
+        FSmallerText));
   end;
   try
     if StepDelayMs > 0 then Sleep(StepDelayMs);

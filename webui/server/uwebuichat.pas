@@ -115,7 +115,7 @@ type
     FEntry: TWebUICheckpointEntry;
     FEngineSettings: TWebUIEngineSettings;   // not owned
     FChatOptions: TChatOptions;    // of the engine settings when the job starts
-    procedure NoticeToPhase(const S: string);
+    procedure NoticeToPhase(const S: string); virtual;
     function LoadChatCheckpoint(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
     // The engine of FEntry built with the engine settings in force now,
@@ -974,8 +974,9 @@ begin
         on E: Exception do
           if E is EWebUIJobCancelled then raise
           else
-            raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
-              E.Message));
+            raise Exception.Create(CheckpointLoadExceptionText(
+              Local.Entry.Name, E, 'Free some memory or choose a smaller' +
+              ' model.'));
       end;
       if not IsLoaded then
       begin

@@ -2534,9 +2534,10 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       the server opens the upload that was cancelled. It stays until the next
       upload offers to discard it (`CancelUnfinished` could remember the last
       cancelled id, `webui/server/uwebuidatasetimports.pas`).
-- [ ] A model load that gets no memory from the system can end with "Access
-      violation" and the advice to delete the model and download it again, in
-      place of the out-of-memory sentence (seen with DDColor under a 3 GB cap).
+- [ ] Image Enlarge and Video Enlarge: an access violation while the model
+      loads (too little memory) gives the advice to install the program again
+      (`CreateUpscaleSession`, `webui/server/uwebuiupscale.pas`). Read in the
+      code.
 - [ ] A Cut Out result used as the source of Image Enlarge or Image edit
       carries RVM's colour estimate under its transparent pixels.
 
