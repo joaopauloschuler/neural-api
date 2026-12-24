@@ -1898,8 +1898,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Dataset downloads do not resume: their job deletes its `.partial`
       folder at each start and fetches every picture again.
 - [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
-      may read `<file>.part.info` at the moment `WritePartInfo` replaces it;
-      that download then fails, and "Continue download" fetches the file again.
+      may hold `<file>.part.info` open at the moment
+      `THubFetcher.ForgetPartVersion` deletes it (the server sent the whole
+      file instead of the rest); that download then fails, and "Continue
+      download" fetches the file again. The reader's share mode has no
+      `FILE_SHARE_DELETE`, and no FPC share constant gives it: read the file
+      through `CreateFileW`, or try the delete again for a moment.
 - [ ] `TChatEngine.LoadModel` has no cancel point: Stop during a chat load,
       and Ctrl+C during a load, wait until the load ends.
 - [ ] `TQwenImage21VaeDecoder.Create` opens a single-file VAE only. If a
