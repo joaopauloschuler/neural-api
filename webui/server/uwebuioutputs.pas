@@ -1429,6 +1429,9 @@ begin
         try
           if Files = nil then
           begin
+            // Without its main file the item would vanish, and the correction with it.
+            if not FileExists(KindDir(Kind) + Original.Get('file', '')) then
+              raise EWebUIOutputError.Create('its original file is missing');
             CopyField(Original, Sidecar, 'file');
             CopyField(Original, Sidecar, 'companions');
             CopyField(Original, Sidecar, 'bytes');

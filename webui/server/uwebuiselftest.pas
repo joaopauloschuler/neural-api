@@ -7490,6 +7490,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Replace(2, '') = wcrNotSaved) and (ItemFacts() = Facts),
         'outputs: a failed restore leaves the corrected files');
       RemoveDir(Dir + Id + '.json.tmp');
+      RenameFile(Dir + Id + '.txt', Dir + 'moved.txt');
+      Check((Replace(2, '') = wcrNotSaved) and FileExists(Dir + Id + '.r2.txt') and
+        (Pos('2 corrected again/', ItemFacts()) = 1), 'outputs: a restore' +
+        ' without the original file leaves the corrected files');
+      RenameFile(Dir + 'moved.txt', Dir + Id + '.txt');
       Check(Replace(2, '') = wcrDone, 'outputs: the original files are restored');
       Facts := ItemFacts();
       Check((Pos('3 original ' + csOriginal, Facts) = 1) and

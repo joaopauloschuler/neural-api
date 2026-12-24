@@ -2243,7 +2243,7 @@ deleted. The `result.output` of the job does not follow. Refusals:
 | 400 `revision_invalid` | `revision` is missing or not a whole number of 0 or more |
 | 400 `lines_invalid` | Not a list with as many texts as there are lines, or a line with a control character or over 500 characters; the sentence names the line |
 | 400 `text_empty` | Every line is empty |
-| 500 `transcript_not_saved` | The files could not be written; the transcript stays as it was |
+| 500 `transcript_not_saved` | The files could not be written, or the original text to restore is missing; the transcript stays as it was |
 
 ## Cut Out
 
