@@ -287,7 +287,7 @@
         return;
       }
       clear();
-      chooseButton.focus();
+      (config.focusAfterClear ? config.focusAfterClear() : chooseButton).focus();
     });
     webui.jobs.subscribe(function () {
       if (isRefusalForBusy && !config.busyText()) {

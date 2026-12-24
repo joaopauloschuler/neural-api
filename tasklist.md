@@ -2075,6 +2075,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Training or checking with a dataset in state `broken` answers "Finish
       sending its pictures", which the user cannot do
       (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
+- [ ] A client that stops reading a large `/files/` reply blocks the shutdown:
+      `TFPCustomHttpServer.Destroy` (fcl-web, `fphttpserver.pp`) waits without
+      limit after `CloseSocket`, which does not wake a blocked send. Read in the
+      code. Idea: `fpShutdown` on the open connections at the stop.
+- [ ] A streaming chat client that stalls without closing blocks the only
+      compute thread in `TChatHTTPHandler.StreamWrite`
+      (`neural/neuralchathttp.pas`), so all model work waits. Read in the code.
+      Idea: a send timeout for streamed chat replies only.
 - [ ] Datasets, full held-out check: a start request that times out while its
       check is already listed shows a failure sentence during that check
       (`webui/client/js/dataset-check.js`).

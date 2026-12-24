@@ -617,6 +617,7 @@
     nouns: 'sound files',
     words: { submitLabel: 'Transcribe' },
     busyText: sendingText,
+    focusAfterClear: formFocus,
     onOpen: function () {
       heldRecordings = [];
       keptNote = '';
@@ -886,6 +887,14 @@
     if (noteText) {
       webui.announce(noteText);
     }
+  }
+
+  // The control of the sound choice that takes the focus; the Choose buttons are disabled during a recording.
+  function formFocus() {
+    if (isRecorderBusy()) {
+      return recorder.state() === 'asking' ? cancelRecordingButton : stopRecordingButton;
+    }
+    return choice.chosen() ? chooseOtherButton : chooseButton;
   }
 
   function validate() {
@@ -1418,12 +1427,7 @@
       return { language: (output.settings && output.settings.language) || '',
         task: isTranslated(output) ? 'translate' : 'transcribe', model: output.checkpoint && output.checkpoint.id };
     },
-    formFocus: function () {
-      if (isRecorderBusy()) {
-        return recorder.state() === 'asking' ? cancelRecordingButton : stopRecordingButton;
-      }
-      return choice.chosen() ? chooseOtherButton : chooseButton;
-    },
+    formFocus: formFocus,
     resultBodyId: 'transcribe-result-body',
     recentListId: 'transcribe-list',
     fullTexts: webui.transcriptTexts,
@@ -1446,6 +1450,7 @@
         presetPart(item);
       }
       choice.render();
+      several.render(); // the sections and the refusals follow the limits
       renderPart();
       taskScreen.validate();
     }

@@ -1152,6 +1152,7 @@ Several files (`client/js/file-several.js`, `webui.createFileSeveral(config)`): 
 | `makeBody(row, fields)` | A promise of the request body: reads and uploads the file at its turn. `fields` is the object given to `firstBody`, one per run. `row.sentName` is `''` when the server would refuse the file's name. An error with `isAboutRun` leaves the file ready for another run |
 | Optional: `followers(row, fields)` | More jobs of the same file, `{name, makeBody()}` each, asked once after its first job was accepted; it may set `row.firstJobName`, the name of that first job in the messages |
 | Optional: `release(row, fields)` | The file sends nothing more in this run (refused, or the sending ended early): what `makeBody` kept for the followers can go |
+| Optional: `focusAfterClear()` | The control that takes the focus after Clear list, instead of the Choose button (Transcribe: Stop during a recording) |
 | Optional: `listProblem(rows)` | Why the files that can go cannot go together, or `''` |
 
 It returns `{refuses, takeFiles, isOpen, reason, render, refuseOutput, firstBody, batchBodies}`.
