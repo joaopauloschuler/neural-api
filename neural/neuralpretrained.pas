@@ -541,6 +541,8 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // TStableDiffusionPipeline.CheckLoRA: the LoRA file does not fit the model.
+  EPretrainedLoRAMismatch = class(EPretrainedImportError);
   // An OpenCL call failed while a pipeline computed (OpenCLFailureCount rose):
   // its result is not delivered.
   ENeuralOpenCLFailure = class(Exception);
@@ -13607,6 +13609,10 @@ type
     function GetLoRACount(): integer;
     // Frees the kept UNet and text encoder and the encoded negative embeds.
     procedure LoRAsChanged();
+    // Opens the weights file of text encoder SlotPos; WithLoRANames: an export
+    // without "text_model." gets the prefix that LoRA keys name.
+    function OpenTextEncoderReader(SlotPos: integer;
+      WithLoRANames: boolean): TNNetSafeTensorsReader;
     procedure SetUNetOffsetFile(const Value: string);
     // smLCM swaps in a TNNetLCMScheduler of the same scheduler config
     // (diffusers LCMScheduler.from_config); the others need some scheduler.
@@ -13707,6 +13713,9 @@ type
     // text encoder as they load; drops kept nets and encoded negative embeds.
     procedure AddLoRA(const FileName: string; Scale: TNeuralFloat = 1.0);
     procedure ClearLoRAs();
+    // Raises EPretrainedLoRAMismatch unless AddLoRA's merge would take FileName
+    // and change a tensor. Reads headers only; nets and AddLoRA's list stay.
+    procedure CheckLoRA(const FileName: string);
     // diffusers enable_freeu / disable_freeu on the UNet (SDUNetSetFreeU);
     // drops a kept UNet, not the weights it borrows.
     procedure EnableFreeU(S1, S2, B1, B2: TNeuralFloat);
@@ -19193,6 +19202,12 @@ type
   end;
 
 const
+  // The down (A) and up (B) factor names of LoRA pairs: PEFT/diffusers, kohya,
+  // then the older diffusers LoRACompatibleLinear, lora_linear_layer and attn-processor ones.
+  LoRADownMarkers: array[0..4] of string = ('.lora_A.', '.lora_down.',
+    '.lora.down.', '.lora_linear_layer.down.', '_lora.down.');
+  LoRAUpMarkers: array[0..4] of string = ('.lora_B.', '.lora_up.',
+    '.lora.up.', '.lora_linear_layer.up.', '_lora.up.');
   // Key prefixes of image-generator LoRA files: diffusers, ComfyUI, kohya.
   DiffusersLoRAStripPrefixes: array[0..2] of string =
     ('transformer.', 'diffusion_model.', 'lora_unet_');
@@ -22889,13 +22904,7 @@ procedure TNNetLoRAMergeReader.ReadAdapterModules(const AdapterFile,
   const StripPrefixes, SkipPrefixes: array of string; SkipUnprefixed: boolean;
   UserScale: TNeuralFloat);
 const
-  MaxMarkerPos = 4;
-  // The down (A) and up (B) factor names: PEFT/diffusers, kohya, then the
-  // older diffusers LoRACompatibleLinear, lora_linear_layer and attn-processor ones.
-  AMarkers: array[0..MaxMarkerPos] of string = ('.lora_A.', '.lora_down.',
-    '.lora.down.', '.lora_linear_layer.down.', '_lora.down.');
-  BMarkers: array[0..MaxMarkerPos] of string = ('.lora_B.', '.lora_up.',
-    '.lora.up.', '.lora_linear_layer.up.', '_lora.up.');
+  // Positions in LoRADownMarkers / LoRAUpMarkers.
   KohyaMarker = 1;
   AttnProcessorMarker = 4;
   WeightSuffix = '.weight';
@@ -23116,17 +23125,17 @@ begin
       end;
       MarkerCnt := 0;
       MarkerPos := 0;
-      while (MarkerPos = 0) and (MarkerCnt <= MaxMarkerPos) do
+      while (MarkerPos = 0) and (MarkerCnt <= High(LoRADownMarkers)) do
       begin
-        MarkerPos := Pos(AMarkers[MarkerCnt], AdapterKey);
+        MarkerPos := Pos(LoRADownMarkers[MarkerCnt], AdapterKey);
         if MarkerPos = 0 then Inc(MarkerCnt);
       end;
       if MarkerPos = 0 then continue; // paired below from its down factor
-      FactorSuffix := Copy(AdapterKey, MarkerPos + Length(AMarkers[MarkerCnt]),
-        MaxInt);
+      FactorSuffix := Copy(AdapterKey, MarkerPos +
+        Length(LoRADownMarkers[MarkerCnt]), MaxInt);
       if not IsLoRAWeightSuffix(FactorSuffix) then continue;
       AdapterModulePath := Copy(AdapterKey, 1, MarkerPos - 1);
-      BName := AdapterModulePath + BMarkers[MarkerCnt] + FactorSuffix;
+      BName := AdapterModulePath + LoRAUpMarkers[MarkerCnt] + FactorSuffix;
       if not FAdapter.HasTensor(BName) then
         ImportError('LoRA merge: adapter tensor "' + AdapterKey +
           '" has no matching "' + BName + '" in ' + AdapterFile + '.');
@@ -112587,6 +112596,16 @@ begin
   Result.TextSeqLen := TextSeqLen;
 end;
 
+function TStableDiffusionPipeline.OpenTextEncoderReader(SlotPos: integer;
+  WithLoRANames: boolean): TNNetSafeTensorsReader;
+begin
+  Result := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
+    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
+  if WithLoRANames and
+    not Result.HasTensor('text_model.embeddings.token_embedding.weight') then
+    Result.RenameTensorPrefix('', 'text_model.');
+end;
+
 function TStableDiffusionPipeline.AcquireTextEncoder(SlotPos, SeqLen,
   ClipSkip: integer): TNNet;
 var
@@ -112605,17 +112624,11 @@ begin
   // The old net goes first: peak memory stays one text encoder.
   FreeAndNil(FTextEncoderSlots[SlotPos].Net);
   ExtraTokenRows := nil;
-  Reader := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
-    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
+  Reader := OpenTextEncoderReader(SlotPos, Length(FLoRAFiles) > 0);
   Inc(FWeightFileLoadCount);
   if Length(FLoRAFiles) > 0 then
-  begin
-    // LoRA keys name text_model.*; an unprefixed export gets the prefix.
-    if not Reader.HasTensor('text_model.embeddings.token_embedding.weight') then
-      Reader.RenameTensorPrefix('', 'text_model.');
     Reader := CreateLoRAMergeChain(Reader, FLoRAFiles, FLoRAScales,
       FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
-  end;
   try
     if (SlotPos = 0) and (FInversionVectors.Count > 0) then
     begin
@@ -113217,6 +113230,41 @@ begin
   FLoRAFiles[LoRAIdx] := FileName;
   FLoRAScales[LoRAIdx] := Scale;
   LoRAsChanged();
+end;
+
+procedure TStableDiffusionPipeline.CheckLoRA(const FileName: string);
+var
+  AdaptedCount, SlotPos: integer;
+
+  // Takes ownership of Base, whose own errors were raised before.
+  procedure AddAdapted(Base: TNNetSafeTensorsReader;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean);
+  var
+    Merged: TNNetSafeTensorsReader;
+  begin
+    try
+      Merged := CreateLoRAMergeChain(Base, [FileName], [1.0], StripPrefixes,
+        SkipPrefixes, SkipUnprefixed);
+    except
+      on E: EOutOfMemory do raise;
+      on E: Exception do raise EPretrainedLoRAMismatch.Create(E.Message);
+    end;
+    Inc(AdaptedCount, TNNetLoRAMergeReader(Merged).AdaptedTensorCount);
+    Merged.Free;
+  end;
+
+begin
+  AdaptedCount := 0;
+  AddAdapted(CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
+    ComponentFolder('unet'), 'diffusion_pytorch_model')),
+    SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, {SkipUnprefixed=}false);
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    AddAdapted(OpenTextEncoderReader(SlotPos, {WithLoRANames=}true),
+      FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
+  if AdaptedCount = 0 then
+    raise EPretrainedLoRAMismatch.Create('TStableDiffusionPipeline: ' +
+      FileName + ' changes no part of this model.');
 end;
 
 procedure TStableDiffusionPipeline.SetUNetOffsetFile(const Value: string);

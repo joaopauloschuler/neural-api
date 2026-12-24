@@ -2147,6 +2147,7 @@ type
     procedure TestLoRAMergeSDUNetLayouts;
     procedure TestLoRAMergeSDTextEncoder;
     procedure TestStableDiffusionPipelineLoRA;
+    procedure TestStableDiffusionPipelineCheckLoRA;
     procedure TestRaftConfigFromJSONFile;
     procedure TestRaftOpticalFlowParity;
     procedure TestGenerationDefaultsFromJSONFile;
@@ -79806,6 +79807,63 @@ begin
   finally
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// CheckLoRA takes both tiny_sd15_lora files, refuses SDXL ones and a file with
+// only text_encoder_2 keys, and leaves the kept nets and the LoRA list alone.
+procedure TTestNeuralPretrained.TestStableDiffusionPipelineCheckLoRA;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Factor: TNNetVolume;
+  Writer: TNNetSafeTensorsWriter;
+  OtherEncoderFile, Refusal: string;
+  LoadCount: integer;
+
+  // The message of the refusal of AdapterFile; '' when it is accepted.
+  function RefusalOf(const AdapterFile: string): string;
+  begin
+    Result := '';
+    try
+      Pipeline.CheckLoRA(AdapterFile);
+    except
+      on E: EPretrainedLoRAMismatch do Result := E.Message;
+    end;
+  end;
+
+begin
+  Pipeline := nil;
+  OtherEncoderFile := GetTempFileName(GetTempDir(false), 'te2lora');
+  Writer := TNNetSafeTensorsWriter.Create(OtherEncoderFile);
+  Factor := TNNetVolume.Create(4, 1, 1, 0.5);
+  try
+    Writer.AddTensorFlat('lora_te2_x.lora_down.weight', [1, 4], Factor);
+    Writer.AddTensorFlat('lora_te2_x.lora_up.weight', [4, 1], Factor);
+    Writer.SaveToFile();
+    Pipeline := CreateSDPipeline('tiny_sd15');
+    Pipeline.LoadComponents(16, 16);
+    LoadCount := Pipeline.WeightFileLoadCount;
+    AssertEquals('PEFT file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/peft.safetensors')));
+    AssertEquals('kohya file', '',
+      RefusalOf(FixturePath('tiny_sd15_lora/kohya.safetensors')));
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertTrue('SDXL PEFT file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(FixturePath('tiny_sdxl_lora/kohya.safetensors'));
+    AssertTrue('SDXL kohya file: ' + Refusal, Refusal <> '');
+    Refusal := RefusalOf(OtherEncoderFile);
+    AssertTrue('text encoder 2 keys only: ' + Refusal,
+      Pos('changes no part of this model', Refusal) > 0);
+    Refusal := RefusalOf(OtherEncoderFile + '.absent');
+    AssertTrue('a missing file: ' + Refusal, Pos('not found', Refusal) > 0);
+    AssertEquals('LoRA list', 0, Pipeline.LoRACount);
+    Pipeline.LoadComponents(16, 16);
+    AssertEquals('weights files read', LoadCount, Pipeline.WeightFileLoadCount);
+  finally
+    Pipeline.Free;
+    Factor.Free;
+    Writer.Free;
+    DeleteFile(OtherEncoderFile);
   end;
 end;
 
