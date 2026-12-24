@@ -1308,6 +1308,9 @@ type
       // Set only around EnableOpenCL's own AfterWeightUpdate right after
       // ShareOwnerWeightCaches: the owner's caches are already current.
       FSkipSharedCacheRebuild: boolean;
+      // Set only around EnableOpenCL's own AfterWeightUpdate, which may use the
+      // thread pool; a weight update may itself run inside a pool job.
+      FArmingOpenCLWeights: boolean;
       // Int8 copy of the forward input (Int8InputSource), nil until
       // EnableInt8Input sizes it: most layers never run an int8 input.
       FInputCopyInt8: TNNetVolumeQuant8;
@@ -26780,6 +26783,21 @@ type
     procedure Quant4Job(index, threadnum: integer);
   end;
 
+  { TInterleaveFan }
+  // Splits TVolume.InterleaveWithXFrom into ranges of X over the neuralthread
+  // pool; ranges write disjoint elements, so the result is the serial one.
+  TInterleaveFan = class
+  private
+    FDest, FOriginal: TNNetVolume;
+  public
+    // Gives Dest its result shape.
+    constructor Create(Dest, Original: TNNetVolume; NewX: integer);
+    // Fans the job over fNTL when the volume is large, else runs it inline.
+    procedure Run();
+    // The per-worker job (TNeuralProc): range index of threadnum.
+    procedure InterleaveJob(index, threadnum: integer);
+  end;
+
   // Q.CopyRowsTransposedTo(0, RowCount, Dst, RowCount), its row ranges fanned
   // by TQuantRowsTransposeFan. Coded by Claude (AI).
   procedure CopyQuant8RowsTransposed(Q: TNNetVolumeQuant8; RowCount: integer;
@@ -26789,6 +26807,10 @@ type
   procedure CopyQuant4RowsAsPairedTransposed(Q: TNNetVolumeQuant4;
     RowCount: integer; PairDst: TNeuralByteArrPtr;
     ScaleDst: TNeuralFloatArrPtr);
+
+  // Dest.InterleaveWithXFrom(Original, NewX) fanned by TInterleaveFan. Not for
+  // code that may run inside a pool job.
+  procedure InterleaveWithXOnPool(Dest, Original: TNNetVolume; NewX: integer);
 
   // Marks the pK largest of pValues^[pBase + i*pStride] (+ pBias^[i]) in the
   // zeroed pKept; pTopIdx/pTopVal (>= pK entries) end sorted, largest first.
@@ -93761,7 +93783,9 @@ begin
         if FShouldInterleaveWeights then
         begin
           if not FConcatedWInter.HasData() then FConcatedWInter.UnshareData();
-          FConcatedWInter.InterleaveWithXFrom(FConcatedWeights, FVectorSize);
+          if FArmingOpenCLWeights
+            then InterleaveWithXOnPool(FConcatedWInter, FConcatedWeights, FVectorSize)
+            else FConcatedWInter.InterleaveWithXFrom(FConcatedWeights, FVectorSize);
         end;
       end;
     end;
@@ -94926,9 +94950,11 @@ begin
       end;
     end;
   end;
+  FArmingOpenCLWeights := true;
   try
     TimedAfterWeightUpdate();
   finally
+    FArmingOpenCLWeights := false;
     FSkipSharedCacheRebuild := false;
   end;
 end;
@@ -153900,10 +153926,22 @@ begin
       TNeuralByteArrPtr(FCodesDst), FScaleDst, FRowCount);
 end;
 
-procedure TQuantRowsTransposeFan.Run();
+// Runs a transposing job over fNTL, or inline when Bytes is small.
+procedure RunTransposeJob(Job: TNeuralProc; Bytes: int64);
 const
   // Below ~8 MB the pool dispatch costs more than the copy saves.
   cParallelTransposeMinBytes = 8 * 1024 * 1024;
+begin
+  if (Bytes >= cParallelTransposeMinBytes) and (NeuralDefaultThreadCount > 1) then
+  begin
+    CreateNeuralThreadListIfRequired();
+    fNTL.StartProc(Job);
+  end
+  else
+    Job(0, 1);
+end;
+
+procedure TQuantRowsTransposeFan.Run();
 var
   Job: TNeuralProc;
   RowBytes: integer;
@@ -153918,14 +153956,45 @@ begin
     Job := {$IFDEF FPC}@Quant4Job{$ELSE}Quant4Job{$ENDIF};
     RowBytes := FQuant4.PackedRowBytes;
   end;
-  if (Int64(FRowCount) * RowBytes >= cParallelTransposeMinBytes) and
-    (NeuralDefaultThreadCount > 1) then
-  begin
-    CreateNeuralThreadListIfRequired();
-    fNTL.StartProc(Job);
-  end
-  else
-    Job(0, 1);
+  RunTransposeJob(Job, Int64(FRowCount) * RowBytes);
+end;
+
+constructor TInterleaveFan.Create(Dest, Original: TNNetVolume; NewX: integer);
+var
+  NewDepth: integer;
+begin
+  inherited Create();
+  FDest := Dest;
+  FOriginal := Original;
+  NewDepth := Original.Size div NewX;
+  Dest.ReSize(Original.Size div NewDepth, 1, NewDepth);
+end;
+
+procedure TInterleaveFan.InterleaveJob(index, threadnum: integer);
+var
+  FirstX, LastX: integer;
+begin
+  TNeuralThreadList.CalculateWorkingRange(index, threadnum, FDest.SizeX,
+    FirstX, LastX);
+  FDest.InterleaveRangeFrom(FOriginal, FirstX, LastX);
+end;
+
+procedure TInterleaveFan.Run();
+begin
+  RunTransposeJob({$IFDEF FPC}@InterleaveJob{$ELSE}InterleaveJob{$ENDIF},
+    FDest.GetMemSize());
+end;
+
+procedure InterleaveWithXOnPool(Dest, Original: TNNetVolume; NewX: integer);
+var
+  Fan: TInterleaveFan;
+begin
+  Fan := TInterleaveFan.Create(Dest, Original, NewX);
+  try
+    Fan.Run();
+  finally
+    Fan.Free;
+  end;
 end;
 
 procedure CopyQuant8RowsTransposed(Q: TNNetVolumeQuant8; RowCount: integer;

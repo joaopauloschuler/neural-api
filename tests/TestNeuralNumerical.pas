@@ -1068,6 +1068,9 @@ type
     // TQuantRowsTransposeFan (the PrepareInt8DotCL / PrepareInt4DotCL repack)
     // equals the volume methods, inline and split into worker ranges.
     procedure TestCopyQuantRowsTransposedMatchesVolumeMethods;
+    // TVolume.InterleaveWithDepthFrom and InterleaveWithXOnPool against the
+    // plain one-element-at-a-time loop, bit for bit.
+    procedure TestInterleaveMatchesPlainLoop;
     // OpenCL single-launch forward parity (vs the fused CPU forward) for the
     // MoE gate|up and down banks, chained in OpenCL memory: residency and
     // binding are checked with sentinels. Coded by Claude (AI).
@@ -88616,6 +88619,85 @@ begin
   finally
     Q4.Free;
     Q8.Free;
+  end;
+end;
+
+// The jobs are driven by hand for 1, 3 and 5 workers, so the range split runs
+// whatever the pool size. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestInterleaveMatchesPlainLoop;
+const
+  // Elements and new depth (rows). The last two fan over the pool; 35 elements
+  // in 3 rows leave a remainder that is dropped.
+  cShapes: array[0..12, 0..1] of integer =
+    ((1, 1), (7, 1), (7, 7), (35, 3), (2, 5), (63 * 5, 63), (64 * 64, 64),
+     (65 * 33, 65), (127 * 2, 127), (129 * 31, 129), (1000 * 3, 3),
+     (2051 * 1031, 2051), (1031 * 2051, 1031));
+  // 0, -0, the smallest and largest denormals, infinities, quiet and
+  // signaling NaNs with payloads.
+  cSpecialBits: array[0..8] of cardinal =
+    ($00000000, $80000000, $00000001, $807FFFFF, $7F800000, $FF800000,
+     $7FC12345, $FFC54321, $7F812345);
+  cWorkerCounts: array[0..2] of integer = (1, 3, 5);
+var
+  Original, Got: TNNetVolume;
+  Expected: array of cardinal;
+  Fan: TInterleaveFan;
+  ShapeCnt, NewX, NewDepth, i, Worker, WorkerCnt: integer;
+
+  procedure CheckGot(const Tag: string);
+  var
+    j: integer;
+  begin
+    AssertEquals(Tag + ' SizeX', NewX, Got.SizeX);
+    AssertEquals(Tag + ' SizeY', 1, Got.SizeY);
+    AssertEquals(Tag + ' Depth', NewDepth, Got.Depth);
+    if NewX > 0 then
+      AssertTrue(IntToStr(NewDepth) + 'x' + IntToStr(NewX) + ' ' + Tag,
+        CompareByte(Got.FData[0], Expected[0], Got.GetMemSize()) = 0);
+    for j := 0 to Got.Size - 1 do PCardinal(@Got.FData[j])^ := $5A5A5A5A;
+  end;
+
+begin
+  RandSeed := 779;
+  Original := TNNetVolume.Create();
+  Got := TNNetVolume.Create();
+  try
+    for ShapeCnt := 0 to High(cShapes) do
+    begin
+      Original.ReSize(cShapes[ShapeCnt, 0], 1, 1);
+      NewDepth := cShapes[ShapeCnt, 1];
+      NewX := Original.Size div NewDepth;
+      for i := 0 to Original.Size - 1 do
+        if i mod 3 = 0
+          then PCardinal(@Original.FData[i])^ :=
+            cSpecialBits[(i div 3) mod Length(cSpecialBits)]
+          else PCardinal(@Original.FData[i])^ := cardinal(Random($7FFFFFFF)) * 2;
+      SetLength(Expected, NewX * NewDepth);
+      for i := 0 to High(Expected) do
+        Expected[(i mod NewX) * NewDepth + i div NewX] :=
+          PCardinal(@Original.FData[i])^;
+      Got.InterleaveWithDepthFrom(Original, NewDepth);
+      CheckGot('InterleaveWithDepthFrom');
+      if (NewX = 0) or (Original.Size div NewX <> NewDepth) then continue;
+      Got.InterleaveWithXFrom(Original, NewX);
+      CheckGot('InterleaveWithXFrom');
+      InterleaveWithXOnPool(Got, Original, NewX);
+      CheckGot('InterleaveWithXOnPool');
+      for WorkerCnt := 0 to High(cWorkerCounts) do
+      begin
+        Fan := TInterleaveFan.Create(Got, Original, NewX);
+        try
+          for Worker := 0 to cWorkerCounts[WorkerCnt] - 1 do
+            Fan.InterleaveJob(Worker, cWorkerCounts[WorkerCnt]);
+        finally
+          Fan.Free;
+        end;
+        CheckGot(IntToStr(cWorkerCounts[WorkerCnt]) + ' workers');
+      end;
+    end;
+  finally
+    Got.Free;
+    Original.Free;
   end;
 end;
 

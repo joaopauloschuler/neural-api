@@ -5772,8 +5772,6 @@ reviewer.
       more host copies of each layer. Scope: the Llama builder as used by
       `TChatEngine` for FP32, `--gpu`, low memory, inference; every other
       path stays as it is. Each step keeps greedy replies identical.
-      (a) Faster FP32 weight interleave: transpose in tiles and with the
-      thread pool, byte-identical to today's loop.
       (b) Strip upload: a layer that releases its weights uploads strips
       straight from the neuron rows, without the concatenated and the
       interleaved host copies.
