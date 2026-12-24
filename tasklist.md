@@ -5766,9 +5766,6 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC24 — Prompt caching for the Anthropic provider: `cache_control` on
-      the request, and the cached tokens counted in the usage so the context
-      estimate stays right; the usage line shows the cached share.
 - [ ] NC25 — Host memory of FP32 models on OpenCL: the whole checkpoint is
       read into host memory before the first upload, so loading peaks at one
       copy of the weights (20 GB for Qwen3.5-4B). Upload and free each layer
