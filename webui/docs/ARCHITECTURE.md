@@ -903,15 +903,25 @@ with the background. The selftest compares the stored depth of the pico fixture 
 the library's own calls.
 
 **Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
-/api/detect` for the entries of task `detect` (family `rt_detr`) on the same bases,
-with the request's `min_confidence` in `CheckOwnFields`. `TWebUIDetectJob` loads the
-entry into a `TWebUIRtDetrDetector`, kept in the slot between requests: the net of
+/api/detect` for the entries of task `detect` (families `rt_detr` and `owlvit`) on the
+same bases, with the request's `min_confidence` and `words` in `CheckOwnFields`.
+`CheckRequestWords` and `EncodeRequestWords` (`uwebuioutputs`) serve Cut Out and Find
+Objects. `TWebUIDetectJob` loads the entry into a `TWebUIObjectDetector` of its family,
+kept in the slot between requests. `TWebUIRtDetrDetector` holds the net of
 `BuildRtDetrFromSafeTensors` at 640 × 640, which sees every picture stretched to that
 square, as the model was trained. `FindObjects` turns the boxes of
 `DecodeRtDetrDetections` into whole pixels, and `DrawLabelledBox`
 (`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
+`TWebUIOwlViTDetector` holds the text net and the vision net of OWL-ViT, which sees a
+picture stretched to 768 × 768. `SetWords` runs the text net once per name, always on
+the CPU, because `OwlViTQueryEmbedding` reads its output in RAM. `FindObjects` runs the
+vision net once; many of its patches find the same thing, so `NeuralGreedyNMS` keeps
+the surest of the boxes of one name that overlap by more than 0.3. OWLv2 is refused: its
+tensor names differ, and it pads a picture instead of stretching it.
 The selftest compares the served pixels and `detections` of
-`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
+`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
+and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` with the library's own
+calls.
 `POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
 `HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
 opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks

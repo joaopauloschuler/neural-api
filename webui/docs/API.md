@@ -283,8 +283,8 @@ changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
 /api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
 and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
-(`IsWebUIWordsEntry`) is true for a model of `POST /api/cutout` that needs
-`words`: CLIPSeg.
+(`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
+/api/cutout`) and OWL-ViT (`POST /api/detect`).
 
 ### `GET /api/checkpoint-states`
 
@@ -357,7 +357,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`), Find Objects entries (family `rt_detr`) and Erase entries (family `lama`) carry the picture limits. Transcribe entries
+Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr` and `owlvit`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -2368,7 +2368,7 @@ Body, one source as Image Enlarge, and `words` for CLIPSeg:
 ```
 
 `model` absent or null: the recommended `cutout` entry. `words`: English,
-at most 200 characters (`csWebUICutoutMaxWordsChars`), stored without the
+at most 200 characters (`csWebUIMaxWordsChars`), stored without the
 spaces around them in `settings.words`. No other setting.
 Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
 · <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
@@ -2681,20 +2681,37 @@ first one's `checkpoint` and `settings.source`.
 ### `POST /api/detect`
 
 Finds things in a picture and marks each with a labelled box
-(`server/uwebuidetect.pas`), with RT-DETR on the graphics card or the CPU as
-`use_graphics_card` says. The body, the answer and the refusals are those of
-[`POST /api/colorize`](#colorize), with one more field:
+(`server/uwebuidetect.pas`), on the graphics card or the CPU as
+`use_graphics_card` says. A model of the family `rt_detr` finds the classes it was
+trained on; one of the family `owlvit` (`takes_words`) finds what `words` name, in
+English. The body, the answer and the refusals are those of
+[`POST /api/colorize`](#colorize), with two more fields:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "<entry id>",                  // optional
- "min_confidence": 50}                   // optional: percent, 1 to 99
+ "words": "cat, remote control",         // owlvit only, and required there
+ "min_confidence": 10}                   // optional: percent, 1 to 99
 {"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "min_confidence": 50}
 ```
 
 | Status | `error.code` | When |
 | --- | --- | --- |
+| 400 | `words_missing` | An `owlvit` model without `words`, or `words` without a name: "Type what to find." |
+| 400 | `words_invalid` | `words` is not a text, or has more than 200 characters or 10 names |
+| 400 | `words_not_supported` | `words` with an `rt_detr` model |
 | 400 | `min_confidence_invalid` | `min_confidence` is not a whole number from 1 to 99 |
+
+Commas separate the names in `words`; spaces around a name, empty names and repeats
+(letter case aside) are dropped. The model reads each name as "a photo of a <name>",
+at most 16 tokens; a longer one fails the job: '"<name>" has too many words for this
+model. Use fewer words.'
+
+Without `min_confidence` an `rt_detr` model takes 50 and an `owlvit` model 10,
+because its scores are lower. `limits` of `GET /api/checkpoints/<id>` holds the
+picture limits and `min_confidence`, the range of the page's slider: `{"min": 10,
+"max": 90, "step": 5, "default": 50}` for `rt_detr`, `{"min": 5, "max": 90, "step":
+5, "default": 10}` for `owlvit`.
 
 The job has the kind `detect` and the title "Find Objects · <name>". Its phases
 are `Reading the image`, `Finding objects` and `Saving the image`; Stop does not
@@ -2705,17 +2722,18 @@ with see-through parts is laid over white first. The input is `<id>.input.png`.
 `info` is `{"detections", "width", "height", "has_alpha", "elapsed_seconds"}`:
 
 ```jsonc
-"detections": [{"label": "cat",                    // the model's name of the class
+"detections": [{"label": "cat",                    // the model's name of the class, or the typed name
                 "score": 0.9481,                   // 0 to 1
                 "x": 10, "y": 56, "width": 307, "height": 417}]
 ```
 
 The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
 surer than `min_confidence`. The numbers are whole pixels of the result, inside
-it. A class without a name in the model's `config.json` is "class N". An empty list is
+it. A class without a name in the model's `config.json` is "class N". The picture
+shows at most 24 characters of a label, `label` all of them. An empty list is
 a successful result: nothing was sure enough. `settings` holds
-`min_confidence` (the default when none was sent) and `source` as Image
-Enlarge's. The result is a source for the other picture routes too.
+`min_confidence` (the default when none was sent), `words` (`owlvit` only: the names
+used, joined with ", ") and `source` as Image Enlarge's. The result is a source for the other picture routes too.
 
 ### `POST /api/detect/hide`
 
