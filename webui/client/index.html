@@ -498,7 +498,7 @@
               </button>
               <input type="file" id="chat-attach-file" hidden>
               <label class="visually-hidden" for="chat-input">Message</label>
-              <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message (Enter sends, Shift+Enter starts a new line)" aria-describedby="chat-send-reason"></textarea>
+              <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message (Enter sends, Shift+Enter starts a new line)" aria-describedby="chat-send-reason chat-answer-format-note"></textarea>
               <button type="submit" class="btn btn-primary" id="chat-send" data-show-in="missing downloading ready failed" disabled aria-describedby="chat-send-reason">
                 <svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Send
               </button>
@@ -507,6 +507,7 @@
               </button>
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
+            <p class="chat-answer-format-note" id="chat-answer-format-note" hidden></p>
             <p class="chat-context-use" id="chat-context-use" hidden></p>
           </div>
         </form>

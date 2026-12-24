@@ -1642,6 +1642,7 @@ h4[tabindex="-1"]:focus {
   text-align: left;
 }
 
+.chat-answer-format-note,
 .chat-context-use {
   margin: 0.5rem 0 0;
   color: var(--bs-secondary-color);

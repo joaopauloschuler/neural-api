@@ -612,6 +612,7 @@
         }
         renderConversationList();
         renderHeader();
+        renderBusy();
         return;
       }
     }
@@ -2845,7 +2846,18 @@
       answerChoicesBox.value = conversation && conversation.answerChoices || '';
     }
     answerChoicesBox.classList.toggle('is-invalid', reason !== '');
-    webui.setTextIfChanged(byId('chat-answer-choices-invalid'), reason);
+    answerChoicesBox.setAttribute('aria-invalid', String(reason !== ''));
+    // The reason that Regenerate or Send again showed goes when it no longer holds.
+    var reasonLine = byId('chat-answer-choices-invalid');
+    if (reasonLine.textContent && reasonLine.textContent !== reason &&
+        byId('chat-attach-error').textContent === reasonLine.textContent) {
+      showAttachError('');
+    }
+    webui.setTextIfChanged(reasonLine, reason);
+    var note = byId('chat-answer-format-note');
+    note.hidden = !answerFormatSelect.value;
+    webui.setTextIfChanged(note, note.hidden ? ''
+      : 'Answer format: ' + answerFormatSelect.selectedOptions[0].text + '. Change it in Settings.');
     webui.setDisabledReason(sendButton, ANSWER_FORMAT_DISABLED_KEY, reason || null);
   }
 
