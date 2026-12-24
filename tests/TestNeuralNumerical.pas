@@ -88628,9 +88628,10 @@ procedure TTestNeuralNumerical.TestInterleaveMatchesPlainLoop;
 const
   // Elements and new depth (rows). The last two fan over the pool; 35 elements
   // in 3 rows leave a remainder that is dropped.
-  cShapes: array[0..12, 0..1] of integer =
-    ((1, 1), (7, 1), (7, 7), (35, 3), (2, 5), (63 * 5, 63), (64 * 64, 64),
-     (65 * 33, 65), (127 * 2, 127), (129 * 31, 129), (1000 * 3, 3),
+  cShapes: array[0..14, 0..1] of integer =
+    ((1, 1), (7, 1), (7, 7), (35, 3), (2, 5), (2 * 65, 2), (63 * 5, 63),
+     (64 * 64, 64), (65 * 33, 65), (127 * 2, 127), (128 * 9, 128),
+     (129 * 31, 129), (1000 * 3, 3),
      (2051 * 1031, 2051), (1031 * 2051, 1031));
   // 0, -0, the smallest and largest denormals, infinities, quiet and
   // signaling NaNs with payloads.
