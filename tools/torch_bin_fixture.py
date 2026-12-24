@@ -7,6 +7,8 @@ Generates, into tests/fixtures/:
   tiny_torch_state.bin          torch.save'd pico state_dict: a few small
                                 tensors of varied dtypes (f32/f16/bf16/i64)
                                 including a 3-D one and a 0-d scalar.
+  tiny_torch_state_legacy.bin   the SAME tensors in the legacy (default before
+                                torch 1.6) torch.save container.
   tiny_torch_state.safetensors  the SAME tensors as a safetensors twin
                                 (written by hand - no safetensors package
                                 needed) for the bit-for-bit parity test.
@@ -107,6 +109,8 @@ def main():
         "scalar_f32": torch.tensor(3.5),
     }
     torch.save(state, os.path.join(FIXDIR, "tiny_torch_state.bin"))
+    torch.save(state, os.path.join(FIXDIR, "tiny_torch_state_legacy.bin"),
+               _use_new_zipfile_serialization=False)
     write_safetensors(os.path.join(FIXDIR, "tiny_torch_state.safetensors"),
                       state)
 
@@ -117,8 +121,9 @@ def main():
     gpt2 = parse_safetensors(os.path.join(FIXDIR, "tiny_gpt2.safetensors"))
     torch.save(gpt2, os.path.join(FIXDIR, "tiny_gpt2.bin"))
 
-    for name in ("tiny_torch_state.bin", "tiny_torch_state.safetensors",
-                 "evil_torch.bin", "tiny_gpt2.bin"):
+    for name in ("tiny_torch_state.bin", "tiny_torch_state_legacy.bin",
+                 "tiny_torch_state.safetensors", "evil_torch.bin",
+                 "tiny_gpt2.bin"):
         p = os.path.join(FIXDIR, name)
         print(f"{name}: {os.path.getsize(p)} bytes")
 

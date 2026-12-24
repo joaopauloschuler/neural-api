@@ -19,7 +19,7 @@ uses
   {$IFDEF OpenCL}
   cl, neuralopencl, // platform/device for the audio-holder conv OpenCL parity test
   {$ENDIF}
-  Classes, SysUtils, Math, fpcunit, testregistry, testutils, fpjson, jsonparser,
+  Classes, SysUtils, StrUtils, Math, fpcunit, testregistry, testutils, fpjson, jsonparser,
   neuralvolume, neuralnetwork, neuralsafetensors, neuraltorchbin,
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
@@ -185,6 +185,7 @@ type
     // Checks tests/fixtures/torch_head/<pFixtureName>/head.pt against that
     // entry of torch_head/expected.json: every tensor and metadata leaf.
     procedure CheckTorchHeadFixture(const pFixtureName: string);
+    procedure CheckTinyTorchStateFixture(const pFixtureName: string);
     // The hexgrad/Kokoro-82M snapshot folder (NEURAL_KOKORO82M_DIR, else the
     // HF cache); '' when it has no voices/af_heart.pt.
     function KokoroRealSnapshotDir(): string;
@@ -667,6 +668,8 @@ type
     procedure TestM2M100SafeTensorsRoundTrip;
     procedure TestResizeTokenEmbeddings;
     procedure TestTorchBinMatchesSafeTensorsTwin;
+    procedure TestTorchBinLegacyMatchesSafeTensorsTwin;
+    procedure TestTorchBinLegacyRejectsDamagedFiles;
     procedure TestTorchBinRejectsMaliciousPickle;
     procedure TestTorchBinKevHeadMetadata;
     procedure TestTorchBinOpenJevHeadAnyLocation;
@@ -5362,7 +5365,8 @@ end;
 // same names, dtypes and shapes, and bit-for-bit identical decoded f32
 // values for every supported dtype (F32/F16/BF16/I64) including a 3-D
 // tensor and a 0-d scalar.
-procedure TTestNeuralPretrained.TestTorchBinMatchesSafeTensorsTwin;
+procedure TTestNeuralPretrained.CheckTinyTorchStateFixture(
+  const pFixtureName: string);
 var
   Bin: TNNetTorchBinReader;
   St: TNNetSafeTensorsReader;
@@ -5371,7 +5375,7 @@ var
   TName: string;
 begin
   RandSeed := 424242;
-  Bin := TNNetTorchBinReader.Create(FixturePath('tiny_torch_state.bin'));
+  Bin := TNNetTorchBinReader.Create(FixturePath(pFixtureName));
   St := TNNetSafeTensorsReader.Create(
     FixturePath('tiny_torch_state.safetensors'));
   VolBin := TNNetVolume.Create;
@@ -5410,6 +5414,134 @@ begin
     VolBin.Free;
     St.Free;
     Bin.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestTorchBinMatchesSafeTensorsTwin;
+begin
+  CheckTinyTorchStateFixture('tiny_torch_state.bin');
+end;
+
+// The same state_dict in the container torch.save wrote before torch 1.6.
+procedure TTestNeuralPretrained.TestTorchBinLegacyMatchesSafeTensorsTwin;
+begin
+  CheckTinyTorchStateFixture('tiny_torch_state_legacy.bin');
+end;
+
+// A damaged or hostile legacy file must raise ETorchBinError with a message
+// about the damage, never another exception.
+procedure TTestNeuralPretrained.TestTorchBinLegacyRejectsDamagedFiles;
+const
+  // The first storage in the file: tensor ids_i64, 7 elements.
+  FirstCount = #7#0#0#0#0#0#0#0;
+  FirstStorageReference = 'K'#7'Nt';
+  LastStorageKeyLength = 'X'#9#0#0#0;
+var
+  Intact, TempPath: string;
+
+  function OpenErrorMessage(const Contents: string): string;
+  var
+    FileStream: TFileStream;
+  begin
+    FileStream := TFileStream.Create(TempPath, fmCreate);
+    try
+      FileStream.WriteBuffer(Contents[1], Length(Contents));
+    finally
+      FileStream.Free;
+    end;
+    Result := '';
+    try
+      TNNetTorchBinReader.Create(TempPath).Free;
+    except
+      on E: ETorchBinError do Result := E.Message;
+    end;
+  end;
+
+  // Contents with the only occurrence of Original replaced.
+  function Patched(const Contents, Original, Replacement: string): string;
+  var
+    PatchPos: integer;
+  begin
+    PatchPos := Pos(Original, Contents);
+    AssertTrue('the fixture must hold the bytes to patch', PatchPos > 0);
+    AssertEquals('the bytes to patch must be unique', 0,
+      Pos(Original, Contents, PatchPos + 1));
+    Result := Copy(Contents, 1, PatchPos - 1) + Replacement +
+      Copy(Contents, PatchPos + Length(Original), MaxInt);
+  end;
+
+  procedure CheckRefused(const Contents, ExpectedText: string);
+  var
+    Msg: string;
+  begin
+    Msg := OpenErrorMessage(Contents);
+    AssertTrue('expected an error with "' + ExpectedText + '", got: ' + Msg,
+      Pos(ExpectedText, Msg) > 0);
+  end;
+
+var
+  FixtureStream: TFileStream;
+  KeptLength, MaxKeptLength, LastKeyPos, KeyListEndPos: integer;
+begin
+  RandSeed := 424242;
+  FixtureStream := TFileStream.Create(
+    FixturePath('tiny_torch_state_legacy.bin'), fmOpenRead);
+  try
+    SetLength(Intact, FixtureStream.Size);
+    FixtureStream.ReadBuffer(Intact[1], Length(Intact));
+  finally
+    FixtureStream.Free;
+  end;
+  TempPath := GetTempDir(false) + 'cai_legacy_torch_' +
+    IntToStr(Random(1000000)) + '.bin';
+  try
+    AssertEquals('the unpatched copy opens', '', OpenErrorMessage(Intact));
+    MaxKeptLength := Length(Intact) - 1;
+    for KeptLength := 1 to MaxKeptLength do
+      AssertTrue('a file cut to ' + IntToStr(KeptLength) + ' bytes must raise',
+        OpenErrorMessage(Copy(Intact, 1, KeptLength)) <> '');
+
+    // Facts at the start of the file.
+    CheckRefused(Patched(Intact, #$80#2'M'#$E9#3'.', #$80#2'M'#$EA#3'.'),
+      'protocol version');
+    CheckRefused(Patched(Intact, 'little_endianq'#2#$88,
+      'little_endianq'#2#$89), 'little-endian');
+
+    // Element counts, in the file alone and in the file and the pickle.
+    CheckRefused(Patched(Intact, 'e.' + FirstCount,
+      'e.'#$FF#$FF#$FF#$FF#$FF#$FF#$FF#$7F), 'elements in the file but');
+    CheckRefused(Patched(Intact, 'e.' + FirstCount,
+      'e.'#$FF#$FF#$FF#$FF#$FF#$FF#$FF#$FF), 'elements in the file but');
+    CheckRefused(Patched(Patched(Intact, 'e.' + FirstCount,
+      'e.'#1#0#0#0#0#0#0#$20), FirstStorageReference,
+      #$8A#8#1#0#0#0#0#0#0#$20'Nt'), 'bytes are left');
+    CheckRefused(Patched(Intact, FirstStorageReference,
+      'J'#$F9#$FF#$FF#$FF'Nt'), 'negative storage numel');
+
+    // Tensor sizes.
+    CheckRefused(Patched(Intact, 'K'#7#$85, 'J'#$F9#$FF#$FF#$FF#$85),
+      'negative tensor size');
+    CheckRefused(Patched(Intact, 'K'#2'K'#3'K'#5#$87,
+      #$8A#8#0#0#0#0#0#0#0#$40'K'#3'K'#5#$87), 'more elements than');
+
+    // The list of storage keys.
+    KeyListEndPos := Pos('e.' + FirstCount, Intact);
+    LastKeyPos := RPos(LastStorageKeyLength, Copy(Intact, 1, KeyListEndPos));
+    AssertTrue('the fixture must list storage keys', LastKeyPos > 0);
+    CheckRefused(Copy(Intact, 1, LastKeyPos - 1) +
+      Copy(Intact, KeyListEndPos, MaxInt), 'not in the list of storage keys');
+    CheckRefused(Copy(Intact, 1, LastKeyPos + 4) + 'x' +
+      Copy(Intact, LastKeyPos + 6, MaxInt), 'belongs to no tensor');
+
+    // The pickle machine.
+    CheckRefused(Patched(Intact, FirstStorageReference, 'K'#7'K'#1't'),
+      'view');
+    CheckRefused(Patched(Intact, 'ctorch'#10'HalfStorage'#10,
+      'cposix'#10'system'#10), 'posix system');
+    CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#$FF#$FF#$FF#$FF),
+      'memo index');
+  finally
+    DeleteFile(TempPath);
   end;
 end;
 
