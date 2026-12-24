@@ -5770,3 +5770,11 @@ reviewer.
       read into host memory before the first upload, so loading peaks at one
       copy of the weights (20 GB for Qwen3.5-4B). Upload and free each layer
       as it is read.
+- [ ] NC27 — `<replaceinfile>`: a new text that holds the fragment
+      `</new></replaceinfile>` followed by a complete quoted `<runcode>`
+      block is read as an edit plus a real command. Quoted tags inside an
+      edit must never run.
+- [ ] NC28 — Web UI: a downloaded chat model that lacks one small file
+      (Qwen3.5 without `preprocessor_config.json`) can only be fixed by
+      deleting and downloading the whole model. Fetch just the missing files,
+      from the page, also for models added from Hugging Face.
