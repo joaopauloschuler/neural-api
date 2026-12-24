@@ -24,6 +24,7 @@ them too. The request checks every route passes are in
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Colorize](#colorize)
+- [Blur Background](#blur-background)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -202,7 +203,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -341,8 +342,8 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (family
 `rvm`) carry the picture limits, the same `video` object and `backgrounds`
-(see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) carry the
-picture limits. Transcribe entries
+(see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) and Blur
+Background entries (family `depth_anything_v2`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -352,7 +353,7 @@ picture limits. Transcribe entries
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -931,7 +932,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -976,7 +977,8 @@ each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
 marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out
-and Colorize inputs: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
+and Colorize inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
+Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
@@ -1700,7 +1702,7 @@ the next request). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1708,8 +1710,8 @@ name the user chose, for display only (1 to 255 characters once trimmed, no
 control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
-from Image", "Enlarge · enlarged image", "Enlarge · cut-out image" and "Enlarge ·
-colorized image" for an output source). Refusals
+from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
+colorized image" and "Enlarge · blurred image" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1717,7 +1719,7 @@ colorized image" for an output source). Refusals
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout" or "colorize", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize" or "blur", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1768,7 +1770,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize", "id"}` (an output enlarged again, or a Cut Out
+"upscale" | "cutout" | "colorize" | "blur", "id"}` (an output enlarged again, or a Cut Out
 result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
@@ -1882,7 +1884,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -1961,7 +1963,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout" | "colorize", "id"}`). A record with `source` and
+`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id"}`). A record with `source` and
 `strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -2269,7 +2271,7 @@ subjects may come out wrong. Body, one source, exactly as Image Enlarge:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `cutout` entry. No other setting.
@@ -2340,7 +2342,7 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize", "id"}`. `has_alpha` is always true; `input_has_alpha`
+"upscale" | "cutout" | "colorize" | "blur", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
 backbone. The server keeps up to 200 and deletes the oldest not marked Keep.
 A `cutout` result is a source for Image
@@ -2469,7 +2471,7 @@ colours are replaced. The body, the answer and the refusals are those of
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "ddcolor-paper-tiny"}                                 // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
 ```
 
 The job has the kind `colorize` and the title "Colorize · <name>". `limits` of
@@ -2487,6 +2489,45 @@ Output: `<id>.png` in `outputs/colorize/`, the input's size, RGBA when a pixel o
 the input is not fully opaque, else RGB; the input is `<id>.input.png`. `info` is
 `{"width", "height", "has_alpha", "elapsed_seconds"}`, and `settings.source` is
 Image Enlarge's. The result is a source for the other picture routes too.
+
+## Blur Background
+
+### `POST /api/blur`
+
+Blurs what is nearer or farther than the part in focus
+(`server/uwebuiblur.pas`): Depth Anything V2 estimates how near each part of the
+picture is, on the graphics card or the CPU as `use_graphics_card` says. The
+body, the answer and the refusals are those of [`POST /api/colorize`](#colorize),
+with two more fields:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "<entry id>",                  // optional
+ "strength": 50,                         // optional, 1 to 100
+ "focus": {"x": 0.45, "y": 0.8}}         // optional: a point, 0 to 1 from the top left
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "strength": 50}
+```
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `strength_invalid` | `strength` is not a whole number from 1 to 100 |
+| 400 | `focus_invalid` | `focus` is not `{"x", "y"}` with numbers from 0 to 1 |
+
+Without `focus` the focus is automatic: the depth that 90% of the depth map does
+not exceed is in focus, and all that is nearer stays sharp too.
+
+The job has the kind `blur` and the title "Blur Background · <name>". Its phases
+are `Reading the image`, `Preparing the model for this size` (a picture whose
+depth input has another size than the last one), `Blurring` and `Saving the
+image`; Stop does not interrupt the one pass of the net ("Estimating the depth").
+
+Output in `outputs/blur/`: `<id>.png`, the input's size with the input's alpha;
+the input `<id>.input.png`; and the depth `<id>.depth.png`, 8-bit grey from 0
+(farthest) to 255 (nearest), at most 518 pixels a side. `info` is `{"focus_depth",
+"width", "height", "has_alpha", "elapsed_seconds"}`, `focus_depth` being the depth
+in focus from 0 to 1. `settings` holds `strength` (the default when none was sent),
+`focus` only when one was sent, and `source` as Image Enlarge's. The result is a
+source for the other picture routes too.
 
 ## Datasets
 
@@ -3668,7 +3709,7 @@ optional.
 ```
 
 For an existing output, use `output` with its `kind` (`image`, `upscale`,
-`cutout` or `colorize`) and `id`.
+`cutout`, `colorize` or `blur`) and `id`.
 
 ```json
 {"model": "added.trained-20261215-141500-500",

@@ -24,7 +24,7 @@ Coded by Claude (AI).
 // uwebuicolorize -- the Colorize feature of WebUIServer:
 //   POST /api/colorize  {"upload": "<id>", "name"?, "model"?}
 //                    or {"output": {"kind": "image"|"upscale"|"cutout"|
-//                        "colorize", "id"}, "model"?}
+//                        "colorize"|"blur", "id"}, "model"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIColorizeJob
 // (a TWebUIGenerateJob of kind "colorize") loads the catalogue entry of task
 // "colorize" (family "ddcolor") into a kept TWebUIDDColorizer when needed and
@@ -88,9 +88,6 @@ type
   end;
 
 implementation
-
-uses
-  neuraldatasets, neuralimageresize;
 
 { TWebUIDDColorizer }
 
@@ -163,16 +160,7 @@ begin
     Colorizer.Colorize(Color, Colorized);
     AddPhase('Saving the image');
     ReportProgress(1, 1, 1, 'Saving the image');
-    if HasAlpha then
-    begin
-      // The input's colours are done with: its volume takes the RGBA picture.
-      MergeColorAndResizedAlpha(Colorized, Alpha, Color);
-      SaveImageFromVolumeIntoPNGFile(Color, FileName);
-    end
-    else SaveImageFromVolumeIntoPNGFile(Colorized, FileName);
-    Info.Add('width', Colorized.SizeX);
-    Info.Add('height', Colorized.SizeY);
-    Info.Add('has_alpha', HasAlpha);
+    SaveSplitImage(Colorized, Alpha, HasAlpha, FileName, Info);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
     Colorized.Free;

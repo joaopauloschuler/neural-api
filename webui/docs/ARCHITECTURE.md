@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -315,7 +315,7 @@ puts it in `result.output`. A failure inside `Generate` becomes
 published file nor a `.tmp` file. A session descends from
 `TWebUIOpenCLSession` (`uwebuioutputs`): its constructor takes the
 `OpenCLChoice` and selects the device (or says why the CPU is used in
-`ComputeDescription`). Enlarge, Cut Out, Colorize, Transcribe and Classify build their
+`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Transcribe and Classify build their
 nets themselves and arm each with `EnableOpenCLOn(Net)` after
 `SetTrainable(false)`; a net the OpenCL program did not take turns the session
 into a CPU session ("CPU (the OpenCL program did not build)"), and
@@ -752,11 +752,11 @@ routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Cut Out and Colorize share them all, Transcribe all but the image
+`DeleteSourceUpload`; Cut Out, Colorize and Blur Background share them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
-`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`), and
+`csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`), and
 `ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out,
-Colorize and Classify. `limits.edit` of the details reply is added by
+Colorize, Blur Background and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -815,7 +815,7 @@ which a restore names again.
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
 the upload), then its `CheckSourceShape`, `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
-the upload is deleted). Image Enlarge, Cut Out and Colorize share the bases
+the upload is deleted). Image Enlarge, Cut Out, Colorize and Blur Background share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
@@ -856,9 +856,26 @@ bases as Cut Out, without a shape check. `TWebUIColorizeJob` loads the entry int
 `TWebUIDDColorizer`, kept in the slot between requests: the net of
 `BuildDDColorFromSafeTensors` at 256 × 256, which serves pictures of any size
 (`DDColorColorize` puts the colours back at the picture's own size). The input's
-alpha is joined to the result with `MergeColorAndResizedAlpha`. The selftest compares
+alpha is joined to the result with `SaveSplitImage`. The selftest compares
 the served PNGs of `tests/fixtures/tiny_ddcolor.pth` with `DDColorColorize` on a net
 without shared outputs.
+
+**Blur Background (`server/uwebuiblur.pas`)**: `TWebUIBlurFeature` serves `POST
+/api/blur` for the entries of task `blur` (family `depth_anything_v2`) on the same
+bases, with the request's `strength` and `focus` in `CheckOwnFields`.
+`TWebUIBlurJob` loads the entry into a `TWebUIDepthEstimator`, which keeps the
+checkpoint open and the net of the last input size. `DepthInputSize` chooses that
+size: the picture's aspect ratio, at most 720 patches (504 × 280 pixels) and 37 a
+side, because the net's memory grows with the square of the number of patches.
+`BlurByDepth` turns the depth into an amount of blur per pixel and mixes four
+blurred levels, each made on a picture halved until its sigma is at most 2.5 pixels.
+A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
+subject do not bleed into the blur. An edge between a nearer and a farther part
+passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
+Two limits: a part in front of the focus is blurred within its own outline, and what
+the depth map misses at its size (a small dark head before dark trees) is blurred
+with the background. The selftest compares the stored depth of the pico fixture with
+the library's own calls.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
@@ -1040,7 +1057,7 @@ classify checks then load.
 
 **Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
 `POST /api/classify` for trained classifiers (task `classify`), a
-`TWebUIImageSourceFeature` like Image Enlarge, Cut Out and Colorize. Its
+`TWebUIImageSourceFeature` like Image Enlarge, Cut Out, Colorize and Blur Background. Its
 `CheckRequest` refuses unknown fields and a missing `model` first, then the
 base runs `FindGenerateEntry` (an entry whose record is bad is already
 `unusable` there: `model_not_downloaded`), the new virtual `CheckOwnFields`

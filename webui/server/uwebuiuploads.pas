@@ -383,6 +383,10 @@ procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
 // Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
 // model whose pictures have no transparency.
 procedure LayImageOverWhite(Image: TNNetVolume);
+// Color (W, H, 3) and, if HasAlpha, Alpha (W, H, 1) of 0..255 into the PNG
+// FileName; adds "width", "height" and "has_alpha" to Info.
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
 
 type
   // A job whose input is one file of CheckImageSourceRequest (Image Enlarge,
@@ -2088,8 +2092,8 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..3] of string = ('image', 'upscale', 'cutout',
-    'colorize');
+  csImageSourceKinds: array[0..4] of string = ('image', 'upscale', 'cutout',
+    'colorize', 'blur');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2284,6 +2288,7 @@ begin
   else if Kind = 'image' then Result := 'image from Image'
   else if Kind = 'cutout' then Result := 'cut-out image'
   else if Kind = 'colorize' then Result := 'colorized image'
+  else if Kind = 'blur' then Result := 'blurred image'
   else Result := 'enlarged image';
 end;
 
@@ -2393,6 +2398,27 @@ begin
     Color.Free;
     Alpha.Free;
   end;
+end;
+
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
+var
+  Merged: TNNetVolume;
+begin
+  if HasAlpha then
+  begin
+    Merged := TNNetVolume.Create;
+    try
+      MergeColorAndResizedAlpha(Color, Alpha, Merged);
+      SaveImageFromVolumeIntoPNGFile(Merged, FileName);
+    finally
+      Merged.Free;
+    end;
+  end
+  else SaveImageFromVolumeIntoPNGFile(Color, FileName);
+  Info.Add('width', Color.SizeX);
+  Info.Add('height', Color.SizeY);
+  Info.Add('has_alpha', HasAlpha);
 end;
 
 { TWebUIImageSourceJob }

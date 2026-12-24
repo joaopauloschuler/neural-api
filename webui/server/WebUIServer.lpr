@@ -47,7 +47,7 @@ uses
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
-  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuidatasets,
+  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
@@ -236,6 +236,8 @@ begin
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));
   Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, DatasetStore));

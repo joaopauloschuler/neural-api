@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
   uwebuipicturetransform,
@@ -1535,7 +1535,41 @@ type
     // POST /api/uploads of Bytes (Path: the sound route); the upload id or ''.
     function PostUpload(const Bytes: string;
       const Path: string = csWebUIUploadsPath): string;
+    // Submits RequestBody to Path and waits until the job ends in State; Phases
+    // gets its phases, error and title, Output its result.output (or nil).
+    function RunJob(const Path, RequestBody, State: string; out JobId: integer;
+      out Output: TJSONObject; out Phases: string): boolean;
+    // GET URL into Image (W, H, 4 of 0..255).
+    function LoadPicture(const URL: string; Image: TNNetVolume): boolean;
   end;
+
+function TGenerateTestServer.RunJob(const Path, RequestBody, State: string;
+  out JobId: integer; out Output: TJSONObject; out Phases: string): boolean;
+begin
+  JobId := Submit(Path, RequestBody);
+  Result := (JobId > 0) and WaitJob(JobId, State, 30000);
+  Output := nil;
+  if State = 'done' then
+  begin
+    Output := OutputOfJob();
+    Result := Result and (Output <> nil);
+  end;
+  Phases := '';
+  if JobObject <> nil then
+    Phases := JobObject.Arrays['phases'].AsJSON + ' ' +
+      JobObject.Get('error', '') + ' ' + JobObject.Get('title', '');
+end;
+
+function TGenerateTestServer.LoadPicture(const URL: string;
+  Image: TNNetVolume): boolean;
+var
+  Body, FileName: string;
+begin
+  Body := Call('GET', URL, '');
+  FileName := Handler.Options.DataDir + '/served.png';
+  SaveTextFile(FileName, Body);
+  Result := (Code = 200) and LoadImageFromFileIntoVolume(FileName, Image, true);
+end;
 
 constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
   Catalogue: TWebUICheckpointCatalogue; const ChatArgs: TStringArray);
@@ -16074,31 +16108,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         csWebUIDDColorWeightsFile, csRevision));
     end;
 
-    // Submits RequestBody to Path, waits until the job ends in State; Phases
-    // gets its phases, error and title.
     function RunJob(const Path, RequestBody, State: string): boolean;
     begin
-      JobId := Server.Submit(Path, RequestBody);
-      Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
-      Output := nil;
-      if State = 'done' then
-      begin
-        Output := Server.OutputOfJob();
-        Result := Result and (Output <> nil);
-      end;
-      Phases := '';
-      if Server.JobObject <> nil then
-        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
-          Server.JobObject.Get('error', '') + ' ' +
-          Server.JobObject.Get('title', '');
-    end;
-
-    function LoadServed(const URL: string; Image: TNNetVolume): boolean;
-    begin
-      Body := Server.Call('GET', URL, '');
-      SaveBytes(TempRoot + '/served.png', Body);
-      Result := (Server.Code = 200) and LoadImageFromFileIntoVolume(TempRoot +
-        '/served.png', Image, true);
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
     end;
 
     // Max |served - expected| of a colorize output: DDColorColorize on a new
@@ -16118,7 +16130,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Expected := TNNetVolume.Create;
       Merged := TNNetVolume.Create;
       try
-        if (Item = nil) or not LoadServed(Item.Get('input_url', ''), Served) then
+        if (Item = nil) or not Server.LoadPicture(Item.Get('input_url', ''), Served) then
           exit;
         SplitColorAndAlpha(Served, Color, Alpha);
         NN := BuildDDColorFromSafeTensors(FixturesDir + 'tiny_ddcolor.pth',
@@ -16126,7 +16138,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           csWebUIColorizeNetSide);
         DDColorColorize(NN, Config, Color, Expected);
         MergeColorAndResizedAlpha(Expected, Alpha, Merged);
-        if not LoadServed(Item.Get('url', ''), Served) or
+        if not Server.LoadPicture(Item.Get('url', ''), Served) or
           (Served.Size <> Merged.Size) then exit;
         Result := 0;
         for ValuePos := 0 to Served.Size - 1 do
@@ -16285,6 +16297,436 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') =
         ''), 'colorize: Stop ends the job cancelled, no temporary file, the' +
         ' upload gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
+  // strength, flat depths, transparent pixels, the automatic focus.
+  procedure BlurByDepthChecks();
+  const
+    csSide = 96;
+  var
+    Color, Original, Alpha, Depth: TNNetVolume;
+    X, Y, InputWidth, InputHeight: integer;
+    WeakChange: TNeuralFloat;
+
+    // A red square (depth 230) on a grey chequerboard (depth 40).
+    procedure MakePicture();
+    var
+      IsSubject: boolean;
+      Grey, X, Y: integer;
+    begin
+      Original.ReSize(csSide, csSide, 3);
+      Alpha.ReSize(csSide, csSide, 1);
+      Alpha.Fill(255);
+      Depth.ReSize(csSide, csSide, 1);
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+        begin
+          IsSubject := (X >= 32) and (X < 64) and (Y >= 32) and (Y < 64);
+          Grey := 90 + 60 * ((X div 4 + Y div 4) mod 2);
+          Original[X, Y, 0] := IfThen(IsSubject, 255, Grey);
+          Original[X, Y, 1] := IfThen(IsSubject, 0, Grey);
+          Original[X, Y, 2] := IfThen(IsSubject, 0, Grey);
+          Depth[X, Y, 0] := IfThen(IsSubject, 230, 40);
+        end;
+      Color.Copy(Original);
+    end;
+
+    // The largest R - G outside the subject and its edge pixels (in the depth).
+    function RednessOutside(): TNeuralFloat;
+    var
+      X, Y: integer;
+    begin
+      Result := 0;
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+          if (X < 31) or (X > 64) or (Y < 31) or (Y > 64) then
+            Result := Max(Result, Color[X, Y, 0] - Color[X, Y, 1]);
+    end;
+
+    function SubjectChange(): TNeuralFloat;
+    var
+      X, Y: integer;
+    begin
+      Result := 0;
+      for Y := 34 to 61 do
+        for X := 34 to 61 do
+          Result := Max(Result, Abs(Color[X, Y, 0] - Original[X, Y, 0]));
+    end;
+
+  begin
+    Color := TNNetVolume.Create;
+    Original := TNNetVolume.Create;
+    Alpha := TNNetVolume.Create;
+    Depth := TNNetVolume.Create;
+    try
+      MakePicture();
+      BlurByDepth(Color, Alpha, Depth, {MaxSigma=}2, {FocusDepth=}230, false);
+      WeakChange := Color.SumDiff(Original);
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, {MaxSigma=}9, {FocusDepth=}230, false);
+      Check((SubjectChange() = 0) and (RednessOutside() < 0.01) and
+        (WeakChange > 1000) and (Color.SumDiff(Original) > 1.2 * WeakChange),
+        Format('blur: a red subject in focus stays as it is and leaves no red' +
+        ' in the blurred grey (%g); a larger sigma changes more (%g, %g)',
+        [RednessOutside(), WeakChange, Color.SumDiff(Original)]));
+
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, {FocusDepth=}40, {IsNearerSharp=}true);
+      WeakChange := Color.SumDiff(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, {FocusDepth=}40, false);
+      Check((WeakChange = 0) and (Color.SumDiff(Original) < 1), Format('blur:' +
+        ' a focus on the background blurs the plain red subject into itself' +
+        ' only (%g, %g)', [WeakChange, Color.SumDiff(Original)]));
+
+      // The left half is transparent green: its colour must not show.
+      for Y := 0 to csSide - 1 do
+        for X := 0 to 31 do
+        begin
+          Alpha[X, Y, 0] := 0;
+          Color[X, Y, 0] := 0;
+          Color[X, Y, 1] := 255;
+          Color[X, Y, 2] := 0;
+        end;
+      BlurByDepth(Color, Alpha, Depth, 9, 230, false);
+      Check(Abs(Color[40, 10, 1] - Color[40, 10, 0]) < 0.01,
+        'blur: transparent pixels give no colour to the blur');
+
+      Depth.Fill(0);
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, AutomaticFocusDepth(Depth), true);
+      Check((AutomaticFocusDepth(Depth) = 0) and (Color.SumDiff(Original) = 0),
+        'blur: a flat depth leaves the picture as it is');
+      Depth.ReSize(10, 10, 1);
+      for X := 0 to 99 do Depth.FData[X] := X;
+      Check(AutomaticFocusDepth(Depth) = 89, Format('blur: the automatic' +
+        ' focus is the 90th percentile of the depth (%d)',
+        [AutomaticFocusDepth(Depth)]));
+
+      DepthInputSize(941, 518, 14, InputWidth, InputHeight);
+      Check((InputWidth = 504) and (InputHeight = 280), Format('blur: 941 x' +
+        ' 518 is estimated at %d x %d', [InputWidth, InputHeight]));
+      DepthInputSize(4096, 4096, 14, InputWidth, InputHeight);
+      Check((InputWidth = 364) and (InputHeight = 364), Format('blur: 4096 x' +
+        ' 4096 is estimated at %d x %d', [InputWidth, InputHeight]));
+      DepthInputSize(1, 4096, 14, InputWidth, InputHeight);
+      Check((InputWidth = 28) and (InputHeight = 518), Format('blur: 1 x 4096' +
+        ' is estimated at %d x %d', [InputWidth, InputHeight]));
+    finally
+      Depth.Free;
+      Alpha.Free;
+      Original.Free;
+      Color.Free;
+    end;
+  end;
+
+  // POST /api/blur with the pico Depth Anything V2 fixture: limits, refusals,
+  // records, the depth and the pixels, alpha, a blurred source, Stop, uploads.
+  procedure BlurChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csDepthEntry = '{"id": "%0:s", "name": "%1:s", "task": "blur", "family":' +
+      ' "depth_anything_v2", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "model.safetensors"]}]}';
+    // The pico net has patches of 2 pixels.
+    csPreprocessor = '{"do_normalize": true, "do_pad": false, "do_rescale":' +
+      ' true, "do_resize": true, "ensure_multiple_of": 2, "image_mean":' +
+      ' [0.485, 0.456, 0.406], "image_processor_type": "DPTImageProcessor",' +
+      ' "image_std": [0.229, 0.224, 0.225], "keep_aspect_ratio": true,' +
+      ' "resample": 3, "rescale_factor": 0.00392156862745098, "size":' +
+      ' {"height": 518, "width": 518}}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, BlurDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    WeakChange, StrongChange, FocusChange: double;
+    IsDone: boolean;
+
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIDepthConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_depth_anything_v2_config.json'));
+      WriteTextFile(HubLocalPath(Repo, csWebUIDepthPreprocessorFile,
+        csRevision), csPreprocessor);
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIDepthWeightsFile, csRevision));
+    end;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Max |served - expected| of an item's depth: the library's own calls on a
+    // new net without shared outputs, scaled to 0..255; 999 when unreadable.
+    function DepthMaxDiff(Item: TJSONObject; Width, Height: integer): double;
+    var
+      NN: TNNet;
+      Config: TDPTConfig;
+      Processor: TDPTImageProcessorConfig;
+      Served, Color, Alpha, NetInput: TNNetVolume;
+      MinDepth, MaxDepth: TNeuralFloat;
+      ValuePos: integer;
+    begin
+      Result := 999;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      NetInput := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Served) then exit;
+        SplitColorAndAlpha(Served, Color, Alpha);
+        Processor := ReadDPTImageProcessorConfig(HubLocalPath(
+          'test/pico-depth', csWebUIDepthPreprocessorFile, csRevision));
+        Processor.KeepAspectRatio := false;
+        Processor.Clip.ResizeWidth := Width;
+        Processor.Clip.ResizeHeight := Height;
+        Config := ReadDPTConfigFromJSONFile(FixturesDir +
+          'tiny_depth_anything_v2_config.json');
+        Config.InputWidth := Width;
+        Config.InputHeight := Height;
+        NN := BuildDepthAnythingV2FromSafeTensorsEx(FixturesDir +
+          'tiny_depth_anything_v2.safetensors', Config, {pTrainable=}false);
+        DPTPreprocessImage(Color, NetInput, Processor);
+        NN.Compute(NetInput);
+        if not Server.LoadPicture(Item.Get('depth_url', ''), Served) or
+          (Served.SizeX <> Width) or (Served.SizeY <> Height) then exit;
+        MinDepth := NN.GetLastLayer().Output.GetMin();
+        MaxDepth := NN.GetLastLayer().Output.GetMax();
+        if MaxDepth <= MinDepth then exit;
+        Result := 0;
+        for ValuePos := 0 to Width * Height - 1 do
+          Result := Max(Result, Abs(Served.FData[ValuePos * 4] -
+            Round((NN.GetLastLayer().Output.FData[ValuePos] - MinDepth) /
+            (MaxDepth - MinDepth) * 255)));
+      finally
+        NN.Free;
+        NetInput.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    // The sum of |result - input| over an item's colours; FocusChange: at the
+    // pixel of its "focus". AlphaDiff: the same sum over the alpha.
+    function PictureChange(Item: TJSONObject; out AlphaDiff: double): double;
+    var
+      Before, After: TNNetVolume;
+      ValuePos, FocusPos: integer;
+      Focus: TJSONObject;
+    begin
+      Result := -1;
+      AlphaDiff := 0;
+      FocusChange := 0;
+      Before := TNNetVolume.Create;
+      After := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Before) or
+          not Server.LoadPicture(Item.Get('url', ''), After) or
+          (Before.SizeX <> After.SizeX) or (Before.Size <> After.Size) then exit;
+        Result := 0;
+        for ValuePos := 0 to Before.Size - 1 do
+          if ValuePos mod 4 = 3 then
+            AlphaDiff := AlphaDiff + Abs(After.FData[ValuePos] -
+              Before.FData[ValuePos])
+          else Result := Result + Abs(After.FData[ValuePos] -
+            Before.FData[ValuePos]);
+        Focus := Item.Objects['settings'].Get('focus', TJSONObject(nil));
+        if Focus = nil then exit;
+        FocusPos := Before.GetRawPos(Trunc(Focus.Get('x', 0.0) * Before.SizeX),
+          Trunc(Focus.Get('y', 0.0) * Before.SizeY));
+        for ValuePos := FocusPos to FocusPos + 2 do
+          FocusChange := Max(FocusChange, Abs(After.FData[ValuePos] -
+            Before.FData[ValuePos]));
+      finally
+        After.Free;
+        Before.Free;
+      end;
+    end;
+
+    // Blurs a new W x H upload; checks its record, depth size and values, alpha.
+    procedure CheckPicture(W, H, DepthW, DepthH: integer; WithAlpha: boolean);
+    var
+      MaxDiff, AlphaDiff, Change: double;
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + UploadId +
+        '", "name": "old.png"}', 'done');
+      MaxDiff := DepthMaxDiff(Output, DepthW, DepthH);
+      Change := PictureChange(Output, AlphaDiff);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        (Output.Objects['info'].Get('has_alpha', not WithAlpha) = WithAlpha) and
+        (MaxDiff <= 1) and (Change >= 0) and (AlphaDiff = 0) and
+        UploadGone(UploadId), Format('blur: a %d x %d picture (alpha: %s) is' +
+        ' blurred (%g), keeps its alpha, and its %d x %d depth equals the' +
+        ' library''s (max |diff| %g): %s', [W, H, BoolToStr(WithAlpha, 'yes',
+        'no'), Change, DepthW, DepthH, MaxDiff, Phases]));
+    end;
+
+    // The change of a larger picture of the same net size, blurred with Fields.
+    function ChangeWith(const Fields: string): double;
+    var
+      AlphaDiff: double;
+    begin
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + Server.PostUpload(
+        SamplePng(176, 144, true)) + '", ' + Fields + '}', 'done');
+      Result := PictureChange(Output, AlphaDiff);
+    end;
+
+  begin
+    BlurByDepthChecks();
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-blur-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-depth', 'tiny_depth_anything_v2.safetensors');
+    // The weights of another model.
+    PlaceModel('test/wrong-depth', 'tiny_ddcolor.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'blur-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csDepthEntry, ['pico-depth', 'Pico Depth', 'true']) +
+      ', ' + Format(csDepthEntry, ['wrong-depth', 'Wrong Depth', 'false']) +
+      ', ' + Format(csDepthEntry, ['missing-depth', 'Missing Depth',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'blur-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      BlurDir := Server.Store.KindDir('blur');
+      Server.Start('blur');
+      Check(Server.Code = 200, 'blur: GET /api/outputs/blur answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-depth', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'blur: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      Body := '{"upload": "' + UploadId + '", ';
+      ErrorText := Server.Refusal(csWebUIBlurPath, '{}') + '|' +
+        Server.Refusal(csWebUIBlurPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 0}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 101}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 1.5}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": "50"}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"focus": [0, 0]}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"focus": {"x": 0.5}}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body +
+        '"focus": {"x": 0.5, "y": 1.01}}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"model": "upscale-main"}') +
+        '|' + Server.Refusal(csWebUIBlurPath, Body +
+        '"model": "missing-depth"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' strength_invalid|400 strength_invalid|400 strength_invalid|400' +
+        ' strength_invalid|400 focus_invalid|400 focus_invalid|400' +
+        ' focus_invalid|400 wrong_model|409 model_not_downloaded') and
+        not UploadGone(UploadId), 'blur: the refusals; the upload stays: ' +
+        ErrorText);
+
+      CheckPicture(44, 36, 60, 48, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Info.Get('focus_depth', 0.0) > 0) and
+        (Output.Objects['settings'].AsJSON = '{ "strength" : 50, "source" :' +
+        ' { "kind" : "upload", "name" : "old.png" } }') and
+        (Output.Get('url', '') = '/files/blur/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/blur/' + FirstId +
+        '.input.png') and (Output.Get('depth_url', '') = '/files/blur/' +
+        FirstId + '.depth.png') and (Pos('"Loaded Pico Depth"', Phases) > 0) and
+        (Pos('"Preparing the model for this size"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Blur Background · old.png', Phases) > 0) and
+        (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: an upload gives its record, input_url, depth_url, phases and' +
+        ' title: ' + Phases);
+      // The IHDR of the depth PNG: 8 bits, colour type 0 (grey).
+      Check(IsDone and (Copy(FileBytes(BlurDir + FirstId + '.depth.png'), 25,
+        2) = #8#0), 'blur: the depth is an 8-bit grey PNG');
+
+      WeakChange := ChangeWith('"strength": 20, "focus": {"x": 0.25, "y": 0.625}');
+      Check(IsDone and (Pos('"Preparing the model', Phases) = 0) and
+        (FocusChange = 0) and (WeakChange > 0) and
+        (Output.Objects['settings'].Get('strength', 0) = 20) and
+        (Output.Objects['settings'].Objects['focus'].Get('x', 0.0) = 0.25),
+        Format('blur: the net of the same size is used again, and the point in' +
+        ' focus stays as it is (%g; the rest %g): %s', [FocusChange, WeakChange,
+        Phases]));
+      StrongChange := ChangeWith(
+        '"strength": 100, "focus": {"x": 0.25, "y": 0.625}');
+      Check(IsDone and (StrongChange > WeakChange), Format('blur: strength 100' +
+        ' changes more than 20 (%g, %g)', [StrongChange, WeakChange]));
+      CheckPicture(300, 40, 74, 10, false);
+      CheckPicture(9, 1, 74, 8, false);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "blur",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 88) and
+        (Pos('Enlarge · blurred image', Phases) > 0),
+        'blur: Image Enlarge takes a blurred result: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-depth"}', 'failed');
+      Check(IsDone and (Pos('Wrong Depth could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: the weights of another model fail the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIBlurPath, '{"upload": "' + UploadId + '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: Stop ends the job cancelled, no temporary file, the upload gone');
     finally
       Server.Free;
       Uploads.Free;
@@ -21413,6 +21855,7 @@ begin
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
