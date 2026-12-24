@@ -2558,6 +2558,12 @@ Open points left by removed tasks:
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).
+- [ ] `WebUIServer --selftest` with every section in one process reaches the
+      3 GB `ulimit -v` cap (address space; resident memory stays below 1 GB)
+      and then ends in an access violation or failed model loads from
+      `upscale` on. Each section alone passes under the cap. Run the
+      sections as separate processes; look for what keeps address space
+      between sections, and make a failed allocation say so.
 - [ ] `uwebuisettings.pas` and `uwebuiaddedmodels.pas` are not listed in
       `webui/server/WebUIServer.lpi` (the other eleven `uwebui*.pas` units
       are); the build finds them through the search path only.
