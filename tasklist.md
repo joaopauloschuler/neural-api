@@ -1963,6 +1963,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
+- [ ] Image, starting from a picture (`TWebUIImageFeature`,
+      `webui/server/uwebuiimage.pas`): the first image after the model loads
+      differs from later ones with the same seed and settings, with or without
+      a marking, so Reuse settings does not reproduce it. Images made without a
+      picture repeat exactly.
+- [ ] Image, "Change only a part": another size can crop the whole marking
+      away. The page (`webui/client/js/image.js`) then still allows Generate,
+      and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save

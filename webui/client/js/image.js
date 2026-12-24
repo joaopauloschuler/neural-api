@@ -811,7 +811,8 @@
   }
 
   // Reuse settings of an image made from a picture: its original output while it is kept, else the copy
-  // kept with the image; with a marking always that copy, the only picture the kept marking fits. A reply that comes after another choice is dropped (the reserved serial).
+  // kept with the image; with a marking always that copy, the only picture the kept marking fits. A reply
+  // that comes after another choice is dropped (the reserved serial).
   function choosePictureOf(output) {
     var source = pictureSource(output);
     var serial = choice.reserve(source.kind === 'upload' ? source.name || '' : '');

@@ -174,7 +174,12 @@
   }
 
   function extendStroke(place) {
-    drawStroke(context, [stroke.points[stroke.points.length - 1], place], stroke.size, stroke.isErasing);
+    var last = stroke.points[stroke.points.length - 1];
+    // A canvas path draws nothing for a line without length: a tap that stays in place would be lost at Undo.
+    if (last.x === place.x && last.y === place.y) {
+      return;
+    }
+    drawStroke(context, [last, place], stroke.size, stroke.isErasing);
     stroke.points.push(place);
   }
 
@@ -378,10 +383,11 @@
 
   byId('mask-form').addEventListener('submit', function (event) {
     event.preventDefault();
+    // First, since a stroke that still erases can leave nothing marked.
+    endStroke();
     if (submitButton.disabled) {
       return;
     }
-    endStroke();
     var serial = openSerial;
     webui.setDisabledReason(submitButton, 'saving', true);
     makeFile().then(function (file) {
