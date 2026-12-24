@@ -32,6 +32,7 @@ uses
 
 const
   csDefaultCommandTimeoutSeconds = 120;
+  csCannotRunExitCode = 127; // as a shell for a command it cannot find
   // Directories with tool programs of the user, separated as in PATH.
   csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
   csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
@@ -79,6 +80,11 @@ function CommandSearchPath(): string;
 // one argument of the shell, which ends at a NUL byte and has a largest length; the
 // page of the web UI shows any byte that is not UTF-8 as the same character.
 function CommandsProblem(const Commands: string): string;
+// Whether a | outside of quotes and comments sends the output of a program to another
+// one. The shell is not parsed further: the | of a case pattern or of a here-document
+// counts, one inside "$(...)" does not. False when Commands name PIPESTATUS or
+// pipefail: they look after the exit codes themselves.
+function PipesOutput(const Commands: string): boolean;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
 // current directory of the process), with empty stdin, CommandSearchPath as PATH and
 // without the API keys in the environment. With a CommandsProblem nothing runs and
@@ -136,7 +142,6 @@ const
   {$ENDIF}
   csReadBufferBytes = 65536;
   csPollMilliseconds = 5;
-  csCannotRunExitCode = 127; // as a shell for a command it cannot find
   {$IFDEF LINUX}
   csMaxCommandBytes = 131071; // MAX_ARG_STRLEN with pages of 4 KB, without the NUL
   {$ENDIF}
@@ -509,6 +514,45 @@ begin
       [Length(Commands), csMaxCommandBytes])
   {$ENDIF};
   if Result <> '' then Result := 'The commands were not run: ' + Result;
+end;
+
+function PipesOutput(const Commands: string): boolean;
+var
+  Position: integer;
+
+  function IsAt(Offset: integer; const Characters: TSysCharSet): boolean;
+  begin
+    Result := (Position + Offset >= 1) and (Position + Offset <= Length(Commands)) and
+      (Commands[Position + Offset] in Characters);
+  end;
+
+  // Moves to the next Quote, or behind the end.
+  procedure SkipTo(Quote: char; HasEscapes: boolean);
+  begin
+    repeat
+      if HasEscapes and IsAt(0, ['\']) then Inc(Position);
+      Inc(Position);
+    until (Position > Length(Commands)) or (Commands[Position] = Quote);
+  end;
+
+begin
+  Result := false;
+  if (Pos('PIPESTATUS', Commands) > 0) or (Pos('pipefail', Commands) > 0) then exit;
+  Position := 1;
+  while Position <= Length(Commands) do
+  begin
+    case Commands[Position] of
+      '\': Inc(Position);
+      '''': SkipTo('''', {HasEscapes=}false);
+      '"': SkipTo('"', {HasEscapes=}true);
+      '#': if (Position = 1) or IsAt(-1, [' ', #9, #10, ';', '&', '|', '(', ')']) then
+        SkipTo(#10, {HasEscapes=}false);
+      '|':
+        if IsAt(1, ['|']) then Inc(Position)
+        else if not IsAt(-1, ['>']) then exit(true); // >| writes to a file
+    end;
+    Inc(Position);
+  end;
 end;
 
 function RunShellCommands(const Commands: string;

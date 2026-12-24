@@ -259,7 +259,7 @@ type
   end;
 
 // The user message that reports a command run to the model.
-function CommandReport(const CommandResult: TNCCommandResult;
+function CommandReport(const Commands: string; const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
 
 implementation
@@ -267,7 +267,7 @@ implementation
 uses
   SysUtils, StrUtils, Math, ncprompt, ncfiles, ncstartrequest;
 
-function CommandReport(const CommandResult: TNCCommandResult;
+function CommandReport(const Commands: string; const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
 begin
   if Trim(CommandResult.Output) = '' then Result := csNoOutputMessage
@@ -278,7 +278,15 @@ begin
   else if CommandResult.TimedOut then
     Result := Result + Format('The commands were stopped at the time limit of' +
       ' %d seconds.', [TimeoutSeconds])
-  else Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
+  else
+  begin
+    Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
+    {$IFDEF UNIX}
+    // Commands that were not run have csCannotRunExitCode.
+    if (CommandResult.ExitCode <> csCannotRunExitCode) and PipesOutput(Commands) then
+      Result := Result + LineEnding + csPipeNote;
+    {$ENDIF}
+  end;
 end;
 
 { TNCAgentLoop }
@@ -819,7 +827,7 @@ begin
   if StopRequested() then Pictures := nil;
   Event.Pictures := Copy(Pictures);
   for PicturePos := 0 to High(Event.Pictures) do Event.Pictures[PicturePos].PNG := '';
-  Result := CommandReport(Event.CommandResult, FCommandTimeoutSeconds);
+  Result := CommandReport(Commands, Event.CommandResult, FCommandTimeoutSeconds);
   Print(Result + LineEnding);
   SendEvent(Event);
 end;

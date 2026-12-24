@@ -918,6 +918,36 @@ begin
   AgentLoop.Free;
 end;
 
+{$IFDEF UNIX}
+procedure TestPipeNote();
+const
+  csWithPipe: array[0..7] of string = ('make | tail', 'make 2>&1|tail -n 3; echo a',
+    'make |& tail', 'echo "a\"" | cat', 'echo \" | cat', 'a || b | c',
+    '# it''s a build'#10'make | tail', 'echo $# | cat');
+  csWithoutPipe: array[0..10] of string = ('', 'make || echo failed', 'grep ''a|b'' f',
+    'grep "a\"|b" f', 'echo a\|b', 'echo a >| f', 'make # | tail', '"a | b', 'a \',
+    'set -o pipefail; make | tail', 'make | tail; exit ${PIPESTATUS[0]}');
+var
+  Commands: string;
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+begin
+  for Commands in csWithPipe do
+    Check(PipesOutput(Commands), 'pipe in: ' + Commands);
+  for Commands in csWithoutPipe do
+    Check(not PipesOutput(Commands), 'no pipe in: ' + Commands);
+  AgentLoop := RunScriptedTurn(['<runcode>(echo a; exit 2) | cat</runcode>',
+    '<runcode>echo a'#0' | cat</runcode>', '<runcode>echo a; exit 2</runcode>',
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((AgentLoop.Messages[3].Content = 'Execution logs:'#10'a'#10'Exit code: 0'#10 +
+    csPipeNote) and AnsiEndsStr('Exit code: 127', AgentLoop.Messages[5].Content) and
+    AnsiEndsStr('Exit code: 2', AgentLoop.Messages[7].Content),
+    'the report of a pipe says whose exit code it is: ' + AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+end;
+{$ENDIF}
+
 // The confirmation that an answer without its tag was the answer.
 procedure TestPreviousAnswer();
 const
@@ -4146,6 +4176,9 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
+  {$IFDEF UNIX}
+  TestPipeNote();
+  {$ENDIF}
   TestPreviousAnswer();
   TestProgramAsTag();
   TestStopDuringReply();

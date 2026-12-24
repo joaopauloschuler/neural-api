@@ -81,6 +81,10 @@ const
     '# The commands did not produce any output. Remember that you need to' +
     ' print results to be able to see results.';
 
+  // Follows the exit code of commands with a pipe.
+  csPipeNote =
+    'This is the exit code of the last program: one before a | may have failed.';
+
   // Goes in front of the task that follows a stopped turn.
   csTurnStoppedMessage = 'The user stopped the work on the previous task here.';
 
