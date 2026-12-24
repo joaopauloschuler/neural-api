@@ -2160,6 +2160,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
       already exists but is not among the listed clips, it opens without
       playing. A newly joined file plays.
+- [ ] Chat, a GGUF model whose file is damaged after it was added:
+      `GET /api/chat/defaults/<id>` answers with the technical reason of the
+      reader, not the plain sentence of the import (`HandleDefaults`,
+      `uwebuichat.pas`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
