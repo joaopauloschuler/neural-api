@@ -2149,6 +2149,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       reader, not the plain sentence of the import (`HandleDefaults`,
       `uwebuichat.pas`).
 
+### Features to add in `webui/`
+
+- [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
+      `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
+      First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
+      at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
+
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
 - [ ] `uwebuicheckpoints.pas` knows every feature: Kokoro voice naming, music

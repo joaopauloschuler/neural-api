@@ -1125,6 +1125,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js` and `blur.js` configure it:
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; the others have none) |
 | Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
+| Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
 Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize and Blur Background):
@@ -1139,8 +1140,8 @@ when its job is accepted; when that job is stopped it returns to its place, unle
 were chosen meanwhile. An upload refused with `busy` (another tab sends) is tried again up to 5
 times; after that the picture can still be started again.
 
-`createPictureScreen` returns `{choice, taskScreen, compareView}` (`compareView` is null without
-`#<prefix>-compare`).
+`createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave}` (`compareView` is null without
+`#<prefix>-compare`, `jpegSave` for Classify).
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
 chosen picture against them, uploads it and posts `{upload, name}`; the
@@ -1181,6 +1182,12 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
 `#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server, and
 `#<prefix>-classify-error` shows why Classify did not take the picture until the screen is left.
+`.createJpegSave(prefix, fileName, background)` wires "Save as JPEG" (`#<prefix>-save-jpeg`,
+`#<prefix>-jpeg-error`) for the picture screens and Image, which call its `show(output)` for each result shown.
+A press makes the file in the browser with `imageChoice.jpegOverBackground` from the output and the background of
+that moment, and saves it with `taskScreen.saveBlob`. The results being made and the failure texts are kept by
+output id, so another result shown meanwhile keeps its own button and error line. Cut Out calls
+`backgroundChanged()` after a background choice.
 `.isRefusalForAll(error)` tells a refusal that every later picture would get too, or lost
 contact; Classify's several pictures use it as well.
 
@@ -1864,7 +1871,10 @@ promise of the file, a PNG, or a smaller PNG above the pixel limits; it rejects 
 `tooManyBytesText` sentence and leaves the bitmap open), `.sizeWithinLimits(width, height, limits)`,
 `.bitmapToPng(bitmap, width, height, background)` (`background`: an optional CSS colour, or a bitmap that fills the frame, cropped at its centre),
 `.pngOverBackground(url, background)` (a promise of the picture at `url` in its full size over a
-background choice's item: its `color`, or its `file`, read again at full size), `.backgroundCss(item)` (the
+background choice's item: its `color`, or its `file`, read again at full size), `.jpegOverBackground(url, background)`
+(the same as a JPEG of quality 0.92, white under everything still see-through; it rejects when the browser gives no blob or
+another type, and with `isUnread`, for an HTTP answer also `status`, when `url` could not be fetched),
+`.fileNameOver(fileName, background, extension)` ("photo-cutout-white" and the extension), `.backgroundCss(item)` (the
 same item as a CSS `background`), `.previewUrl(bitmap)` (a PNG `data:` URL at most 1024 px on the long side,
 because the CSP blocks `blob:` pictures), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and

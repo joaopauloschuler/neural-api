@@ -138,7 +138,7 @@ and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
 Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
 `#synth-sound-mp3-reason`, which the rows' MP3 buttons name too).
-"Making the MP3…" disables without a sentence: the label says it. Empty the reason element when the button is enabled.
+"Making the MP3…" and "Making the JPEG…" disable without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -1018,7 +1018,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion; with the high res fix the final size, then the first: "768 × 768 (high res fix from 512 × 512) · …") |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-actual-size`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Actual size", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
+| `#image-download`, `#image-save-jpeg`, `#image-actual-size`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Save as JPEG", "Actual size", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "The server holds up to 200 images and deletes the oldest automatically. Images marked Keep stay (3 of at most 100)." and Show more |
 
@@ -1122,7 +1122,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
 | `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
 | `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
-| `#enlarge-download`, `#enlarge-actual-size`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Actual size", "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
+| `#enlarge-download`, `#enlarge-save-jpeg`, `#enlarge-actual-size`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Save as JPEG", "Actual size", "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "The server holds up to 200 enlarged images and deletes the oldest automatically. Enlarged images marked Keep stay (3 of at most 100)." and Show more |
 
@@ -1275,9 +1275,9 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-error` | "The background was not removed." and the server's sentence, `image_shape_not_supported` included ("This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first.") |
 | `#cutout-result-empty` | "Your cut-out appears here." |
 | `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result") or the chosen background; the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
-| `#cutout-backgrounds` | "Background" under the compare slider: the radio buttons "See-through" (chosen first, a checkerboard swatch), Green, Blue, White, Black and Grey with swatches; only "See-through" until the model's limits arrive. After them the text button `#cutout-background-choose` "Picture…" (hidden `#cutout-background-file`) opens the file window; a readable picture becomes the last radio button, with its file name and itself as the swatch, and is chosen ("Background: beach.jpg." is announced), and the button reads "Another picture…", which replaces it. The picture fills the frame, cropped at its centre. An unreadable file leaves the choice as it is and shows "This browser cannot open "beach.png" as an image. Choose a PNG or JPEG image." (`#cutout-background-error`, until the next choice). Under them 'Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.' A choice changes the view and "Actual size" at once and holds for later results until the page is reloaded |
+| `#cutout-backgrounds` | "Background" under the compare slider: the radio buttons "See-through" (chosen first, a checkerboard swatch), Green, Blue, White, Black and Grey with swatches; only "See-through" until the model's limits arrive. After them the text button `#cutout-background-choose` "Picture…" (hidden `#cutout-background-file`) opens the file window; a readable picture becomes the last radio button, with its file name and itself as the swatch, and is chosen ("Background: beach.jpg." is announced), and the button reads "Another picture…", which replaces it. The picture fills the frame, cropped at its centre. An unreadable file leaves the choice as it is and shows "This browser cannot open "beach.png" as an image. Choose a PNG or JPEG image." (`#cutout-background-error`, until the next choice). Under them 'Only this view, "Save image" and "Save as JPEG" use the background. A JPEG has no see-through parts: with See-through it gets a white background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.' A choice changes the view and "Actual size" at once and holds for later results until the page is reloaded |
 | `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
-| `#cutout-download`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"; over a background "<name>-cutout-white.png", else "cutout-<id>-white.png"; over a picture "-picture" for "-white"), "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
+| `#cutout-download`, `#cutout-save-jpeg`, `#cutout-actual-size`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"; over a background "<name>-cutout-white.png", else "cutout-<id>-white.png"; over a picture "-picture" for "-white"), "Save as JPEG (white background)" with "See-through", else "Save as JPEG", over the chosen background, "Actual size", "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-save-error` | "The image could not be saved with this background. Choose See-through, then press Save image again." It goes with the next press, choice or result |
 | `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
 | `#cutout-recent-note` | "The server holds up to 200 cut-outs and deletes the oldest automatically. Cut-outs marked Keep stay (3 of at most 100)." |
@@ -1326,7 +1326,7 @@ same picture with colours. The server part is `POST /api/colorize`
 | `#colorize-progress-text` | "Reading the image", "Colorizing", "Saving the image"; a busy bar during the one pass, which Stop does not interrupt |
 | `#colorize-error` | "The image was not colorized." and the server's sentence |
 | `#colorize-compare` | As `#cutout-compare`, ends "Original" and "Colorized" |
-| `#colorize-download`, `#colorize-actual-size`, `#colorize-enlarge`, `#colorize-cutout`, `#colorize-edit`, `#colorize-delete` | "Save image" (file "<name>-colorized.png", else "colorized-<id>.png"), "Actual size", "Enlarge", "Cut out", "Edit", "Delete" |
+| `#colorize-download`, `#colorize-save-jpeg`, `#colorize-actual-size`, `#colorize-enlarge`, `#colorize-cutout`, `#colorize-edit`, `#colorize-delete` | "Save image" (file "<name>-colorized.png", else "colorized-<id>.png"), "Save as JPEG", "Actual size", "Enlarge", "Cut out", "Edit", "Delete" |
 | `#colorize-gallery` | "Recent colorized images": cards with the same icon buttons |
 
 No result has a Colorize button, and there is no "Colorize again": the model
@@ -1401,7 +1401,20 @@ blurred result, also while "Change blur" shows the original.
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
   works through several, the page stays and `#<prefix>-classify-error` says so.
 
-"Actual size", after "Save image" in the large view, opens the full-screen
+"Save as JPEG" (`#<prefix>-save-jpeg`), after "Save image" in the large view, not on the cards,
+saves a smaller file, named as the PNG but ending in `.jpg`; "Save image" stays the PNG. See-through
+parts become white, which the button's tooltip says; on Cut Out they get the chosen background, and with
+"See-through" the label says "Save as JPEG (white background)". Meanwhile the button is disabled and
+reads "Making the JPEG…"; that and "The JPEG is ready." are announced. Another result can be shown
+and saved meanwhile. A failure shows in `#<prefix>-jpeg-error`, only with the result it belongs to, until
+the next press or, on Cut Out, another background:
+
+- "This browser could not make the JPEG. Press Save image to save it as PNG." Over a Cut Out
+  background the second sentence is "Choose See-through, then press Save image to save it as PNG."
+- "This image is no longer on the server, so it was not saved."
+- "The image could not be read. Press Save as JPEG to try again."
+
+"Actual size", after "Save as JPEG" in the large view, opens the full-screen
 dialog `#picture-view-dialog`, titled "Image · 1280 × 960". It starts at
 "100%" (one image pixel is one CSS pixel), scrolled to the centre; "Fit"
 shrinks a larger picture to the window and never enlarges. The picture area

@@ -15,6 +15,7 @@
   var PREVIEW_SIDE_MAX = 1024;
   var THUMBNAIL_SIDE_MAX = 96;
   var THUMBNAIL_QUALITY = 0.8;
+  var SAVED_JPEG_QUALITY = 0.92;
   // Bytes read from the start of a PNG or JPEG to find its Exif orientation.
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -160,24 +161,42 @@
 
   // A promise of the picture at url, full size, as a PNG over background (an item of background-choice.js).
   function pngOverBackground(url, background) {
-    return webui.fileChoice.fetchFile(url, '').then(function (file) {
+    return pictureOverBackground(url, background, bitmapToPng);
+  }
+
+  // pngOverBackground as a JPEG, white where the background leaves the picture see-through.
+  function jpegOverBackground(url, background) {
+    return pictureOverBackground(url, background, bitmapToJpeg);
+  }
+
+  // bitmapToBlob: bitmapToPng or bitmapToJpeg. An error with isUnread tells that url could not be fetched.
+  function pictureOverBackground(url, background, bitmapToBlob) {
+    return webui.fileChoice.fetchFile(url, '').catch(function (error) {
+      error.isUnread = true;
+      throw error;
+    }).then(function (file) {
       return readPicture(file, false);
     }).then(function (picture) {
       var bitmap = picture.bitmap;
-      return (background.file ? pngOverPicture(bitmap, background.file)
-        : bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
+      return (background.file ? blobOverPicture(bitmap, background.file, bitmapToBlob)
+        : bitmapToBlob(bitmap, bitmap.width, bitmap.height, background.color)).finally(function () {
         bitmap.close();
       });
     });
   }
 
-  // A promise of the bitmap as a PNG over the picture in file, which is read again at its full size.
-  function pngOverPicture(bitmap, file) {
+  // A promise of the bitmap over the picture in file, which is read again at its full size.
+  function blobOverPicture(bitmap, file, bitmapToBlob) {
     return readPicture(file, false).then(function (picture) {
-      return bitmapToPng(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
+      return bitmapToBlob(bitmap, bitmap.width, bitmap.height, picture.bitmap).finally(function () {
         picture.bitmap.close();
       });
     });
+  }
+
+  // "photo-cutout.png" saved over background: "photo-cutout-white" and the extension.
+  function fileNameOver(fileName, background, extension) {
+    return webui.taskScreen.baseName(fileName) + (background.name ? '-' + background.name : '') + extension;
   }
 
   // The CSS background of an item of background-choice.js; '' leaves the checkerboard.
@@ -224,22 +243,35 @@
       ' as an image. Choose a PNG or JPEG image.';
   }
 
-  function canvasToPng(canvas) {
+  // A browser that cannot write type gives no blob, or a PNG.
+  function canvasToBlob(canvas, type, failureText, quality) {
     return new Promise(function (resolve, reject) {
       canvas.toBlob(function (blob) {
-        if (blob) {
+        if (blob && blob.type === type) {
           resolve(blob);
         } else {
-          reject(new Error(PNG_FAILURE_TEXT));
+          reject(new Error(failureText));
         }
-      }, 'image/png');
+      }, type, quality);
     });
   }
 
   // A promise of canvasOfSize as a PNG; a drawing error rejects instead of throwing.
   function bitmapToPng(bitmap, width, height, background) {
     return Promise.resolve().then(function () {
-      return canvasToPng(canvasOfSize(bitmap, width, height, background));
+      return canvasToBlob(canvasOfSize(bitmap, width, height, background), 'image/png', PNG_FAILURE_TEXT);
+    });
+  }
+
+  // As bitmapToPng, a JPEG: what is still see-through, also in a background picture, becomes white.
+  function bitmapToJpeg(bitmap, width, height, background) {
+    return Promise.resolve().then(function () {
+      var canvas = canvasOfSize(bitmap, width, height, background);
+      var context = canvas.getContext('2d');
+      context.globalCompositeOperation = 'destination-over';
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+      return canvasToBlob(canvas, 'image/jpeg', 'The browser did not write a JPEG.', SAVED_JPEG_QUALITY);
     });
   }
 
@@ -753,6 +785,8 @@
     sizeWithinLimits: sizeWithinLimits,
     bitmapToPng: bitmapToPng,
     pngOverBackground: pngOverBackground,
+    jpegOverBackground: jpegOverBackground,
+    fileNameOver: fileNameOver,
     backgroundCss: backgroundCss,
     previewUrl: previewUrl,
     thumbnailUrl: thumbnailUrl,

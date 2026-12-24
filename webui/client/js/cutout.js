@@ -22,7 +22,7 @@
       return false;
     }
     webui.imageChoice.pngOverBackground(output.url, background).then(function (blob) {
-      webui.taskScreen.saveBlob(blob, webui.taskScreen.baseName(seeThroughName) + '-' + background.name + '.png');
+      webui.taskScreen.saveBlob(blob, webui.imageChoice.fileNameOver(seeThroughName, background, '.png'));
     }).catch(function (error) {
       window.console.warn('Cut Out: the image could not be saved with a background', error);
       webui.setAlertText(saveError,
@@ -43,6 +43,9 @@
     canMakeSmaller: true,
     canCrop: true,
     saveResult: saveOverBackground,
+    background: function () {
+      return backgroundChoice.chosen();
+    },
     // A failed save belongs to the cut-out that was shown.
     renderAnswer: function (output) {
       if (output.id !== shownOutputId) {
@@ -72,6 +75,7 @@
     onChange: function (background) {
       webui.setAlertText(saveError, '');
       pictureScreen.compareView.setBackground(background);
+      pictureScreen.jpegSave.backgroundChanged();
     }
   });
 

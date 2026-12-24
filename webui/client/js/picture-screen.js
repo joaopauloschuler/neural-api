@@ -140,6 +140,96 @@
     });
   }
 
+  // ------------------------------------------------------------ Save as JPEG
+
+  // "Save as JPEG" (#<prefix>-save-jpeg) of the result last given to show(output), named as its PNG
+  // fileName(output); background(), optional: the item of background-choice.js to put behind it.
+  function createJpegSave(prefix, fileName, background) {
+    var button = byId(prefix + '-save-jpeg');
+    var errorElement = byId(prefix + '-jpeg-error');
+    var shownOutput = null;
+    var makingIds = {};           // results whose JPEG is being made
+    var failureTexts = {};        // result id -> why its last JPEG was not made
+
+    function chosenBackground() {
+      return background ? background() : {};
+    }
+
+    function failureText(error, usedBackground) {
+      if (error.status === 404) {
+        return 'This image is no longer on the server, so it was not saved.';
+      }
+      if (error.isUnread) {
+        return 'The image could not be read. Press Save as JPEG to try again.';
+      }
+      return 'This browser could not make the JPEG. ' + (usedBackground.name
+        ? 'Choose See-through, then press Save image to save it as PNG.' : 'Press Save image to save it as PNG.');
+    }
+
+    function renderButton() {
+      var isMaking = Boolean(makingIds[shownOutput.id]);
+      webui.setTextIfChanged(button.querySelector('[data-field="label"]'), isMaking ? 'Making the JPEG…'
+        : background && !chosenBackground().name ? 'Save as JPEG (white background)' : 'Save as JPEG');
+      webui.setDisabledReason(button, 'making', isMaking || null);
+    }
+
+    function show(output) {
+      var isOther = !shownOutput || shownOutput.id !== output.id;
+      shownOutput = output;
+      renderButton();
+      if (isOther) {
+        webui.setAlertText(errorElement, failureTexts[output.id] || '');
+      }
+    }
+
+    function forgetFailure(output) {
+      delete failureTexts[output.id];
+      webui.setAlertText(errorElement, '');
+    }
+
+    function save() {
+      var output = shownOutput;
+      var usedBackground = chosenBackground();
+      if (makingIds[output.id]) {
+        return;
+      }
+      forgetFailure(output);
+      makingIds[output.id] = true;
+      renderButton();
+      webui.announce('Making the JPEG…');
+      webui.imageChoice.jpegOverBackground(output.url, usedBackground).then(function (blob) {
+        webui.taskScreen.saveBlob(blob, webui.imageChoice.fileNameOver(fileName(output), usedBackground, '.jpg'));
+        webui.announce('The JPEG is ready.');
+      }).catch(function (error) {
+        window.console.warn('Save as JPEG: the image could not be saved', error);
+        failureTexts[output.id] = failureText(error, usedBackground);
+        // Another result shown meanwhile keeps its own line; the sentence waits for this one.
+        if (shownOutput.id === output.id) {
+          webui.setAlertText(errorElement, failureTexts[output.id]);
+        }
+      }).finally(function () {
+        delete makingIds[output.id];
+        renderButton();
+        // The button lost the focus while it was disabled.
+        if (document.activeElement === document.body) {
+          button.focus({ preventScroll: true });
+        }
+      });
+    }
+
+    button.addEventListener('click', save);
+    return {
+      show: show,
+      // Another background was chosen: the label may change, and a failure with the earlier one is over.
+      backgroundChanged: function () {
+        if (shownOutput) {
+          renderButton();
+          forgetFailure(shownOutput);
+        }
+      }
+    };
+  }
+
   // ------------------------------------------------------------ the screen
 
   // config: see docs/CLIENT.md "Picture screens"; the ids follow DESIGN.md "Image Enlarge".
@@ -333,6 +423,8 @@
       alt: altText
     }) : null;
 
+    var jpegSave = ownPictureAction ? createJpegSave(prefix, fileName, config.background) : null;
+
     // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
     function renderResult(output) {
       var name = sourceName(output);
@@ -347,6 +439,9 @@
       resultImage.alt = altText(output);
       webui.setTextIfChanged(byId(prefix + '-result-name'), name);
       webui.setTextIfChanged(byId(prefix + '-result-detail'), detailText(output));
+      if (jpegSave) {
+        jpegSave.show(output);
+      }
       if (config.renderAnswer) {
         config.renderAnswer(output);
       }
@@ -508,7 +603,7 @@
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
       webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
     }
-    return { choice: choice, taskScreen: taskScreen, compareView: compareView };
+    return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave };
   }
 
   // The name of a result of kind in a drop area ("Enlarged image"), '' for another kind.
@@ -522,6 +617,7 @@
   webui.pictureScreens = {
     wireResultActions: wireResultActions,
     wireCardActions: wireCardActions,
+    createJpegSave: createJpegSave,
     refreshActions: refreshActions,
     showResultActionBlock: showResultActionBlock,
     outputName: outputName,

@@ -1183,12 +1183,19 @@
     alt: altText
   });
 
+  function fileName(output) {
+    return 'image-' + output.id + '.png';
+  }
+
+  var jpegSave = webui.pictureScreens.createJpegSave('image', fileName);
+
   // An image made from a picture shows it over the result (input_url), as Image Enlarge does.
   function renderResult(output) {
     var prompt = (output.settings && output.settings.prompt) || '';
     compareView.setResultWords(isStartedFromPicture(output) ? 'new' : 'edited',
       isStartedFromPicture(output) ? 'New' : 'Edited');
     compareView.show(output);
+    jpegSave.show(output);
     showEditBlock(byId('image-edit'), false, output);
     webui.pictureScreens.refreshActions();
     resultImage.alt = altText(output);
@@ -1272,9 +1279,7 @@
     deleteFailureTitle: 'The image was not deleted.',
     stoppingText: 'Stopping…',
     keptNoun: 'images',
-    fileName: function (output) {
-      return 'image-' + output.id + '.png';
-    },
+    fileName: fileName,
     // The server words each step ("Step 12 of 25"), the reading of a part
     // ("Preparing the model for this request") and the end ("Finishing the image").
     progressText: function (job) {

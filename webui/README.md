@@ -75,7 +75,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
   chosen at once are cut out one after another. **Background** puts
-  a colour or a picture of yours behind it in the view and in **Save image**. Its
+  a colour or a picture of yours behind it in the view and in the saved image. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
@@ -92,6 +92,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   coarse: hair and other thin edges are soft, and small or dark details can be
   blurred with the background. Up to 20 pictures chosen at once are blurred one
   after another.
+- **Save image** on a result of these picture screens saves a PNG, **Save as JPEG** a smaller
+  file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,

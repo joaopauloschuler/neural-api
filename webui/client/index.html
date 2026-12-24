@@ -1432,6 +1432,7 @@
                 <p class="result-seed" id="image-result-seed" hidden><span id="image-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="image-result-seed-text">Use this seed</button></p>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="image-save-jpeg" title="A smaller file, for example for email; see-through parts become white"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as JPEG</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="image-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-enlarge" aria-describedby="image-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
@@ -1441,6 +1442,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="image-classify" aria-describedby="image-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="image-jpeg-error" role="alert"></div>
                 <div class="disabled-reason" id="image-enlarge-reason"></div>
                 <div class="disabled-reason" id="image-cutout-reason"></div>
                 <div class="disabled-reason" id="image-edit-reason"></div>
@@ -1557,6 +1559,7 @@
                 </figcaption>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="enlarge-download" href="#" download="enlarged.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-save-jpeg" title="A smaller file, for example for email; see-through parts become white"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as JPEG</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-again" aria-describedby="enlarge-again-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge again</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-cutout" aria-describedby="enlarge-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
@@ -1565,6 +1568,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-classify" aria-describedby="enlarge-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="enlarge-jpeg-error" role="alert"></div>
                 <div class="disabled-reason" id="enlarge-again-reason"></div>
                 <div class="disabled-reason" id="enlarge-cutout-reason"></div>
                 <div class="disabled-reason" id="enlarge-edit-reason"></div>
@@ -1781,7 +1785,7 @@
                   </div>
                   <input type="file" id="cutout-background-file" accept="image/*" hidden>
                   <div class="form-error" id="cutout-background-error" role="alert"></div>
-                  <p class="form-text mb-0" id="cutout-background-note">Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.</p>
+                  <p class="form-text mb-0" id="cutout-background-note">Only this view, "Save image" and "Save as JPEG" use the background. A JPEG has no see-through parts: with See-through it gets a white background. The stored cut-out stays see-through, also for Enlarge, Edit, Ask in Chat and Classify. A picture for the background is not sent to the server.</p>
                 </fieldset>
                 <figcaption>
                   <span class="result-caption" id="cutout-result-name"></span>
@@ -1789,6 +1793,7 @@
                 </figcaption>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="cutout-download" href="#" download="cutout.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-save-jpeg" title="A smaller file, for example for email"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as JPEG</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-enlarge" aria-describedby="cutout-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-edit" aria-describedby="cutout-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
@@ -1796,6 +1801,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="cutout-classify" aria-describedby="cutout-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="cutout-jpeg-error" role="alert"></div>
                 <div class="form-error" id="cutout-save-error" role="alert"></div>
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
@@ -2015,6 +2021,7 @@
                 </figcaption>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="colorize-download" href="#" download="colorized.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="colorize-save-jpeg" title="A smaller file, for example for email; see-through parts become white"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as JPEG</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-enlarge" aria-describedby="colorize-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-cutout" aria-describedby="colorize-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
@@ -2023,6 +2030,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="colorize-classify" aria-describedby="colorize-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="colorize-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="colorize-jpeg-error" role="alert"></div>
                 <div class="disabled-reason" id="colorize-enlarge-reason"></div>
                 <div class="disabled-reason" id="colorize-cutout-reason"></div>
                 <div class="disabled-reason" id="colorize-edit-reason"></div>
@@ -2162,6 +2170,7 @@
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="blur-change-open"><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg> Change blur</button>
                   <a class="btn btn-outline-secondary" id="blur-download" href="#" download="blurred.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="blur-save-jpeg" title="A smaller file, for example for email; see-through parts become white"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as JPEG</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-actual-size" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-actual-size"/></svg> Actual size</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-enlarge" aria-describedby="blur-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-cutout" aria-describedby="blur-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
@@ -2170,6 +2179,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="blur-classify" aria-describedby="blur-classify-reason"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify</button>
                   <button type="button" class="btn btn-outline-secondary" id="blur-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="blur-jpeg-error" role="alert"></div>
                 <div class="disabled-reason" id="blur-enlarge-reason"></div>
                 <div class="disabled-reason" id="blur-cutout-reason"></div>
                 <div class="disabled-reason" id="blur-edit-reason"></div>
