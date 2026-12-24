@@ -89,6 +89,7 @@
   // {modelId, kinds, files: [{file, target}], isAsked, isSending, isWorking, isReloadNeeded}, or null.
   var missingOffer = null;
   var closedOfferId = null;         // the model whose offer the user closed; a new file asks again
+  var checkedFiles = {};            // filesKey of a model with nothing known to be missing whose files were asked for again
   var activeRequest = null;         // the reply being loaded or streamed
   var messageElements = {};         // message id -> element of the open conversation
   var isStuckToEnd = true;
@@ -1620,11 +1621,13 @@
   }
 
   // What the chosen model would read with the files it lacks, when they can be fetched; else [].
+  // One whose repository did not have the file is asked for once more on this page.
   // An added model's list entry names no kinds: of those models only Qwen's picture part needs such a file.
   function missingFileKinds() {
     var entry = selectedEntry();
     var reply = selectedDefaults();
-    if (!entry || !reply || !reply.attachments_incomplete || !webui.checkpoints.canGetMissing(entry)) {
+    if (!entry || !reply || !reply.attachments_incomplete || !(webui.checkpoints.canGetMissing(entry) ||
+      (webui.checkpoints.canCheckFiles(entry) && !checkedFiles[filesKey(entry)]))) {
       return [];
     }
     return Array.isArray(entry.attachments) && entry.attachments.length > 0 ? entry.attachments : ['image'];
@@ -1698,8 +1701,8 @@
     }) : [];
     // The model list says the chosen model reads it, its files say no, and none can be fetched.
     if (chosen && readers.indexOf(chosen) >= 0) {
-      return chosen.name + ' cannot read ' + kindsNoun(chosen.attachments, 'and') + ' with its files on the server;' +
-        ' one may be damaged. Delete it on the Models screen and download it again.';
+      return chosen.name + ' cannot read ' + kindsNoun(chosen.attachments, 'and') + ' with its files on the server' +
+        (checkedFiles[filesKey(chosen)] ? ', and Hugging Face has no other file for it now. If a file is damaged, delete the model' : '; one may be damaged. Delete it') + ' on the Models screen and download it again.';
     }
     var readerOnDisk = readers.filter(function (entry) {
       return webui.checkpoints.onDisk('chat').indexOf(entry) >= 0;
@@ -1729,6 +1732,14 @@
   function attachmentsBlockReason(isSend) {
     if (isSend && missingOffer && missingOffer.isWorking) {
       return 'Wait until the file that ' + modelName() + ' needs is here.';
+    }
+    if (isSend && missingOffer && missingOffer.files.length > 0) {
+      var kept = missingOffer.files.map(function (item) {
+        return { kind: kindOfFile(item.file) };
+      });
+      return kindsPhrase(kept, 'and').replace(/^./, function (letter) { return letter.toUpperCase(); }) +
+        (kept.length === 1 ? ' is' : ' are') + ' not added. Close the box above to send without ' +
+        (kept.length === 1 ? 'it.' : 'them.');
     }
     var sent = allAttachments(openConversation());
     var busy = sent.filter(function (attachment) {
@@ -1838,7 +1849,13 @@
     offer.isSending = true;
     renderMissingOffer();
     // A failure is the store's errorText.
-    webui.checkpoints.getMissing(offer.modelId).catch(function () {}).then(function () {
+    var entry = webui.checkpoints.find(offer.modelId);
+    var isCheck = !webui.checkpoints.canGetMissing(entry);
+    webui.checkpoints.getMissing(offer.modelId).then(function () {
+      if (isCheck) {
+        checkedFiles[filesKey(entry)] = true;
+      }
+    }, function () {}).then(function () {
       offer.isSending = false;
       renderMissingOffer();
     });
@@ -1888,6 +1905,9 @@
       text = 'Getting what ' + entry.name + ' needs to read ' + kindsNoun(offer.kinds, 'and') + '…';
     } else if (error) {
       text = error;
+    } else if (canGet && !webui.checkpoints.canGetMissing(entry)) {
+      text = entry.name + ' cannot read ' + kindsNoun(offer.kinds, 'and') + ' with its files on the server.' +
+        ' Hugging Face may have a file now that it did not have before.';
     } else if (canGet) {
       text = entry.name + ' needs ' + (count > 1 ? count + ' more files' : 'one more file') + ' to read ' + kindsNoun(offer.kinds, 'and') +
         (count > 0 && entry.missing_bytes ? ' (' + webui.formatFileBytes(entry.missing_bytes) + ')' : '') + '.';
@@ -1897,7 +1917,8 @@
     webui.setTextIfChanged(byId('chat-missing-text'), text);
     byId('chat-missing').setAttribute('data-tone', error ? 'error' : 'plain');
     byId('chat-missing-get').hidden = !canGet;
-    webui.setTextIfChanged(byId('chat-missing-get-label'), error ? 'Try again' : (count > 1 ? 'Get them' : 'Get it') +
+    webui.setTextIfChanged(byId('chat-missing-get-label'), error ? 'Try again' : (count > 1 ? 'Get them'
+      : webui.checkpoints.canGetMissing(entry) ? 'Get it' : 'Check again') +
       (offer.files.length === 0 ? '' : ' and add the ' + (offer.files.length === 1 ? KIND_NOUNS[kindOfFile(offer.files[0].file)] : 'files')));
   }
 

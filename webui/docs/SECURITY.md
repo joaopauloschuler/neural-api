@@ -20,6 +20,7 @@ are relative to the `webui/` folder.
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
+- [Missing files of a model](#missing-files-of-a-model)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -620,6 +621,17 @@ What a page can make the server write and read there:
   `session.json` before reading a session. Keep the data directory under
   your control. These checks do not protect against local processes
   swapping files or folders between a check and an open.
+
+## Missing files of a model
+
+A download for a model on disk, and `POST /api/added-models/<id>/refresh`, read
+only from the repository and revision the entry names; the request cannot name
+another. From a repository's file list the refresh takes over only which names
+of `csWebUIChatOptionalFiles`, a fixed list, are there, and the sizes. A file on
+disk is never fetched again or replaced. Each missing file may have at most
+64 MiB, whatever the list or the server says; a larger one is stopped and its
+`.part` file deleted. The `.absent` marks are empty files the server names; they
+count as no file of the model.
 
 ## Hugging Face token
 

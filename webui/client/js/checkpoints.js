@@ -556,12 +556,17 @@
       return entry.disk_state === 'on_disk' && (entry.missing_files.length > 0 || entry.file_list_outdated);
     },
 
-    // Downloads only the files a model on disk lacks; an outdated file list is read
-    // again at Hugging Face first. Resolves the download job, or null when nothing is missing.
+    // True when getMissing(id) can ask Hugging Face again for files it did not have.
+    canCheckFiles: function (entry) {
+      return entry.disk_state === 'on_disk' && !entry.bundled && !entry.trained_by_user && !entry.model_folder;
+    },
+
+    // Downloads only the files a model on disk lacks; for an added model with none known
+    // to be missing the file list is read again at Hugging Face first. Resolves the download job, or null when nothing is missing.
     getMissing: function (id) {
       var checkpointStore = this;
       var entry = this.find(id);
-      if (!entry || !entry.file_list_outdated) {
+      if (!entry || !(entry.file_list_outdated || (entry.added_by_user && entry.missing_files.length === 0))) {
         return this.startDownload(id);
       }
       delete this.requestErrors[id];

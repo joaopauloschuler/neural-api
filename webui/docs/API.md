@@ -303,7 +303,8 @@ sentence of the last failed download, cleared by the next one. Three fields
 come only with an entry that is `on_disk` and only where they apply:
 `missing_files`, the optional files the entry names that are not on disk (a
 file the repository answered 404 for is not among them), `missing_bytes`,
-their size (null when unknown), and `file_list_outdated` true for an added
+their size (null when unknown, also when the entry's size does not fit the
+files on disk), and `file_list_outdated` true for an added
 model whose saved file list was made before the program asked for some file
 (`POST /api/added-models/<id>/refresh`). An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
@@ -369,7 +370,10 @@ cache is not fetched again, so a new download resumes after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
 For an entry that is on disk but has `missing_files` the job is titled
 "Download the missing files of <name>", asks only for those files, and its
-`bytes_*` count only them. A model in memory stays usable meanwhile and is
+`bytes_*` count only them. Each may have at most 64 MiB
+(`csWebUIMaxMissingFileBytes`); a larger one fails the job. For an entry on
+disk without `missing_files` the job asks again for the files that answered
+404 before. A model in memory stays usable meanwhile and is
 loaded again by the next request once a file has come.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
@@ -1625,7 +1629,7 @@ order:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
-| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Get its missing file on the Models screen, then press Edit again." |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Get its missing file on the Models screen, then press Edit again." ("Delete it and download it again on …" when no file is known to be missing) |
 | 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
 | 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
 | 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |

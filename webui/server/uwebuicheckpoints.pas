@@ -132,6 +132,10 @@ const
   csWebUIChatOptionalFiles: array[0..4] of string = ('tokenizer_config.json',
     'chat_template.jinja', 'generation_config.json',
     'preprocessor_config.json', 'processor_config.json');
+  // The largest missing optional file a download takes for a model on disk.
+  // They are settings and tokenizer files; the page never showed their sizes
+  // when the repository changed or an added model's file list was read again.
+  csWebUIMaxMissingFileBytes = int64(64) * 1024 * 1024;
   // The largest size_bytes of a catalogue entry (100 TB).
   csWebUIMaxCatalogueBytes = int64(100) * 1000 * 1000 * 1000 * 1000;
   // added-models.json larger than this is not read at start.
@@ -141,6 +145,8 @@ type
   EWebUICatalogueError = class(Exception);
   // <data>/added-models.json could not be written; the list did not change.
   EWebUIAddedModelsSaveError = class(Exception);
+  // A missing file above csWebUIMaxMissingFileBytes; Message is for the page.
+  EWebUIMissingFileTooLarge = class(Exception);
 
   // What differs between the image families before any checkpoint is read.
   TWebUIImageFamilyInfo = record
@@ -273,7 +279,10 @@ type
     // The optional files the entry names that are neither on disk nor marked
     // absent (csAbsentFileSuffix); empty for a model never downloaded.
     function MissingFiles(): TStringArray;
-    // Removes the absent marks: the repository was asked again.
+    // The bytes of FileCount missing files of an entry with BytesOnDisk; 0 when
+    // unknown: the repository's other files have another size than those on disk.
+    function MissingBytes(FileCount: integer; BytesOnDisk: int64): int64;
+    // Removes the absent marks, so that the repository is asked again.
     procedure ForgetAbsentFiles();
     // True for an added model whose file list was made before this program
     // asked repositories for one of csWebUIChatOptionalFiles.
@@ -1726,6 +1735,7 @@ var
   Status: integer;
   FileText, LoadError, Resume, Again: string;
 begin
+  if E is EWebUIMissingFileTooLarge then Exit(E.Message);
   Resume := 'press Continue download';
   Again := 'Press Download to try again';
   // The model itself is whole, so the page's button has another name.
@@ -2021,6 +2031,14 @@ begin
       not FileExists(FilePath + csAbsentFileSuffix) then
       Result := AppendString(Result, ItemList[ItemPos].FileName);
   end;
+end;
+
+function TWebUICheckpointEntry.MissingBytes(FileCount: integer;
+  BytesOnDisk: int64): int64;
+begin
+  Result := SizeBytes - BytesOnDisk;
+  if (Result < 0) or (Result > FileCount * csWebUIMaxMissingFileBytes) then
+    Result := 0;
 end;
 
 procedure TWebUICheckpointEntry.ForgetAbsentFiles();
@@ -4669,6 +4687,12 @@ begin
     FIsCurrentCompleted := false;
   end;
   if FIsCurrentCompleted then exit;
+  if FIsMissingOnly and FIsCurrentTransfer and (Max(Progress.FileBytesTotal,
+    Progress.FileBytesReceived) > csWebUIMaxMissingFileBytes) then
+    raise EWebUIMissingFileTooLarge.CreateFmt('The file %s of %s is larger' +
+      ' than %d MB on the download server, too large for a settings file, so' +
+      ' it was not downloaded. The model works as before.',
+      [Progress.FileName, FEntry.Name, csWebUIMaxMissingFileBytes div (1024 * 1024)]);
   if FIsCurrentTransfer and (Progress.FileBytesReceived > FCurrentFileBytes) then
     Inc(FTransferredBytes, Progress.FileBytesReceived - FCurrentFileBytes);
   FCurrentFileBytes := Progress.FileBytesReceived;
@@ -4745,7 +4769,7 @@ begin
   FExpectedBytes := FEntry.SizeBytes;
   if FIsMissingOnly then
   begin
-    FExpectedBytes := Max(0, FEntry.SizeBytes - BytesOnDisk);
+    FExpectedBytes := FEntry.MissingBytes(Length(MissingFiles), BytesOnDisk);
     MissingCount := 0;
     for ItemPos := 0 to High(ItemList) do
       if (ItemList[ItemPos].Kind = wciOptional) and
@@ -4953,9 +4977,9 @@ begin
   if Length(MissingFiles) > 0 then
   begin
     Target.Add('missing_files', StringArrayJSON(MissingFiles));
-    if Entry.SizeBytes > BytesOnDisk then
-      Target.Add('missing_bytes', TJSONInt64Number.Create(Entry.SizeBytes -
-        BytesOnDisk))
+    BytesOnDisk := Entry.MissingBytes(Length(MissingFiles), BytesOnDisk);
+    if BytesOnDisk > 0 then
+      Target.Add('missing_bytes', TJSONInt64Number.Create(BytesOnDisk))
     else Target.Add('missing_bytes', TJSONNull.Create());
   end;
   if Entry.IsFileListOutdated() then Target.Add('file_list_outdated', true);
@@ -5155,6 +5179,7 @@ function TWebUICheckpointFeature.StartDownload(
 var
   Job: TWebUIJob;
   ErrorPos: integer;
+  BytesOnDisk: int64;
 begin
   FLock.Enter;
   try
@@ -5167,6 +5192,11 @@ begin
     begin
       ErrorPos := FDownloadErrors.IndexOfName(Entry.Id);
       if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
+      // Asked for although nothing is known to be missing: the files the
+      // repository did not have may be there now.
+      if (Length(Entry.MissingFiles()) = 0) and
+        (Entry.DiskState(nil, BytesOnDisk) = wdsOnDisk) then
+        Entry.ForgetAbsentFiles();
       Job := Handler.JobSystem.SubmitHeld(TWebUICheckpointDownloadJob.Create(
         FCatalogue, Entry, FHubEndpoint, Handler.JobSystem.CheckpointSlot));
       FDownloadJobs.Add(Entry.Id, Job);

@@ -340,8 +340,8 @@ else `missing`. Names ending in `.part` never count.
 An `on_disk` entry may still lack files of its `optional_files`
 (`MissingFiles`); the page offers to download only those. When the repository
 answers 404 for one, the download leaves an empty `<file>.absent` beside its
-place, so it is not offered again; Delete and a refresh of the file list
-remove these marks. `missing_bytes` is `size_bytes` minus the bytes on disk, so
+place, so it is not offered again; Delete, a refresh of the file list and the
+next download of the entry remove these marks. `missing_bytes` is `size_bytes` minus the bytes on disk, so
 `size_bytes` must be the sum of all files the entry names, optional ones too.
 
 The server keeps each entry's disk state (`missing`, `partial`, `on_disk`)

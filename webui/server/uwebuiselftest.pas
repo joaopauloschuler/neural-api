@@ -5965,6 +5965,18 @@ function RunWebUISelfTest(): integer;
         'missing files: a failed download says so, the model stays usable and' +
         ' the files stay missing: ' + ErrorText);
 
+      // A settings file of a size no settings file has.
+      FakeHub.SetAnswer(ShippedURL + csPicture, 200, StringOfChar(' ',
+        csWebUIMaxMissingFileBytes + 1));
+      Call('POST', '/api/checkpoints/tiny-eyes/download', '');
+      IsSeen := (Code = 200) and (JobEnd(JobIdOf()) = 'failed');
+      ErrorText := Reply.Objects['job'].Get('error', '');
+      Check(IsSeen and (Pos('is larger than 64 MB', ErrorText) > 0) and
+        not FileExists(HubLocalPath(csShippedRepo, csPicture)) and
+        not FileExists(HubLocalPath(csShippedRepo, csPicture) + '.part') and
+        (Pos('"missing_files":["' + csPicture, StateText('tiny-eyes')) > 0),
+        'missing files: a huge file is refused and leaves nothing: ' + ErrorText);
+
       FakeHub.SetAnswer(ShippedURL + csPicture, 200, Settings);
       Call('POST', '/api/checkpoints/tiny-eyes/download', '');
       IsSeen := (Code = 200) and (JobEnd(JobIdOf()) = 'done');
@@ -5973,7 +5985,7 @@ function RunWebUISelfTest(): integer;
         (Reply.Objects['job'].Get('bytes_done', int64(-1)) = Length(Settings)) and
         (Reply.Objects['job'].Get('bytes_total', int64(-1)) = Length(Settings)) and
         (OtherGets(ShippedURL) = 0) and
-        (FakeHub.ServedCount(ShippedURL + csPicture) = 2) and
+        (FakeHub.ServedCount(ShippedURL + csPicture) = 3) and
         (FakeHub.ServedCount(ShippedURL + csAbsent) = 1) and
         (FileBytes(HubLocalPath(csShippedRepo, csPicture)) = Settings),
         Format('missing files: the download fetches only them (%d bytes) and' +
@@ -6008,6 +6020,26 @@ function RunWebUISelfTest(): integer;
       Call('GET', '/api/jobs', '');
       Phases := Reply.Arrays['jobs'].Objects[0].Arrays['phases'].AsJSON;
       Check(Pos('Unloaded', Phases) = 0, 'missing files: once only: ' + Phases);
+
+      // Nothing is known to be missing: a download asks for the absent file again.
+      Call('POST', '/api/checkpoints/tiny-eyes/download', '');
+      IsSeen := (Code = 200) and (JobEnd(JobIdOf()) = 'done') and
+        (Pos('missing_', StateText('tiny-eyes')) = 0);
+      FakeHub.SetAnswer(ShippedURL + csAbsent, 200, '{}');
+      Call('POST', '/api/checkpoints/tiny-eyes/download', '');
+      IsSeen := IsSeen and (Code = 200) and (JobEnd(JobIdOf()) = 'done');
+      Check(IsSeen and (FakeHub.ServedCount(ShippedURL + csAbsent) = 3) and
+        (FakeHub.ServedCount(ShippedURL + csPicture) = 3) and
+        (OtherGets(ShippedURL) = 0) and
+        (FileBytes(HubLocalPath(csShippedRepo, csAbsent)) = '{}'),
+        'missing files: a file the repository did not have is fetched once it' +
+        ' has it: ' + Body);
+      Check((Catalogue.FindById('tiny-eyes').MissingBytes(1,
+        Catalogue.FindById('tiny-eyes').SizeBytes - 441) = 441) and
+        (Catalogue.FindById('tiny-eyes').MissingBytes(1, -1000000000) = 0) and
+        (Catalogue.FindById('tiny-eyes').MissingBytes(1, 1000000000) = 0),
+        'missing files: a size that cannot be that of the missing files is' +
+        ' unknown');
 
       // The added model: a Hub failure, then the refresh.
       VersionBefore := Catalogue.Version;
