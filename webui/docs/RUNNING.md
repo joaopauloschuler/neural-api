@@ -218,8 +218,9 @@ the server keeps up to 200 outputs per kind
 that kind beyond 200 (file and sidecar), but never the output it publishes
 (a clock that stepped back can sort it last) nor one the user marked Keep
 (`"kept_by_user": true` in the sidecar). Marked outputs count towards the 200;
-at most 100 per kind can be marked. The first correction of a transcript marks it
-Keep while fewer than 100 are marked. The Speak screen says so under
+at most 100 per kind can be marked. The transcripts of one recording are deleted
+together, at the age of the newest one, and marked together; each counts as one output. The first
+correction of a transcript marks it Keep while that does not pass 100. The Speak screen says so under
 its list. Deleting an output from this store bypasses the Library's Trash.
 
 **Write errors**: an `EStreamError` or `EInOutError` while the job writes its

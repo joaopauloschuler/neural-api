@@ -7431,6 +7431,222 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The store and the sections of a recording: the cap (8 here), Keep (4 of 8) and the first correction.
+  procedure RecordingKeepChecks();
+  var
+    TempRoot, Dir, Facts, ErrorText: string;
+    Store: TWebUIOutputStore;
+    Item: TJSONObject;
+    IdOfName: TStringList;       // "A2=<id>": section 2 of recording a; "x=<id>": a text of no recording
+
+    // Publishes the texts of Names in order, after deleting the stored ones when IsNew.
+    procedure Publish(const Names: string; IsNew: boolean = true);
+    var
+      Name, Id: string;
+      ItemSettings, ItemInfo: TJSONObject;
+      NamePos: integer;
+    begin
+      if IsNew then
+      begin
+        for NamePos := 0 to IdOfName.Count - 1 do
+          Store.Delete('transcript', IdOfName.ValueFromIndex[NamePos]);
+        IdOfName.Clear;
+      end;
+      for Name in Names.Split(' ') do
+      begin
+        Sleep(2);   // created_ms orders the items
+        Id := Store.AllocateId('transcript');
+        WriteTextFile(Store.TempFileName('transcript', Id, 'txt'), Name);
+        ItemSettings := TJSONObject.Create;
+        if Length(Name) > 1 then
+          ItemSettings.Add('recording', TJSONObject.Create(['id', LowerCase(Name[1]),
+            'part', StrToInt(Name[2]), 'part_count', 9, 'seconds', 90]));
+        ItemInfo := TJSONObject.Create(['preview', Name]);
+        try
+          Store.Publish('transcript', Id, 'txt', '', '', ItemSettings, ItemInfo).Free;
+        finally
+          ItemSettings.Free;
+          ItemInfo.Free;
+        end;
+        IdOfName.Values[Name] := Id;
+      end;
+    end;
+
+    // The stored texts, newest first, "*" after a kept one; then how many are kept.
+    function StoredNames(): string;
+    var
+      Items: TJSONArray;
+      ItemPos, Total, KeptTotal: integer;
+    begin
+      Items := Store.ListJSON('transcript', 0, 100, Total, KeptTotal);
+      Store.AddMainTexts('transcript', Items, MaxInt);
+      Result := '';
+      for ItemPos := 0 to Items.Count - 1 do
+        Result := Result + Items.Objects[ItemPos].Objects['info'].Get('preview', '') +
+          BoolToStr(Items.Objects[ItemPos].Get('kept_by_user', false), '* ', ' ');
+      Result := Result + IntToStr(KeptTotal);
+      Items.Free;
+    end;
+
+    function SidecarName(const Name: string): string;
+    begin
+      Result := Dir + IdOfName.Values[Name] + '.json';
+    end;
+
+    // How many sidecars hold the mark themselves.
+    function MarkCount(): integer;
+    var
+      NamePos: integer;
+    begin
+      Result := 0;
+      for NamePos := 0 to IdOfName.Count - 1 do
+        if FileExists(Dir + IdOfName.ValueFromIndex[NamePos] + '.json') and
+          (Pos('"kept_by_user"', FileBytes(Dir + IdOfName.ValueFromIndex[NamePos] +
+          '.json')) > 0) then Inc(Result);
+    end;
+
+    // "<error.code> <StoredNames> in <MarkCount>" after Keep of Name.
+    function Keep(const Name: string; IsKept: boolean): string;
+    var
+      Status: integer;
+    begin
+      Store.SetKeptByUser('transcript', IdOfName.Values[Name], IsKept, Item,
+        Status, Result, ErrorText);
+      Result := Result + ' ' + StoredNames();
+      Result := Result + Format(' in %d', [MarkCount()]);
+      if (Item <> nil) and (Item.Get('kept_by_user', false) <> IsKept) then
+        Result := Result + ' but not in the answer';
+      FreeAndNil(Item);
+    end;
+
+    // "[limit] <StoredNames> in <MarkCount>" after the first correction of Name.
+    function Correct(const Name: string): string;
+    var
+      Files: TWebUICorrectedFiles;
+      IsKeepLimitReached: boolean;
+    begin
+      SetLength(Files, 1);
+      Files[0].Name := '';
+      Files[0].Extension := 'txt';
+      Files[0].Text := 'fixed';
+      Store.ReplaceItemFiles('transcript', IdOfName.Values[Name], 0, Files, Name, Item,
+        IsKeepLimitReached);
+      FreeAndNil(Item);
+      Result := BoolToStr(IsKeepLimitReached, 'limit ', '') + StoredNames() +
+        Format(' in %d', [MarkCount()]);
+    end;
+
+    // Data of an earlier version: only the sidecar of Name has the mark.
+    procedure MarkOne(const Name: string);
+    begin
+      WriteTextFile(SidecarName(Name), StringReplace(FileBytes(SidecarName(Name)), '{',
+        '{"kept_by_user": true,', []));
+    end;
+
+    procedure CheckFacts(const Expected, What: string);
+    begin
+      Check(Facts = Expected, 'keep: ' + What + ': ' + Facts);
+    end;
+
+  var
+    NamePos: integer;
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-recording-keep-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 8);
+    IdOfName := TStringList.Create;
+    try
+      Dir := Store.KindDir('transcript');
+      Publish('A1 A2 A3 x B1 B2 y z w');
+      Facts := StoredNames();
+      CheckFacts('w z y B2 B1 x 0', 'the cap deletes the oldest recording whole');
+      Publish('A1 b A2 c d e f g h');
+      Facts := StoredNames();
+      CheckFacts('h g f e d c A2 A1 0', 'the newest section gives the age of a recording');
+      Publish('A1 B1 A2 B2 A3 B3 A4 B4 A5');
+      Facts := StoredNames();
+      CheckFacts('A5 A4 A3 A2 A1 0', 'the recording being published stays whole, an' +
+        ' interleaved one goes whole');
+      Publish('A1 A2 A3 A4 A5 A6 A7 A8 A9');
+      Facts := StoredNames();
+      CheckFacts('A9 A8 A7 A6 A5 A4 A3 A2 A1 0', 'a recording above the cap stays while' +
+        ' it is published');
+      Publish('x', false);
+      Facts := StoredNames();
+      CheckFacts('x 0', 'a recording larger than the free space goes whole');
+      Publish('A1 b c d e f g h');
+      // The clock steps back: the stored texts are from the future.
+      for NamePos := 0 to IdOfName.Count - 1 do
+        WriteTextFile(Dir + IdOfName.ValueFromIndex[NamePos] + '.json', StringReplace(
+          FileBytes(Dir + IdOfName.ValueFromIndex[NamePos] + '.json'),
+          '"created_ms" : 1', '"created_ms" : 2', []));
+      Publish('A2', false);
+      Facts := StoredNames();
+      CheckFacts('h g f e d c A1 A2 0', 'a section published after the clock stepped' +
+        ' back stays with its recording');
+
+      Publish('A1 A2 A3 x');
+      Facts := Keep('A2', true);
+      CheckFacts(' x A3* A2* A1* 3 in 3', 'Keep of one section marks all');
+      Publish('B1 B2', false);
+      Facts := Keep('B1', true) + ' ' + ErrorText;
+      CheckFacts('keep_limit B2 B1 x A3* A2* A1* 3 in 3 This needs 2 of the 4 places for kept' +
+        ' results of this kind, and 3 are taken. Turn off Keep on others, then try again.',
+        'the limit counts sections');
+      Facts := Correct('B2');
+      CheckFacts('limit B2 B1 x A3* A2* A1* 3 in 3', 'a first correction counts the sections too');
+      Keep('x', true);
+      Publish('A4', false);
+      Facts := StoredNames();
+      CheckFacts('A4* B2 B1 x* A3* A2* A1* 5', 'a new section is kept as its recording,' +
+        ' also above the limit');
+      Publish('c d e', false);
+      Facts := StoredNames();
+      CheckFacts('e d c A4* x* A3* A2* A1* 5', 'the cap leaves kept recordings');
+      Facts := Keep('A1', false);
+      CheckFacts(' e d c A4 x* A3 A2 A1 1 in 1', 'Keep turned off on another section' +
+        ' frees all');
+
+      Publish('A1 A2 A3');
+      // A folder in the place of the temporary file makes the write fail.
+      CreateDir(SidecarName('A1') + '.tmp');
+      Facts := Keep('A3', true);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      CheckFacts('keep_not_saved A3 A2 A1 0 in 0', 'a failed write marks no section');
+      Keep('A3', true);
+      CreateDir(SidecarName('A1') + '.tmp');
+      Facts := Keep('A3', false);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      CheckFacts('keep_not_saved A3* A2* A1* 3 in 3', 'a failed write leaves every mark');
+
+      Publish('A1 A2 A3');
+      Facts := Correct('A2');
+      CheckFacts('A3* A2* A1* 3 in 3', 'the first correction of a section marks all');
+
+      Publish('A1 A2 A3');
+      MarkOne('A2');
+      Item := Store.ItemJSON('transcript', IdOfName.Values['A1']);
+      Check((Item <> nil) and Item.Get('kept_by_user', false),
+        'keep: one mark in earlier data shows on the item of another section');
+      FreeAndNil(Item);
+      Publish('b c d e f g h', false);
+      Facts := StoredNames() + Format(' in %d', [MarkCount()]);
+      CheckFacts('h g f e d A3* A2* A1* 3 in 1', 'one mark in earlier data protects all');
+      Store.Delete('transcript', IdOfName.Values['A2']);
+      Facts := StoredNames();
+      CheckFacts('h g f e d A3* A1* 2', 'the others stay kept without the section that had' +
+        ' the only mark');
+      Facts := Keep('A1', false);
+      CheckFacts(' h g f e d A3 A1 0 in 0', 'Keep of a recording that lost a section turns off');
+    finally
+      Item.Free;
+      IdOfName.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure OutputStoreChecks();
   var
     TempRoot, IdA, IdB, IdC, IdD, IdE, IdF, SpeechDir, FutureId: string;
@@ -22554,6 +22770,7 @@ begin
     if IsAsked('outputs') then OutputStoreChecks();
     if IsAsked('outputs') then CorrectedOutputChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();
+    if IsAsked('kept-outputs') then RecordingKeepChecks();
     if IsAsked('generate') then GenerateJobChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);

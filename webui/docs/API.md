@@ -968,7 +968,14 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_total` counts those the user marked Keep (route below),
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
-Keep has `"kept_by_user": true`; other items lack the field. Speech `info`: `truncated` (a part was cut to the
+Keep has `"kept_by_user": true`; other items lack the field.
+
+The transcripts of one recording (the same `settings.recording.id`) are kept and
+deleted by the cap together: a mark on one section shows on all, and a new section
+takes over the mark, also above `kept_by_user_max`. All three numbers count
+transcripts, so a recording of 12 sections counts as 12. `DELETE` deletes one section.
+
+Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -1006,7 +1013,8 @@ cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 ### `POST /api/outputs/<kind>/<id>/keep`
 
 Body `{"keep": true}` marks the output Keep: the cap never deletes it.
-`{"keep": false}` removes the mark. The answer is `{"now_ms", "output"}` with
+`{"keep": false}` removes the mark. For a section of a recording both act on all its
+stored sections. The answer is `{"now_ms", "output"}` with
 the item as `GET .../<id>` gives it. Repeating the same value succeeds, also at
 the limit. `DELETE` deletes a marked output too. The `result.output` of the job
 that made the output does not follow the mark; read the item or the list.
@@ -1017,8 +1025,8 @@ that made the output does not follow the mark; read the item or the list.
 | 400 `not_keepable` | The kind is `synth_render` |
 | 404 (none) | Another kind |
 | 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
-| 409 `keep_limit` | "100 results of this kind are kept already, the most there can be. Turn off Keep on one of them, then try again." |
-| 500 `keep_not_saved` | The sidecar could not be written; the old one stays |
+| 409 `keep_limit` | "This needs 12 of the 100 places for kept results of this kind, and 95 are taken. Turn off Keep on others, then try again." (12: the stored sections of the recording; 1 for another output) |
+| 500 `keep_not_saved` | A sidecar could not be written; the marks stay as they were |
 
 ### `POST /api/outputs/<kind>/<id>/mp3`
 
@@ -2256,9 +2264,9 @@ gives only the lines left, and a restore brings all back. The times do not
 change, and a long line may take more than two subtitle lines. Restoring a
 transcript that is not corrected changes nothing and succeeds.
 
-The first correction of a transcript (`revision` 0) also marks it Keep
-(`output.kept_by_user`), so newer transcripts do not push it out. When
-`kept_by_user_max` transcripts are marked already, the correction is saved without
+The first correction of a transcript (`revision` 0) also marks it Keep, with all
+sections of its recording (`output.kept_by_user`), so newer transcripts do not push it out.
+When this would pass `kept_by_user_max`, the correction is saved without
 the mark and the answer also has `"keep_limit_reached": true`, absent otherwise.
 Later corrections and a restore leave Keep as it is.
 

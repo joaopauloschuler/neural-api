@@ -1967,8 +1967,14 @@
       clearKeepErrors();
       requestKeep(outputId, isKept).then(function (changed) {
         replaceOutputs([changed]);
-        webui.announce(isKept ? 'Kept.' : 'No longer kept.');
-        // Replaces a list request sent before the change, whose answer would undo it here.
+        if (recordingOf(changed)) {
+          webui.announce(isKept ? 'Kept, with all sections of this recording.'
+            : 'All sections of this recording are no longer kept.');
+        } else {
+          webui.announce(isKept ? 'Kept.' : 'No longer kept.');
+        }
+        // Brings the marks of the other sections, and replaces a list request sent before the change, whose
+        // answer would undo it here.
         refreshRecent();
       }, function (error) {
         var isGone = error.status === 404;
@@ -2395,6 +2401,11 @@
     return (output.settings && output.settings.source) || {};
   }
 
+  // {id, part, part_count, seconds} of a text made from a section of a recording; undefined for another output.
+  function recordingOf(output) {
+    return (output.settings || {}).recording;
+  }
+
   // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
@@ -2514,6 +2525,7 @@
     excerpt: excerpt,
     tookText: tookText,
     outputSource: outputSource,
+    recordingOf: recordingOf,
     outputSearchText: outputSearchText,
     baseName: baseName,
     mp3UnavailableText: mp3UnavailableText,

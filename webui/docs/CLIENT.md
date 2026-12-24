@@ -426,7 +426,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `unsentText(unsentCount, unsentNames, partName)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
-| Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
+| Optional: `keptNote` | The last sentences of the note under the list (Transcribe: "Each section of a long recording counts as one text. The sound files are not kept.") |
 | Optional: `fullTexts` | `webui.transcriptTexts` (Transcribe): its `load(outputs)` runs at each change of the search and each drawing of the list while the search has words, its `hintText(outputs)` is the line under the search box |
 | Optional: `renderSearchedRow(row, output, words)` | Called for each row that shows after a change of the search or the list, with `words` empty without a search (Transcribe puts the excerpt in place of the preview) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle` (stands before the server's reason in the alert line of a failed single delete), `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
@@ -571,7 +571,8 @@ hide rows.
 
 **Keep.** `setKept(outputId, errorLine)` posts `/api/outputs/<kind>/<id>/keep`,
 puts the item of the reply in `outputs`, renders the list and calls
-`refreshRecent`, so an older list reply still on its way cannot undo the mark.
+`refreshRecent`, so an older list reply still on its way cannot undo the mark and
+the other sections of a recording show it too.
 `keepSendingIds` ignores a second press until the answer. A failure goes to
 `errorLine`, not to `showError`, which would set the screen to `failed` during
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
@@ -613,7 +614,7 @@ keeps the other and exits comparison.
 refused autoplay is ignored) serve Speak, Music and Synth Sound.
 `clipDuration` uses clock time ("0:06", at least 0:01) by default.
 Synth Sound passes `true` for millisecond precision ("32 ms", "1.235 s").
-`.outputSource(output)` (`settings.source`, `{}` without one),
+`.outputSource(output)` (`settings.source`, `{}` without one), `.recordingOf(output)` (`settings.recording`),
 `.baseName(fileName)` ("photo.jpg" → "photo") and `.jobDetailText(job)` (the
 job's `detail` while it runs, the `progressText` of Music, Image Enlarge and
 Transcribe) serve the screens that name files or word steps alike.

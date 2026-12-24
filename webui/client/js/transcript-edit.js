@@ -6,7 +6,7 @@
  *   isPlayable(output)                    whether the player holds the output's sound
  *   play(startSeconds, onRefused)         plays it from a place in the chosen sound
  *   pause()
- *   onKeepLimit(output)                   a first correction was saved without the Keep mark: too many have it
+ *   onKeepLimit(output)                   a first correction was saved without the Keep mark: too few places for it
  */
 (function () {
   'use strict';
@@ -197,7 +197,11 @@
       }
       // Only the first correction marks a transcript Keep.
       var isNowKept = reply && body.revision === 0 && !wasKept && reply.output.kept_by_user;
-      webui.announce(doneText + (isNowKept ? ' This transcript is now marked Keep.' : ''));
+      if (isNowKept) {
+        doneText += webui.taskScreen.recordingOf(reply.output) ? ' All sections of this recording are now marked Keep.'
+          : ' This transcript is now marked Keep.';
+      }
+      webui.announce(doneText);
     }
 
     byId('transcript-edit-form').addEventListener('submit', function (event) {
