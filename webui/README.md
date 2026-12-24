@@ -101,6 +101,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   everyday things, for example people, animals, vehicles and furniture, and can
   miss small ones. A slider sets how certain the model must be. Up to 20 pictures
   chosen at once are searched one after another.
+- **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
+  what should go, and the model fills that part from what is around it; the rest of
+  the photo stays as it is. Small things give the best result, a large gap can look
+  soft. **Erase more** on a result takes away the next thing.
 - **Crop**, **Turn left**, **Turn right** and **Mirror** change a picture you chose on these screens before it is used.
 - **Save image** on a result of these picture screens saves a PNG, **Save as JPEG** a smaller
   file without see-through parts, for example for email.
