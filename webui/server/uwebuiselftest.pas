@@ -42,7 +42,7 @@ uses
   nccommand, neuralpretrained, neuralhftokenizer, Types, Classes, SysUtils, StrUtils, Math,
   SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
-  neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
+  neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
@@ -16436,9 +16436,9 @@ function RunWebUISelfTest(): integer;
     procedure ExplanationChecks();
     var
       WideId, WideModelId, PlainModelId, OutputId, MirroredId, WideOutputId,
-        PlainOutputId, FirstAnswer, Refusals, Problem,
+        PlainOutputId, DeletedId, FirstAnswer, Refusals, Problem,
         RecordName, Phases: string;
-      NamePos: integer;
+      NamePos, TrainingId: integer;
       IsFailed: boolean;
       Expected, Mirrored: TNNetVolume;
 
@@ -16498,6 +16498,32 @@ function RunWebUISelfTest(): integer;
       function Body(const Output, Category: string): string;
       begin
         Result := '{"output": "' + Output + '", "category": "' + Category + '"}';
+      end;
+
+      // Fills the class layer of the trained classifier Model with NaN; its
+      // file keeps its size, which the catalogue checks.
+      procedure SpoilClassWeights(const Model: string);
+      var
+        NN: TNNet;
+        Folder, FileName, NetworkText: string;
+        ByteCount: integer;
+      begin
+        Folder := Catalogue.FindById(Model).SnapshotDir(0);
+        NN := LoadTrainedClassifierNetwork(Folder,
+          ReadTrainedClassifierFacts(Folder));
+        try
+          NN.Layers[NN.GetLastLayerIdx() - 1].Neurons[0].Weights.Fill(NaN);
+          FileName := IncludeTrailingPathDelimiter(Folder) +
+            csWebUIClassifierModelFile;
+          ByteCount := Length(ReadFileBytes(FileName));
+          NN.SaveToFile(FileName);
+          NetworkText := ReadFileBytes(FileName);
+          // Spaces before a number are ignored.
+          SaveTextFile(FileName, StringReplace(NetworkText, 'Nan',
+            StringOfChar(' ', ByteCount - Length(NetworkText)) + 'Nan', []));
+        finally
+          NN.Free;
+        end;
       end;
 
       function Explain(const Output, Category, State: string): boolean;
@@ -16646,11 +16672,33 @@ function RunWebUISelfTest(): integer;
         WideOutputId := Classified(WideModelId, SidesPng(false));
         Problem := '';
         if not Explain(WideOutputId, 'blue', 'done') then Problem := 'not done';
-        Problem := Problem + MapProblem(nil, csWebUIExplanationMaxMapSide, 40, 1);
+        NamePos := 1;
+        ExpectMap(WideModelId, SidesPng(false), false);
+        ResizeImagePIL(Expected, Expected, csWebUIExplanationMaxMapSide, 40, irfBox);
+        if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
+        Problem := Problem + MapProblem(Expected, csWebUIExplanationMaxMapSide,
+          40, 1);
         Check(Problem = '', 'explanation: a map of 100 x 40 is averaged down to' +
           ' 64 x 40, from one view: ' + Problem);
 
-        PlainModelId := TrainedOn(WideId, ', "batch_size": 2, "layers": []');
+        // The training holds the compute lane while the image is deleted.
+        DeletedId := Classified(WideModelId, SidesPng(false));
+        Server.Handler.Options.TestStepDelayMs := 200;
+        TrainingId := Server.Submit(csWebUIClassifierTrainingPath,
+          '{"dataset": "' + WideId + '", "epochs": 1, "batch_size": 2,' +
+          ' "layers": []}');
+        Server.Handler.Options.TestStepDelayMs := 0;
+        JobId := Server.Submit(csWebUIClassifyExplanationPath, Body(DeletedId,
+          'red'));
+        Server.Store.Delete(csWebUIClassifyTask, DeletedId, nil);
+        IsFailed := Server.WaitJob(JobId, 'failed', 60000);
+        Check(IsFailed and (Server.JobObject.Get('error', '') = 'This image was' +
+          ' deleted. Choose another image.') and (JobResult().Find('map') = nil),
+          'explanation: an image deleted while the job waits: ' +
+          Server.JobObject.Get('error', ''));
+        PlainModelId := '';
+        if Server.WaitJob(TrainingId, 'done', 60000) then
+          PlainModelId := JobResult().Objects['classifier'].Get('id', '');
         PlainOutputId := Classified(PlainModelId, SidesPng(false));
         IsFailed := Explain(PlainOutputId, 'red', 'failed');
         Check(IsFailed and
@@ -16659,6 +16707,13 @@ function RunWebUISelfTest(): integer;
           (JobResult().Find('map') = nil), 'explanation: a fully connected' +
           ' network fails with its sentence: ' + Server.JobObject.Get('error',
           ''));
+
+        SpoilClassWeights(WideModelId);
+        IsFailed := Explain(WideOutputId, 'red', 'failed');
+        Check(IsFailed and (Pos('numbers that are not valid',
+          Server.JobObject.Get('error', '')) > 0) and (JobResult().Find('map') =
+          nil), 'explanation: a network with weights that are not a number: ' +
+          Server.JobObject.Get('error', ''));
 
         Refusals := Server.Refusal(csWebUIClassifyExplanationPath,
           '{"output": "' + OutputId + '", "category": "red", "x": 1}') + ',' +

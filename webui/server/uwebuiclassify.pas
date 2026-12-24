@@ -45,8 +45,8 @@ interface
 
 uses
   Classes, SysUtils, Types, fpjson, fphttpserver, neuralvolume, neuralnetwork,
-  neuralfit, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
-  uwebuiclassifiers;
+  neuralfit, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
+  uwebuioutputs, uwebuiuploads, uwebuiclassifiers;
 
 const
   csWebUIClassifyPath = '/api/classify';

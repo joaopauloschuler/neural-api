@@ -1958,6 +1958,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Classify with a network whose weights are NaN fails with "Invalid
+      floating point operation" and advises another image: `ClassifyImage`
+      raises before `RequireValidNumbers` can give its sentence
+      (`TWebUIClassifyJob.Generate`, `webui/server/uwebuiclassify.pas`).
 - [ ] Image, starting from a picture with OpenCL on: the VAE encoder net keeps
       its graphics card memory during the steps and for later images, until the
       size changes. The high res fix frees it after the encode

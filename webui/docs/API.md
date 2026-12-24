@@ -3475,7 +3475,10 @@ titled "Explain · <class>". Refusals (`error.code`), in this order:
 
 The job loads its own copy of the network on the CPU, so the model in memory
 stays there. It uses the deepest convolution layer with more than one output
-position. The job writes no file. Its `result`:
+position. The gradient is the one training uses: behind that layer,
+`TNNetChannelStdNormalization` passes a channel's error back times at most 1,
+also where it multiplies the channel by more, so the map is approximate there.
+The job writes no file. Its `result`:
 
 | Field | Meaning |
 | --- | --- |
