@@ -10,8 +10,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
-  conversations stay in the browser. With Gemma 4 E2B or E4B a message can
-  carry pictures and sounds (add, drop or paste them).
+  conversations stay in the browser. A message can carry pictures (Gemma 4,
+  Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or paste them.
 - **Coder**: give a chat model a coding task in one folder. It proposes
   commands and files, and each waits for your approval. Off unless the program
   is started with `--coder FOLDER`.
@@ -477,11 +477,14 @@ another address on a network you do not trust. The details are in
 - Only chat models can be added from Hugging Face, in the Transformers layout
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
-- Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
-  of at most 30 seconds, at most 10 in a conversation. The program keeps a
-  conversation's files until the conversation is deleted, the program stops,
-  or the limit of kept files pushes out the least recently used; then the
-  page asks to add them again. Other chat models are text only.
+- Pictures and sounds in Chat: Gemma 4 E2B and E4B read both, Qwen3.5,
+  Qwen3.6 and Qwen3.8 read pictures; a sound of at most 30 seconds, at most
+  10 pictures and sounds in a conversation. When a model on the
+  server lacks a small file it needs for them, Chat and the Models screen offer
+  to get only that file.
+  The program keeps a conversation's files until the conversation is deleted,
+  the program stops, or the limit of kept files pushes out the least recently
+  used; then the page asks to add them again. Other chat models are text only.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10

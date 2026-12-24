@@ -20,6 +20,7 @@ are relative to the `webui/` folder.
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
+- [Missing files of a model](#missing-files-of-a-model)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -621,6 +622,17 @@ What a page can make the server write and read there:
   your control. These checks do not protect against local processes
   swapping files or folders between a check and an open.
 
+## Missing files of a model
+
+A download for a model on disk, and `POST /api/added-models/<id>/refresh`, read
+only from the repository and revision the entry names; the request cannot name
+another. From a repository's file list the refresh takes over only which names
+of `csWebUIChatOptionalFiles`, a fixed list, are there, and the sizes. A file on
+disk is never fetched again or replaced. Each missing file may have at most
+64 MiB, whatever the list or the server says; a larger one is stopped and its
+`.part` file deleted. The `.absent` marks are empty files the server names; they
+count as no file of the model.
+
 ## Hugging Face token
 
 `HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
@@ -834,6 +846,10 @@ updated from the system's packages.
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page shows the whole content as plain text
   with such characters marked ([`CLIENT.md`](CLIENT.md#coder)).
+
+- **Long outputs are on disk for a while.** The whole text of an output that was cut
+  is in a file in the temporary folder that only this user can read. A new
+  conversation and the end of the program remove these files.
 
 Stop and the end of the program reject the pending request and kill the running
 command with everything it started in its session.

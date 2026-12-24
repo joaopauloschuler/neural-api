@@ -653,6 +653,13 @@ type
     // ulp, codes within one step, and codes exactly equal on rows built to
     // stress the quantizer - all zeros, one outlier, flat, exact midpoints.
     procedure FusedSDPAInt8AppendOpenCLParity;
+    // The int8 append kernel on K and V rows whose maximum is zero, denormal or
+    // too small for a normal scale: unit scale, zero codes and no PoCL trap; a
+    // row just above that limit is coded as on the host.
+    procedure FusedSDPAInt8AppendTinyRowsOpenCL;
+    // The int8 append kernel on K and V rows with a maximum near MaxSingle, with
+    // infinities and with NaNs: scale and codes match the host quantizer.
+    procedure FusedSDPAInt8AppendExtremeRowsOpenCL;
     // CachedForwardNonCausal flash vs the CPU: head dims 5 to 260, GQA,
     // windows, soft-cap, ragged tiles, the int8 cache, and host-path cases.
     procedure FusedSDPANonCausalOpenCLParity;
@@ -747,6 +754,9 @@ type
     // TNNetGridSample3D on OpenCL vs the CPU for both modes, both paddings and
     // both align_corners values; features and grid are bound, not downloaded.
     procedure TestGridSample3DOpenCLParity;
+    // The same kernel on pixel centers, on halves and just around the edges,
+    // where floor and half-to-even rounding decide the pixel.
+    procedure TestGridSample3DExactPositionsOpenCL;
     // TNNetTopKGatherTokens on OpenCL vs the CPU over two inputs with different
     // top-K tokens; the gathered features are bound, not downloaded.
     procedure TestTopKGatherTokensOpenCLParity;
@@ -1024,6 +1034,16 @@ type
     // ShareHostOutputsByLiveness through attention, GEGLU, FiLM, pad and crop
     // layers: the same output as unshared over passes on reused storage.
     procedure TestShareHostOutputsAttentionPadCrop;
+    // TNNetGELU, TNNetGELUErf and TNNetFusedSDPA (uncached and cached) share
+    // their host outputs when inference-only; identical to unshared.
+    procedure TestShareHostOutputsGELUFusedSDPA;
+    // The same net on OpenCL, with these layers on the host and the
+    // convolutions on OpenCL, then the other way round.
+    procedure TestOpenCLShareHostOutputsGELUFusedSDPA;
+    // With ShareHostOutputsByLiveness a convolution keeps no FBiasOutput and,
+    // without activation function, no FOutputRaw: serial and chunked, FP32,
+    // low-memory and int8 outputs as unshared; training afterwards too.
+    procedure TestShareHostOutputsConvolutionBuffers;
     // ShareHostOutputsByLiveness with outputs of several sizes: a slot grows to
     // its largest user, smaller outputs view its prefix; identical to unshared.
     procedure TestShareHostOutputsGrowingSlots;
@@ -1048,6 +1068,9 @@ type
     // TQuantRowsTransposeFan (the PrepareInt8DotCL / PrepareInt4DotCL repack)
     // equals the volume methods, inline and split into worker ranges.
     procedure TestCopyQuantRowsTransposedMatchesVolumeMethods;
+    // TVolume.InterleaveWithDepthFrom and InterleaveWithXOnPool against the
+    // plain one-element-at-a-time loop, bit for bit.
+    procedure TestInterleaveMatchesPlainLoop;
     // OpenCL single-launch forward parity (vs the fused CPU forward) for the
     // MoE gate|up and down banks, chained in OpenCL memory: residency and
     // binding are checked with sentinels. Coded by Claude (AI).
@@ -75388,7 +75411,7 @@ var
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
   W, H, D, i: integer;
-  Diff, MaxDiff: TNeuralFloat;
+  Diff, MaxDiff, MaxGrad, Bound: TNeuralFloat;
 begin
   if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
   begin
@@ -75411,6 +75434,17 @@ begin
     NN.Compute(Input);
     Desired.ReSize(NN.GetLastLayer.Output);
     for i := 0 to Desired.Size - 1 do Desired.Raw[i] := Cos(i * 0.23) * 0.6;
+    // Each source gradient is a sum of up to 15 * 15 products weight * gradient
+    // (a clamped corner), whose |weight|s sum to at most 3.723^2 = 13.9. With the
+    // roundings of the weight and of the product, a float32 sum taken in any
+    // order, fused or not, is within 227 * 2^-24 * 13.9 * max|gradient| of the
+    // exact one; the CPU and OpenCL sums may err in opposite directions. The
+    // gradients differ too: each forward output is a sum of 16 products whose
+    // |weight|s sum to at most (4/3)^2 = 1.78.
+    MaxGrad := 0;
+    for i := 0 to Desired.Size - 1 do
+      MaxGrad := Max(MaxGrad, Abs(NN.GetLastLayer.Output.Raw[i] - Desired.Raw[i]));
+    Bound := 2 * 5.97e-8 * 13.9 * (227 * MaxGrad + 18 * 1.78 * Input.GetMaxAbs());
     NN.Layers[0].OutputError.Fill(0);
     NN.Backpropagate(Desired);
     PrevErrCPU.Copy(NN.Layers[0].OutputError);
@@ -75432,7 +75466,7 @@ begin
       NN.ForceOpenCL(False);
     end;
     AssertTrue('BicubicUpsample backward OpenCL vs CPU parity: max |diff| = ' +
-      FloatToStr(MaxDiff) + ' must be < 1e-6', MaxDiff < 1e-6);
+      FloatToStr(MaxDiff) + ' must be < ' + FloatToStr(Bound), MaxDiff < Bound);
   finally
     PrevErrCPU.Free; Desired.Free; Input.Free; NN.Free;
   end;
@@ -77105,6 +77139,96 @@ begin
       OutCPU[InputPos].Free;
       Inputs[InputPos].Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestGridSample3DExactPositionsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Five pixels on every axis: with align_corners, coordinate p is p / 2 - 1.
+  csSize = 5;
+  csChannels = 2;
+  csPositionCnt = 14;
+  cPositions: array[0..csPositionCnt - 1] of TNeuralFloat = (-1.5, -1, -0.75,
+    -0.5, -0.25, 0, 0.5, 1, 1.5, 2.5, 3.5, 4, 4.5, 5);
+  // Points per column, and the frame count of the grid.
+  csPointFrames = 3;
+var
+  NN: TNNet;
+  Input, OutCPU: TNNetVolume;
+  InputLayer, Features, Grid: TNNetLayer;
+  GridSample: TNNetGridSample3D;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Interp: TNNetGridSampleInterp;
+  Pad: TNNetGridSamplePad;
+  Pos, Axis, MaxPos, FeatureDepth: integer;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  FeatureDepth := csSize * csChannels;
+  Input := TNNetVolume.Create(csSize, csSize, FeatureDepth + 3 * csPointFrames);
+  OutCPU := TNNetVolume.Create();
+  try
+    RandSeed := 20261223;
+    Input.RandomizeGaussian();
+    // The axes step through the positions at different rates.
+    MaxPos := csSize * csSize * csPointFrames - 1;
+    for Pos := 0 to MaxPos do
+      for Axis := 0 to 2 do
+        Input[(Pos div csPointFrames) mod csSize,
+          Pos div (csPointFrames * csSize),
+          FeatureDepth + (Pos mod csPointFrames) * 3 + Axis] :=
+          cPositions[(Pos * (2 * Axis + 1) + Axis * 5) mod csPositionCnt] / 2 - 1;
+    for Interp := gsiBilinear to gsiNearest do
+    for Pad := gspZeros to gspBorder do
+    begin
+      NN := TNNet.Create();
+      try
+        InputLayer := NN.AddLayer(TNNetInput.Create(csSize, csSize, Input.Depth));
+        Features := NN.AddLayerAfter(
+          TNNetSplitChannels.Create(0, FeatureDepth), InputLayer);
+        Grid := NN.AddLayerAfter(
+          TNNetSplitChannels.Create(FeatureDepth, 3 * csPointFrames), InputLayer);
+        GridSample := TNNetGridSample3D.Create(Grid, csChannels, Interp, Pad,
+          {pAlignCorners=}true);
+        NN.AddLayerAfter(GridSample, Features);
+        NN.SetTrainable(False, False);
+        NN.Compute(Input);
+        OutCPU.Copy(GridSample.Output);
+        NN.EnableOpenCL(PlatformId, DeviceId);
+        NN.ForceOpenCL(True);
+        try
+          NN.Compute(Input);
+          GridSample.ForceOutputOnRAM();
+        finally
+          NN.ForceOpenCL(False);
+        end;
+        AssertEquals('grid sample 3D must reach OpenCL', 1,
+          GridSample.ForwardGPUCnt);
+        MaxDiff := 0;
+        MaxPos := OutCPU.Size - 1;
+        for Pos := 0 to MaxPos do
+          MaxDiff := Max(MaxDiff, Abs(OutCPU.Raw[Pos] - GridSample.Output.Raw[Pos]));
+        AssertTrue('interp ' + IntToStr(Ord(Interp)) + ', pad ' +
+          IntToStr(Ord(Pad)) + ': max |diff| = ' + FloatToStr(MaxDiff) +
+          ' must be < 1e-5', MaxDiff < 1e-5);
+      finally
+        NN.Free;
+      end;
+    end;
+  finally
+    OutCPU.Free;
+    Input.Free;
   end;
 end;
 {$ELSE}
@@ -80308,6 +80432,13 @@ begin
         HostValue := OutCPU.Raw[Pos];
         if HostRaised or IsNan(HostValue) or IsInfinite(HostValue) then continue;
         if IsPeriodic and (Abs(Input.Raw[Pos]) > 1e8) then continue;
+        // exp(x / 2) overflows here: the AVX host exp saturates near e^88 without
+        // raising and the kernel caps its exponent, at different huge values.
+        if (VariantName = 'SoftExponential alpha 0.5') and (HostValue > 1e37) then
+        begin
+          if DeviceValue < 1e37 then MaxDiff := 1;
+          continue;
+        end;
         RefMagnitude := Abs(HostValue);
         if RefMagnitude < 1 then RefMagnitude := 1;
         Diff := Abs(HostValue - DeviceValue) / RefMagnitude;
@@ -86172,7 +86303,7 @@ var
   DeviceId: cl_device_id;
   CaseCnt, i, NeuronIdx, TiledBefore: integer;
   HostBytesOnOpenCL, ColumnBytesGrown: int64;
-  ColumnsBefore: integer;
+  ColumnBytesBefore: int64;
   DiffCPU, DiffBias, MaxAbs, Tol: TNeuralFloat;
   CaseName: string;
   ImplicitConvWasEnabled: boolean;
@@ -86201,6 +86332,14 @@ var
     pConv.FlushWeightCache();
     if pCase.QuantBits = 8 then Result.QuantizeWeightsInt8()
     else if pCase.QuantBits = 4 then Result.QuantizeWeightsInt4();
+  end;
+
+  // Bytes of Conv's own host column matrix: while OpenCL builds it, only its
+  // shape is kept on the host. A pointwise layer reads its source's output.
+  function HostColumnBytes(): int64;
+  begin
+    if Conv.Pointwise or (not Conv.InputPrepared.HasData()) then Result := 0
+    else Result := int64(Conv.InputPrepared.Size) * SizeOf(TNeuralFloat);
   end;
 
 begin
@@ -86294,12 +86433,10 @@ begin
 
       // The first CPU forward builds both host volumes (and, spatial FP32 or
       // int8, the host column matrix).
-      ColumnsBefore := Conv.InputPrepared.Size;
+      ColumnBytesBefore := HostColumnBytes();
       NetCL.DisableOpenCL();
       NetCL.Compute(Input);
-      if Pointwise then ColumnBytesGrown := 0
-      else ColumnBytesGrown := int64(Conv.InputPrepared.Size - ColumnsBefore) *
-        SizeOf(TNeuralFloat);
+      ColumnBytesGrown := HostColumnBytes() - ColumnBytesBefore;
       AssertEquals('a CPU forward sizes FOutputRaw' + CaseName,
         Conv.Output.Size, Conv.OutputRaw.Size);
       AssertEquals('a CPU forward builds FOutputRaw and FBiasOutput' + CaseName,
@@ -87548,6 +87685,336 @@ begin
   end;
 end;
 
+// Twice: conv (Q|K|V) -> TNNetFusedSDPA -> conv -> TNNetGELU or TNNetGELUErf.
+// The second attention runs its cached non-causal forward over CachedTokens rows.
+function BuildGELUFusedSDPAShareTestNet(CachedTokens: integer): TNNet;
+var
+  LayerCnt, NeuronCnt, WeightCnt: integer;
+  CachedAttention: TNNetFusedSDPA;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(CachedTokens, 1, 16));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(48));
+  Result.AddLayer(TNNetFusedSDPA.Create(4, 4, 4, {pCausalMask=}true));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.AddLayer(TNNetGELU.Create());
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(48));
+  CachedAttention := TNNetFusedSDPA.Create(4, 4, 4, {pCausalMask=}false,
+    {pWindow=}0, {pScoreSoftCap=}0, {pCachedForwardNonCausal=}true);
+  CachedAttention.BeginIncrementalDecode(CachedTokens);
+  Result.AddLayer(CachedAttention);
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.AddLayer(TNNetGELUErf.Create());
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(8));
+  Result.SetTrainable(false);
+  for LayerCnt := 0 to Result.GetLastLayerIdx() do
+  begin
+    for NeuronCnt := 0 to Result.Layers[LayerCnt].Neurons.Count - 1 do
+      for WeightCnt := 0 to
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Size - 1 do
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Raw[WeightCnt] :=
+          0.05 + 0.3 * Sin(LayerCnt * 1.3 + NeuronCnt * 0.7 + WeightCnt * 0.31);
+    Result.Layers[LayerCnt].FlushWeightCache();
+  end;
+end;
+
+// A forward from an empty cache.
+procedure ComputeGELUFusedSDPAShareTestNet(Net: TNNet; Input: TNNetVolume;
+  Parallel: boolean);
+var
+  LayerPos: integer;
+begin
+  for LayerPos := 0 to Net.GetLastLayerIdx() do
+    if (Net.Layers[LayerPos] is TNNetFusedSDPA) and
+      TNNetFusedSDPA(Net.Layers[LayerPos]).CacheEnabled then
+      TNNetFusedSDPA(Net.Layers[LayerPos]).TruncateCache(0);
+  Net.Compute(Input, 0, Parallel);
+end;
+
+procedure TTestNeuralNumerical.TestShareHostOutputsGELUFusedSDPA;
+const
+  TokenCount = 8;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  PassPos, ElementPos, LayerPos, OtherPos, CheckedCount: integer;
+  Layer: TNNetLayer;
+  WasPoisoned, SharesStorage: boolean;
+begin
+  NetOff := BuildGELUFusedSDPAShareTestNet(TokenCount);
+  NetOn := BuildGELUFusedSDPAShareTestNet(TokenCount);
+  Input := TNNetVolume.Create(TokenCount, 1, 16);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    NetOn.ShareHostOutputsByLiveness := true;
+    for PassPos := 0 to 3 do
+    begin
+      // A new input each pass: a stale read of reused storage would show.
+      for ElementPos := 0 to Input.Size - 1 do
+        Input.Raw[ElementPos] := 0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
+      ComputeGELUFusedSDPAShareTestNet(NetOff, Input, PassPos >= 2);
+      ComputeGELUFusedSDPAShareTestNet(NetOn, Input, PassPos >= 2);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': shared vs private', 0,
+        MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+    end;
+    AssertTrue('the output is not trivial',
+      NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+    CheckedCount := 0;
+    for LayerPos := 0 to NetOn.GetLastLayerIdx() do
+    begin
+      Layer := NetOn.Layers[LayerPos];
+      if not ((Layer is TNNetGELU) or (Layer is TNNetGELUErf) or
+        (Layer is TNNetFusedSDPA)) then continue;
+      Inc(CheckedCount);
+      AssertTrue(Layer.ClassName + ' shares', Layer.CanShareHostOutput());
+      SharesStorage := false;
+      for OtherPos := 0 to NetOn.GetLastLayerIdx() do
+        if (OtherPos <> LayerPos) and (Pointer(Layer.Output.FData) =
+          Pointer(NetOn.Layers[OtherPos].Output.FData)) then
+          SharesStorage := true;
+      AssertTrue(Layer.ClassName + ' holds storage another layer also uses',
+        SharesStorage);
+    end;
+    AssertEquals('checked layers', 4, CheckedCount);
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestOpenCLShareHostOutputsGELUFusedSDPA;
+{$IFDEF OpenCL}
+const
+  TokenCount = 8;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  PassPos, ElementPos, LayerPos: integer;
+  ConvolutionsOnHost, WasPoisoned: boolean;
+  What: string;
+
+  procedure ArmNet(Net: TNNet);
+  var
+    NetLayerPos: integer;
+  begin
+    Net.EnableOpenCL(PlatformId, DeviceId, {pHasSharedKernel=}true);
+    Net.ForceOpenCL(true);
+    for NetLayerPos := 1 to Net.GetLastLayerIdx() do
+      if (Net.Layers[NetLayerPos] is TNNetConvolution) = ConvolutionsOnHost then
+        Net.Layers[NetLayerPos].DisableOpenCL();
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Input := TNNetVolume.Create(TokenCount, 1, 16);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  NetOff := nil;
+  NetOn := nil;
+  try
+    for ConvolutionsOnHost := false to true do
+    begin
+      if ConvolutionsOnHost then What := 'convolutions on the host, '
+      else What := 'convolutions on OpenCL, ';
+      NetOff := BuildGELUFusedSDPAShareTestNet(TokenCount);
+      NetOn := BuildGELUFusedSDPAShareTestNet(TokenCount);
+      NetOn.ShareHostOutputsByLiveness := true;
+      NetOn.ShareOpenCLOutputsByLiveness := true;
+      ArmNet(NetOff);
+      ArmNet(NetOn);
+      for PassPos := 0 to 3 do
+      begin
+        for ElementPos := 0 to Input.Size - 1 do
+          Input.Raw[ElementPos] :=
+            0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
+        ComputeGELUFusedSDPAShareTestNet(NetOff, Input, PassPos >= 2);
+        ComputeGELUFusedSDPAShareTestNet(NetOn, Input, PassPos >= 2);
+        NetOff.GetLastLayer().ForceOutputOnRAM();
+        NetOn.GetLastLayer().ForceOutputOnRAM();
+        AssertEquals(What + 'pass ' + IntToStr(PassPos) +
+          ': shared vs private', 0,
+          MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+          NetOff.GetLastLayer().Output), 0);
+      end;
+      AssertTrue(What + 'the output is not trivial',
+        NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+      AssertTrue(What + 'host storage is shared',
+        NetOn.HostSharedOutputLayerCount() > 0);
+      for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+        AssertEquals(What + 'layer ' + IntToStr(LayerPos) + ' ' +
+          NetOn.Layers[LayerPos].ClassName + ' ran on OpenCL',
+          (NetOn.Layers[LayerPos] is TNNetConvolution) <> ConvolutionsOnHost,
+          NetOn.Layers[LayerPos].ForwardGPUCnt > 0);
+      FreeAndNil(NetOn);
+      FreeAndNil(NetOff);
+    end;
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestShareHostOutputsConvolutionBuffers;
+const
+  ReLULayerIdx = 2;
+  BiasFreeLayerIdx = 4;
+var
+  NetOff, NetOn: TNNet;
+  Input, Target: TNNetVolume;
+  Mode, PassPos, LayerPos: integer;
+  CopyBytes: int64;
+  WasPoisoned: boolean;
+  ModeName: string;
+
+  function BuildNet(): TNNet;
+  var
+    LayerCnt, NeuronCnt, WeightCnt: integer;
+    Neuron: TNNetNeuron;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(6, 5, 8));
+    Result.AddLayer(TNNetConvolutionLinear.Create(32, 3, 1, 1, 0));
+    Result.AddLayer(TNNetConvolutionReLU.Create(16, 3, 1, 1, 0));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(12));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(8, {pSuppressBias=}1));
+    // 2x1 output positions: chunks split the neurons, not the positions.
+    Result.AddLayer(TNNetConvolutionLinear.Create(24, 5, 0, 1, 0));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(4));
+    for LayerCnt := 1 to Result.GetLastLayerIdx() do
+    begin
+      for NeuronCnt := 0 to Result.Layers[LayerCnt].Neurons.Count - 1 do
+      begin
+        Neuron := Result.Layers[LayerCnt].Neurons[NeuronCnt];
+        for WeightCnt := 0 to Neuron.Weights.Size - 1 do
+          Neuron.Weights.Raw[WeightCnt] :=
+            0.02 + 0.1 * Sin(LayerCnt * 1.7 + NeuronCnt * 0.9 + WeightCnt * 0.23);
+        if LayerCnt <> BiasFreeLayerIdx then
+          Neuron.BiasWeight := 0.1 * Cos(LayerCnt + NeuronCnt * 0.17);
+      end;
+      Result.Layers[LayerCnt].FlushWeightCache();
+    end;
+    Result.SetTrainable(false, {pLowMemory=}Mode = 1);
+    if Mode = 2 then Result.QuantizeWeightsInt8();
+  end;
+
+  procedure CheckOutput(const What: string);
+  begin
+    AssertEquals(ModeName + What, 0,
+      MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+      NetOff.GetLastLayer().Output), 0);
+  end;
+
+begin
+  Input := TNNetVolume.Create(6, 5, 8);
+  Target := TNNetVolume.Create(2, 1, 4);
+  NetOff := nil;
+  NetOn := nil;
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    for Mode := 0 to 2 do
+    begin
+      ModeName := 'mode ' + IntToStr(Mode) + ', ';
+      NetOff := BuildNet();
+      NetOn := BuildNet();
+      NetOn.ShareHostOutputsByLiveness := true;
+      for PassPos := 0 to 3 do
+      begin
+        for LayerPos := 0 to Input.Size - 1 do
+          Input.Raw[LayerPos] := 0.7 * Sin(LayerPos * 0.037 + PassPos) + 0.05;
+        NetOff.Compute(Input, 0, {pParallel=}PassPos >= 2);
+        NetOn.Compute(Input, 0, {pParallel=}PassPos >= 2);
+        CheckOutput('pass ' + IntToStr(PassPos));
+      end;
+      AssertTrue(ModeName + 'the output is not trivial',
+        NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+      CopyBytes := 0;
+      for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+      begin
+        AssertEquals(ModeName + 'layer ' + IntToStr(LayerPos) +
+          ' writes its output directly', LayerPos <> ReLULayerIdx,
+          NetOn.Layers[LayerPos].OutputRaw.DataPtr =
+          NetOn.Layers[LayerPos].Output.DataPtr);
+        if LayerPos <> ReLULayerIdx then
+          Inc(CopyBytes, NetOn.Layers[LayerPos].Output.GetMemSize());
+        if LayerPos <> BiasFreeLayerIdx then
+          Inc(CopyBytes, NetOn.Layers[LayerPos].Output.GetMemSize() -
+            csNeuralFloatSize);
+      end;
+      AssertEquals(ModeName + 'host bytes saved', CopyBytes +
+        NetOn.HostSharedOutputPrivateBytes() - NetOn.HostSharedOutputBytes(),
+        NetOff.NonWeightBytes() - NetOn.NonWeightBytes());
+      if Mode < 2 then
+      begin
+        // Training needs private outputs again; the switch stays on.
+        NetOff.SetTrainable(true);
+        NetOn.SetTrainable(true);
+        Target.Fill(0.5);
+        for PassPos := 0 to 2 do
+        begin
+          NetOff.Compute(Input);
+          NetOn.Compute(Input);
+          CheckOutput('training pass ' + IntToStr(PassPos));
+          NetOff.Backpropagate(Target);
+          NetOn.Backpropagate(Target);
+        end;
+        for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+          AssertTrue(ModeName + 'trainable layer ' + IntToStr(LayerPos) +
+            ' has its own FOutputRaw', NetOn.Layers[LayerPos].OutputRaw.DataPtr <>
+            NetOn.Layers[LayerPos].Output.DataPtr);
+      end;
+      FreeAndNil(NetOn);
+      FreeAndNil(NetOff);
+    end;
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    NetOn.Free;
+    NetOff.Free;
+    Target.Free;
+    Input.Free;
+  end;
+end;
+
+// Host bytes ShareHostOutputsByLiveness saves in the convolutions Net ran on the
+// CPU, all with a bias, besides sharing: FBiasOutput keeps one element, and
+// without an activation function FOutputRaw is FOutput.
+function ConvolutionCopyBytesSaved(Net: TNNet): int64;
+var
+  LayerPos: integer;
+  Layer: TNNetLayer;
+begin
+  Result := 0;
+  for LayerPos := 1 to Net.GetLastLayerIdx() do
+  begin
+    Layer := Net.Layers[LayerPos];
+    if not (Layer is TNNetConvolution) or (Layer.ForwardGPUCnt > 0) then
+      continue;
+    Inc(Result, Layer.Output.GetMemSize() - csNeuralFloatSize);
+    if Layer.OutputRaw.DataPtr = Layer.Output.DataPtr then
+      Inc(Result, Layer.Output.GetMemSize());
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestShareHostOutputsByLiveness;
 var
   NetOff, NetOn, NetTrainable: TNNet;
@@ -87605,8 +88072,8 @@ begin
       NetOn.HostSharedOutputLayerCount() > 0);
     AssertTrue('the shared storage is smaller than the outputs it holds',
       SharedBytes < PrivateBytes);
-    AssertEquals('host bytes saved', PrivateBytes - SharedBytes,
-      BytesOff - BytesOn);
+    AssertEquals('host bytes saved', PrivateBytes - SharedBytes +
+      ConvolutionCopyBytesSaved(NetOn), BytesOff - BytesOn);
     // A suffix forward would read outputs the last pass overwrote.
     SuffixRefused := false;
     try
@@ -87640,9 +88107,9 @@ begin
     // Switching it off gives every layer its own storage back at once.
     NetOn.ShareHostOutputsByLiveness := false;
     AssertEquals('off: no shared layers', 0, NetOn.HostSharedOutputLayerCount());
-    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     Parallel := false;
     CheckPass('off');
+    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     NetOn.ShareHostOutputsByLiveness := true;
     Parallel := true;
     CheckPass('on again');
@@ -87703,7 +88170,7 @@ var
   NetOff, NetOn: TNNet;
   Input: TNNetVolume;
   PassPos, ElementPos, MaxElementPos, ChainPos: integer;
-  UnsharedBytes, BytesOff, BytesOn: int64;
+  UnsharedBytes, CopyBytes, BytesOff, BytesOn: int64;
   SlotStorage: array[0..1] of Pointer;
 
   procedure CheckPass(const pWhen: string; pParallel: boolean);
@@ -87768,7 +88235,11 @@ begin
       NetOn.HostSharedOutputBytes());
     AssertEquals('the outputs on their own', UnsharedBytes,
       NetOn.HostSharedOutputPrivateBytes());
-    AssertEquals('host bytes saved', UnsharedBytes - 2 * SlotBytes,
+    // Every convolution also saves its FOutputRaw and its FBiasOutput, which
+    // keeps one element.
+    CopyBytes := 2 * (UnsharedBytes + NetOn.GetLastLayer().Output.GetMemSize())
+      - 10 * csNeuralFloatSize;
+    AssertEquals('host bytes saved', UnsharedBytes - 2 * SlotBytes + CopyBytes,
       BytesOff - BytesOn);
     // Freed between uses (the last layer's own output too), planned and
     // allocated again by the next forward.
@@ -87780,12 +88251,12 @@ begin
     AssertEquals('replanned', BytesOn, NetOn.NonWeightBytes());
     // Off: every layer gets its own storage of its own size.
     NetOn.ShareHostOutputsByLiveness := false;
-    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
     for ChainPos := Low(cGrowingSlotChannels) to High(cGrowingSlotChannels) do
       AssertEquals('off: layer ' + IntToStr(ChainPos) + ' storage',
         NetOn.Layers[ChainPos].Output.Size,
         Length(NetOn.Layers[ChainPos].Output.FData));
     CheckPass('off', true);
+    AssertEquals('off: host bytes as unshared', BytesOff, NetOn.NonWeightBytes());
   finally
     Input.Free;
     NetOn.Free;
@@ -88039,7 +88510,8 @@ begin
     AssertTrue('layers share OpenCL buffers',
       NetOn.OpenCLSharedOutputLayerCount() > 0);
     AssertEquals('host bytes saved', NetOn.HostSharedOutputPrivateBytes() -
-      NetOn.HostSharedOutputBytes(), BytesOff - BytesOn);
+      NetOn.HostSharedOutputBytes() + ConvolutionCopyBytesSaved(NetOn),
+      BytesOff - BytesOn);
     // Per-layer queues order nothing between layers: host sharing stays off.
     NetQueues.ShareHostOutputsByLiveness := true;
     ArmNet(NetQueues, {pHasSharedKernel=}false);
@@ -88147,6 +88619,86 @@ begin
   finally
     Q4.Free;
     Q8.Free;
+  end;
+end;
+
+// The jobs are driven by hand for 1, 3 and 5 workers, so the range split runs
+// whatever the pool size. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestInterleaveMatchesPlainLoop;
+const
+  // Elements and new depth (rows). The last two fan over the pool; 35 elements
+  // in 3 rows leave a remainder that is dropped.
+  cShapes: array[0..14, 0..1] of integer =
+    ((1, 1), (7, 1), (7, 7), (35, 3), (2, 5), (2 * 65, 2), (63 * 5, 63),
+     (64 * 64, 64), (65 * 33, 65), (127 * 2, 127), (128 * 9, 128),
+     (129 * 31, 129), (1000 * 3, 3),
+     (2051 * 1031, 2051), (1031 * 2051, 1031));
+  // 0, -0, the smallest and largest denormals, infinities, quiet and
+  // signaling NaNs with payloads.
+  cSpecialBits: array[0..8] of cardinal =
+    ($00000000, $80000000, $00000001, $807FFFFF, $7F800000, $FF800000,
+     $7FC12345, $FFC54321, $7F812345);
+  cWorkerCounts: array[0..2] of integer = (1, 3, 5);
+var
+  Original, Got: TNNetVolume;
+  Expected: array of cardinal;
+  Fan: TInterleaveFan;
+  ShapeCnt, NewX, NewDepth, i, Worker, WorkerCnt: integer;
+
+  procedure CheckGot(const Tag: string);
+  var
+    j: integer;
+  begin
+    AssertEquals(Tag + ' SizeX', NewX, Got.SizeX);
+    AssertEquals(Tag + ' SizeY', 1, Got.SizeY);
+    AssertEquals(Tag + ' Depth', NewDepth, Got.Depth);
+    if NewX > 0 then
+      AssertTrue(IntToStr(NewDepth) + 'x' + IntToStr(NewX) + ' ' + Tag,
+        CompareByte(Got.FData[0], Expected[0], Got.GetMemSize()) = 0);
+    for j := 0 to Got.Size - 1 do PCardinal(@Got.FData[j])^ := $5A5A5A5A;
+  end;
+
+begin
+  RandSeed := 779;
+  Original := TNNetVolume.Create();
+  Got := TNNetVolume.Create();
+  try
+    for ShapeCnt := 0 to High(cShapes) do
+    begin
+      Original.ReSize(cShapes[ShapeCnt, 0], 1, 1);
+      NewDepth := cShapes[ShapeCnt, 1];
+      NewX := Original.Size div NewDepth;
+      for i := 0 to Original.Size - 1 do
+        if i mod 3 = 0
+          then PCardinal(@Original.FData[i])^ :=
+            cSpecialBits[(i div 3) mod Length(cSpecialBits)]
+          else PCardinal(@Original.FData[i])^ := cardinal(Random($7FFFFFFF)) * 2;
+      SetLength(Expected, NewX * NewDepth);
+      for i := 0 to High(Expected) do
+        Expected[(i mod NewX) * NewDepth + i div NewX] :=
+          PCardinal(@Original.FData[i])^;
+      Got.InterleaveWithDepthFrom(Original, NewDepth);
+      CheckGot('InterleaveWithDepthFrom');
+      if (NewX = 0) or (Original.Size div NewX <> NewDepth) then continue;
+      Got.InterleaveWithXFrom(Original, NewX);
+      CheckGot('InterleaveWithXFrom');
+      InterleaveWithXOnPool(Got, Original, NewX);
+      CheckGot('InterleaveWithXOnPool');
+      for WorkerCnt := 0 to High(cWorkerCounts) do
+      begin
+        Fan := TInterleaveFan.Create(Got, Original, NewX);
+        try
+          for Worker := 0 to cWorkerCounts[WorkerCnt] - 1 do
+            Fan.InterleaveJob(Worker, cWorkerCounts[WorkerCnt]);
+        finally
+          Fan.Free;
+        end;
+        CheckGot(IntToStr(cWorkerCounts[WorkerCnt]) + ' workers');
+      end;
+    end;
+  finally
+    Got.Free;
+    Original.Free;
   end;
 end;
 
@@ -94562,10 +95114,10 @@ var
   KVRows: TNNetKVRowsOnOpenCL;
   InDepth, KW, Pass, Pos, SnapLen, SnapSinks, SnapWindow: integer;
   MaxPrefixPos, MaxStepInPos, MaxOutputPos: integer;
-  Diff, MaxDiff, MaxAbsCpu, Bound: TNeuralFloat;
+  Diff, MaxDiff, MaxAbsCpu, Bound, WorstRatio, WorstBound: TNeuralFloat;
   What: string;
   SnapK, SnapV: TNNetVolumeQuant8;
-  Reference: TNNetVolume;
+  Reference, ScoreBounds: TNNetVolume;
   CompareToCodes: boolean;
 
   // Row amplitude of the int8 cases: 0.5 .. 2.0, so row scales differ by 4x.
@@ -94622,6 +95174,100 @@ var
       end;
   end;
 
+  // K (or V) of head group G in cache row J: the prefix, then StepIn's rows.
+  function CacheRow(Prefix: TNNetVolume; StepInOffset, J, G: integer): TNeuralFloatArrPtr;
+  begin
+    if J < PrefixLen
+      then Result := TNeuralFloatArrPtr(@Prefix.FData[J * KW + G * Dk])
+      else Result := TNeuralFloatArrPtr(@StepIn.FData[(J - PrefixLen) * InDepth
+        + StepInOffset + G * Dk]);
+  end;
+
+  // ScoreBounds := for each output, the largest difference that float32 rounding
+  // of the scores alone allows between two correct attentions. A score
+  // q.k / sqrt(Dk) summed in any order, fused or not, is within
+  // e = (Dk + 5) * 2^-24 * sum|q[i] * k[i]| / sqrt(Dk) of the exact one, and the
+  // soft-cap only shrinks e. Score errors e[j] <= E move an output
+  // y = sum p[j] * v[j] by at most exp(2 * E) * sum p[j] * e[j] * |v[j] - y|, and
+  // both sides may err, in opposite directions. Each output has its own bound:
+  // the few rows whose best keys nearly tie must not loosen the others.
+  procedure ComputeScoreBounds();
+  var
+    T, H, G, J, D, KeyLo, KeyHi, GroupSize: integer;
+    Score, AbsScore, MaxScore, MaxAbsScore, SumExp, Product, InvSqrtDk: double;
+    RelativeError, Factor: double;
+    Scores, AbsScores, Mean, Moved: array of double;
+    Q, K, V: TNeuralFloatArrPtr;
+  begin
+    ScoreBounds.ReSize(LCpu.Output);
+    RelativeError := (Dk + 5) * 5.97e-8;
+    Scores := nil;
+    AbsScores := nil;
+    Mean := nil;
+    Moved := nil;
+    SetLength(Scores, PrefixLen + StepTokens);
+    SetLength(AbsScores, PrefixLen + StepTokens);
+    SetLength(Mean, Dk);
+    SetLength(Moved, Dk);
+    GroupSize := QHeads div KVHeads;
+    InvSqrtDk := 1 / Sqrt(Dk);
+    for T := 0 to StepTokens - 1 do
+      for H := 0 to QHeads - 1 do
+      begin
+        G := H div GroupSize;
+        Q := TNeuralFloatArrPtr(@StepIn.FData[T * InDepth + H * Dk]);
+        if Causal then KeyHi := PrefixLen + T + 1
+        else KeyHi := PrefixLen + StepTokens;
+        if Window > 0 then KeyLo := Max(0, KeyHi - Window) else KeyLo := 0;
+        MaxScore := -1e300;
+        MaxAbsScore := 0;
+        if HasSinks then MaxScore := Logits.FData[H];
+        for J := KeyLo to KeyHi - 1 do
+        begin
+          K := CacheRow(PrefixK, QHeads * Dk, J, G);
+          Score := 0;
+          AbsScore := 0;
+          for D := 0 to Dk - 1 do
+          begin
+            Product := Q^[D] * K^[D];
+            Score := Score + Product;
+            AbsScore := AbsScore + Abs(Product);
+          end;
+          Score := Score * InvSqrtDk;
+          if SoftCap > 0 then Score := SoftCap * Tanh(Score / SoftCap);
+          Scores[J] := Score;
+          AbsScores[J] := AbsScore * InvSqrtDk;
+          MaxAbsScore := Max(MaxAbsScore, AbsScores[J]);
+          MaxScore := Max(MaxScore, Score);
+        end;
+        SumExp := 0;
+        if HasSinks then SumExp := Exp(Logits.FData[H] - MaxScore);
+        for D := 0 to Dk - 1 do
+        begin
+          Mean[D] := 0;
+          Moved[D] := 0;
+        end;
+        for J := KeyLo to KeyHi - 1 do
+        begin
+          Scores[J] := Exp(Max(Scores[J] - MaxScore, -80));
+          SumExp := SumExp + Scores[J];
+          V := CacheRow(PrefixV, QHeads * Dk + KW, J, G);
+          for D := 0 to Dk - 1 do Mean[D] := Mean[D] + Scores[J] * V^[D];
+        end;
+        for D := 0 to Dk - 1 do Mean[D] := Mean[D] / SumExp;
+        for J := KeyLo to KeyHi - 1 do
+        begin
+          V := CacheRow(PrefixV, QHeads * Dk + KW, J, G);
+          Score := Scores[J] * AbsScores[J];
+          for D := 0 to Dk - 1 do
+            Moved[D] := Moved[D] + Score * Abs(V^[D] - Mean[D]);
+        end;
+        Factor := 2 * RelativeError * Exp(2 * RelativeError * MaxAbsScore) / SumExp;
+        for D := 0 to Dk - 1 do
+          ScoreBounds.FData[(T * QHeads + H) * Dk + D] := Factor * Moved[D];
+      end;
+  end;
+
 begin
   What := Format('%s Hq=%d Hkv=%d Dk=%d L=%d T=%d W=%d cap=%.1f ' +
     'splits=%d mem=%d host=%s resident=%s int8kv=%s sinks=%s', [
@@ -94642,6 +95288,7 @@ begin
   SnapK := TNNetVolumeQuant8.Create();
   SnapV := TNNetVolumeQuant8.Create();
   Reference := TNNetVolume.Create();
+  ScoreBounds := TNNetVolume.Create();
   Logits := TNNetVolume.Create(QHeads, 1, 1);
   try
     NNCpu.AddLayer(TNNetInput.Create(StepTokens, 1, InDepth, 1));
@@ -94693,11 +95340,14 @@ begin
     MaxOutputPos := LCpu.Output.Size - 1;
     MaxDiff := 0;
     MaxAbsCpu := 0;
+    WorstRatio := 0;
+    WorstBound := 0;
     for Pass := 0 to 1 do
     begin
       for Pos := 0 to MaxStepInPos do
         StepIn.FData[Pos] := RowAmplitude(Pos div InDepth) * InputAmplitude *
           (Random - 0.5) + Ord(KeyRamp <> 0);
+      ComputeScoreBounds();
       LCpu.TruncateCache(0);
       LCpu.AppendCacheRowsFrom(PrefixK, PrefixV);
       LGpu.TruncateCache(0);
@@ -94716,16 +95366,22 @@ begin
         ComputeCodesReference();
       end
       else Reference.Copy(LCpu.Output);
+      MaxAbsCpu := Max(MaxAbsCpu, Reference.GetMaxAbs());
       for Pos := 0 to MaxOutputPos do
       begin
         Diff := Abs(Reference.FData[Pos] - LGpu.Output.FData[Pos]);
         if IsNan(Diff) or (Diff > MaxDiff) then MaxDiff := Diff;
-        if Abs(Reference.FData[Pos]) > MaxAbsCpu then
-          MaxAbsCpu := Abs(Reference.FData[Pos]);
+        // 1e-5 is for the roundings after the scores: exp, the sums, the division.
+        Bound := 1e-5 * Max(1, MaxAbsCpu) + ScoreBounds.FData[Pos];
+        if IsNan(Diff) or (Diff / Bound > WorstRatio) then
+        begin
+          WorstRatio := Diff / Bound;
+          WorstBound := Bound;
+        end;
       end;
     end;
-    Bound := 1e-5 * Max(1, MaxAbsCpu);
     WriteLn('  FusedSDPA OpenCL flash ', What, ': max|diff|=', MaxDiff:0:9,
+      ' max diff/bound=', WorstRatio:0:4, ' (bound ', WorstBound:0:9, ')',
       ' max|y|=', MaxAbsCpu:0:4, ' gpu forwards=', LGpu.ForwardGPUCnt,
       ' path=', Ord(LGpu.FusedSDPACL.LastPath), ' splits=',
       LGpu.FusedSDPACL.LastFlashSplits);
@@ -94736,8 +95392,9 @@ begin
         MaxDiff, 0);
       exit;
     end;
-    TAssert.AssertTrue(What + ': max|diff| ' + FloatToStr(MaxDiff) +
-      ' must be < ' + FloatToStr(Bound), MaxDiff < Bound);
+    TAssert.AssertTrue(What + ': a difference is ' + FloatToStr(WorstRatio) +
+      ' times its bound of ' + FloatToStr(WorstBound) + '; max|diff| ' +
+      FloatToStr(MaxDiff), WorstRatio < 1);
     TAssert.AssertEquals(What + ': both forwards ran on OpenCL', 2,
       LGpu.ForwardGPUCnt);
     TAssert.AssertTrue(What + ': the output stays in OpenCL memory',
@@ -94771,7 +95428,7 @@ begin
   finally
     if Assigned(KVRows.Buffer) then clReleaseMemObject(KVRows.Buffer);
     Logits.Free;
-    Reference.Free; SnapV.Free; SnapK.Free;
+    ScoreBounds.Free; Reference.Free; SnapV.Free; SnapK.Free;
     PrefixV.Free; PrefixK.Free; StepIn.Free; NNGpu.Free; NNCpu.Free;
   end;
 end;
@@ -95561,9 +96218,9 @@ begin
 end;
 {$ENDIF}
 
-// Tolerance: 1e-5 of max(1, max|y|): the kernel sums the same products as the
-// host in another order; a wrong row, head, tile edge or rescale moves the
-// output by order 1e-1.
+// Tolerance: 1e-5 of max(1, max|y|) plus the score rounding of each output
+// (ComputeScoreBounds): the kernel sums the same products as the host in another
+// order; a wrong row, head, tile edge or rescale moves the output by order 1e-1.
 procedure TTestNeuralNumerical.FusedSDPANonCausalOpenCLParity;
 {$IFDEF OpenCL}
 var
@@ -97314,6 +97971,183 @@ begin
   AssertEquals('the built rows must quantize identically', 0, ExactDiff);
   AssertTrue('no code may differ by more than one step, saw ' +
     IntToStr(MaxCodeDiff), MaxCodeDiff <= 1);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.FusedSDPAInt8AppendTinyRowsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Dk under csMinAvxSize: the host quantizes with its scalar code.
+  Dk = 6; StepCnt = 4; UncodedStepCnt = 3;
+  cRowMax: array[0..StepCnt - 1] of TNeuralFloat = (0, 1e-39, 2e-37, 2e-36);
+  cPattern: array[0..Dk - 1] of TNeuralFloat = (0, 0.25, -0.4, 1, -1, 0.7);
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  NN: TNNet;
+  Attn: TNNetFusedSDPA;
+  StepIn: TNNetVolume;
+  Codes: array[0..1] of TNNetVolumeQuant8;
+  HostCodes: array[0..Dk - 1] of ShortInt;
+  Part, StepPos, D, CacheLen, SinkCnt, Window: integer;
+  RowName: string;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NN := TNNet.Create();
+  StepIn := TNNetVolume.Create(1, 1, 3 * Dk);
+  Codes[0] := TNNetVolumeQuant8.Create();
+  Codes[1] := TNNetVolumeQuant8.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, 3 * Dk, 1));
+    Attn := TNNetFusedSDPA.Create({QHeads=}1, {KVHeads=}1, Dk, True, 0, 0);
+    NN.AddLayer(Attn);
+    NN.SetTrainable(False, False);
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Attn.BeginIncrementalDecode(StepCnt, {pInt8KV=}True);
+    for StepPos := 0 to StepCnt - 1 do
+    begin
+      for D := 0 to Dk - 1 do
+      begin
+        StepIn[0, 0, D] := cPattern[D];
+        StepIn[0, 0, Dk + D] := cPattern[D] * cRowMax[StepPos];
+        StepIn[0, 0, 2 * Dk + D] := cPattern[D] * cRowMax[StepPos];
+      end;
+      NN.Compute(StepIn);
+    end;
+    AssertEquals('every append must have run on OpenCL', StepCnt,
+      Attn.ForwardGPUCnt);
+    Attn.CaptureCacheStateInt8(Codes[0], Codes[1], CacheLen, SinkCnt, Window);
+    AssertEquals('cached rows', StepCnt, CacheLen);
+    // StepIn still holds the last step's rows.
+    TNNetVolume.QuantizeInt8(TNeuralInt8ArrPtr(@HostCodes[0]),
+      TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk, cRowMax[StepCnt - 1]);
+    for Part := 0 to 1 do
+      for StepPos := 0 to StepCnt - 1 do
+      begin
+        RowName := 'part ' + IntToStr(Part) + ' row maximum ' +
+          FloatToStr(cRowMax[StepPos]);
+        if StepPos < UncodedStepCnt then
+          AssertEquals(RowName + ' scale', 1.0,
+            Codes[Part].ScalePtr^[StepPos], 0.0)
+        else
+          AssertEquals(RowName + ' scale / host scale', 1.0,
+            Codes[Part].ScalePtr^[StepPos] / (cRowMax[StepPos] / 127), 1e-6);
+        for D := 0 to Dk - 1 do
+          if StepPos < UncodedStepCnt then
+            AssertEquals(RowName + ' code ' + IntToStr(D), 0,
+              Codes[Part].DataPtr^[StepPos * Dk + D])
+          else
+            AssertTrue(RowName + ' code ' + IntToStr(D) + ' = ' +
+              IntToStr(Codes[Part].DataPtr^[StepPos * Dk + D]) + ', host ' +
+              IntToStr(HostCodes[D]),
+              Abs(Codes[Part].DataPtr^[StepPos * Dk + D] - HostCodes[D]) <= 1);
+      end;
+    Attn.EndIncrementalDecode();
+  finally
+    Codes[1].Free;
+    Codes[0].Free;
+    StepIn.Free;
+    NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.FusedSDPAInt8AppendExtremeRowsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Dk under csMinAvxSize: the host quantizes with its scalar code.
+  Dk = 6; StepCnt = 6;
+  cRows: array[0..StepCnt - 1, 0..Dk - 1] of TNeuralFloat = (
+    (0, 8.5e37, -1.36e38, 3.4e38, -3.4e38, 2.38e38),
+    (Infinity, NegInfinity, Infinity, NegInfinity, Infinity, NegInfinity),
+    (0, Infinity, -0.4, 1, NegInfinity, 0.7),
+    (0, NaN, -0.4, 1, -1, 0.7),
+    (NaN, NaN, NaN, NaN, NaN, NaN),
+    (NaN, 0, Infinity, NegInfinity, 0, NaN));
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  NN: TNNet;
+  Attn: TNNetFusedSDPA;
+  StepIn: TNNetVolume;
+  Codes: array[0..1] of TNNetVolumeQuant8;
+  HostCodes: array[0..StepCnt - 1, 0..Dk - 1] of ShortInt;
+  HostScales: array[0..StepCnt - 1] of TNeuralFloat;
+  Part, StepPos, D, CacheLen, SinkCnt, Window, Code: integer;
+  MaxAbs: TNeuralFloat;
+  RowName: string;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NN := TNNet.Create();
+  // The zero query keeps the attention over these rows finite.
+  StepIn := TNNetVolume.Create(1, 1, 3 * Dk);
+  Codes[0] := TNNetVolumeQuant8.Create();
+  Codes[1] := TNNetVolumeQuant8.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, 3 * Dk, 1));
+    Attn := TNNetFusedSDPA.Create({QHeads=}1, {KVHeads=}1, Dk, True, 0, 0);
+    NN.AddLayer(Attn);
+    NN.SetTrainable(False, False);
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Attn.BeginIncrementalDecode(StepCnt, {pInt8KV=}True);
+    for StepPos := 0 to StepCnt - 1 do
+    begin
+      for D := 0 to Dk - 1 do
+      begin
+        StepIn.FData[Dk + D] := cRows[StepPos, D];
+        StepIn.FData[2 * Dk + D] := cRows[StepPos, D];
+        HostCodes[StepPos, D] := 0;
+      end;
+      MaxAbs := TNNetVolume.MaxAbsFinite(
+        TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk);
+      if MaxAbs > 0
+        then HostScales[StepPos] := MaxAbs / 127
+        else HostScales[StepPos] := 1;
+      TNNetVolume.QuantizeInt8(TNeuralInt8ArrPtr(@HostCodes[StepPos, 0]),
+        TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk, MaxAbs);
+      NN.Compute(StepIn);
+    end;
+    AssertEquals('every append must have run on OpenCL', StepCnt,
+      Attn.ForwardGPUCnt);
+    Attn.CaptureCacheStateInt8(Codes[0], Codes[1], CacheLen, SinkCnt, Window);
+    AssertEquals('cached rows', StepCnt, CacheLen);
+    for Part := 0 to 1 do
+      for StepPos := 0 to StepCnt - 1 do
+      begin
+        RowName := 'part ' + IntToStr(Part) + ' row ' + IntToStr(StepPos);
+        AssertEquals(RowName + ' scale / host scale', 1.0,
+          Codes[Part].ScalePtr^[StepPos] / HostScales[StepPos], 1e-6);
+        for D := 0 to Dk - 1 do
+        begin
+          Code := Codes[Part].DataPtr^[StepPos * Dk + D];
+          AssertTrue(RowName + ' code ' + IntToStr(D) + ' = ' + IntToStr(Code) +
+            ', host ' + IntToStr(HostCodes[StepPos, D]),
+            Abs(Code - HostCodes[StepPos, D]) <= 1);
+        end;
+      end;
+    Attn.EndIncrementalDecode();
+  finally
+    Codes[1].Free;
+    Codes[0].Free;
+    StepIn.Free;
+    NN.Free;
+  end;
 end;
 {$ELSE}
 begin
@@ -100114,14 +100948,15 @@ const
   InW = 9;
   InH = 7;
   InDepth = 5;
-  CaseCount = 4;
-  PooledWs: array[0..CaseCount-1] of integer = (2, 3, 7, 4);
-  PooledHs: array[0..CaseCount-1] of integer = (2, 4, 7, 3);
-  Ratios: array[0..CaseCount-1] of integer = (2, 0, 0, 3);
-  Scales: array[0..CaseCount-1] of TNeuralFloat = (1.0, 0.5, 1.0, 1.0);
+  // The last box puts every sample on a pixel center, from -2 past the far edge.
+  CaseCount = 5;
+  PooledWs: array[0..CaseCount-1] of integer = (2, 3, 7, 4, 13);
+  PooledHs: array[0..CaseCount-1] of integer = (2, 4, 7, 3, 11);
+  Ratios: array[0..CaseCount-1] of integer = (2, 0, 0, 3, 1);
+  Scales: array[0..CaseCount-1] of TNeuralFloat = (1.0, 0.5, 1.0, 1.0, 1.0);
   BoxesA: array[0..CaseCount-1, 0..3] of TNeuralFloat = (
     (0.5, 0.5, 2.5, 2.5), (2.0, 1.0, 15.0, 12.0),
-    (0.0, 0.0, 9.0, 7.0), (-1.5, -2.0, 10.5, 8.25));
+    (0.0, 0.0, 9.0, 7.0), (-1.5, -2.0, 10.5, 8.25), (-2.0, -2.0, 11.0, 9.0));
   BoxB: array[0..3] of TNeuralFloat = (1.25, 0.75, 6.5, 5.5);
 var
   NN: TNNet;

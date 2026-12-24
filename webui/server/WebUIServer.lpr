@@ -51,7 +51,7 @@ uses
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
-  uwebuiselftest;
+  {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -61,20 +61,23 @@ var
   SignalStopHandler: TWebUIHTTPHandler = nil;
 
 {$IFDEF UNIX}
-// Only sets the handler's stop flag; the accept-idle loop acts on it.
+// The first one only sets the handler's stop flag; the accept-idle loop acts on it. The
+// next one kills the running command of Coder, removes its files and ends the program.
 procedure HandleStopSignal(Signal: cint; Info: PSigInfo; Context: PSigContext); cdecl;
 begin
-  if SignalStopHandler <> nil then SignalStopHandler.RequestStop();
+  if (SignalStopHandler <> nil) and not SignalStopHandler.StopRequested() then
+    SignalStopHandler.RequestStop()
+  else KillCommandsAndExit(Signal);
 end;
 
-// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills).
+// SIGINT/SIGTERM request a clean stop; a second one kills.
 procedure InstallStopSignals();
 var
   Action: SigActionRec;
 begin
   FillChar(Action, SizeOf(Action), 0);
   Action.sa_handler := SigActionHandler(@HandleStopSignal);
-  Action.sa_flags := SA_SIGINFO or SA_RESETHAND;
+  Action.sa_flags := SA_SIGINFO;
   fpSigEmptySet(Action.sa_mask);
   fpSigAction(SIGINT, @Action, nil);
   fpSigAction(SIGTERM, @Action, nil);

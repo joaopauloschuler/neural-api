@@ -647,7 +647,11 @@ type
       FHasOpenCL: boolean;
       FShouldOpenCL: boolean;
       FForceOpenCL: boolean; // test/diagnostic override: bypass the size verdict
-      FDotCL: TDotProductSharedKernel;
+      // This arming of the net (TNNet.BeginOpenCLArming) has reached this layer.
+      FReachedByOpenCLArming: boolean;
+    protected
+      FDotCL: TDotProductSharedKernel; // a test puts its own in
+    private
       // Borrowed cai_dot_product handle backing FDotCL. TNNet.FDotProductKernel
       // still owns the context/queue/program every handle is built against; this
       // is only the kernel object FDotCL binds its arguments on.
@@ -977,6 +981,9 @@ type
       // the pretrained-checkpoint importer in neuralpretrained.pas.
       // (Coded by Claude (AI).)
       procedure FlushWeightCache();
+      // Reads the weights TNNet.ReleaseUploadedHostWeights freed back from
+      // OpenCL memory; raises when they cannot be read. A no-op otherwise.
+      procedure EnsureHostWeights(); virtual;
       // --- Persistent magnitude pruning (torch.nn.utils.prune style). ----------
       // Builds a binary keep/prune mask for this layer's neuron weights: the
       // smallest-magnitude weights are flagged for pruning. Threshold is
@@ -1302,9 +1309,13 @@ type
       // FConcatedWeights/FConcatedWInter came from ShareOwnerWeightCaches; other
       // borrowers may still hold the same arrays after the owner let go of them.
       FWeightCachesFromOwner: boolean;
-      // Set only around EnableOpenCL's own AfterWeightUpdate right after
-      // ShareOwnerWeightCaches: the owner's caches are already current.
-      FSkipSharedCacheRebuild: boolean;
+      // Set only around EnableOpenCL's own AfterWeightUpdate: the caches are the
+      // owner's, already current (ShareOwnerWeightCaches), or have no storage
+      // (UploadsWeightsInStrips).
+      FSkipCacheRebuild: boolean;
+      // Set only around EnableOpenCL's own AfterWeightUpdate, which may use the
+      // thread pool; a weight update may itself run inside a pool job.
+      FArmingOpenCLWeights: boolean;
       // Int8 copy of the forward input (Int8InputSource), nil until
       // EnableInt8Input sizes it: most layers never run an int8 input.
       FInputCopyInt8: TNNetVolumeQuant8;
@@ -1344,6 +1355,11 @@ type
       // Arms FDotCL from the owner's resident codes (retained, not copied);
       // False when the owner is unarmed or in another context.
       function BorrowOwnerOpenCLCodes(VBs: TNNetVolume): boolean;
+      {$IFDEF OpenCL}
+      // True when arming uploads the weights straight from the neurons, so
+      // FConcatedWeights and FConcatedWInter only get their sizes. False here.
+      function UploadsWeightsInStrips(): boolean; virtual;
+      {$ENDIF}
       // Points FConcatedWeights/FConcatedWInter at an OpenCL-armed inference
       // owner's (no copy, no rebuild); False leaves this layer's own.
       function ShareOwnerWeightCaches(): boolean;
@@ -2108,6 +2124,7 @@ type
     constructor Create(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
+    function CanShareHostOutput(): boolean; override;
   end;
 
   /// GELU with the EXACT erf form (no tanh approximation):
@@ -2124,6 +2141,7 @@ type
     constructor Create(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
+    function CanShareHostOutput(): boolean; override;
   end;
 
   /// Mish activation function.
@@ -5828,6 +5846,8 @@ type
     // head size and window, Owner earlier in the net, and no OpenCL on
     // either. Their caches would then hold identical rows.
     function CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
+    // Every forward writes each head's slice of each row in full.
+    function CanShareHostOutput(): boolean; override;
     // Arms the cached path as a KV ALIAS of Owner (armed, empty; see
     // CanShareKVCacheOf): this layer keeps no K/V storage, never appends, and
     // scores its own queries over Owner's cache rows, so its output is
@@ -6977,6 +6997,8 @@ type
     FBufW, FBufScales: cl_mem;
     FCapW, FCapScales: csize_t;
     FWeightCached: boolean;
+    // The last FP32 upload of the table succeeded: FBufW can replace the host's.
+    FTableWritten: boolean;
     // Entry point selector, fixed at Create: true binds cai_embedding_gather_int8
     // and Gather reads QuantTable; false binds cai_embedding_gather and it reads W.
     FInt8: boolean;
@@ -7010,6 +7032,9 @@ type
     // of uploading one; False when it cannot. Owner's blocking upload is
     // complete before this returns, whatever queue Gather rides.
     function BorrowTableFrom(Owner: TNNetEmbeddingCL): boolean;
+    // Reads the FP32 table this helper uploaded back into W; False when it
+    // holds none or the read fails.
+    function DownloadTable(W: TNNetVolume): boolean;
     // Which entry point this helper bound: the owning layer rebuilds it when its
     // own quantization state no longer matches.
     property Int8: boolean read FInt8;
@@ -10418,6 +10443,7 @@ type
     procedure EnsureOpenCLTableResident();
     // Test hook: the resident vocab table (nil until uploaded or borrowed).
     function OpenCLTableBuffer(): cl_mem;
+    procedure EnsureHostWeights(); override;
     {$ENDIF}
     // pTrainable=false skips the training-only Delta/BackInertia volumes
     // (2x the vocab table) that the default-trainable sizing allocates in
@@ -18041,6 +18067,11 @@ type
       // Set before the base SetPrevLayer by a layer that never reads
       // FConcatedWInter (TNNetDeconvolution): no interleaved copy.
       FNoInterleavedWeights: boolean;
+      {$IFDEF OpenCL}
+      // Sized while TNNet.BuildWeightsOnDemand was set and not loaded yet: no
+      // storage, or storage whose loader has not called FlushWeightCache.
+      FWeightsNotLoaded: boolean;
+      {$ENDIF}
       // True when every forward sizes FOutputRaw itself before a host write,
       // so SetPrevLayer leaves it empty. False here.
       function HostOutputRawOnDemand(): boolean; virtual;
@@ -18054,6 +18085,14 @@ type
       // Arms FDotCL on FWeightOwner's lent weights (no upload); re-arming the
       // owner with changed weights leaves this layer on the old buffers.
       function BorrowOwnerOpenCLWeights(pNumBs: integer): boolean;
+      // TNNet.ReleaseUploadedHostWeights applies to this layer.
+      function UploadsWeightsInStrips(): boolean; override;
+      // Uploads the bias and the weights, transposed one strip at a time from
+      // the neurons. Uses the thread pool: only for the thread that arms.
+      function UploadWeightStrips(VBias: TNNetVolume): boolean;
+      // Uploads the FP32 weights, then frees the neurons' weights.
+      // FConcatedWeights and FConcatedWInter keep their sizes and no storage.
+      procedure UploadAndReleaseWeightCaches();
       // True when the device gathers the column matrix of this armed layer, so
       // the host FInputPrepared needs no storage. False here.
       function ColumnMatrixBuiltOnDevice(): boolean; virtual;
@@ -18065,8 +18104,12 @@ type
       constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); overload; virtual;
       destructor Destroy(); override;
       {$IFDEF OpenCL}
+      // Without storage while TNNet.BuildWeightsOnDemand is set.
+      procedure SetNumWeightsForAllNeurons(x, y, d: integer); overload; override;
+      procedure AfterWeightUpdate(); override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      procedure EnsureHostWeights(); override;
       {$ENDIF}
       // Adds FInputPreparedInt8 to the inherited input copy, so the
       // per-forward int8 routines never allocate. Coded by Claude (AI).
@@ -18149,13 +18192,21 @@ type
       procedure BackpropagateAtOutputPos(pCanBackpropOnPos: boolean; OutputRawPos, OutputX, OutputY, OutputD, PrevX, PrevY: integer); {$IFDEF Release} inline; {$ENDIF}
       procedure AfterWeightUpdate(); override;
       // Fills FNeuronBias only; PrepareHostOutput repeats it per position into
-      // FBiasOutput when a host forward needs it.
+      // FBiasOutput when a host forward needs it (never with WritesSharedOutput).
       procedure BuildBiasOutput(); override;
       function OpenCLBiasOperand(): TNNetVolume; override;
       function HostOutputRawOnDemand(): boolean; override;
       // Sizes FOutputRaw and rebuilds a stale FBiasOutput before a host forward
-      // writes them; the fused OpenCL forward reads neither. Serial callers only.
+      // writes them; the fused OpenCL forward reads neither. With
+      // WritesSharedOutput neither has storage of its own: FOutputRaw is FOutput
+      // when there is no activation function. Serial callers only.
       procedure PrepareHostOutput();
+      // The host forward writes an output TNNet.ShareHostOutputsByLiveness may
+      // share, so it keeps no second volume of the output's size.
+      function WritesSharedOutput(): boolean;
+      // FOutputRaw += bias, at every output position or at a range of them.
+      procedure AddBiasToHostOutput();
+      procedure AddNeuronBiasToRange(FirstPosition, LastPosition: integer);
     private
       // FNeuronBias changed since FBiasOutput was last built from it.
       FBiasOutputStale: boolean;
@@ -21820,6 +21871,8 @@ type
       // The owner layer index the next weight-bearing layer pairs with.
       FBuildWeightOwnerLayerPos: integer;
       {$IFDEF OpenCL}
+      // See BuildWeightsOnDemand.
+      FBuildWeightsOnDemand: boolean;
       // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution, or an
       // inference-only pointwise one with FP32 weights, runs its device forward
       // with the half B operand (the _h kernels) instead of the FP32 one; so do
@@ -21853,6 +21906,13 @@ type
       // on destroy. DisableOpenCL audits what is left. Coded by Claude (AI).
       FOpenCLOwned: TList;
       FForceOpenCL: boolean;
+      FReleaseUploadedHostWeights: boolean;
+      // Freed since the last ReturnReleasedHostBytes.
+      FReleasedHostBytes: int64;
+      // The strip buffer of the layers' weight uploads, nil outside arming.
+      FWeightUploadStrip: TNNetVolume;
+      // Between BeginOpenCLArming and the end of FinishOpenCLArming.
+      FOpenCLArmingUnfinished: boolean;
       FShareOpenCLOutputsByLiveness: boolean;
       FFuseOpenCLResidualSums: boolean;
       // PlanOpenCLResidualFusion linked at least one linear to a sum.
@@ -21865,6 +21925,15 @@ type
       // The running forward pass, unique across nets, while its FP16
       // consumers share half source copies; 0 otherwise (see PrepareForwardPass).
       FOpenCLHalfCopyPass: Int64;
+      // Marks every layer as not armed; FDotProductKernel is ready.
+      procedure StartOpenCLArming();
+      // Arms the layers of the range this arming has not reached yet.
+      procedure ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+      // FinishOpenCLArming; after an exception it tries DisableOpenCL, so that a
+      // caller who keeps the net can still run it, and raises again.
+      procedure FinishOpenCLArmingOrDisable();
+      // Raises between BeginOpenCLArming and FinishOpenCLArming.
+      procedure RefuseUnfinishedOpenCLArming(const Caller: string);
       // Gives each layer that CanShareOpenCLOutput a net-owned buffer reused by
       // liveness when ShareOpenCLOutputsByLiveness; the arming routines call it.
       procedure PlanOpenCLOutputSharing();
@@ -23829,6 +23898,8 @@ type
       // loaders and savers call this before moving weights so they can index
       // the fast array directly. (Coded by Claude (AI).)
       procedure BuildArrNeurons();
+      // Brings back every weight ReleaseUploadedHostWeights freed.
+      procedure EnsureHostWeights();
       procedure ResetBackpropCallCurrCnt(); {$IFDEF Release} inline; {$ENDIF}
       // Net-wide recurrent incremental-decode broadcast. Loops every layer and
       // switches the zero-arg recurrent leaves (TNNetTokenShift, TNNetWKV,
@@ -23915,8 +23986,52 @@ type
 
       {$IFDEF OpenCL}
       procedure DisableOpenCL();
+      // Arms the whole net, as BeginOpenCLArming, ArmOpenCLLayers over every layer
+      // and FinishOpenCLArming do. After an exception from a layer the net is
+      // back on the CPU, or unfinished if weights could not be read back.
+      // EnableOpenCLInContextOf does the same.
       procedure EnableOpenCL(platform_id: cl_platform_id; device_id: cl_device_id; pHasSharedKernel:boolean = true);
+      // EnableOpenCL in steps, for a net whose later layers have no weights yet:
+      // begin, any number of layer ranges, finish, all from one thread and never
+      // inside a pool job. Set every property that is "read when armed" before
+      // the begin and leave it alone until the finish. In between a forward
+      // raises, and so does EnableOpenCLInContextOf with this net as the owner.
+      // DisableOpenCL and Destroy end an arming at any point.
+      //
+      // Makes the context and the kernels; a net already armed, wholly or in
+      // part, is disarmed first (DisableOpenCL). False, after a message, when
+      // OpenCL is not available: the net stays on the CPU.
+      function BeginOpenCLArming(platform_id: cl_platform_id;
+        device_id: cl_device_id; pHasSharedKernel: boolean = true): boolean;
+      // Arms layers FirstLayerIdx..LastLayerIdx, whose weights must be final: it
+      // uploads them (an FP32 layer that keeps its host weights may leave that
+      // to its first forward) and frees what ReleaseUploadedHostWeights says. It
+      // reads no weights of other layers, except those a layer borrows.
+      // Give the ranges in increasing order. A range before an armed one works
+      // too, but a layer that borrows weights (LinkWeightsFrom) from an earlier
+      // layer of this net must not come before it. That, an armed layer in the
+      // range and an index outside the net raise before anything is armed.
+      // A failed upload is counted (OpenCLFailureCount) and does not raise.
+      // After an exception from a layer the layers before it are armed, and
+      // FinishOpenCLArming tries that layer again.
+      procedure ArmOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+      // Arms the layers no range had, then plans what needs all of them armed
+      // (FuseOpenCLResidualSums, ShareOpenCLOutputsByLiveness). Does nothing
+      // without an unfinished arming.
+      procedure FinishOpenCLArming();
+      // True from BeginOpenCLArming until FinishOpenCLArming succeeded.
+      property OpenCLArmingUnfinished: boolean read FOpenCLArmingUnfinished;
+      // True from BeginOpenCLArming on.
       function OpenCLEnabled(): boolean; override;
+      // While true, a layer attached to this net that ReleaseUploadedHostWeights
+      // can free sizes its FP32 weights without storage. EnsureHostWeights, which
+      // the checkpoint loaders call, gives them zeroed storage; the
+      // FlushWeightCache that ends a layer's load, after its last fill, marks it
+      // loaded, and arming a layer before that raises. For a net that
+      // ArmOpenCLLayers arms part by part as it is loaded: the builder sets it
+      // before the first AddLayer and clears it after the last.
+      property BuildWeightsOnDemand: boolean
+        read FBuildWeightsOnDemand write FBuildWeightsOnDemand;
       // EnableOpenCL inside Owner's armed context/program (own command queue),
       // so layers linked to Owner's retain its resident weights instead of
       // uploading a copy. Owner first; either net may be freed first. Coded by Claude (AI).
@@ -23925,6 +24040,13 @@ type
       // Drops the retained context/program of EnableOpenCLInContextOf (no-op
       // otherwise); DisableOpenCL and Destroy call it after the root kernel.
       procedure ReleaseBorrowedOpenCLContext();
+      // ReleaseUploadedHostWeights: a layer counts what it freed; arming ends
+      // with ReturnReleasedHostBytes, which gives the rest to the system.
+      procedure CountReleasedHostBytes(Bytes: int64);
+      procedure ReturnReleasedHostBytes();
+      // One buffer, at least ElementCount long, that every layer's strip upload
+      // reuses; the end of arming frees it.
+      function WeightUploadStrip(ElementCount: integer): TNNetVolume;
       // Returns the one net-wide helper kernel bound to the given neural.cl entry
       // point, building it lazily against FDotProductKernel's already-compiled
       // program on first request and caching it. Layers' *CL helpers borrow this
@@ -23952,6 +24074,16 @@ type
       function OpenCLSharedOutputPrivateBytes(): int64;
       // Layer LayerIdx writes its OpenCL output into one of this net's slots now.
       function OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
+      // Read when armed (default false): a low-memory pointwise convolution with
+      // FP32 weights uploads them at once, in strips read from its neurons, and
+      // frees its neurons' weights. The FP32 table of an inference-only
+      // embedding is freed too, so OpenCL memory holds the only copy.
+      // They come back (EnsureHostWeights) for a host forward, a weight update,
+      // SetTrainable(true), DisableOpenCL, and the savers, copies, weight
+      // statistics and reports of this library; other code that reads
+      // Neurons[].Weights calls EnsureHostWeights first.
+      property ReleaseUploadedHostWeights: boolean
+        read FReleaseUploadedHostWeights write FReleaseUploadedHostWeights;
       // Read when armed: dead outputs' OpenCL buffers are reused (one shared
       // queue only). Caller requirements: see TNNet.PlanOutputSlotsByLiveness.
       property ShareOpenCLOutputsByLiveness: boolean
@@ -26735,6 +26867,38 @@ type
     procedure Quant4Job(index, threadnum: integer);
   end;
 
+  { TInterleaveRowsFan }
+  // Splits TNNetVolumeList.InterleaveRangeInto into ranges of rows over the
+  // neuralthread pool; ranges write disjoint elements of Dest.
+  TInterleaveRowsFan = class
+  private
+    FDest: TNNetVolume;
+    FRows: TNNetVolumeList;
+    FFirstElement, FLastElement: integer;
+  public
+    constructor Create(Dest: TNNetVolume; Rows: TNNetVolumeList;
+      FirstElement, LastElement: integer);
+    // Fans the job over fNTL when the strip is large, else runs it inline.
+    procedure Run();
+    // The per-worker job (TNeuralProc): range index of threadnum.
+    procedure InterleaveJob(index, threadnum: integer);
+  end;
+
+  { TInterleaveFan }
+  // Splits TVolume.InterleaveWithXFrom into ranges of X over the neuralthread
+  // pool; ranges write disjoint elements, so the result is the serial one.
+  TInterleaveFan = class
+  private
+    FDest, FOriginal: TNNetVolume;
+  public
+    // Gives Dest its result shape.
+    constructor Create(Dest, Original: TNNetVolume; NewX: integer);
+    // Fans the job over fNTL when the volume is large, else runs it inline.
+    procedure Run();
+    // The per-worker job (TNeuralProc): range index of threadnum.
+    procedure InterleaveJob(index, threadnum: integer);
+  end;
+
   // Q.CopyRowsTransposedTo(0, RowCount, Dst, RowCount), its row ranges fanned
   // by TQuantRowsTransposeFan. Coded by Claude (AI).
   procedure CopyQuant8RowsTransposed(Q: TNNetVolumeQuant8; RowCount: integer;
@@ -26744,6 +26908,16 @@ type
   procedure CopyQuant4RowsAsPairedTransposed(Q: TNNetVolumeQuant4;
     RowCount: integer; PairDst: TNeuralByteArrPtr;
     ScaleDst: TNeuralFloatArrPtr);
+
+  // Dest.InterleaveWithXFrom(Original, NewX) fanned by TInterleaveFan. Not for
+  // code that may run inside a pool job.
+  procedure InterleaveWithXOnPool(Dest, Original: TNNetVolume; NewX: integer);
+
+  // The same transpose for elements FirstElement..LastElement of separate Rows,
+  // written from Dest's first element on; Dest may be longer. Not for code that
+  // may run inside a pool job.
+  procedure InterleaveRowsOnPool(Dest: TNNetVolume; Rows: TNNetVolumeList;
+    FirstElement, LastElement: integer);
 
   // Marks the pK largest of pValues^[pBase + i*pStride] (+ pBias^[i]) in the
   // zeroed pKept; pTopIdx/pTopVal (>= pK entries) end sorted, largest first.
@@ -26767,6 +26941,11 @@ const
   csCAISuperResolutionIsSeparable = true;
 
 implementation
+
+{$IFDEF OpenCL}
+uses
+  neuralhostmemory;
+{$ENDIF}
 
 const
   // Weight rows a convolution's error-only backward scatters per sweep of the
@@ -30034,6 +30213,11 @@ begin
   FActivationOpcode := csActGELU; // tanh approximation
 end;
 
+function TNNetGELU.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetGELU.Compute();
 var
   LocalSize, SizeM1: integer;
@@ -30124,6 +30308,11 @@ constructor TNNetGELUErf.Create();
 begin
   inherited Create();
   FActivationOpcode := csActGELUErf; // exact erf form
+end;
+
+function TNNetGELUErf.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetGELUErf.Compute();
@@ -40405,6 +40594,11 @@ begin
   if Assigned(FKVCacheOwner) then Result := FKVCacheOwner else Result := Self;
 end;
 
+function TNNetFusedSDPA.CanShareHostOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and (ClassType = TNNetFusedSDPA);
+end;
+
 function TNNetFusedSDPA.CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
 var
   MyQKV, OwnerQKV: TNNetConcatBase;
@@ -47999,9 +48193,15 @@ begin
   if FInt8
     then UploadInt8Table(FBufW, FCapW, FBufScales, FCapScales,
            QuantTable.DataPtr, QuantTable.ScalePtr, VocabSize, EmbeddingSize)
-    else FKernel.EnsureWriteBuffer(FBufW, FCapW, W, {DoWrite}true,
-      {pBlocking}true);
+    else FTableWritten := FKernel.WriteBuffer(FKernel.EnsureBuffer(FBufW, FCapW,
+      CL_MEM_READ_WRITE, W.GetMemSize()), W, CL_TRUE) = CL_SUCCESS;
   FWeightCached := true;
+end;
+
+function TNNetEmbeddingCL.DownloadTable(W: TNNetVolume): boolean;
+begin
+  Result := FWeightCached and FTableWritten and
+    (FKernel.ReadBuffer(FBufW, W, CL_TRUE) = CL_SUCCESS);
 end;
 
 // After a borrow, an InvalidateWeightCache on this helper makes the next
@@ -93678,15 +93878,22 @@ begin
       //    FQuantTableInt4.
       //  - a pending build link: the rows are one-element placeholders until
       //    LinkBuildWeightOwner points them at the owner's.
-      //  - the arming call right after ShareOwnerWeightCaches. Any other call
-      //    rebuilds shared caches in place: equal dims never reallocate.
+      //  - the arming call right after ShareOwnerWeightCaches, or before a
+      //    strip upload. Any other call rebuilds shared caches in place: equal
+      //    dims never reallocate.
       if not FQuantInt8 and not FQuantInt4 and not DropsLowMemoryWeightCaches() and
-        not FBuildLinkPending and not FSkipSharedCacheRebuild then
+        not FBuildLinkPending and not FSkipCacheRebuild then
       begin
+        // UploadAndReleaseWeightCaches may have freed their storage.
+        EnsureHostWeights();
+        if not FConcatedWeights.HasData() then FConcatedWeights.UnshareData();
         FNeuronWeightList.ConcatInto(FConcatedWeights);
         if FShouldInterleaveWeights then
         begin
-          FConcatedWInter.InterleaveWithXFrom(FConcatedWeights, FVectorSize);
+          if not FConcatedWInter.HasData() then FConcatedWInter.UnshareData();
+          if FArmingOpenCLWeights
+            then InterleaveWithXOnPool(FConcatedWInter, FConcatedWeights, FVectorSize)
+            else FConcatedWInter.InterleaveWithXFrom(FConcatedWeights, FVectorSize);
         end;
       end;
     end;
@@ -93809,6 +94016,7 @@ begin
   if FLinkedNeurons then exit;      // shared neurons: owner layer decides
   if FNeurons.Count = 0 then exit;
   if FNeurons[0].Weights.Size <= 1 then exit; // nothing to quantize
+  EnsureHostWeights();
   FQuantVectorSize := FNeurons[0].Weights.Size;
   FQuantWSizeX := FNeurons[0].Weights.SizeX;
   FQuantWSizeY := FNeurons[0].Weights.SizeY;
@@ -94589,12 +94797,50 @@ end;
 
 procedure TNNetConvolutionBase.DisableOpenCL();
 begin
+  // The owner of borrowed weights keeps them in OpenCL memory.
+  if not Assigned(FWeightOwner) then EnsureHostWeights();
   inherited DisableOpenCL();
   ReleaseIm2ColKernel();
 end;
 
+procedure TNNetConvolutionBase.SetNumWeightsForAllNeurons(x, y, d: integer);
+var
+  NeuronPos, MaxNeuronPos: integer;
+begin
+  FWeightsNotLoaded := Assigned(FNN) and FNN.FBuildWeightsOnDemand and
+    (not Assigned(FNN.FBuildWeightOwner)) and (not FNN.FBuildQuantInt8) and
+    FPointwise and FLowMemory and (not FIsTrainable) and
+    (not FLinkedNeurons) and FCanSetNumWeightsForAllNeurons and
+    (FNeurons.Count > 0) and NeuralInt8QuantizableClass(Self);
+  if not FWeightsNotLoaded then
+  begin
+    inherited SetNumWeightsForAllNeurons(x, y, d);
+    exit;
+  end;
+  Inc(FWeightElementsSized, int64(FNeurons.Count) * x * y * d);
+  MaxNeuronPos := FNeurons.Count - 1;
+  for NeuronPos := 0 to MaxNeuronPos do
+    FNeurons[NeuronPos].FWeights.ReSizeWithoutData(x, y, d);
+  AfterWeightUpdate();
+  BuildArrNeurons();
+end;
+
+procedure TNNetConvolutionBase.AfterWeightUpdate();
+begin
+  // Several calls may fill one layer: only the last flushes. The sizing comes
+  // here too, without storage.
+  if FWeightsNotLoaded and FNeurons[0].FWeights.HasData() then
+    FWeightsNotLoaded := false;
+  inherited AfterWeightUpdate();
+end;
+
 procedure TNNetConvolutionBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
+  if FWeightsNotLoaded then
+    raise Exception.Create(ClassName + '.EnableOpenCL: layer ' +
+      IntToStr(FLayerIdx) + ' was built without weight storage ' +
+      '(TNNet.BuildWeightsOnDemand) and no weights were loaded into it, or ' +
+      'FlushWeightCache did not end their load.');
   inherited EnableOpenCL(DotProductKernel);
   // The inherited call creates FDotCL only when the size verdict passed, while
   // TNNet.EnableOpenCL reaches every layer: a convolution the verdict left on
@@ -94611,8 +94857,13 @@ begin
   else if FPointwise then
   begin
     if not BorrowOwnerOpenCLWeights(FInputPrepared.Size div FVectorSize) then
+    begin
+      // The owner freed the caches this layer shares: build its own to upload.
+      if (not FConcatedWInter.HasData()) and (not UploadsWeightsInStrips())
+        then AfterWeightUpdate();
       FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize,
         {GroupSizeA=}0, {GroupSizeB=}0, FFP16Active);
+    end;
   end
   else
   begin
@@ -94642,6 +94893,125 @@ begin
   // PrepareInputForConvolutionFast also gives storage if the host builds it.
   if (FQuantInt8 or FQuantInt4) and (not FPointwise) and
     (not ColumnMatrixBuiltOnDevice()) then FInputPrepared.UnshareData();
+  UploadAndReleaseWeightCaches();
+end;
+
+function TNNetConvolutionBase.UploadsWeightsInStrips(): boolean;
+begin
+  // A low-memory host forward reads the neurons, never the concatenated
+  // copies. The class test keeps out descendants with a Compute of their own,
+  // such as TNNetQuaternionConv: it reads both on the host whatever
+  // WillOpenCL says.
+  Result := FNN.FReleaseUploadedHostWeights and FPointwise and FLowMemory and
+    NeuralInt8QuantizableClass(Self) and (not FWeightCachesFromOwner) and
+    OpenCLWeightsShareable();
+end;
+
+function TNNetConvolutionBase.UploadWeightStrips(VBias: TNNetVolume): boolean;
+const
+  // Long enough that the transfer outweighs starting it and the pool, short
+  // enough that the CPU's last-level cache can still hold much of the strip.
+  csStripBytes = 16 * 1024 * 1024;
+  // Whole cache lines of every neuron, so a line is read for one strip only.
+  csWeightsPerCacheLine = 16;
+var
+  Strip: TNNetVolume;
+  NeuronCount, WeightCount, WeightsPerStrip: integer;
+  FirstWeight, LastWeight, ElementCount: integer;
+  StartTime: double;
+begin
+  NeuronCount := FNeuronWeightList.Count;
+  WeightCount := FNeuronWeightList[0].Size;
+  Result := FDotCL.BeginResidentWeightUpload(NeuronCount * WeightCount, VBias);
+  WeightsPerStrip := csWeightsPerCacheLine * Max(1, csStripBytes div
+    (int64(NeuronCount) * csWeightsPerCacheLine * csNeuralFloatSize));
+  FirstWeight := 0;
+  // Weight w of neuron n is element w * NeuronCount + n in OpenCL memory.
+  while Result and (FirstWeight < WeightCount) do
+  begin
+    LastWeight := Min(WeightCount - FirstWeight, WeightsPerStrip) +
+      FirstWeight - 1;
+    ElementCount := (LastWeight - FirstWeight + 1) * NeuronCount;
+    StartTime := Now();
+    Strip := FNN.WeightUploadStrip(ElementCount);
+    InterleaveRowsOnPool(Strip, FNeuronWeightList, FirstWeight, LastWeight);
+    if FNN.FLayerProfiling then
+      FNN.FOpenCLArmingWeightPrepTime := FNN.FOpenCLArmingWeightPrepTime +
+        (Now() - StartTime);
+    Result := FDotCL.UploadResidentWeightRange(FirstWeight * NeuronCount,
+      ElementCount, Strip.DataPtr);
+    FirstWeight := LastWeight + 1;
+  end;
+end;
+
+// A failed upload leaves the neurons' weights on the host and the update flag
+// set, so the next borrower or forward uploads again.
+procedure TNNetConvolutionBase.UploadAndReleaseWeightCaches();
+var
+  NeuronPos, MaxNeuronPos: integer;
+begin
+  if (not UploadsWeightsInStrips()) or (not Assigned(LendOpenCLWeights()))
+    then exit;
+  FConcatedWeights.ReleaseData();
+  FConcatedWInter.ReleaseData();
+  // Borrowed neurons are the owner's to free.
+  if FLinkedNeurons then exit;
+  MaxNeuronPos := FNeurons.Count - 1;
+  for NeuronPos := 0 to MaxNeuronPos do
+    FNeurons[NeuronPos].FWeights.ReleaseData();
+  FNN.CountReleasedHostBytes(int64(MaxNeuronPos + 1) *
+    FNeurons[0].FWeights.GetMemSize());
+end;
+
+procedure TNNetConvolutionBase.EnsureHostWeights();
+const
+  csNeuronsPerBlock = 64;
+var
+  Downloaded: TNNetVolume;
+  FirstNeuron, LastNeuron, MaxNeuronPos, NeuronPos: integer;
+  WeightPos, MaxWeightPos, RowBase: integer;
+  Source: TDotProductSharedKernel;
+begin
+  if FQuantInt8 or FQuantInt4 or (FNeurons.Count = 0) or
+    FNeurons[0].FWeights.HasData() then exit;
+  MaxNeuronPos := FNeurons.Count - 1;
+  if FWeightsNotLoaded then
+  begin
+    for NeuronPos := 0 to MaxNeuronPos do
+      FNeurons[NeuronPos].FWeights.UnshareData();
+    exit;
+  end;
+  // Only an owner frees the neurons it lends, so its buffer has them.
+  if Assigned(FWeightOwner) then Source := FWeightOwner.FDotCL
+  else Source := FDotCL;
+  MaxWeightPos := FNeurons[0].FWeights.Size - 1;
+  Downloaded := TNNetVolume.Create(MaxWeightPos + 1, 1, MaxNeuronPos + 1);
+  try
+    if not (Assigned(Source) and Source.DownloadResidentWeights(Downloaded)) then
+      raise Exception.Create(ClassName + '.EnsureHostWeights: layer ' +
+        IntToStr(FLayerIdx) + ' keeps its weights in OpenCL memory only ' +
+        '(TNNet.ReleaseUploadedHostWeights), and they could not be read back.');
+    for NeuronPos := 0 to MaxNeuronPos do
+      FNeurons[NeuronPos].FWeights.UnshareData();
+    // Weight w of neuron n is element w * neurons + n; blocks of neurons keep
+    // the scattered side in the CPU cache.
+    FirstNeuron := 0;
+    while FirstNeuron <= MaxNeuronPos do
+    begin
+      LastNeuron := Min(FirstNeuron + csNeuronsPerBlock - 1, MaxNeuronPos);
+      RowBase := 0;
+      for WeightPos := 0 to MaxWeightPos do
+      begin
+        for NeuronPos := FirstNeuron to LastNeuron do
+          FArrNeurons[NeuronPos].FWeights.FData[WeightPos] :=
+            Downloaded.FData[RowBase + NeuronPos];
+        Inc(RowBase, MaxNeuronPos + 1);
+      end;
+      Inc(FirstNeuron, csNeuronsPerBlock);
+    end;
+  finally
+    Downloaded.Free;
+  end;
 end;
 
 function TNNetConvolutionBase.OpenCLWeightsShareable(): boolean;
@@ -94654,6 +95024,7 @@ end;
 function TNNetConvolutionBase.LendOpenCLWeights(): TDotProductSharedKernel;
 var
   BiasVol: TNNetVolume;
+  Uploaded: boolean;
 begin
   Result := nil;
   if (not FHasOpenCL) or (not Assigned(FDotCL)) or
@@ -94661,7 +95032,10 @@ begin
   if FAfterWeightUpdateHasBeenCalled then
   begin
     if FSuppressBias = 0 then BiasVol := OpenCLBiasOperand() else BiasVol := nil;
-    if not FDotCL.UploadResidentWeights(FConcatedWInter, BiasVol) then exit;
+    if FConcatedWInter.HasData()
+      then Uploaded := FDotCL.UploadResidentWeights(FConcatedWInter, BiasVol)
+      else Uploaded := UploadWeightStrips(BiasVol);
+    if not Uploaded then exit;
     FAfterWeightUpdateHasBeenCalled := false;
   end;
   Result := FDotCL;
@@ -94683,6 +95057,9 @@ begin
   if (not Assigned(FWeightOwner)) or (FWeightOwner.ClassType <> ClassType) or
     (not OpenCLWeightsShareable()) then exit;
   OwnerDotCL := TNNetConvolutionBase(FWeightOwner).LendOpenCLWeights();
+  // The owner's net is not arming: a strip upload now left its buffer there.
+  if Assigned(FWeightOwner.FNN) and (FWeightOwner.FNN <> FNN) then
+    FreeAndNil(FWeightOwner.FNN.FWeightUploadStrip);
   if not Assigned(OwnerDotCL) then exit;
   Result := FDotCL.PrepareForComputeBorrowingWeights(OwnerDotCL, pNumBs,
     FVectorSize, FFP16Active);
@@ -94769,7 +95146,15 @@ begin
       FShouldConcatWeights := true;
       // The TimedAfterWeightUpdate below fills these unless they are the
       // owner's, which it then leaves alone.
-      if ShareOwnerWeightCaches() then FSkipSharedCacheRebuild := true
+      if ShareOwnerWeightCaches() then FSkipCacheRebuild := true
+      else if UploadsWeightsInStrips() then
+      begin
+        // Before FDotCL's buffer, maybe their only copy, is replaced.
+        EnsureHostWeights();
+        FConcatedWeights.ReSizeWithoutData(FNeuronWeightList.Count, 1, FNeuronWeightList[0].Size);
+        FConcatedWInter.ReSizeWithoutData(FNeuronWeightList[0].Size, 1, FNeuronWeightList.Count);
+        FSkipCacheRebuild := true;
+      end
       else
       begin
         FConcatedWeights.ReSize(FNeuronWeightList.Count, 1, FNeuronWeightList[0].Size);
@@ -94777,11 +95162,18 @@ begin
       end;
     end;
   end;
+  FArmingOpenCLWeights := true;
   try
     TimedAfterWeightUpdate();
   finally
-    FSkipSharedCacheRebuild := false;
+    FArmingOpenCLWeights := false;
+    FSkipCacheRebuild := false;
   end;
+end;
+
+function TNNetLayerConcatedWeights.UploadsWeightsInStrips(): boolean;
+begin
+  Result := false;
 end;
 
 // The owner must be an inference layer armed in OpenCL with both caches
@@ -97298,6 +97690,9 @@ var
 begin
   if (BaseLayer = nil) or (ADown = nil) or (BUp = nil) then
     FErrorProc('MergeLoRA requires non-nil BaseLayer, ADown and BUp layers.');
+  BaseLayer.EnsureHostWeights();
+  ADown.EnsureHostWeights();
+  BUp.EnsureHostWeights();
   Rank := ADown.Neurons.Count;
   if Rank < 1 then
     FErrorProc('MergeLoRA: ADown has no neurons (Rank=' + IntToStr(Rank) + ').');
@@ -124438,11 +124833,21 @@ var
   NeuronCount, NeuronBytes, MaxPositionPos, PositionIdx: integer;
 begin
   NeuronCount := FNeurons.Count;
-  FOutputRaw.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
+  // Every forward: the liveness plan may have moved FOutput to other storage.
+  if WritesSharedOutput() and
+    ({$IFNDEF FPC}@{$ENDIF}FActivationFn = @Identity)
+    then FOutputRaw.ShareDataWith(FOutput, {pAdoptShape=}true)
+    else FOutputRaw.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
   if FSuppressBias <> 0 then exit;
   // A layer whose weights never went through AfterWeightUpdate has no
   // FNeuronBias yet; BuildBiasOutput reads the neurons' biases.
   if FNeuronBias.Size <> NeuronCount then BuildBiasOutput();
+  if WritesSharedOutput() then
+  begin
+    FBiasOutput.ReSize(1, 1, 1);
+    FBiasOutputStale := true;
+    exit;
+  end;
   if (not FBiasOutputStale) and (FBiasOutput.Size = FOutputRaw.Size) then exit;
   FBiasOutput.ReSize(FOutputSizeX, FOutputSizeY, NeuronCount);
   NeuronBytes := NeuronCount * csNeuralFloatSize;
@@ -124451,6 +124856,49 @@ begin
     Move(FNeuronBias.FData[0], FBiasOutput.FData[PositionIdx * NeuronCount],
       NeuronBytes);
   FBiasOutputStale := false;
+end;
+
+function TNNetConvolution.WritesSharedOutput(): boolean;
+begin
+  Result := Assigned(FNN) and FNN.FShareHostOutputsByLiveness and
+    CanShareHostOutput();
+end;
+
+procedure TNNetConvolution.AddBiasToHostOutput();
+begin
+  if FSuppressBias <> 0 then exit;
+  if WritesSharedOutput()
+    then AddNeuronBiasToRange(0, FOutputSizeX * FOutputSizeY - 1)
+    else FOutputRaw.Add(FBiasOutput);
+end;
+
+procedure TNNetConvolution.AddNeuronBiasToRange(FirstPosition,
+  LastPosition: integer);
+const
+  // Below it a plain loop is faster than one TNNetVolume.Add per position.
+  csMinNeuronsForAdd = 8;
+var
+  PositionIdx, NeuronCount, NeuronIdx, MaxNeuronPos: integer;
+  OutputPtr: TNeuralFloatPtr;
+begin
+  NeuronCount := FNeurons.Count;
+  if NeuronCount < csMinNeuronsForAdd then
+  begin
+    MaxNeuronPos := NeuronCount - 1;
+    OutputPtr := FOutputRaw.GetRawPtr(FirstPosition * NeuronCount);
+    for PositionIdx := FirstPosition to LastPosition do
+    begin
+      for NeuronIdx := 0 to MaxNeuronPos do
+      begin
+        OutputPtr^ := OutputPtr^ + FNeuronBias.FData[NeuronIdx];
+        Inc(OutputPtr);
+      end;
+    end;
+    exit;
+  end;
+  for PositionIdx := FirstPosition to LastPosition do
+    TNNetVolume.Add(FOutputRaw.GetRawPtr(PositionIdx * NeuronCount),
+      FNeuronBias.DataPtr, NeuronCount);
 end;
 
 procedure TNNetConvolutionAbstract.RefreshCalculatePrevLayerError();
@@ -124639,7 +125087,7 @@ begin
   end;
 
   FOutputRaw.InterleavedDotProduct(FConcatedWInter, FInputPrepared, FVectorSize);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -124774,7 +125222,7 @@ begin
       SliceLast  := base + FinRange;
       if FSuppressBias = 0 then
         TNNetVolume.Add(FOutputRaw.GetRawPtr(SliceFirst),
-          FBiasOutput.GetRawPtr(SliceFirst), SliceLast - SliceFirst + 1);
+          FNeuronBias.GetRawPtr(StartRange), SliceLast - SliceFirst + 1);
       ApplyActivationFunctionToOutputRange(SliceFirst, SliceLast);
     end;
     exit;
@@ -124858,7 +125306,8 @@ begin
   // the slice fully self-contained.
   if FSuppressBias = 0 then
   begin
-    TNNetVolume.Add(FOutputRaw.GetRawPtr(FirstElem),
+    if WritesSharedOutput() then AddNeuronBiasToRange(StartRange, FinRange)
+    else TNNetVolume.Add(FOutputRaw.GetRawPtr(FirstElem),
       FBiasOutput.GetRawPtr(FirstElem), LastElem - FirstElem + 1);
   end;
   ApplyActivationFunctionToOutputRange(FirstElem, LastElem);
@@ -125024,7 +125473,10 @@ begin
     begin
       FErrorProc('Error at TNNetConvolution.ComputeOpenCL: ' + IntToStr(FConcatedWInter.Size));
       AfterWeightUpdate();
-    end;
+    end
+    // The strip upload failed while arming.
+    else if FAfterWeightUpdateHasBeenCalled and
+      (not FConcatedWInter.HasData()) then AfterWeightUpdate();
     InputAVolume := FConcatedWInter;
   end
   else
@@ -125091,7 +125543,7 @@ begin
     FOutputOnRAM := true;
     PrepareHostOutput();
     FDotCL.FinishAndLoadResult(FOutputRaw, GetDotCLWaitBeta());
-    if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+    AddBiasToHostOutput();
     ApplyActivationFunctionToOutput();
   end;
 end;
@@ -125168,7 +125620,7 @@ begin
     FDotCL.FinishAndLoadResult(FOutputRaw, GetDotCLWaitBeta());
     FOutputOnOpenCL := false;
     FOutputOnRAM := true;
-    if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+    AddBiasToHostOutput();
     ApplyActivationFunctionToOutput();
   end;
 end;
@@ -125177,14 +125629,14 @@ end;
 procedure TNNetConvolution.ComputeCPU();
 begin
   FOutputRaw.DotProducts(FNeurons.Count, FOutputSizeX * FOutputSizeY, FVectorSize, FConcatedWeights, FInputPrepared);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
 procedure TNNetConvolution.ComputeTiledCPU();
 begin
   FOutputRaw.DotProductsTiled(FNeurons.Count, FOutputSizeX * FOutputSizeY, FVectorSize, FConcatedWeights, FInputPrepared, FTileSizeD, FTileSizeX);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -125263,7 +125715,7 @@ begin
   DotProductsQuantInt8Input({BStart}0,
     {BFinish}FOutputSizeX * FOutputSizeY - 1, {AStart}0,
     {AFinish}FNeurons.Count - 1);
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -125885,7 +126337,7 @@ begin
     end;
   end;
 
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -126151,7 +126603,7 @@ begin
     end;
   end;
 
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
   // Only the M-stage ran on the device: the output transform, the bias-add and
   // the activation above all wrote FOutput on the host, so this pass publishes
@@ -126171,6 +126623,16 @@ begin
   // (PrepareChunkedForward) runs byte-identical setup. Does NOT gather the
   // im2col (PrepareInputForConvolutionFast): Compute()'s OpenCL branch skips it
   // when the device builds FInputPrepared, so the caller owns that step.
+  {$IFDEF OpenCL}
+  if not WillOpenCL() then
+  begin
+    EnsureHostWeights();
+    // SetTrainable can end low memory after UploadAndReleaseWeightCaches freed
+    // the copies the faster host forward reads.
+    if (not FConcatedWeights.HasData()) and (not ActiveLowMemory()) then
+      AfterWeightUpdate();
+  end;
+  {$ENDIF}
   RefreshCalculatePrevLayerError();
   // The OpenCL gather (cai_im2col of a bound source, or the implicit GEMM)
   // pads the source itself, so FInputCopy is neither built nor read.
@@ -126253,7 +126715,7 @@ procedure TNNetConvolution.Compute();
       FOutputRaw.DotProductsTiledInt8(FNeurons.Count,
         FOutputSizeX * FOutputSizeY, FVectorSize, FQuantTable,
         FInputPrepared, FTileSizeD, FTileSizeX);
-      if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+      AddBiasToHostOutput();
       ApplyActivationFunctionToOutput();
     end
     else if ActiveLowMemory() then
@@ -128732,6 +129194,8 @@ begin
   // FEmbeddingCL owns the buffer the output may still be sitting in, so bring it
   // back to RAM while that handle is alive.
   ForceOutputOnRAM();
+  // The owner of a borrowed table keeps it in OpenCL memory.
+  if not Assigned(FWeightOwner) then EnsureHostWeights();
   inherited DisableOpenCL();
   FreeAndNil(FEmbeddingCL);
 end;
@@ -128740,6 +129204,32 @@ procedure TNNetEmbedding.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   FHasOpenCL := true;
   ArmEmbeddingCL();
+  if (not FNN.FReleaseUploadedHostWeights) or FQuantInt8 or FIsTrainable or
+    FLinkedNeurons then exit;
+  EnsureOpenCLTableResident();
+  if not FEmbeddingCL.FTableWritten then exit;
+  FNeurons[0].FWeights.ReleaseData();
+  FNN.CountReleasedHostBytes(FNeurons[0].FWeights.GetMemSize());
+end;
+
+procedure TNNetEmbedding.EnsureHostWeights();
+var
+  Table: TNNetVolume;
+  Source: TNNetEmbeddingCL;
+begin
+  if FQuantInt8 or (FNeurons.Count = 0) or
+    FNeurons[0].FWeights.HasData() then exit;
+  // Only an owner frees the table it lends, so its buffer has it.
+  if Assigned(FWeightOwner) then
+    Source := TNNetEmbedding(FWeightOwner).FEmbeddingCL
+  else Source := FEmbeddingCL;
+  Table := FNeurons[0].FWeights;
+  Table.UnshareData();
+  if Assigned(Source) and Source.DownloadTable(Table) then exit;
+  Table.ReleaseData();
+  raise Exception.Create(ClassName + '.EnsureHostWeights: layer ' +
+    IntToStr(FLayerIdx) + ' keeps its table in OpenCL memory only ' +
+    '(TNNet.ReleaseUploadedHostWeights), and it could not be read back.');
 end;
 
 procedure TNNetEmbedding.ArmEmbeddingCL();
@@ -128797,6 +129287,7 @@ end;
 procedure TNNetEmbedding.EnsureOpenCLTableResident();
 begin
   if not Assigned(FEmbeddingCL) then exit;
+  if not FEmbeddingCL.FWeightCached then EnsureHostWeights();
   FEmbeddingCL.EnsureTableResident(FNeurons[0].Weights, FQuantTable,
     FVocabSize, FEmbeddingSize);
 end;
@@ -128843,6 +129334,8 @@ end;
 // drops that resident copy so the next forward re-uploads the new table.
 procedure TNNetEmbedding.AfterWeightUpdate();
 begin
+  // Before the copy in OpenCL memory is dropped: it may be the only one.
+  if not Assigned(FWeightOwner) then EnsureHostWeights();
   inherited AfterWeightUpdate();
   // QuantizeWeightsInt8 / DequantizeWeightsInt8 report through here too, and
   // they change which entry point the gather needs.
@@ -128874,6 +129367,7 @@ begin
     then FTokenRows[CntToken] := CurrentToken
     else FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
   end;
+  EnsureOpenCLTableResident();
   FEmbeddingCL.Gather(FNeurons[0].Weights, FQuantTable, FTokenRows, FOutput,
     FPrevLayer.Output.Size, FEmbeddingSize, FVocabSize,
     PositionalTableForOpenCL());
@@ -128907,6 +129401,7 @@ begin
   if (Self.ClassType <> TNNetEmbedding) and
      (Self.ClassType <> TNNetTokenAndPositionalEmbedding) then exit;
   if FNeurons.Count = 0 then exit;
+  EnsureHostWeights();
   W := FNeurons[0].Weights;
   if W.Size <> FVocabSize * FEmbeddingSize then
   begin
@@ -129123,6 +129618,7 @@ begin
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
+  EnsureHostWeights();
   LocalWeights := FNeurons[0].Weights;
   {$IFDEF Debug}
   if FEmbeddingSize=0 then
@@ -129559,6 +130055,7 @@ begin
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
+  EnsureHostWeights();
   LocalWeights := FNeurons[0].Weights;
   {$IFDEF Debug}
   if FEmbeddingSize=0 then
@@ -129845,6 +130342,7 @@ begin
   end;
   if FDotProductKernel <> nil then FDotProductKernel.Free;
   ReleaseBorrowedOpenCLContext();
+  FWeightUploadStrip.Free;
   // The list tracks helper objects it does not own; FLayers freed them above.
   if Assigned(FOpenCLOwned) then FOpenCLOwned.Free;
   FPrivateQueueKernels.Free;
@@ -130492,6 +130990,7 @@ var
   DoublingFound: boolean;
   RangeStr: string;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Restored := false;
@@ -135694,6 +136193,7 @@ var
   NumClassesM1, NM1, DM1: integer;
   LastLayerIdx: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   try
@@ -136516,6 +137016,7 @@ var
   ShapeStr, Bar: string;
   LastLayerIdx, BinsM1: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   try
@@ -137561,6 +138062,7 @@ var
   Neurons: TNNetNeuronList;
   VPtr, UPtr: TNeuralFloatArrPtr;
 begin
+  if Assigned(Layer) then Layer.EnsureHostWeights();
   Result := 0;
   if Layer = nil then Exit;
   Neurons := Layer.Neurons;
@@ -137637,6 +138139,7 @@ var
   Neurons: TNNetNeuronList;
   VPtr, UPtr: TNeuralFloatArrPtr;
 begin
+  if Assigned(Layer) then Layer.EnsureHostWeights();
   Result := 0;
   if Layer = nil then Exit;
   Neurons := Layer.Neurons;
@@ -137726,6 +138229,7 @@ var
   MinR, MaxR, RRange, BinLo, BinHi: TNeuralFloat;
   MaxBin, BarLen: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -138073,6 +138577,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -140633,6 +141138,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snapshot := '';
@@ -141117,6 +141623,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snapshot := '';
@@ -141415,6 +141922,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   NetB := nil;
@@ -141813,6 +142321,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   NetB := nil;
@@ -142603,6 +143112,7 @@ var
   Wv, TgtVol, BaseVol: TNNetVolume;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -143042,6 +143552,7 @@ var
   AllAbs: array of TNeuralFloat;
   Threshold: TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := 0;
   if Sparsity <= 0 then
   begin
@@ -143252,6 +143763,7 @@ var
   KneeSparsity: TNeuralFloat;
   LayerAbs: array of TNeuralFloat;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   SetLength(Baseline, 0);
@@ -145780,6 +146292,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snap := '';
@@ -150704,6 +151217,8 @@ var
 {$ENDIF}
 begin
   {$IFDEF OpenCL}
+  // Before the input layer keeps a copy for the next forward.
+  RefuseUnfinishedOpenCLArming('TNNet.ComputeFromLayerOutput');
   // An EndLayerIdx before FromLayerIdx takes the host route, which reports it
   // without leaving a copy armed for the next forward.
   if (FLayers.Count > FromLayerIdx + 1) and
@@ -152403,8 +152918,13 @@ begin
   PlanOpenCLResidualFusion({pPlan=}false);
   for LayerCnt := 0 to LastLayerIdx do
   begin
+    // A layer an unfinished arming never came to may have no weights yet, which
+    // its DisableOpenCL would try to read back.
+    if FOpenCLArmingUnfinished and (not FLayers[LayerCnt].FHasOpenCL)
+      then continue;
     FLayers[LayerCnt].DisableOpenCL();
   end;
+  FreeAndNil(FWeightUploadStrip);
   // Every helper the layer loop released has deregistered itself by now, so a
   // survivor means its owning layer has no DisableOpenCL override. Report it
   // rather than free it: the owner's field would keep pointing at freed memory
@@ -152428,6 +152948,36 @@ begin
   end;
   if Assigned(FDotProductKernel) then FreeAndNil(FDotProductKernel);
   ReleaseBorrowedOpenCLContext();
+  FOpenCLArmingUnfinished := false;
+end;
+
+// The rows are small blocks, whose pages the C library keeps. Returning them
+// walks its whole heap, so that is done once per csBytesPerReturn.
+procedure TNNet.CountReleasedHostBytes(Bytes: int64);
+const
+  csBytesPerReturn = 256 * 1024 * 1024;
+begin
+  Inc(FReleasedHostBytes, Bytes);
+  if FReleasedHostBytes >= csBytesPerReturn then ReturnReleasedHostBytes();
+end;
+
+function TNNet.WeightUploadStrip(ElementCount: integer): TNNetVolume;
+begin
+  if not Assigned(FWeightUploadStrip) then
+    FWeightUploadStrip := TNNetVolume.Create();
+  if FWeightUploadStrip.Size < ElementCount then
+  begin
+    FWeightUploadStrip.ReSizeWithoutData(ElementCount, 1, 1);
+    FWeightUploadStrip.AllocateData(ElementCount);
+  end;
+  Result := FWeightUploadStrip;
+end;
+
+procedure TNNet.ReturnReleasedHostBytes();
+begin
+  if FReleasedHostBytes = 0 then exit;
+  FReleasedHostBytes := 0;
+  ReturnFreedHostMemory();
 end;
 
 procedure TNNet.ReleaseBorrowedOpenCLContext();
@@ -152440,9 +152990,6 @@ end;
 
 procedure TNNet.EnableOpenCLInContextOf(Owner: TNNet;
   pHasSharedKernel: boolean = true);
-var
-  LayerCnt: integer;
-  LastLayerIdx: integer;
 begin
   if (not Assigned(Owner)) or (Owner = Self) or
     (not Assigned(Owner.FDotProductKernel)) or
@@ -152453,6 +153000,7 @@ begin
       'call its EnableOpenCL first.');
     exit;
   end;
+  Owner.RefuseUnfinishedOpenCLArming('EnableOpenCLInContextOf(Owner)');
   if Assigned(FDotProductKernel) then DisableOpenCL();
   FHasSharedKernel := pHasSharedKernel;
   // Own command queue (pSharedQueue false): the two nets enqueue independently.
@@ -152466,21 +153014,14 @@ begin
   clRetainProgram(Owner.FDotProductKernel.Prog);
   FBorrowedOpenCLContext := Owner.FDotProductKernel.Context;
   FBorrowedOpenCLProgram := Owner.FDotProductKernel.Prog;
-  LastLayerIdx := GetLastLayerIdx();
-  for LayerCnt := 0 to LastLayerIdx do
-  begin
-    FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
-  end;
-  PlanOpenCLResidualFusion({pPlan=}true);
-  PlanOpenCLOutputSharing();
+  StartOpenCLArming();
+  FinishOpenCLArmingOrDisable();
 end;
 
-procedure TNNet.EnableOpenCL(platform_id: cl_platform_id;
-  device_id: cl_device_id; pHasSharedKernel:boolean = true);
-var
-  LayerCnt: integer;
-  LastLayerIdx: integer;
+function TNNet.BeginOpenCLArming(platform_id: cl_platform_id;
+  device_id: cl_device_id; pHasSharedKernel: boolean = true): boolean;
 begin
+  Result := false;
   // Arming twice without a DisableOpenCL in between could get a SECOND context
   // while FSharedKernels still handed out handles bound to the first one, and
   // every enqueue mixing the two fails with CL_INVALID_CONTEXT. Undo the first
@@ -152503,13 +153044,118 @@ begin
     FreeAndNil(FDotProductKernel);
     exit;
   end;
+  StartOpenCLArming();
+  Result := true;
+end;
+
+procedure TNNet.StartOpenCLArming();
+var
+  LayerCnt, LastLayerIdx: integer;
+begin
   LastLayerIdx := GetLastLayerIdx();
   for LayerCnt := 0 to LastLayerIdx do
+    FLayers[LayerCnt].FReachedByOpenCLArming := false;
+  FOpenCLArmingUnfinished := true;
+end;
+
+procedure TNNet.ArmOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+var
+  LayerCnt: integer;
+  Layer, Owner: TNNetLayer;
+
+  procedure Refuse(const Reason: string);
   begin
-    FLayers[LayerCnt].EnableOpenCL(FDotProductKernel);
+    raise Exception.Create('TNNet.ArmOpenCLLayers(' + IntToStr(FirstLayerIdx) +
+      ', ' + IntToStr(LastLayerIdx) + '): ' + Reason);
   end;
+
+begin
+  if not FOpenCLArmingUnfinished then
+    Refuse('call BeginOpenCLArming first.');
+  // LastLayerIdx = FirstLayerIdx - 1 is the empty range, as in a net without layers.
+  if (FirstLayerIdx < 0) or (LastLayerIdx > GetLastLayerIdx()) or
+    (LastLayerIdx < FirstLayerIdx - 1) then
+    Refuse('not a range of layers 0 to ' + IntToStr(GetLastLayerIdx()) + '.');
+  for LayerCnt := FirstLayerIdx to LastLayerIdx do
+  begin
+    Layer := FLayers[LayerCnt];
+    if Layer.FReachedByOpenCLArming then
+      Refuse('layer ' + IntToStr(LayerCnt) + ' is already armed.');
+    // Armed before its owner it would upload a second copy of the weights.
+    Owner := Layer.FWeightOwner;
+    if Assigned(Owner) and (Owner.FNN = Self) and
+      (Owner.FLayerIdx < FirstLayerIdx) and
+      (not Owner.FReachedByOpenCLArming) then
+      Refuse('layer ' + IntToStr(LayerCnt) + ' borrows the weights of layer ' +
+        IntToStr(Owner.FLayerIdx) + ', which must be armed first.');
+  end;
+  ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx);
+end;
+
+procedure TNNet.ArmRemainingOpenCLLayers(FirstLayerIdx, LastLayerIdx: integer);
+var
+  LayerCnt: integer;
+  Layer: TNNetLayer;
+begin
+  try
+    for LayerCnt := FirstLayerIdx to LastLayerIdx do
+    begin
+      Layer := FLayers[LayerCnt];
+      if Layer.FReachedByOpenCLArming then continue;
+      Layer.EnableOpenCL(FDotProductKernel);
+      Layer.FReachedByOpenCLArming := true;
+    end;
+  except
+    FreeAndNil(FWeightUploadStrip);
+    raise;
+  end;
+end;
+
+procedure TNNet.FinishOpenCLArming();
+begin
+  if not FOpenCLArmingUnfinished then exit;
+  ArmRemainingOpenCLLayers(0, GetLastLayerIdx());
+  FreeAndNil(FWeightUploadStrip);
+  ReturnReleasedHostBytes();
   PlanOpenCLResidualFusion({pPlan=}true);
   PlanOpenCLOutputSharing();
+  FOpenCLArmingUnfinished := false;
+end;
+
+procedure TNNet.FinishOpenCLArmingOrDisable();
+
+  procedure TryDisable();
+  begin
+    try
+      DisableOpenCL();
+    except
+      // Weights in OpenCL memory only: the net stays unfinished.
+      on Exception do ;
+    end;
+  end;
+
+begin
+  try
+    FinishOpenCLArming();
+  except
+    TryDisable();
+    raise;
+  end;
+end;
+
+procedure TNNet.RefuseUnfinishedOpenCLArming(const Caller: string);
+begin
+  if FOpenCLArmingUnfinished then
+    raise Exception.Create(Caller + ': the arming of this net for OpenCL is ' +
+      'not finished; call FinishOpenCLArming or DisableOpenCL first.');
+end;
+
+procedure TNNet.EnableOpenCL(platform_id: cl_platform_id;
+  device_id: cl_device_id; pHasSharedKernel:boolean = true);
+begin
+  // The finish arms every layer no range had: here all of them.
+  if BeginOpenCLArming(platform_id, device_id, pHasSharedKernel) then
+    FinishOpenCLArmingOrDisable();
 end;
 
 function TNNet.OpenCLEnabled(): boolean;
@@ -153188,6 +153834,10 @@ begin
   for LayerCnt := 0 to LastLayerIdx do
   begin
     LayerOutput := FLayers[LayerCnt].FOutput;
+    // A convolution's FOutputRaw may be this storage (PrepareHostOutput).
+    if LayerOutput.HasData() and
+      (FLayers[LayerCnt].FOutputRaw.DataPtr = LayerOutput.DataPtr) then
+      FLayers[LayerCnt].FOutputRaw.ReSize(0, 0, 0);
     if not KeepStorage then
     begin
       if IsHostOutputPlanned(FLayers[LayerCnt]) then LayerOutput.ReleaseData();
@@ -153306,6 +153956,9 @@ procedure TNNet.PrepareForwardPass(FromLayerIdx: integer);
 var
   HasSharedOutputs: boolean;
 begin
+  {$IFDEF OpenCL}
+  RefuseUnfinishedOpenCLArming('TNNet.Compute');
+  {$ENDIF}
   if FShareHostOutputsByLiveness or (FHostOutputPlanLayerCount >= 0) then
     PlanHostOutputSharing();
   if FromLayerIdx > 0 then
@@ -153611,10 +154264,22 @@ begin
       TNeuralByteArrPtr(FCodesDst), FScaleDst, FRowCount);
 end;
 
-procedure TQuantRowsTransposeFan.Run();
+// Runs a transposing job over fNTL, or inline when Bytes is small.
+procedure RunTransposeJob(Job: TNeuralProc; Bytes: int64);
 const
   // Below ~8 MB the pool dispatch costs more than the copy saves.
   cParallelTransposeMinBytes = 8 * 1024 * 1024;
+begin
+  if (Bytes >= cParallelTransposeMinBytes) and (NeuralDefaultThreadCount > 1) then
+  begin
+    CreateNeuralThreadListIfRequired();
+    fNTL.StartProc(Job);
+  end
+  else
+    Job(0, 1);
+end;
+
+procedure TQuantRowsTransposeFan.Run();
 var
   Job: TNeuralProc;
   RowBytes: integer;
@@ -153629,14 +154294,85 @@ begin
     Job := {$IFDEF FPC}@Quant4Job{$ELSE}Quant4Job{$ENDIF};
     RowBytes := FQuant4.PackedRowBytes;
   end;
-  if (Int64(FRowCount) * RowBytes >= cParallelTransposeMinBytes) and
-    (NeuralDefaultThreadCount > 1) then
-  begin
-    CreateNeuralThreadListIfRequired();
-    fNTL.StartProc(Job);
-  end
-  else
-    Job(0, 1);
+  RunTransposeJob(Job, Int64(FRowCount) * RowBytes);
+end;
+
+constructor TInterleaveFan.Create(Dest, Original: TNNetVolume; NewX: integer);
+var
+  NewDepth: integer;
+begin
+  inherited Create();
+  FDest := Dest;
+  FOriginal := Original;
+  NewDepth := Original.Size div NewX;
+  Dest.ReSize(Original.Size div NewDepth, 1, NewDepth);
+end;
+
+procedure TInterleaveFan.InterleaveJob(index, threadnum: integer);
+var
+  FirstX, LastX: integer;
+begin
+  TNeuralThreadList.CalculateWorkingRange(index, threadnum, FDest.SizeX,
+    FirstX, LastX);
+  FDest.InterleaveRangeFrom(FOriginal, FirstX, LastX);
+end;
+
+procedure TInterleaveFan.Run();
+begin
+  RunTransposeJob({$IFDEF FPC}@InterleaveJob{$ELSE}InterleaveJob{$ENDIF},
+    FDest.GetMemSize());
+end;
+
+procedure InterleaveWithXOnPool(Dest, Original: TNNetVolume; NewX: integer);
+var
+  Fan: TInterleaveFan;
+begin
+  Fan := TInterleaveFan.Create(Dest, Original, NewX);
+  try
+    Fan.Run();
+  finally
+    Fan.Free;
+  end;
+end;
+
+constructor TInterleaveRowsFan.Create(Dest: TNNetVolume; Rows: TNNetVolumeList;
+  FirstElement, LastElement: integer);
+begin
+  inherited Create();
+  FDest := Dest;
+  FRows := Rows;
+  FFirstElement := FirstElement;
+  FLastElement := LastElement;
+end;
+
+procedure TInterleaveRowsFan.InterleaveJob(index, threadnum: integer);
+var
+  FirstRow, LastRow: integer;
+begin
+  TNeuralThreadList.CalculateWorkingRange(index, threadnum, FRows.Count,
+    FirstRow, LastRow);
+  FRows.InterleaveRangeInto(FDest, FFirstElement, FLastElement, FirstRow,
+    LastRow);
+end;
+
+procedure TInterleaveRowsFan.Run();
+begin
+  RunTransposeJob({$IFDEF FPC}@InterleaveJob{$ELSE}InterleaveJob{$ENDIF},
+    int64(FRows.Count) * (FLastElement - FFirstElement + 1) *
+    csNeuralFloatSize);
+end;
+
+procedure InterleaveRowsOnPool(Dest: TNNetVolume; Rows: TNNetVolumeList;
+  FirstElement, LastElement: integer);
+var
+  Fan: TInterleaveRowsFan;
+begin
+  Fan := TInterleaveRowsFan.Create(Dest, Rows, FirstElement, LastElement);
+  try
+    Fan.Run();
+  finally
+    Fan.Free;
+  end;
 end;
 
 procedure CopyQuant8RowsTransposed(Q: TNNetVolumeQuant8; RowCount: integer;
@@ -153973,6 +154709,7 @@ begin
     FErrorProc('ResizeTokenEmbeddings: no TNNetEmbedding layer found.');
     exit;
   end;
+  EnsureHostWeights();
   OldVocab := EmbLayer.VocabSize;
   EmbSize := EmbLayer.EmbeddingSize;
   OldVocabM1 := OldVocab - 1;
@@ -154114,6 +154851,14 @@ begin
   begin
     FLayers[LayerCnt].ResetBackpropCallCurrCnt();
   end;
+end;
+
+procedure TNNet.EnsureHostWeights();
+var
+  LayerCnt, LastLayerIdx: integer;
+begin
+  LastLayerIdx := GetLastLayerIdx();
+  for LayerCnt := 0 to LastLayerIdx do FLayers[LayerCnt].EnsureHostWeights();
 end;
 
 procedure TNNet.BuildArrNeurons();
@@ -155316,8 +156061,10 @@ begin
   {$IFDEF FPC}
   if FActivationFn = @Identity then
   begin
-    Move(FOutputRaw.FData[pFirst], FOutput.FData[pFirst],
-      (pLast - pFirst + 1) * csNeuralFloatSize);
+    // One storage when TNNetConvolution.PrepareHostOutput shared it.
+    if FOutputRaw.DataPtr <> FOutput.DataPtr then
+      Move(FOutputRaw.FData[pFirst], FOutput.FData[pFirst],
+        (pLast - pFirst + 1) * csNeuralFloatSize);
   end
   else
   if FActivationFn = @RectifiedLinearUnit then
@@ -156398,8 +157145,10 @@ end;
 
 function TNNetLayer.NonWeightBytes(): int64;
 begin
-  Result := VolumeBytes(FOutput) + VolumeBytes(FOutputRaw) +
-    VolumeBytes(FOutputError) + VolumeBytes(FOutputErrorDeriv);
+  Result := VolumeBytes(FOutput) + VolumeBytes(FOutputError) +
+    VolumeBytes(FOutputErrorDeriv);
+  if FOutputRaw.DataPtr <> FOutput.DataPtr then
+    Result := Result + VolumeBytes(FOutputRaw);
 end;
 
 function TNNetLayer.OpenCLBufferBytes(): int64;
@@ -156426,6 +157175,8 @@ begin
   // Error-only reads those weights and trains nothing.
   if pTrainable and (not FErrorOnlyPending) and
     ((not FIsTrainable) or FErrorOnly) and HasInferenceOnlyWeights() then exit;
+  // Every backward pass, error-only included, reads the host weights.
+  if pTrainable then EnsureHostWeights();
   MaxLayer := FNeurons.Count - 1;
   // A repeated inference-only call finds every neuron already freed. Neurons are
   // only appended to (or popped from) the end, so the last one decides for all.
@@ -156871,6 +157622,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if (FNeurons.Count > 0) then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -156987,16 +157739,19 @@ end;
 
 function TNNetLayer.GetMaxWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMaxWeight();
 end;
 
 function TNNetLayer.GetMaxAbsWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMaxAbsWeight();
 end;
 
 function TNNetLayer.GetMinWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMinWeight();
 end;
 
@@ -157087,6 +157842,7 @@ var
   MaxNeurons: integer;
   Neuron: TNNetNeuron;
 begin
+  EnsureHostWeights();
   MaxNeurons := FNeurons.Count - 1;
   TotalNorm := 0;
   if MaxNeurons >= 0 then
@@ -157199,6 +157955,7 @@ var
   Cnt: integer;
   localMin, localMax: TNeuralFloat;
 begin
+  EnsureHostWeights();
   if FNeurons.Count > 0 then
   begin
     FNeurons[0].Weights.GetMinMaxAtDepth(pDepth, localMin, localMax);
@@ -157222,6 +157979,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   Result := 0;
   if FNeurons.Count > 0 then
   begin
@@ -157326,6 +158084,7 @@ var
   Cnt: integer;
   N: TNNetNeuron;
 begin
+  EnsureHostWeights();
   if FNeurons.Count > 0 then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -157460,6 +158219,10 @@ end;
 procedure TNNetLayer.FlushWeightCache();
 begin
   AfterWeightUpdate();
+end;
+
+procedure TNNetLayer.EnsureHostWeights();
+begin
 end;
 
 procedure TNNetLayer.ClearTimes();
@@ -157733,6 +158496,8 @@ var
   N, O: TNNetNeuron;
 begin
   if FLinkedNeurons then exit;
+  EnsureHostWeights();
+  Origin.EnsureHostWeights();
   if Neurons.Count = Origin.Neurons.Count then
   begin
     if FNeurons.Count > 0 then
@@ -157808,6 +158573,8 @@ var
   N, O: TNNetNeuron;
 begin
   if FLinkedNeurons then exit;
+  EnsureHostWeights();
+  Origin.EnsureHostWeights();
   if Neurons.Count = Origin.Neurons.Count then
   begin
     if FNeurons.Count > 0 then
@@ -157937,6 +158704,8 @@ var
   N, O: TNNetNeuron;
 begin
   if FLinkedNeurons then exit;
+  EnsureHostWeights();
+  Origin.EnsureHostWeights();
   if Neurons.Count = Origin.Neurons.Count then
   begin
     if FNeurons.Count > 0 then
@@ -158039,6 +158808,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if (FLinkedNeurons) or not(FCanNormalizeDelta) then exit;
   if FNeurons.Count > 0 then
   begin
@@ -158056,6 +158826,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if FLinkedNeurons and not(FCanNormalizeDelta) then exit;
   if FNeurons.Count > 0 then
   begin
@@ -158102,6 +158873,7 @@ var
   S: TNNetStringList;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   S := CreateTokenizedStringList('[');
   S.SetCapacity(FNeurons.Count);
   if FNeurons.Count > 0 then
@@ -158123,6 +158895,7 @@ var
   S: TStringList;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   S := CreateTokenizedStringList(strData,'[');
 
   if S.Count = FNeurons.Count then
@@ -158634,6 +159407,7 @@ var
   Neuron: TNNetNeuron;
   Mask: TNNetVolume;
 begin
+  EnsureHostWeights();
   Result := 0;
   if FNeurons.Count = 0 then Exit;
   if (FNeurons[0].Weights = nil) or (FNeurons[0].Weights.Size = 0) then Exit;
@@ -158675,6 +159449,7 @@ var
   ZeroDelta, ZeroInertia, ZeroInertia2: boolean;
 begin
   if not Assigned(FPruneMask) then Exit;
+  EnsureHostWeights();
   MaxNeuronPos := FNeurons.Count - 1;
   for NeuronCnt := 0 to MaxNeuronPos do
   begin
@@ -159399,7 +160174,7 @@ begin
     end;
     Inc(OutputCntX);
   end;
-  if FSuppressBias = 0 then FOutputRaw.Add(FBiasOutput);
+  AddBiasToHostOutput();
   ApplyActivationFunctionToOutput();
 end;
 
@@ -159421,7 +160196,7 @@ begin
   if DropsLowMemoryWeightCaches() and not WeightCachesSharedWithOwner() then
   begin
     // Release the persistent weight caches the per-neuron forward does not need.
-    // The biases stay - ComputeLowMemoryCPU adds FBiasOutput.
+    // The biases stay - ComputeLowMemoryCPU adds them.
     FConcatedWeights.ReSize(1, 1, 1);
     FConcatedWInter.ReSize(1, 1, 1);
   end;

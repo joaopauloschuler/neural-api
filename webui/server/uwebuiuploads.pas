@@ -2015,12 +2015,17 @@ begin
   Body := UploadRequestBody(ARequest, AResponse, Kind);
   if Body = nil then exit;
   try
-    case Kind of
-      wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
-      // The route's body rule refused every video while ffmpeg is missing.
-      wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
-      else
-        Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+    try
+      case Kind of
+        wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
+        // The route's body rule refused every video while ffmpeg is missing.
+        wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
+        else
+          Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+      end;
+    finally
+      // Before the reply: the page may send its next picture at once (else 429).
+      (ARequest as TWebUIConnectionRequest).ReleaseBody();
     end;
   except
     on E: EWebUIUploadRefused do

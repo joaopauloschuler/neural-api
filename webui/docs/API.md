@@ -162,9 +162,9 @@ setting is off), `not_built` (built without OpenCL; the CPU is used),
 `not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
 `in_use` (`detail`: the load's description, "OpenCL on <platform> /
 <device>" with what the task adds, e.g. Speak's " (stage A; stages B and C on
-the CPU)") or `unusable` (the last load found no usable device
-and used the CPU; `detail` says why). A program built without OpenCL
-reports `not_built` whatever the setting. `reload_pending` is true when the
+the CPU)") or `unusable` (the last load found no usable device, or the
+device could not take the model, and used the CPU; `detail` says why). A
+program built without OpenCL reports `not_built` whatever the setting. `reload_pending` is true when the
 checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
 values of the settings it uses than the ones this reply shows.
 
@@ -299,7 +299,14 @@ it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 that is part of the program whose file is missing or damaged; such an entry
 also carries `unusable_message`, the sentence of `model_not_downloaded`, here
 and in `GET /api/checkpoints/<id>`). `download_error` is the
-sentence of the last failed download, cleared by the next one. An entry not
+sentence of the last failed download, cleared by the next one. Three fields
+come only with an entry that is `on_disk` and only where they apply:
+`missing_files`, the optional files the entry names that are not on disk (a
+file the repository answered 404 for is not among them), `missing_bytes`,
+their size (null when unknown, also when the entry's size does not fit the
+files on disk), and `file_list_outdated` true for an added
+model whose saved file list was made before the program asked for some file
+(`POST /api/added-models/<id>/refresh`). An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
 entry was last read; `free_bytes` is asked of the file system
 on each request (null when unknown).
@@ -361,6 +368,13 @@ lane, titled "Download <name>"; while one runs for the entry, the same job is
 returned. Files come one by one through one `THubFetcher` (a file in the
 cache is not fetched again, so a new download resumes after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
+For an entry that is on disk but has `missing_files` the job is titled
+"Download the missing files of <name>", asks only for those files, and its
+`bytes_*` count only them. Each may have at most 64 MiB
+(`csWebUIMaxMissingFileBytes`); a larger one fails the job. For an entry on
+disk without `missing_files` the job asks again for the files that answered
+404 before. A model in memory stays usable meanwhile and is
+loaded again by the next request once a file has come.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
 tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
@@ -422,7 +436,7 @@ nothing changes on the server.
 | `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
 | `model_type` | From `config.json` |
 | `maker` | The owner, as written |
-| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja`, `generation_config.json`, `preprocessor_config.json` and `processor_config.json` it has; `size_bytes` null when the Hub gave none |
 | `size_bytes` | The sum of the known sizes |
 | `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
 | `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
@@ -534,9 +548,19 @@ deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
 it, so they cannot be kept."); 409 `unsafe_path` when a folder between
 `<data>` and its network file is a link.
 
-Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+### `POST /api/added-models/<id>/refresh`
+
+Body `{}`. Reads the repository's file list again and saves it; id, name and
+place in the list stay. When the model is on disk and the new list has files
+that are not, the download job of those files starts. Reply `{"now_ms",
+"catalogue_version", "job", "checkpoint"}`, `job` null when nothing is missing.
+409 `no_repository` for a classifier trained here, 409 `downloading` while the
+model downloads, 429 `hub_busy`, and the Hugging Face errors of `POST
+/api/hub/inspect`; after an error the saved list is as before.
+
+All three: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
 ("<name> is in the program's model list, so it cannot be renamed. Only the
-models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+models you added can."; the DELETE says "cannot be removed", the refresh has its own words); 500 `added_models_not_saved` when `added-models.json` cannot be
 written ("The change could not be saved to <file>, so the model list did not
 change. Free some disk space or check the folder's rights, then try again.").
 An add answers that too.
@@ -588,9 +612,11 @@ section before the answer. `"reasoning_marks"` is `{"start": "<|channel>",
 a model may write a thinking block between those marks inside its reply (see
 below). `"attachments"` lists what a message to this model may carry,
 `"image"` and/or `"audio"`, read from its files by the engine's own test
-(`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
-`audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
-model. `"attachment_limits"` goes with a non-empty `attachments` (null
+(`ReadChatAttachmentConfig`: a Gemma 4 or Qwen3.5 `model_type`, a
+`vision_config` / `audio_config` in `config.json`, `model.safetensors`, and
+for Qwen3.5 `preprocessor_config.json` or `processor_config.json`); `[]` for a text
+model. `"attachments_incomplete"` is true when the model has a picture or sound
+part but its files on disk are not enough to use it (`attachments` is `[]`). `"attachment_limits"` goes with a non-empty `attachments` (null
 otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 {"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
 "sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
@@ -680,7 +706,7 @@ Synth Sound and Synth Music Studio put only the answer in **Agent’s reply**.
 
 A model whose `"attachments"` (in `GET /api/chat/defaults/<id>`) is not empty
 reads pictures and/or sounds sent with a message: Gemma 4 E2B and E4B
-(`gemma4` checkpoints with a vision and an audio tower). The bytes never go in
+(pictures and sounds), Qwen3.5, Qwen3.6 and Qwen3.8 (pictures). The bytes never go in
 the chat JSON (the 1 MiB rule of the chat routes stays): the page first sends
 each file to [`POST /api/uploads`](#post-apiuploads) (a picture; the server
 stores a PNG it wrote) or [`POST /api/uploads/audio`](#post-apiuploadsaudio)
@@ -728,9 +754,10 @@ nothing (it exists, waiting or held, with the part's kind; a sound is at most
 leaves the uploads as they were: waiting ones still waiting, held ones held.
 The job reads each file with the engine's `LoadChatAttachmentFile` (a WAV
 resampled to 16 kHz mono); a picture with transparent pixels is laid over white
-first, as the model's pictures have no transparency. The engine turns a
+first, as the model's pictures have no transparency. Gemma 4 turns a
 picture into at most 280 soft tokens (the checkpoint's
-`vision_soft_tokens_per_image`) and a sound into one soft token per 40 ms
+`vision_soft_tokens_per_image`), Qwen3.5 into one per 32 × 32 pixels, and
+Gemma 4 a sound into one soft token per 40 ms
 (Gemma 4 E2B: a 512 × 512 picture with "What is in this picture?" was a
 273-token prompt, an 8.55 s clip with a one-line question 232 tokens); the
 towers load at the first attachment and stay loaded. The engine takes all
@@ -1602,7 +1629,7 @@ order:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
-| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Download it again on the Models screen, then press Edit again." |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Get its missing file on the Models screen, then press Edit again." ("Delete it and download it again on …" when no file is known to be missing) |
 | 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
 | 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
 | 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |
@@ -4400,10 +4427,10 @@ all that are kept).
   "folder": "/home/user/project",
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
-  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null},
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
-    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null}]
+    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null}]
 }
 ```
 
@@ -4424,12 +4451,12 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `task` | `text`, `model`, `model_name` |
 | `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
 | `commands` | `step`, `text`: a command block, before its approval |
-| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
-| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
+| `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
-| `answer` | `step`, `text`: the final answer |
+| `answer` | `step` (of the reply that holds it: the one before when the model only confirmed it with `<previous_reply_is_final_answer/>`), `text`: the final answer |
 | `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
 | `dropped` | `count`: so many events before this place are gone |
 
