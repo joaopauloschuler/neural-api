@@ -66,6 +66,15 @@ static inline float cai_cos(const float x)
   return cos(cai_reduce_angle(x));
 }
 
+// The lower of the two pixels a bilinear sample at coordinate x reads. floor()
+// would trap on PoCL, whose scalar floor and rint convert all four lanes of the
+// vector register, stale ones included. A negative integer gives x - 1, which
+// moves the whole weight to the other pixel: the same sample.
+static inline int cai_lower_pixel(const float x)
+{
+  return (int)x - (x < 0.0f);
+}
+
 // log of a positive x; above 1e18 it is taken of x*2^-64 plus 64*ln(2), since
 // PoCL's log traps on large arguments (its denormal rescale overflows).
 static inline float cai_log(const float x)
@@ -3955,21 +3964,20 @@ __kernel void cai_roi_align
   for (int iy = 0; iy < FRatioY; iy++)
   {
     const float sy = FRoiStartY + py * FBinH + (iy + 0.5f) * FBinH / FRatioY;
-    const float y0f = floor(sy);
-    const int y0 = (int)y0f;
+    const int y0 = cai_lower_pixel(sy);
     const int y1 = y0 + 1;
-    const float fy = sy - y0f;
-    const int InY0 = (y0 >= 0) && (y0 < FInH);
-    const int InY1 = (y1 >= 0) && (y1 < FInH);
+    const float fy = sy - (float)y0;
+    // As unsigned, a negative pixel is past every size.
+    const int InY0 = (uint)y0 < (uint)FInH;
+    const int InY1 = (uint)y1 < (uint)FInH;
     for (int ix = 0; ix < FRatioX; ix++)
     {
       const float sx = FRoiStartX + px * FBinW + (ix + 0.5f) * FBinW / FRatioX;
-      const float x0f = floor(sx);
-      const int x0 = (int)x0f;
+      const int x0 = cai_lower_pixel(sx);
       const int x1 = x0 + 1;
-      const float fx = sx - x0f;
-      const int InX0 = (x0 >= 0) && (x0 < FInW);
-      const int InX1 = (x1 >= 0) && (x1 < FInW);
+      const float fx = sx - (float)x0;
+      const int InX0 = (uint)x0 < (uint)FInW;
+      const int InX1 = (uint)x1 < (uint)FInW;
       float v = 0.0f;
       if (InX0 && InY0) v += (1.0f - fx) * (1.0f - fy) * FSrc[(y0 * FInW + x0) * FDepth + d];
       if (InX1 && InY0) v += fx * (1.0f - fy) * FSrc[(y0 * FInW + x1) * FDepth + d];

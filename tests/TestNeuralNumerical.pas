@@ -100527,14 +100527,15 @@ const
   InW = 9;
   InH = 7;
   InDepth = 5;
-  CaseCount = 4;
-  PooledWs: array[0..CaseCount-1] of integer = (2, 3, 7, 4);
-  PooledHs: array[0..CaseCount-1] of integer = (2, 4, 7, 3);
-  Ratios: array[0..CaseCount-1] of integer = (2, 0, 0, 3);
-  Scales: array[0..CaseCount-1] of TNeuralFloat = (1.0, 0.5, 1.0, 1.0);
+  // The last box puts every sample on a pixel center, from -2 past the far edge.
+  CaseCount = 5;
+  PooledWs: array[0..CaseCount-1] of integer = (2, 3, 7, 4, 13);
+  PooledHs: array[0..CaseCount-1] of integer = (2, 4, 7, 3, 11);
+  Ratios: array[0..CaseCount-1] of integer = (2, 0, 0, 3, 1);
+  Scales: array[0..CaseCount-1] of TNeuralFloat = (1.0, 0.5, 1.0, 1.0, 1.0);
   BoxesA: array[0..CaseCount-1, 0..3] of TNeuralFloat = (
     (0.5, 0.5, 2.5, 2.5), (2.0, 1.0, 15.0, 12.0),
-    (0.0, 0.0, 9.0, 7.0), (-1.5, -2.0, 10.5, 8.25));
+    (0.0, 0.0, 9.0, 7.0), (-1.5, -2.0, 10.5, 8.25), (-2.0, -2.0, 11.0, 9.0));
   BoxB: array[0..3] of TNeuralFloat = (1.25, 0.75, 6.5, 5.5);
 var
   NN: TNNet;
