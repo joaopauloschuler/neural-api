@@ -4431,7 +4431,7 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
 | `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
-| `answer` | `step`, `text`: the final answer |
+| `answer` | `step` (of the reply that holds it: the one before when the model only confirmed it with `<previous_reply_is_final_answer/>`), `text`: the final answer |
 | `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
 | `dropped` | `count`: so many events before this place are gone |
 

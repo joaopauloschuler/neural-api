@@ -47,7 +47,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
-  uwebuinetworks, uwebuicoder, ncbackend, neuralthread, md5,
+  uwebuinetworks, uwebuicoder, ncbackend, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -6029,6 +6029,14 @@ function RunWebUISelfTest(): integer;
         LastEvent('decision').Get('stopped', false) and
         not FileExists(WorkFolder + '/rejected'),
         'coder: Stop rejects the pending request and ends the turn');
+
+      IsSeen := RunScript(['<runcode>true</runcode>', 'The answer.', csPreviousAnswerTag],
+        'waiting_for_approval') and (Answer(PendingId(), 'true') = '200') and
+        WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('answer').Get('text', '') = 'The answer.') and
+        (LastEvent('answer').Get('step', 0) = 2) and
+        (LastEvent('reply').Get('step', 0) = 3), 'coder: a confirmed answer has the' +
+        ' step of the reply that holds it');
 
       IsSeen := RunScript(['I finished.', 'I finished.', 'I finished.'], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and

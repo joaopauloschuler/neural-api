@@ -968,9 +968,25 @@ begin
   Run([csStep, '<think>a</think>'#10 + csText + #10,
     '<think>b</think>'#10 + csPreviousAnswerTag + #10]);
   Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = csText) and
-    (AgentLoop.TurnSteps = 3) and (Length(AgentLoop.Messages) = 7) and
-    (AgentLoop.Messages[5].Content = csOffer),
-    'the previous reply becomes the answer: ' + AgentLoop.FinalAnswer);
+    (AgentLoop.TurnSteps = 3), 'the previous reply becomes the answer: ' +
+    AgentLoop.FinalAnswer);
+  Check((Length(AgentLoop.Messages) = 5) and (AgentLoop.StepCount() = 3) and
+    (AgentLoop.Messages[4].Content = '<think>a</think>' + csFinalAnswerOpen + csText +
+    csFinalAnswerClose), 'the conversation keeps it as a tagged answer');
+  AgentLoop.Free;
+
+  // On the last step, inside of <final_answer>.
+  Run([csStep, 'I will look.', csText, 'Yes.' + csFinalAnswerOpen +
+    '<previous_reply_is_final_answer />' + csFinalAnswerClose]);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = csText) and
+    (AgentLoop.TurnSteps = 4), 'a confirmation inside of <final_answer>: ' +
+    AgentLoop.FinalAnswer);
+  AgentLoop.Free;
+  Run([csStep, 'Yes. ' + csPreviousAnswerTag, csFinalAnswerOpen +
+    csPreviousAnswerTag + csFinalAnswerClose, csFinalAnswerOpen + 'ok']);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = 'ok') and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'without an offer it is no answer inside of <final_answer> either');
   AgentLoop.Free;
   Check(Pos('I finished working', csOffer) = 0, 'no example answer in the reminder');
 
@@ -2735,6 +2751,16 @@ begin
     Check((Session.FLoop.FinalAnswer = 'ok') and
       (Pos('[context: shortened the outputs and files of ', Shown) > 0),
       'outputs are shortened on a small context');
+
+    // A reduction between an answer without its tag and its confirmation.
+    Prose := StringOfChar('p', 30000);
+    Start([csLongOutput, csLongOutput, csLongOutput, Prose, csPreviousAnswerTag], 32768);
+    Shown := Session.Take('task');
+    Check((Session.FLoop.FinalAnswer = Prose) and
+      (Pos('[context: ', Copy(Shown, Pos(Prose, Shown), Length(Prose) + 300)) > 0) and
+      Alternates(Session.FLoop.Messages) and
+      (Session.Content(High(Session.FLoop.Messages)) =
+      csFinalAnswerOpen + Prose + csFinalAnswerClose), 'a confirmation after a reduction');
 
     // The model only reasons when it is asked for a summary.
     Prose := StringOfChar('p', 1500) + csShortOutput;

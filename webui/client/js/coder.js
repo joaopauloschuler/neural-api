@@ -24,6 +24,9 @@
   // nothing (no-break space, variation selectors); prose may use them.
   var UNCLEAR_CHARS = new RegExp(HIDDEN_CHARS.source + '|(?! )\\p{Zs}|\\p{Default_Ignorable_Code_Point}|\\u{2800}', 'gu');
   var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile)(\s[^>\n]*)?>/gi;
+  // csPreviousAnswerTag of neuralcoder/ncprompt.pas: the model confirms that its reply
+  // before was the answer.
+  var CONFIRMATION = '<previous_reply_is_final_answer/>';
   var BACKTICK = '\x60';
   var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file' };
   var ENDED_TEXTS = {
@@ -50,7 +53,8 @@
   var session = null;          // of the events shown; null before the first reply
   var lastNumber = 0;
   var snapshot = null;         // the last GET /api/coder, without its events
-  var reply = null;            // the newest reply of the turn: {step, text, shown, isOpen, isActing, element}
+  var reply = null;            // the newest reply of the turn: {step, text, shown, isOpen, isActing, isAnswer, element}
+  var previousReply = null;    // the one before it in this turn
   var card = null;             // the card without a result yet: {tag, approvalId, element}
   var rejectedTag = '';        // of the card this turn rejected or stopped
   var isStuckToEnd = true;
@@ -118,9 +122,16 @@
     return blocks;
   }
 
+  // Whether text is CONFIRMATION, or while the reply still grows its start.
+  function isConfirmation(text, isGrowing) {
+    var line = text.replace(/\s+/g, '');
+    return line === CONFIRMATION || (isGrowing && line !== '' && CONFIRMATION.startsWith(line));
+  }
+
   // {reasoning, text}: a leading <think> section apart, and without the blocks
   // that a card or the answer shows, or may still show while the program works on
-  // this reply. A block that nothing showed in the end stays in the text.
+  // this reply. A block that nothing showed in the end stays in the text. A
+  // CONFIRMATION, and the reply that it made the answer, have no text.
   function splitReply(item) {
     var text = withPlainLineEnds(item.text);
     var reasoning = '';
@@ -129,6 +140,9 @@
       var closePos = text.indexOf('</think>');
       reasoning = text.slice(opening[0].length, closePos < 0 ? text.length : closePos).trim();
       text = closePos < 0 ? '' : text.slice(closePos + '</think>'.length);
+    }
+    if (item.isAnswer || isConfirmation(text, item.isOpen)) {
+      return { reasoning: reasoning, text: '' };
     }
     var shown = item.shown.slice();
     var rest = '';
@@ -140,40 +154,43 @@
       if (shownPos >= 0) {
         shown.splice(shownPos, 1);
       }
-      if (shownPos >= 0 || item.isActing) {
+      if (shownPos >= 0 || item.isActing || isConfirmation(block.content, item.isOpen)) {
         rest += text.slice(position, block.start) + '\n\n';
         position = block.end;
       }
     });
     rest += text.slice(position);
+    // One beside other text did not count, and says nothing to the user.
+    rest = rest.split(CONFIRMATION).join('');
     return { reasoning: reasoning, text: rest.replace(/\n{3,}/g, '\n\n').trim() };
   }
 
-  function renderReply() {
-    var parts = splitReply(reply);
-    reply.element.setAttribute('data-state', reply.isOpen ? 'streaming' : 'done');
-    webui.field(reply.element, 'reasoning-block').hidden = !parts.reasoning;
-    setMarkedText(webui.field(reply.element, 'reasoning'), parts.reasoning);
-    setMarkedText(webui.field(reply.element, 'text'), parts.text);
-    reply.element.hidden = !reply.isOpen && !parts.reasoning && !parts.text;
+  function renderReply(item) {
+    var parts = splitReply(item);
+    item.element.setAttribute('data-state', item.isOpen ? 'streaming' : 'done');
+    webui.field(item.element, 'reasoning-block').hidden = !parts.reasoning;
+    setMarkedText(webui.field(item.element, 'reasoning'), parts.reasoning);
+    setMarkedText(webui.field(item.element, 'text'), parts.text);
+    item.element.hidden = !item.isOpen && !parts.reasoning && !parts.text;
   }
 
   function addReplyText(event) {
     if (!reply || reply.step !== event.step) {
       endReply();
-      reply = { step: event.step, text: '', shown: [], isOpen: true, isActing: false,
+      previousReply = reply;
+      reply = { step: event.step, text: '', shown: [], isOpen: true, isActing: false, isAnswer: false,
         element: webui.cloneTemplate('tpl-coder-reply') };
       list.appendChild(reply.element);
     }
     reply.text += event.text;
-    renderReply();
+    renderReply(reply);
   }
 
   // The program is done with the blocks of the reply.
   function endReply() {
     if (reply) {
       reply.isOpen = reply.isActing = false;
-      renderReply();
+      renderReply(reply);
     }
   }
 
@@ -183,7 +200,7 @@
       reply.isOpen = false;
       reply.isActing = true;
       reply.shown.push({ tag: tag, content: content });
-      renderReply();
+      renderReply(reply);
     }
   }
 
@@ -384,7 +401,7 @@
 
   function addTask(event) {
     endReply();
-    reply = null;
+    reply = previousReply = null;
     rejectedTag = '';
     var element = webui.cloneTemplate('tpl-coder-task');
     setMarkedText(webui.field(element, 'text'), withPlainLineEnds(event.text));
@@ -392,7 +409,13 @@
   }
 
   function addAnswer(event) {
-    noteShown('final_answer', event.text);
+    if (previousReply && previousReply.step === event.step) {
+      previousReply.isAnswer = true;
+      renderReply(previousReply);
+      endReply();
+    } else {
+      noteShown('final_answer', event.text);
+    }
     var element = webui.cloneTemplate('tpl-coder-answer');
     var text = withPlainLineEnds(event.text).replace(HIDDEN_CHARS, escapeOf);
     webui.renderMarkdown(webui.field(element, 'text'), text);
@@ -441,7 +464,7 @@
 
   function clearTranscript() {
     list.textContent = '';
-    reply = null;
+    reply = previousReply = null;
     card = null;
     rejectedTag = '';
   }

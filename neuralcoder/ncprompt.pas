@@ -50,8 +50,8 @@ const
   csPreviousAnswerTag = '<previous_reply_is_final_answer/>';
   // Follows csNoTagReminder when that reply may be the answer.
   csPreviousAnswerReminder =
-    '* If my previous reply already was my complete final answer, I will not write it' + LineEnding +
-    'again. I will respond with only this line, and the user will see that reply:' + LineEnding +
+    '* If my previous reply already was my complete final answer, I will respond with' + LineEnding +
+    'only this line, and the user will see that reply:' + LineEnding +
     csPreviousAnswerTag + LineEnding;
 
   // Sent when the output token limit came before any tag.

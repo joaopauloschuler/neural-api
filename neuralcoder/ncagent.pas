@@ -926,12 +926,44 @@ var
     Result := ReplyText();
   end;
 
-  function EndWithAnswer(const Answer: string): TNCTurnResult;
+  // Whether the reply is csPreviousAnswerTag, alone or inside of <final_answer>.
+  function IsConfirmation(): boolean;
+  var
+    Text: string;
+  begin
+    if ParsedReply.Kind = nrkFinalAnswer then Text := ParsedReply.Body
+    else Text := ReplyText();
+    Result := DelSpace(Text) = csPreviousAnswerTag;
+  end;
+
+  // AnswerStep is the step of the reply that holds Answer.
+  function EndWithAnswer(const Answer: string; AnswerStep: integer): TNCTurnResult;
+  var
+    Event: TNCAgentEvent;
   begin
     FFinalAnswer := Answer;
     FPendingReport := WriteReport;
-    SendEvent(NewEvent(nakFinalAnswer, FFinalAnswer));
+    Event := NewEvent(nakFinalAnswer, FFinalAnswer);
+    Event.Step := AnswerStep;
+    SendEvent(Event);
     Result := ntrAnswered;
+  end;
+
+  // The previous reply gets its tag, and the reminder and the confirmation go: the
+  // next turn shows the model an answer as it should be. All stay when something else
+  // came with them, such as a message of another agent.
+  procedure TagPreviousReply();
+  var
+    ReplyPos: integer;
+  begin
+    ReplyPos := High(FMessages) - 2;
+    if (WriteReport <> '') or (FMessages[ReplyPos + 1].Content <>
+      csNoTagReminder + csPreviousAnswerReminder) then exit;
+    with FMessages[ReplyPos] do
+      Content := Copy(Content, 1, AnswerStart(Content) - 1) + csFinalAnswerOpen +
+        OfferedAnswer + csFinalAnswerClose;
+    SetLength(FMessages, ReplyPos + 1);
+    SetLength(FSteps, StepCount() - 1);
   end;
 
   // Counts the replies in a row that hold no tag and the same text.
@@ -990,9 +1022,16 @@ begin
         continue;
       end;
     end;
-    // Only right after the reminder that offers it, and only as the whole reply.
-    if (OfferedAnswer <> '') and (ReplyText() = csPreviousAnswerTag) then
-      exit(EndWithAnswer(OfferedAnswer));
+    if IsConfirmation() then
+    begin
+      // It counts only right after the reminder that offers it.
+      if OfferedAnswer <> '' then
+      begin
+        TagPreviousReply();
+        exit(EndWithAnswer(OfferedAnswer, StepCnt - 1));
+      end;
+      ParsedReply.Kind := nrkNoTag; // it is no answer, also inside of <final_answer>
+    end;
     OfferedAnswer := '';
     HasActed := HasActed or (Length(ParsedReply.Files) > 0);
     CountSameReply();
@@ -1013,7 +1052,7 @@ begin
           AddMessage(nrUser, WriteReport + Reminder);
           continue;
         end;
-        exit(EndWithAnswer(ParsedReply.Body));
+        exit(EndWithAnswer(ParsedReply.Body, StepCnt));
       end;
       nrkRunCode:
       begin
