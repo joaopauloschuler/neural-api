@@ -5771,6 +5771,10 @@ reviewer.
       `--gpu`, low memory, inference; every other path stays as it is. Each
       step keeps greedy replies identical.
       (e) Streaming load: rows of a block are released right after the build,
-      then each block is filled, armed and released in turn (table and LM
-      head first, the head in row slices). Target peak: the largest tensor
-      plus one strip. A failed upload loads again on the CPU.
+      then each block is filled, armed and released in turn (table, then LM
+      head, first). A strip takes weights from every neuron, so all rows of
+      the head must be filled when it is armed. A tied head has its own copy
+      of the table's rows: filling it after the table is armed and released
+      keeps one of the two on the host. Target peak: the largest of table,
+      head and block, plus one strip and up to 256 MB freed but not yet
+      returned to the system. A failed upload loads again on the CPU.
