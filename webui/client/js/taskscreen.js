@@ -23,14 +23,47 @@
   var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
-  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for home.js
-  // and results.js; firstRead is a promise that ends with the first request of the list, also a failed one.
+  // Of each task screen what home.js and results.js use of its results, see docs/CLIENT.md "Task screens".
   var resultLists = [];
 
   // The count in the bar of tpl-recent-selection: "Nothing selected" or "3 selected, 1 not shown".
   function selectionCountText(selectedCount, hiddenCount) {
     return selectedCount === 0 ? 'Nothing selected'
       : selectedCount + ' selected' + (hiddenCount > 0 ? ', ' + hiddenCount + ' not shown' : '');
+  }
+
+  // The question before several results are deleted; nouns names them ("images").
+  function severalDeletionQuestion(selected, nouns, hiddenCount) {
+    var keptCount = selected.filter(function (output) {
+      return output.kept_by_user;
+    }).length;
+    return {
+      title: 'Delete ' + selected.length + ' ' + nouns + '?',
+      text: 'The files are deleted from the server.' +
+        (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
+        (keptCount === 1 ? ' 1 is marked Keep; deleting removes it anyway.'
+          : keptCount > 1 ? ' ' + keptCount + ' are marked Keep; deleting removes them anyway.' : ''),
+      acceptLabel: 'Delete',
+      cancelLabel: 'Cancel'
+    };
+  }
+
+  // "2 of 3 deleted. 1 was not deleted: <reason>"; participle: "deleted" or "kept".
+  function partialFailureText(doneCount, total, participle, reason) {
+    var failedCount = total - doneCount;
+    return doneCount + ' of ' + total + ' ' + participle + '. ' + failedCount +
+      (failedCount === 1 ? ' was' : ' were') + ' not ' + participle + ': ' + reason;
+  }
+
+  function savingText(fileCount) {
+    return fileCount === 1 ? 'Saving 1 file.'
+      : 'Saving ' + fileCount + ' files. The browser may ask to allow several downloads.';
+  }
+
+  function waitBetweenSaves() {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, SAVE_INTERVAL_MS);
+    });
   }
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
@@ -389,21 +422,53 @@
     // The batch of a submit whose first job was accepted; sessionStorage keeps it over a reload.
     function startBatch(bodies, firstJob) {
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
-        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? bodies.map(function (entry) {
-          return entry.name;
-        }) : null, entryPositions: [0], sentCount: 1, failures: [],
+        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? entryNames(bodies) : null,
+        partName: currentPartName(),
+        entryPositions: [0], sentCount: 1, failures: [],
         isPosting: true, isStopping: false, hasFocus: false };
       runJobIds[firstJob.id] = true;
     }
 
+    // config.batchPartName, or what it returns for the run that starts.
+    function currentPartName() {
+      return typeof config.batchPartName === 'function' ? config.batchPartName() : config.batchPartName;
+    }
+
     // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped()}: bodies made at their turn.
+    // Optional: followers() gives more entries once the entry's own job was accepted; onUnsent(): it got no job.
     function isNamedRun(bodies) {
       return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
     }
 
-    function noteEntryAccepted(entry, jobId) {
+    function entryNames(entries) {
+      return entries.map(function (entry) {
+        return entry.name;
+      });
+    }
+
+    // The entry's followers go right behind it, so the positions of the entries sent so far stay.
+    function noteEntryAccepted(entries, entryPos, jobId) {
+      var entry = entries[entryPos];
       entriesByJob[jobId] = entry;
       entry.onEnd(null);
+      var followers = entry.followers ? entry.followers() : [];
+      followers.forEach(function (follower) {
+        follower.isFollower = true;
+      });
+      entries.splice.apply(entries, [entryPos + 1, 0].concat(followers));
+    }
+
+    // The sending ended. Followers that were never sent, though the entry before them was: as if their jobs had
+    // been stopped.
+    function endUnsentEntries(entries, sentCount) {
+      entries.slice(sentCount).forEach(function (entry) {
+        if (entry.isFollower) {
+          entry.onStopped();
+        }
+        if (entry.onUnsent) {
+          entry.onUnsent();
+        }
+      });
     }
 
     // The job was stopped, or lost with the program: its entry can be started again.
@@ -447,7 +512,7 @@
       var total = batch.isPosting || batch.names ? batch.wantedCount : batch.jobs.length;
       var entryPos = !batch.names ? batch.pos
         : batch.pos < batch.jobs.length ? batch.entryPositions[batch.pos] : batch.sentCount;
-      return total > 1 ? config.batchPartName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
+      return total > 1 ? batch.partName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
     }
 
     function noteBatchError(text, code) {
@@ -477,7 +542,7 @@
     function showBatchSending() {
       webui.setScreenState(screen, 'generating');
       webui.setTextIfChanged(byId(prefix + '-progress-text'),
-        batchPrefix() + 'Sending the ' + config.batchPartName.toLowerCase());
+        batchPrefix() + (config.batchSendingText || 'Sending the ' + batch.partName.toLowerCase()));
       webui.setTextIfChanged(byId(prefix + '-progress-eta'), '');
       webui.setProgress(byId(prefix + '-progress-bar'), null);
     }
@@ -558,7 +623,9 @@
           ownBatch.entryPositions.push(bodyPos);
           ownBatch.sentCount += 1;
           if (ownBatch.names) {
-            noteEntryAccepted(bodies[bodyPos], reply.job.id);
+            noteEntryAccepted(bodies, bodyPos, reply.job.id);
+            ownBatch.names = entryNames(bodies);
+            ownBatch.wantedCount = bodies.length;
           }
           saveBatch();
           if (!tracked) {
@@ -570,6 +637,8 @@
           isContactLost = error.isConnectionError;
           noteBatchError(error.message, error.code);
         }
+      } finally {
+        endUnsentEntries(bodies, ownBatch.sentCount);
       }
       if (isPosting()) {
         ownBatch.isPosting = false;
@@ -715,10 +784,12 @@
     }
 
     // The files of a named run that were still to be sent are gone with the page.
-    function noteUnsentEntries(unsentCount) {
-      var noun = config.batchPartName.toLowerCase();
+    function noteUnsentEntries(unsentNames) {
+      var unsentCount = unsentNames.length;
+      var noun = batch.partName.toLowerCase();
       if (unsentCount > 0) {
-        noteBatchError(config.unsentText ? config.unsentText(unsentCount) : 'The page was reloaded before the other ' + (unsentCount === 1
+        noteBatchError(config.unsentText ? config.unsentText(unsentCount, unsentNames, batch.partName)
+          : 'The page was reloaded before the other ' + (unsentCount === 1
           ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
       }
     }
@@ -739,12 +810,13 @@
         return false;
       }
       batch = stored;
+      batch.partName = batch.partName || currentPartName(); // a page of an older version stored none
       // A page of an older version stored only how many outputs were made and the last one.
       batch.outputIds = batch.outputIds || Array(batch.madeCount).fill(batch.lastOutputId);
       if (batch.isPosting) {
         batch.isPosting = false;
         if (batch.names) {
-          noteUnsentEntries(batch.wantedCount - batch.sentCount);
+          noteUnsentEntries(batch.names.slice(batch.sentCount));
         } else {
           batch.wantedCount = batch.jobs.length;
         }
@@ -814,7 +886,7 @@
         // The user went on from the linked result.
         leaveLink();
         if (isNamedRun(bodies)) {
-          noteEntryAccepted(bodies[0], reply.job.id);
+          noteEntryAccepted(bodies, 0, reply.job.id);
         }
         if (bodies.length > 1) {
           startBatch(bodies, reply.job);
@@ -845,6 +917,9 @@
         if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
           name = '"' + bodies[0].name + '": ';
           bodies[0].onEnd(error);
+        }
+        if (isNamedRun(bodies)) {
+          endUnsentEntries(bodies, 0);
         }
         showError(word('failureTitle'), name + message, error.code);
         if (isPhone()) {
@@ -1187,10 +1262,15 @@
         row.hidden = (isKeptOnly && !output.kept_by_user) ||
           (searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords));
         shownCount += row.hidden ? 0 : 1;
+        if (!row.hidden && config.renderSearchedRow) {
+          config.renderSearchedRow(row, output, searchedWords);
+        }
       });
       searchInput.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
         document.activeElement !== searchInput;
-      webui.field(searchGroup, 'hint').hidden = searchInput.hidden || !config.searchHint;
+      var hintText = config.fullTexts && searchedWords.length > 0 ? config.fullTexts.hintText(outputs) : '';
+      webui.setTextIfChanged(webui.field(searchGroup, 'hint'), hintText);
+      webui.field(searchGroup, 'hint').hidden = !hintText;
       keptOnlyButton.hidden = keptByUserTotal === 0 && !isKeptOnly && document.activeElement !== keptOnlyButton;
       keptOnlyButton.setAttribute('aria-pressed', String(isKeptOnly));
       selectButton.hidden = isSelecting || (outputs.length < 2 && document.activeElement !== selectButton);
@@ -1212,6 +1292,13 @@
       });
     }
 
+    // The whole texts of the listed outputs, for the words of the search.
+    function loadFullTexts() {
+      if (config.fullTexts && searchedWords.length > 0) {
+        config.fullTexts.load(outputs);
+      }
+    }
+
     // The first word, or Kept only, loads every output, in place of a pending Show more.
     function setFilter(words, isOnlyKept) {
       var wasFiltering = isFiltering();
@@ -1220,6 +1307,7 @@
       if (!wasFiltering && isFiltering() && (recentRequest || hasUnlistedOutputs())) {
         refreshRecent();
       }
+      loadFullTexts();
       applySearch();
     }
 
@@ -1245,10 +1333,10 @@
       searchInput.placeholder = label;
       searchInput.setAttribute('aria-label', label);
       searchInput.setAttribute('aria-controls', recentList.id);
-      if (config.searchHint) {
+      if (config.fullTexts) {
         hint.id = prefix + '-recent-search-hint';
-        hint.textContent = config.searchHint;
         searchInput.setAttribute('aria-describedby', hint.id);
+        document.addEventListener('webui:transcript-texts', applySearch);
       }
       searchInput.addEventListener('input', onSearchInput);
       searchInput.addEventListener('keydown', function (event) {
@@ -1344,22 +1432,8 @@
     }
 
     function selectionQuestion(selected) {
-      if (selected.length === 1) {
-        return deletionQuestion(selected[0]);
-      }
-      var hiddenCount = hiddenCountOf(selected);
-      var keptCount = selected.filter(function (output) {
-        return output.kept_by_user;
-      }).length;
-      return {
-        title: 'Delete ' + selected.length + ' ' + config.keptNoun + '?',
-        text: 'The files are deleted from the server.' +
-          (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
-          (keptCount === 1 ? ' 1 is marked Keep; deleting removes it anyway.'
-            : keptCount > 1 ? ' ' + keptCount + ' are marked Keep; deleting removes them anyway.' : ''),
-        acceptLabel: 'Delete',
-        cancelLabel: 'Cancel'
-      };
+      return selected.length === 1 ? deletionQuestion(selected[0])
+        : severalDeletionQuestion(selected, config.keptNoun, hiddenCountOf(selected));
     }
 
     // A user who went on to a row, the search box or another screen during a run stays there.
@@ -1376,8 +1450,7 @@
       var selected = selectedOutputs();
       var savable = selected.filter(saveLinkOf);
       var unsavableCount = selected.length - savable.length;
-      webui.announce((savable.length === 1 ? 'Saving 1 file.'
-        : 'Saving ' + savable.length + ' files. The browser may ask to allow several downloads.') +
+      webui.announce(savingText(savable.length) +
         (unsavableCount > 0 ? ' ' + unsavableCount + ' of the selected results cannot be saved.' : ''));
       for (var pos = 0; pos < savable.length; pos += 1) {
         var link = saveLinkOf(savable[pos]);
@@ -1386,9 +1459,7 @@
           selectionRun = { verb: 'Saving', pos: pos + 1, total: savable.length };
           renderSelection();
           link.click();
-          await new Promise(function (resolve) {
-            window.setTimeout(resolve, SAVE_INTERVAL_MS);
-          });
+          await waitBetweenSaves();
         }
       }
       selectionRun = null;
@@ -1437,18 +1508,10 @@
     function finishSelectionRun(total, deleted, firstError) {
       var hasFreeFocus = isFocusFree();
       var listPos = deleted.length > 0 ? outputs.indexOf(findOutput(deleted[0].id)) : -1;
-      var isShownDeleted = deleted.some(function (output) {
-        return output.id === currentId;
-      });
-      deleted.forEach(forgetOutput);
-      if (isShownDeleted) {
-        showOtherResult(fallbackOutput(), false);
-      }
-      renderRecentKeepingFocus();
+      forgetOutputs(deleted);
       if (firstError) {
-        var failedCount = total - deleted.length;
-        webui.setAlertText(webui.field(selectionBar, 'error'), deleted.length + ' of ' + total + ' deleted. ' +
-          failedCount + (failedCount === 1 ? ' was' : ' were') + ' not deleted: ' + firstError.message, firstError.code);
+        webui.setAlertText(webui.field(selectionBar, 'error'),
+          partialFailureText(deleted.length, total, 'deleted', firstError.message), firstError.code);
       } else {
         setSelecting(false);
         webui.announce(total + ' deleted.');
@@ -1587,6 +1650,7 @@
       if (comparison && findOutput(currentId)) {
         renderComparison();
       }
+      loadFullTexts();
       applySearch();
       document.dispatchEvent(new CustomEvent('webui:outputs', { detail: { kind: config.kind } }));
     }
@@ -1800,6 +1864,18 @@
       }
     }
 
+    // forgetOutput for several, then draws the list and, when the shown one is gone, another result.
+    function forgetOutputs(deleted) {
+      var isShownDeleted = deleted.some(function (output) {
+        return output.id === currentId;
+      });
+      deleted.forEach(forgetOutput);
+      if (isShownDeleted) {
+        showOtherResult(fallbackOutput(), false);
+      }
+      renderRecentKeepingFocus();
+    }
+
     // The reason of a failure goes to errorLine, or above the list once the panel shows another result; the row stays.
     function deleteOutput(output, button, errorLine) {
       webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
@@ -1860,6 +1936,26 @@
       }
     }
 
+    // The promise gives the output as the server now has it.
+    function requestKeep(outputId, isKept) {
+      return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
+        { keep: isKept }).then(function (reply) {
+        return reply.output;
+      });
+    }
+
+    // Puts outputs whose Keep mark changed in place of the listed ones.
+    function replaceOutputs(changed) {
+      changed.forEach(function (output) {
+        var listed = findOutput(output.id);
+        if (listed) {
+          keptByUserTotal += (output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
+          outputs[outputs.indexOf(listed)] = output;
+        }
+      });
+      renderRecentKeepingFocus();
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -1869,14 +1965,8 @@
       var isKept = !output.kept_by_user;
       keepSendingIds[outputId] = true;
       clearKeepErrors();
-      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
-        { keep: isKept }).then(function (reply) {
-        var listed = findOutput(outputId);
-        if (listed) {
-          keptByUserTotal += (reply.output.kept_by_user ? 1 : 0) - (listed.kept_by_user ? 1 : 0);
-          outputs[outputs.indexOf(listed)] = reply.output;
-          renderRecentKeepingFocus();
-        }
+      requestKeep(outputId, isKept).then(function (changed) {
+        replaceOutputs([changed]);
         webui.announce(isKept ? 'Kept.' : 'No longer kept.');
         // Replaces a list request sent before the change, whose answer would undo it here.
         refreshRecent();
@@ -2083,6 +2173,18 @@
       resultName: config.resultName || clipName,
       thumbnailUrl: config.thumbnailUrl || function () {
         return '';
+      },
+      fileName: config.fileName,
+      deletionQuestion: deletionQuestion,
+      requestDeletion: requestDeletion,
+      requestKeep: requestKeep,
+      forgetOutputs: function (deleted) {
+        forgetOutputs(deleted);
+        refreshRecent();
+      },
+      replaceOutputs: function (changed) {
+        replaceOutputs(changed);
+        refreshRecent();
       }
     });
 
@@ -2288,17 +2390,20 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }
 
-  // What a search finds an output by, in lower case; a transcript has only the start of its text here.
+  // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
+    var labels = ((output.info || {}).detections || []).map(function (detection) {
+      return detection.label;
+    });
     return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
-      (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
-    ].filter(Boolean).join('\n').toLowerCase();
+      labels.join('\n'), (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
+    ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 
   // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
@@ -2398,6 +2503,10 @@
   webui.taskScreen = {
     resultLists: resultLists,
     selectionCountText: selectionCountText,
+    severalDeletionQuestion: severalDeletionQuestion,
+    partialFailureText: partialFailureText,
+    savingText: savingText,
+    waitBetweenSaves: waitBetweenSaves,
     advancedSettings: advancedSettings,
     countChoice: countChoice,
     clipDuration: clipDuration,

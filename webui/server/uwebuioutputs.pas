@@ -55,8 +55,8 @@ uses
 
 const
   csWebUISynthRenderKind = 'synth_render';
-  csWebUIOutputKinds: array[0..13] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'classify',
+  csWebUIOutputKinds: array[0..14] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'classify',
     'video_upscale', 'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
@@ -66,6 +66,8 @@ const
   // (the words of TKokoroSession too).
   csWebUIOpenCLNotBuiltText = 'CPU (the OpenCL program did not build)';
   csWebUIOutputListMax = 200;
+  // The most text, in bytes, that GET /api/outputs/transcript?texts=1 answers with.
+  csWebUIOutputTextsMaxBytes = 4 * 1024 * 1024;
   csWebUIMaxOutputIdLength = 64;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
   csWebUIFilesURL = '/files/';
@@ -163,6 +165,9 @@ type
     // ('' when it has none), all of one revision.
     function ItemWithTexts(const Kind, Id, CompanionName: string;
       out MainText, CompanionText: string): TJSONObject;
+    // Adds "text", the main file, to the listed Outputs of Kind, up to MaxBytes in total; drops deleted ones.
+    // Returns how many got none: over MaxBytes, or not readable.
+    function AddMainTexts(const Kind: string; Outputs: TJSONArray; MaxBytes: int64): integer;
     // Makes Files (all of the item) and Preview the item's, its original ones when Files is empty; wcrDone with Item
     // (caller frees). The first correction marks it Keep, unless IsKeepLimitReached.
     function ReplaceItemFiles(const Kind, Id: string; Revision: integer;
@@ -188,7 +193,7 @@ type
     property MaxItemsPerKind: integer read FMaxItemsPerKind;
   end;
 
-  // GET /api/outputs/<kind>[?limit=N], GET /api/outputs/<kind>/<id>,
+  // GET /api/outputs/<kind>[?limit=N][&texts=1], GET /api/outputs/<kind>/<id>,
   // DELETE /api/outputs/<kind>/<id>, POST /api/outputs/<kind>/<id>/keep.
   // The store is not owned.
   TWebUIOutputsFeature = class(TWebUIFeature)
@@ -266,7 +271,7 @@ type
     procedure AdoptSession(ASession: TObject); override;
   end;
 
-  // Builds a model's net for one frame size (TWebUIRVMMatter.Build).
+  // Builds a model's net for one frame size (TWebUIMatter.Build).
   TWebUISizeBuild = procedure(Width, Height: integer) of object;
 
   // A compute job that writes one output of its kind: Execute runs WriteOutput
@@ -1350,6 +1355,54 @@ begin
   end;
 end;
 
+function TWebUIOutputStore.AddMainTexts(const Kind: string; Outputs: TJSONArray;
+  MaxBytes: int64): integer;
+var
+  ItemPos: integer;
+  Listed, Item: TJSONObject;
+  MainText, CompanionText: string;
+  TextBytes: int64;
+begin
+  Result := 0;
+  TextBytes := 0;
+  ItemPos := 0;
+  while ItemPos < Outputs.Count do
+  begin
+    Listed := Outputs.Objects[ItemPos];
+    Inc(ItemPos);
+    // Do not read a file that is too large anyway.
+    if TextBytes + FileByteSize(KindDir(Kind) + Listed.Get('file', '')) > MaxBytes then
+    begin
+      Inc(Result);
+      continue;
+    end;
+    try
+      Item := ItemWithTexts(Kind, Listed.Get('id', ''), '', MainText, CompanionText);
+    except
+      on E: EStreamError do
+      begin
+        Inc(Result);
+        continue;
+      end;
+    end;
+    // The item of the text: a correction may have changed its url since the listing.
+    Outputs.Delete(ItemPos - 1);
+    if Item = nil then
+    begin
+      Dec(ItemPos);
+      continue;
+    end;
+    Outputs.Insert(ItemPos - 1, Item);
+    if TextBytes + Length(MainText) > MaxBytes then
+    begin
+      Inc(Result);
+      continue;
+    end;
+    Inc(TextBytes, Length(MainText));
+    Item.Add('text', MainText);
+  end;
+end;
+
 // The "original" of Sidecar's correction; nil while its files are the original ones.
 function OriginalFilesOf(Sidecar: TJSONObject): TJSONObject;
 begin
@@ -1735,6 +1788,7 @@ procedure TWebUIOutputsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
 var
   Kind, Id, LimitText, OffsetText: string;
   MaxCount, Offset, Total, KeptByUserTotal: integer;
+  IsWithTexts: boolean;
   Outputs: TJSONArray;
   Item, Reply: TJSONObject;
 begin
@@ -1772,6 +1826,14 @@ begin
     end;
     Offset := StrToInt(OffsetText);
   end;
+  IsWithTexts := ARequest.QueryFields.IndexOfName('texts') >= 0;
+  if IsWithTexts and ((Kind <> 'transcript') or
+    (ARequest.QueryFields.Values['texts'] <> '1')) then
+  begin
+    SendError(AResponse, 400, '"texts" must be 1, and only the outputs of the' +
+      ' kind transcript have texts.');
+    exit;
+  end;
   Outputs := FStore.ListJSON(Kind, Offset, MaxCount, Total, KeptByUserTotal);
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'kind', Kind,
     'total', Total, 'offset', Offset]);
@@ -1787,6 +1849,9 @@ begin
     Reply.Add('kept_by_user_total', KeptByUserTotal);
     Reply.Add('kept_by_user_max', FStore.MaxKeptByUser());
   end;
+  if IsWithTexts then
+    Reply.Add('texts_left_out', FStore.AddMainTexts(Kind, Outputs,
+      csWebUIOutputTextsMaxBytes));
   Reply.Add('outputs', Outputs);
   SendJSON(AResponse, 200, Reply);
 end;

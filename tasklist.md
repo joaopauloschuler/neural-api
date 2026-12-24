@@ -2025,10 +2025,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
-- [ ] Removing a model that the user added takes it off the list before its
-      files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
-      delete leaves files that the page no longer lists. Read in the code.
-      `RemoveOwnedEntry` (trained and uploaded models) has the same order.
 - [ ] Activity: after a successful Stop pressed by keyboard in a row, the
       focus falls out of the panel, so Escape does not close it
       (`createJobRow`, `webui/client/js/webui.js`).
@@ -2037,18 +2033,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `webui/client/js/taskscreen.js`). Read in the code.
 - [ ] Studio Variations: when the server finds nothing to vary, the button is
       disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
-- [ ] Image, Reuse settings: while the details of the image's model are still
-      loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
-      high res scale against the previously selected model's `limits`. A value
-      that model lacks is reset to the default with a false "no longer offered"
-      note, and stays reset when the right details arrive.
 - [ ] A double click on **Activity** or a settings button hides the panel while
       it opens; the panel then does not take the focus the next time it opens,
       so Escape does not close it (Bootstrap leaves its focus trap on;
       `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
-- [ ] Deleting a model answers 200 also when a file could not be deleted:
-      `DeleteEntryFiles` (`uwebuicheckpoints.pas`) ignores a failed
-      `DeleteFile`, so the page says "Deleted" while files remain.
 - [ ] After a restart of the server so fast that no poll fails, a followed
       task ends with the server's 404 text instead of the sentence about the
       restart (`watchJob`, `webui/client/js/webui.js`).
@@ -2075,6 +2063,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Training or checking with a dataset in state `broken` answers "Finish
       sending its pictures", which the user cannot do
       (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
+- [ ] A client that stops reading a large `/files/` reply blocks the shutdown:
+      `TFPCustomHttpServer.Destroy` (fcl-web, `fphttpserver.pp`) waits without
+      limit after `CloseSocket`, which does not wake a blocked send. Read in the
+      code. Idea: `fpShutdown` on the open connections at the stop.
+- [ ] A streaming chat client that stalls without closing blocks the only
+      compute thread in `TChatHTTPHandler.StreamWrite`
+      (`neural/neuralchathttp.pas`), so all model work waits. Read in the code.
+      Idea: a send timeout for streamed chat replies only.
 - [ ] Datasets, full held-out check: a start request that times out while its
       check is already listed shows a failure sentence during that check
       (`webui/client/js/dataset-check.js`).
@@ -2107,9 +2103,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
-      reply is stopped or cut off, the answer stays under Reasoning
-      (`splitReasoning`, `webui/client/js/chat.js`).
 - [ ] Synth Studio, chords: chords typed after a section rename are dropped when
       Undo takes back that rename (`webui/client/studio/strip.js`).
 - [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
@@ -2148,6 +2141,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GET /api/chat/defaults/<id>` answers with the technical reason of the
       reader, not the plain sentence of the import (`HandleDefaults`,
       `uwebuichat.pas`).
+
+### Features to add in `webui/`
+
+- [ ] "Extend a picture beyond its edges" for Stable Diffusion on the Image screen (`BuildOutpaintCanvas`,
+      `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
+      First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
+      at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2543,6 +2543,12 @@ Open points left by removed tasks:
 - [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
       (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
       `ParseArgs` (`neural/neuralchatengine.pas` 1239).
+- [ ] `WebUIServer --selftest` with every section in one process reaches the
+      3 GB `ulimit -v` cap (address space; resident memory stays below 1 GB)
+      and then ends in an access violation or failed model loads from
+      `upscale` on. Each section alone passes under the cap. Run the
+      sections as separate processes; look for what keeps address space
+      between sections, and make a failed allocation say so.
 - [ ] `uwebuisettings.pas` and `uwebuiaddedmodels.pas` are not listed in
       `webui/server/WebUIServer.lpi` (the other eleven `uwebui*.pas` units
       are); the build finds them through the search path only.

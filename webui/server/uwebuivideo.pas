@@ -228,7 +228,7 @@ type
   // a WebM (VP9 with alpha) companion "transparent".
   TWebUIVideoCutoutJob = class(TWebUIVideoSourceJob)
   private
-    FMatter: TWebUIRVMMatter;     // the session; not owned
+    FMatter: TWebUIMatter;        // the session; not owned
     FBackground: TWebUICutoutBackground;
     FIsTransparent: boolean;
     FTransparentOutputPos: integer;
@@ -1119,7 +1119,7 @@ constructor TWebUIVideoCutoutJob.CreateForSource(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create(csWebUIVideoCutoutKind, ATitle, TWebUIRVMCheckpoint,
+  inherited Create(csWebUIVideoCutoutKind, ATitle, TWebUICutoutCheckpoint,
     ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'cutting out the video';
   FFramesPhaseText := 'Cutting out the frames';
@@ -1145,7 +1145,7 @@ function TWebUIVideoCutoutJob.CreateSession(
   const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateRVMSession(Local, OpenCL);
+  Result := CreateMatterSession(Local, OpenCL);
 end;
 
 procedure TWebUIVideoCutoutJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
@@ -1160,7 +1160,7 @@ begin
   ShapeText := CutoutShapeText('video', AVideo.Width, AVideo.Height, FCutWidth,
     FCutHeight);
   if ShapeText <> '' then raise EWebUIOutputError.Create(ShapeText);
-  FMatter := (Loaded as TWebUIRVMCheckpoint).Session;
+  FMatter := (Loaded as TWebUICutoutCheckpoint).Session;
   if FMatter.NeedsBuild(FCutWidth, FCutHeight) then
     BuildModelForSize(@FMatter.Build, FCutWidth, FCutHeight);
   ReportSessionCompute(FMatter);
@@ -1202,8 +1202,7 @@ begin
   if FIsTransparent then
     Info.Add('transparent_bytes', TJSONInt64Number.Create(FileByteSize(
       CompanionTempName('webm'))));
-  Info.Add('variant', FMatter.Variant());
-  Info.Add('downsample_ratio', FMatter.DownsampleRatio());
+  FMatter.AddInfo(Info);
 end;
 
 function TWebUIVideoCutoutJob.GenerateFailureText(const Reason: string): string;
@@ -1268,6 +1267,22 @@ var
   Source: TWebUISourceFile;
   Upload: TWebUIUpload;
   KindPos, ActiveCount: integer;
+
+  // wrong_model for a model of FTask that takes pictures only.
+  function PicturesOnlyText(): string;
+  var
+    PictureEntry, VideoEntry: TWebUICheckpointEntry;
+  begin
+    Result := ErrorText;
+    PictureEntry := FCatalogue.FindById(FindRequestValue(RequestObject,
+      'model').AsString);
+    VideoEntry := FCatalogue.Recommended(FTask, @IsWebUIVideoEntry);
+    if (PictureEntry <> nil) and (PictureEntry.Task = FTask) and
+      (VideoEntry <> nil) then
+      Result := Format('%s can %s images, not videos. Choose %s.',
+        [PictureEntry.Name, FActionWord, VideoEntry.Name]);
+  end;
+
 begin
   Settings := nil;
   Entry := nil;
@@ -1275,8 +1290,11 @@ begin
     Exit(WebUIRefuse(409, 'ffmpeg_missing', FProber.UnavailableText(), Status,
       ErrorCode, ErrorText));
   if not FindGenerateEntry(FCatalogue, RequestObject, FTask, FModelWord, Entry,
-    Status, ErrorCode, ErrorText) then
+    Status, ErrorCode, ErrorText, @IsWebUIVideoEntry) then
+  begin
+    if ErrorCode = 'wrong_model' then ErrorText := PicturesOnlyText();
     Exit(false);
+  end;
   VideoStartLock.Enter;
   try
     ActiveCount := VideoStartsReserved;

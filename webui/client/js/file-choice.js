@@ -30,7 +30,9 @@
   function fetchFile(url, name, signal) {
     return window.fetch(url, { signal: signal }).then(function (reply) {
       if (!reply.ok) {
-        throw new Error('HTTP ' + reply.status);
+        var error = new Error('HTTP ' + reply.status);
+        error.status = reply.status;
+        throw error;
       }
       return reply.blob();
     }).then(function (blob) {

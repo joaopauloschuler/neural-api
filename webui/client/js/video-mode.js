@@ -77,12 +77,24 @@
 
     // ------------------------------------------------------------ the mode
 
+    // While the Video mode shows, the task's model is one that takes videos (store.pin); the model
+    // chosen for pictures stays remembered.
+    function pinVideoModel() {
+      var store = webui.checkpoints;
+      var entry = screen.hidden ? null : store.videoEntry(config.task);
+      var pin = store.pins[config.task];
+      if ((pin ? pin.id : null) !== (entry ? entry.id : null)) {
+        store.pin(config.task, entry && entry.id);
+      }
+    }
+
     // The route's mode shows; both modes are hidden with the screen, so neither takes drops or pastes then.
     function applyRoute(subPath) {
       var isShown = !outerScreen.hidden;
       var isVideo = subPath[0] === VIDEO_ROUTE;
       pictureScreen.hidden = !isShown || isVideo;
       screen.hidden = !isShown || !isVideo;
+      pinVideoModel();
       byId(config.screenName + '-mode-picture').setAttribute('aria-current', isVideo ? 'false' : 'page');
       byId(config.screenName + '-mode-video').setAttribute('aria-current', isVideo ? 'page' : 'false');
       if (panel) {
@@ -611,6 +623,8 @@
     document.addEventListener('webui:route', function (event) {
       applyRoute(event.detail.screenName === config.screenName ? event.detail.subPath : []);
     });
+    // The route may be here before the list of models, and a download or deletion can change the model.
+    webui.checkpoints.subscribe(pinVideoModel);
     applyRoute(outerScreen.dataset.route ? outerScreen.dataset.route.split('/') : []);
   }
 

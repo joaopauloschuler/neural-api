@@ -31,7 +31,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login. Give `localhost` or an IPv4 address: anything else listens on every network. Browsers on other computers allow recording on Transcribe and notifications only over HTTPS |
 | `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
-| `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
+| `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`. One server at a time can use a data folder (see [Data folder](#data-folder)) |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
 | `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge and Cut Out (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
@@ -182,10 +182,16 @@ a browser that closes a connection mid-file cannot end the program.
 
 ## Data folder
 
+One server at a time can use a data folder. A second one changes nothing in
+it and stops with exit code 1 and "Error: another WebUIServer is using the data
+folder <data>. Close it, or start this one with another folder, for example
+--data-dir <data>-2." `--selftest` and `--help` work while a server runs.
+
 | Path | Holds |
 | --- | --- |
+| `<data>/server.lock` | An empty file that the server locks at start, before it changes anything else (`LockDataFolder` of `server/uwebuisettings.pas`). The operating system releases the lock when the server ends, also after a crash; the file stays and must not be deleted while a server runs. On a file system without locks the server prints a warning and starts |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize` or `blur` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; an image whose marked part changed also has `<id>.mask.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize`, `blur` or `detect` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; an image whose marked part changed also has `<id>.mask.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound` and `synth_render`), time, size and the numbers the client shows |
 | `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
