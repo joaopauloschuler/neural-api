@@ -37,6 +37,9 @@ const
   // Lines of the left-out part that are shown.
   csMaxFailureLines = 20;
   csMaxFailureLineBytes = 200;
+  // They are searched for in the first bytes of the left-out part only, so that a command
+  // that prints without end is not slowed down to its time limit.
+  csMaxSearchedBytes = 32 * 1024 * 1024;
 
 type
   // The whole outputs, in a folder that only this user can enter. Free removes it; so
@@ -86,6 +89,7 @@ type
     FFailureCount: Int64;
     FShownCount: integer;
     FIsFull: boolean;    // no further line of FFailures fits
+    FLastSearched: Int64; // the last line that was searched, 0 for all
     procedure StartCut();
     procedure DropTailStart(ByteCount: integer);
     procedure EndLine();
@@ -93,6 +97,7 @@ type
     function CutNote(): string;
     function FailureNote(): string;
   public
+    MaxSearchedBytes: Int64; // the constant; the selftest sets less
     constructor Create(MaxBytes: integer; Files: TNCOutputFiles = nil);
     procedure Add(const Chunk: string);
     // To be called once, at the end.
@@ -103,10 +108,11 @@ type
 // - a word such as error, failed, fatal, exception, panic or traceback in any case, also
 //   at the end of a name before a colon (TypeError:), but not a part of a file name, an
 //   option or a call, and not with a count of zero (0 errors, failed: 0);
-// - "not ok" or a cross at the start, or a segmentation fault;
+// - "not ok", a cross or the "E   " of pytest at the start, or one of csPhrases, such as
+//   a segmentation fault, "command not found" or the "***" of make;
 // - a message at a place in a file, FILE.EXT:LINE:COLUMN: or FILE.EXT(LINE):, that is no
 //   warning, note or hint.
-// A line of a passed test ("ok 1 - ...", "... ok") does not count.
+// A line of a passed test ("ok 1 - ...", "... ok", a check mark) does not count.
 function FailurePos(const Line: string): integer;
 // Finds the next part of a cut line that names a file with the whole output that this
 // program wrote, also when the file is gone. Other text that looks like one is skipped:
@@ -435,6 +441,7 @@ begin
   if IsWordAt(Line, '(s)', Position) then Inc(Position, 3);
   while (Position <= Length(Line)) and (Line[Position] in [' ', '"', '''']) do
     Inc(Position);
+  if (Position = Length(Line)) and (Line[Position] = '0') then exit(true); // fail 0
   if (Position > Length(Line)) or not (Line[Position] in [':', '=']) then exit;
   repeat
     Inc(Position);
@@ -472,11 +479,11 @@ var
       (IsAt(RunEnd + 1, ['.']) and IsAt(RunEnd + 2, csNameCharacters)) or
       (IsAt(RunEnd + 1, ['(']) and not IsWordAt(LowerLine, '(s)', RunEnd + 1)) then
       exit(false);
-    // The end of a name: TypeError: or java.lang.NullPointerException.
+    // The end of a name: TypeError:, java.lang.NullPointerException or AssertionError alone.
     if WordStart > RunStart then
       exit((Line[WordStart] in ['A'..'Z']) and (Line[WordStart + 1] in ['a'..'z']) and
         (IsAt(RunEnd + 1, [':']) or
-        ((RunEnd = Length(LowerLine)) and IsAt(RunStart - 1, ['.']))));
+        ((RunEnd = Length(LowerLine)) and ((RunStart = 1) or IsAt(RunStart - 1, ['.'])))));
     Result := not IsAt(RunStart - 1, ['_', '0'..'9', '-', '/', '\']) and
       (not IsAt(RunStart - 1, ['.']) or (Line[RunStart] in ['A'..'Z'])) and
       not HasZeroCount(LowerLine, RunStart, RunEnd);
@@ -493,7 +500,9 @@ begin
     for Word in csWords do
     begin
       WordStart := RunEnd - Length(Word) + 1;
-      if (WordStart >= RunStart) and IsWordAt(LowerLine, Word, WordStart) and
+      // The first test only saves time.
+      if (Word[Length(Word)] = LowerLine[RunEnd]) and (WordStart >= RunStart) and
+        IsWordAt(LowerLine, Word, WordStart) and
         IsFailureWord() then exit(WordStart);
     end;
   end;
@@ -561,9 +570,11 @@ end;
 
 function FailurePos(const Line: string): integer;
 const
-  csSegmentationFault = 'segmentation fault';
+  csPhrases: array[0..6] of string = ('segmentation fault', 'undefined reference to',
+    'no such file or directory', 'permission denied', 'command not found',
+    ': *** ', 'npm err!');
 var
-  LowerLine: string;
+  LowerLine, Phrase: string;
   First: integer;
 begin
   LowerLine := LowerCase(Line);
@@ -573,9 +584,15 @@ begin
   if IsWordAt(LowerLine, 'not ok', First) or ((First + 2 <= Length(Line)) and
     (Line[First] = #$E2) and (Line[First + 1] = #$9C) and
     (Line[First + 2] in [#$95..#$98])) then exit(First);
-  if IsWordAt(LowerLine, 'ok ', First) or AnsiEndsStr('... ok', LowerLine) then exit(0);
+  // The check marks U+2713 and U+2714.
+  if IsWordAt(LowerLine, 'ok ', First) or IsWordAt(LowerLine, 'pass: ', First) or
+    IsWordAt(Line, #$E2#$9C#$93, First) or IsWordAt(Line, #$E2#$9C#$94, First) or
+    AnsiEndsStr('... ok', LowerLine) then exit(0);
+  // The message of pytest: E   assert 1 == 2.
+  if IsWordAt(Line, 'E   ', 1) then exit(1);
   Result := FailureWordPos(Line, LowerLine);
-  if Result = 0 then Result := Pos(csSegmentationFault, LowerLine);
+  for Phrase in csPhrases do
+    if Result = 0 then Result := Pos(Phrase, LowerLine);
   if Result = 0 then Result := FilePlacePos(LowerLine);
 end;
 
@@ -617,6 +634,7 @@ begin
   FHalfLimit := (MaxBytes - MaxBytes div 8) div 2;
   if FHalfLimit < 1 then FHalfLimit := 1;
   FFiles := Files;
+  MaxSearchedBytes := csMaxSearchedBytes;
 end;
 
 procedure TNCCommandOutput.StartCut();
@@ -651,10 +669,17 @@ begin
 end;
 
 procedure TNCCommandOutput.EndLine();
+const
+  csMinFailureBytes = 4;
 var
   Line: string;
   Position: integer;
 begin
+  if Length(FLineStart) < csMinFailureBytes then
+  begin
+    FLineStart := ''; // only saves time
+    exit;
+  end;
   Line := PlainLine(FLineStart);
   FLineStart := '';
   Position := FailurePos(Line);
@@ -680,7 +705,7 @@ procedure TNCCommandOutput.DropTailStart(ByteCount: integer);
 const
   csMaxReadBytes = 4096; // of a line
 var
-  LineStart, BreakPos, PieceBytes: integer;
+  LineStart, BreakPos, PieceBytes, CharPos: integer;
   Dropped: string;
 begin
   if ByteCount <= 0 then exit;
@@ -688,6 +713,14 @@ begin
   Delete(FTail, 1, ByteCount);
   Inc(FOmittedBytes, ByteCount);
   FEndsWithLine := Dropped[ByteCount] = #10;
+  if FOmittedBytes > MaxSearchedBytes then
+  begin
+    if FLastSearched = 0 then FLastSearched := FLine - 1;
+    FLineStart := '';
+    for CharPos := 1 to ByteCount do
+      if Dropped[CharPos] = #10 then Inc(FLine);
+    exit;
+  end;
   LineStart := 1;
   repeat
     BreakPos := PosEx(#10, Dropped, LineStart);
@@ -787,12 +820,22 @@ begin
 end;
 
 function TNCCommandOutput.FailureNote(): string;
+var
+  Searched: string;
 begin
-  if FShownCount = 0 then exit('');
-  if FFailureCount = 1 then Result := '[1 of these lines looks like a failure:]'
-  else Result := Format('[%d of these lines look like failures', [FFailureCount]) +
-    IfThen(FFailureCount > FShownCount, Format('; the first %d:]', [FShownCount]), ':]');
-  Result := Result + LineEnding + FFailures + '...' + LineEnding;
+  Searched := '';
+  if FLastSearched > 0 then
+    Searched := Format('; only searched up to line %d', [FLastSearched]);
+  if FShownCount = 0 then
+  begin
+    if Searched <> '' then
+      Searched := '[no line that looks like a failure' + Searched + ']' + LineEnding;
+    exit(Searched);
+  end;
+  if FFailureCount = 1 then Result := '[1 of these lines looks like a failure'
+  else Result := Format('[%d of these lines look like failures', [FFailureCount]);
+  Result := Result + Searched + IfThen(FFailureCount > FShownCount,
+    Format('; the first %d', [FShownCount])) + ':]' + LineEnding + FFailures + '...' + LineEnding;
 end;
 
 function TNCCommandOutput.Text(): string;

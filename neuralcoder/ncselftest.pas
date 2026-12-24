@@ -440,12 +440,13 @@ end;
 
 // Text as TNCCommandOutput shows it when it arrives in chunks.
 function ShownOutput(const Text: string; MaxBytes, ChunkBytes: integer;
-  Files: TNCOutputFiles = nil): string;
+  Files: TNCOutputFiles = nil; MaxSearchedBytes: integer = csMaxSearchedBytes): string;
 var
   CommandOutput: TNCCommandOutput;
   Position: integer;
 begin
   CommandOutput := TNCCommandOutput.Create(MaxBytes, Files);
+  CommandOutput.MaxSearchedBytes := MaxSearchedBytes;
   try
     Position := 1;
     while Position <= Length(Text) do
@@ -471,7 +472,7 @@ procedure TestOutputCut();
 const
   csNumbers = '1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'9'#10;
 var
-  Text: string;
+  Text, Shown: string;
   LineCnt, ChunkBytes: integer;
   IsSame: boolean;
 begin
@@ -504,6 +505,12 @@ begin
   Check((Pos(#10'180: éxxxxxxxxxx error: é'#10, ShownOutput(Text, 1000, 7)) > 0) and
     (Pos(#10'[9 of these lines look like failures; the first ', ShownOutput(Text, 1000, 7)) > 0),
     'failures with their line numbers: ' + ShownOutput(Text, 1000, 7));
+  Shown := ShownOutput(Text, 1000, 100, nil, 5000);
+  Check((Pos(' of these lines look like failures; only searched up to line ', Shown) > 0) and
+    (Pos(' of 900 left out, ', Shown) > 0) and (Pos(#10'810: ', Shown) = 0),
+    'the search ends, the count of lines goes on: ' + Shown);
+  Check(Pos(' ...'#10'[no line that looks like a failure; only searched up to line ',
+    ShownOutput(Text, 1000, 100, nil, 100)) > 0, 'a search that ends before any failure');
   Check((OutputLimit(0) = 20000) and (OutputLimit(4096) = 4000) and
     (OutputLimit(32768) = 9830) and (OutputLimit(100000) = 30000) and
     (OutputLimit(1000000) = 40000), 'output limits');
@@ -511,7 +518,14 @@ end;
 
 procedure TestFailureLines();
 const
-  csFailures: array[0..26] of string = ('Error: x', '2 errors', 'ERROR x', '[error] x',
+  csFailures: array[0..39] of string = (
+    'Error: /usr/bin/ppcx64 returned an error exitcode', 'Compilation aborted',
+    'There were 3 errors compiling module, stopping', 'Number of failures:  2',
+    'Tests run: 5, Failures: 1, Errors: 0', 'E       assert 1 == 2', 'AssertionError',
+    'npm ERR! code ELIFECYCLE', 'make: *** No rule to make target ''x''.  Stop.',
+    'make[1]: *** [Makefile:3: all] Error 1', 'a.c:(.text+0x5): undefined reference to `f''',
+    'bash: line 1: foo: command not found', 'cat: x: No such file or directory',
+    'Error: x', '2 errors', 'ERROR x', '[error] x',
     'x.pas(12,5) Fatal: Syntax error', 'TypeError: x is not a function',
     'java.lang.NullPointerException', 'Caused by: a.b.IOException: x', '--- FAIL: TestX',
     'test a ... FAILED', 'FAILED tests/a_test.py::test_b', 'not ok 3 - x',
@@ -520,7 +534,10 @@ const
     'error[E0308]: mismatched types', 'Traceback (most recent call last):',
     '0 warnings, 10 errors', '1 error(s)', 'error: 0x80070005', 'error: null pointer',
     'no warnings, tests failed: 2', 'level=error msg=x', 'Aborted (core dumped)');
-  csOthers: array[0..23] of string = ('', 'ok 3 - an error is reported',
+  csOthers: array[0..29] of string = ('Number of failures:    0', '# fail 0',
+    'test result: ok. 3 passed; 0 failed; 0 ignored', '713 passed, 0 failed',
+    '  '#$E2#$9C#$93' shows an error (3 ms)', 'PASS: an error is reported',
+    '', 'ok 3 - an error is reported',
     'test parse_error ... ok', 'error recovery ... ok', '0 errors, 0 failures',
     'Failures: 0', '{"error": null, "x": 1}', 'errors=0', '0 error(s)', 'No errors found',
     'gcc -Werror -c error_handler.c', 'src/error.c', 'errors/a.pas', 'terror mirror',

@@ -83,11 +83,14 @@ The model gets at most 10% of the context length of one command output, counted 
 bytes per token: from 4000 to 40000 bytes, and 20000 when the context length is
 unknown. Of a longer output it gets the head and the tail. Between them stand the range
 of the lines left out and up to 20 lines from it that look like failures, with their
-line numbers and up to an eighth of the limit. A line looks like a failure when it has:
+line numbers and up to an eighth of the limit; only the first 32 MB left out are
+searched for them. A line looks like a failure when it has:
 
 - a word such as error, failed, fatal, exception, panic or traceback, without a count
   of zero (`0 errors`) and not as a part of a file name or an option;
-- `not ok` or a cross at its start, or a segmentation fault;
+- `not ok`, a cross or the `E   ` of pytest at its start;
+- `segmentation fault`, `undefined reference to`, `no such file or directory`,
+  `permission denied`, `command not found`, `npm ERR!` or the `***` of make;
 - a place in a file with a message, `main.go:12:5: ...` or `a.c(12): ...`, that is no
   warning, note or hint.
 
