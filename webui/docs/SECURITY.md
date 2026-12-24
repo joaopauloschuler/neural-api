@@ -428,8 +428,9 @@ The routes are in [`API.md`](API.md#classifier-training).
 - **Write**: below `<data>/classifiers/` only: `<folder>.partial/` while a
   training runs, renamed to `<folder>/` when a network is kept, both names
   made by the server (a time id), holding `classifier.nn`, `categories.json`,
-  `training.json` and, while training, the library's `fit.nn` and `fit.csv`
-  (deleted before the rename). The name a request gives and the class names
+  `training.json` and, while training, the `.tmp` files of the network and the
+  record and the library's `fit.nn` and `fit.csv` (deleted before the rename).
+  The name a request gives and the class names
   are data in `training.json`, `categories.json` and `added-models.json`, never
   part of a path. When `<data>/classifiers` is a link, the training fails with a
   sentence that names it and writes nothing.
@@ -448,8 +449,10 @@ The routes are in [`API.md`](API.md#classifier-training).
   `<time id>.partial` folder, or a `<time id>` folder no item names, only when
   its `classifier.nn` is missing or empty, after the same
   `IsSafeCheckpointPath` check; it lists, renames or leaves the ones with a network.
+  It lists a `.partial` folder only after `ReadTrainedClassifierFacts` and
+  `LoadTrainedClassifierNetwork` accept its files.
   While `added-models.json` may name a model that is not listed, it leaves
-  every `<time id>` folder alone. It never touches a folder of any other name
+  every `<time id>` folder, and every `.partial` folder with a network, alone. It never touches a folder of any other name
   or a link.
 - **Continuing a trained model** (C12): `start_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
