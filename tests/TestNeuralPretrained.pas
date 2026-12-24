@@ -49751,8 +49751,9 @@ var
     end;
   end;
 
-  // A linear sized without storage gets it from EnsureHostWeights; until then
-  // it cannot be armed.
+  // A linear sized without storage gets it from EnsureHostWeights; it cannot be
+  // armed before the flush that ends its load, so not after the first of two
+  // fills either.
   procedure CheckOnDemandWeights();
   var
     Net: TNNet;
@@ -49779,6 +49780,10 @@ var
         Net.Layers[1].Neurons[7].Weights.HasData());
       AssertEquals('on demand: zeros', 0,
         Net.Layers[1].Neurons[7].Weights.GetMaxAbs(), 0);
+      Message := ArmingRefusal(Net, 1, 1);
+      AssertTrue('arming before the flush raises: ' + Message,
+        Pos('no weights were loaded', Message) > 0);
+      Net.Layers[1].FlushWeightCache();
       AssertEquals('armed', '', ArmingRefusal(Net, 1, 1));
     finally
       Net.Free;
