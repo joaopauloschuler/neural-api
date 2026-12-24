@@ -5766,10 +5766,25 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC25 — Host memory of FP32 models on OpenCL: the whole checkpoint is
-      read into host memory before the first upload, so loading peaks at one
-      copy of the weights (20 GB for Qwen3.5-4B). Upload and free each layer
-      as it is read.
+- [ ] NC25 — Host memory while loading FP32 models on OpenCL. The file is
+      read per tensor; the peak (20 GB for Qwen3.5-4B) is the layers' own
+      neuron rows, allocated when the net is built, and the upload adds two
+      more host copies of each layer. Scope: the Llama builder as used by
+      `TChatEngine` for FP32, `--gpu`, low memory, inference; every other
+      path stays as it is. Each step keeps greedy replies identical.
+      (a) Faster FP32 weight interleave: transpose in tiles and with the
+      thread pool, byte-identical to today's loop.
+      (b) Strip upload: a layer that releases its weights uploads strips
+      straight from the neuron rows, without the concatenated and the
+      interleaved host copies.
+      (c) `LoadModel` checks the OpenCL failure count of the text net after
+      arming and loads again on the CPU, with a notice, when it rose.
+      (d) `TNNet.EnableOpenCL` in steps: begin, arm a range of layers,
+      finish; the existing call becomes those three.
+      (e) Streaming load: rows of a block are released right after the build,
+      then each block is filled, armed and released in turn (table and LM
+      head first, the head in row slices). Target peak: the largest tensor
+      plus one strip. A failed upload loads again on the CPU.
 - [ ] NC28 — Web UI: a downloaded chat model that lacks one small file
       (Qwen3.5 without `preprocessor_config.json`) can only be fixed by
       deleting and downloading the whole model. Fetch just the missing files,
