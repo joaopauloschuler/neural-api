@@ -87992,6 +87992,26 @@ begin
   end;
 end;
 
+// Host bytes ShareHostOutputsByLiveness saves in the convolutions Net ran on the
+// CPU, all with a bias, besides sharing: FBiasOutput keeps one element, and
+// without an activation function FOutputRaw is FOutput.
+function ConvolutionCopyBytesSaved(Net: TNNet): int64;
+var
+  LayerPos: integer;
+  Layer: TNNetLayer;
+begin
+  Result := 0;
+  for LayerPos := 1 to Net.GetLastLayerIdx() do
+  begin
+    Layer := Net.Layers[LayerPos];
+    if not (Layer is TNNetConvolution) or (Layer.ForwardGPUCnt > 0) then
+      continue;
+    Inc(Result, Layer.Output.GetMemSize() - csNeuralFloatSize);
+    if Layer.OutputRaw.DataPtr = Layer.Output.DataPtr then
+      Inc(Result, Layer.Output.GetMemSize());
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestShareHostOutputsByLiveness;
 var
   NetOff, NetOn, NetTrainable: TNNet;
@@ -88049,10 +88069,8 @@ begin
       NetOn.HostSharedOutputLayerCount() > 0);
     AssertTrue('the shared storage is smaller than the outputs it holds',
       SharedBytes < PrivateBytes);
-    // The convolutions also drop their FOutputRaw and FBiasOutput volumes
-    // (TestShareHostOutputsConvolutionBuffers counts them).
-    AssertTrue('host bytes saved',
-      BytesOff - BytesOn > PrivateBytes - SharedBytes);
+    AssertEquals('host bytes saved', PrivateBytes - SharedBytes +
+      ConvolutionCopyBytesSaved(NetOn), BytesOff - BytesOn);
     // A suffix forward would read outputs the last pass overwrote.
     SuffixRefused := false;
     try
@@ -88488,9 +88506,9 @@ begin
       NetOn.HostSharedOutputLayerCount() > 0);
     AssertTrue('layers share OpenCL buffers',
       NetOn.OpenCLSharedOutputLayerCount() > 0);
-    // A host-computed convolution saves its own second volumes too.
-    AssertTrue('host bytes saved', BytesOff - BytesOn >=
-      NetOn.HostSharedOutputPrivateBytes() - NetOn.HostSharedOutputBytes());
+    AssertEquals('host bytes saved', NetOn.HostSharedOutputPrivateBytes() -
+      NetOn.HostSharedOutputBytes() + ConvolutionCopyBytesSaved(NetOn),
+      BytesOff - BytesOn);
     // Per-layer queues order nothing between layers: host sharing stays off.
     NetQueues.ShareHostOutputsByLiveness := true;
     ArmNet(NetQueues, {pHasSharedKernel=}false);

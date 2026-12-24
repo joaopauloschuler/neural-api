@@ -41526,8 +41526,9 @@ var
 
   procedure CompareSharing(const pWhere: string);
   var
-    ParallelPos, SharedLayerCount: integer;
-    BytesOff, BytesOn, SharedBytes, PrivateBytes: int64;
+    ParallelPos, SharedLayerCount, LayerPos: integer;
+    BytesOff, BytesOn, SharedBytes, PrivateBytes, CopyBytes: int64;
+    Layer: TNNetLayer;
   begin
     for ParallelPos := 0 to 1 do
     begin
@@ -41546,15 +41547,23 @@ var
       SharedLayerCount := Decoder.Net.HostSharedOutputLayerCount();
       SharedBytes := Decoder.Net.HostSharedOutputBytes();
       PrivateBytes := Decoder.Net.HostSharedOutputPrivateBytes();
+      // A convolution run on the CPU saves its FOutputRaw and all but one
+      // element of its FBiasOutput too.
+      CopyBytes := 0;
+      for LayerPos := 1 to Decoder.Net.GetLastLayerIdx() do
+      begin
+        Layer := Decoder.Net.Layers[LayerPos];
+        if (Layer is TNNetConvolution) and (Layer.ForwardGPUCnt = 0) then
+          Inc(CopyBytes, 2 * Layer.Output.GetMemSize() - csNeuralFloatSize);
+      end;
       Decoder.DecodeTiled(Latent, TiledOn, 48, 32);
       WriteLn('  Qwen-Image-2.1 VAE 4x4 net, ', pWhere, ', parallel=',
         Decoder.Parallel, ': host bytes ', BytesOff, ' -> ', BytesOn, '; ',
         SharedLayerCount, ' of ', Decoder.Net.CountLayers(),
         ' layers share ', SharedBytes, ' B in place of ', PrivateBytes, ' B');
       AssertTrue(pWhere + ': layers share', SharedLayerCount > 0);
-      // On the CPU the convolutions save their own second volumes too.
-      AssertTrue(pWhere + ': host bytes saved',
-        BytesOff - BytesOn >= PrivateBytes - SharedBytes);
+      AssertEquals(pWhere + ': host bytes saved',
+        PrivateBytes - SharedBytes + CopyBytes, BytesOff - BytesOn);
       AssertEquals(pWhere + ': whole image byte-identical', 0,
         MaxAbsVolumeDiff(WholeOn, WholeOff), 0);
       AssertEquals(pWhere + ': tiled image byte-identical', 0,
