@@ -4,7 +4,7 @@ Two lamps give the same white, but they mix it from different narrow bands of li
 has one wanted colour under lamp A and another one under lamp B. It practises with random pairs of colours. Then it paints a goldfish in a bowl
 that is there under one lamp and gone under the other.
 
-- **The lamps** have three bands each: 440, 520, 600 nm and 480, 560, 640 nm. Their strengths are solved so that white paper has the same colour
+- **The lamps** have three bands each: 442, 506, 596 nm and 474, 542, 638 nm. Their strengths are solved so that white paper has the same colour
   under both (CIE 1931 standard observer).
 - **The inks** absorb in bell-shaped bands. Light goes through them to white paper and back (Beer-Lambert). Everything is a spectrum in steps of 5 nm.
 - **The network**: two wanted colours in Lab, three layers of 128 ReLU units, eight ink amounts. It is a 1x1 convolution over a row of dots, so one
@@ -14,12 +14,12 @@ that is there under one lamp and gone under the other.
 - **The controls**: the untrained network; the same network that only has to be right under lamp A; and inks as broad as ordinary pigments.
 
 ```
-Slopes by hand against nudged values: at most 7.0E-008 apart
+Slopes by hand against nudged values: at most 2.7E-007 apart
 White paper under lamp A: Lab 95.996769 0.000000 0.000000
 White paper under lamp B: Lab 95.996769 0.000000 0.000000
 
 Two promises, inks 40 nm wide
-  mean error on 4096 new random pairs: 1.7   (34560 weights, 2560000 pairs practised, 82 s)
+  mean error on 4096 new random pairs: 1.5   (34560 weights, 2560000 pairs practised, 77 s)
   lamp A             lamp B
   ...ggggggggggg...  ...ggggggggggg...
   ..g...........g..  ..g...........g..
@@ -30,7 +30,7 @@ Two promises, inks 40 nm wide
   .gwwwwwffwwwwwwg.  .gwwwwwwwwwwwwwg.
   ..gwwwwwwwwwwwg..  ..gwwwwwwwwwwwg..
   ...ggggggggggg...  ...ggggggggggg...
-  mean error of the dots: 0.5
+  mean error of the dots: 0.6
 ```
 
 Each letter is the paint that comes nearest to what the lamp shows: fish, its eye (o), water, glass, wall (.). The error is the distance in Lab
@@ -38,14 +38,17 @@ Each letter is the paint that comes nearest to what the lamp shows: fish, its ey
 
 | | new random pairs | the bowl | under lamp B |
 |---|---|---|---|
-| two promises, inks 40 nm wide | 1.7 | 0.5 | no fish |
-| one promise, lamp A only | 32.4 | 16.4 | the fish is still there, the colours go wrong |
-| two promises, inks 120 nm wide | 20.1 | 7.2 | under both lamps a brown shape, half fish and half water |
-| not trained | 52.1 | 28.0 | nothing |
+| two promises, inks 40 nm wide | 1.5 | 0.6 | no fish |
+| one promise, lamp A only | 48.5 | 23.0 | the fish is still there, the colours go wrong |
+| two promises, inks 120 nm wide | 22.6 | 6.2 | a brown shape where the fish should be gone |
+| not trained | 52.4 | 27.7 | no picture under either lamp |
 
-Lamps and inks are simulated. Bands of 40 nm are narrower than those of ordinary pigments, and the two whites are only equal to the standard
-observer: with such lamps other eyes see a difference. A whole painting with a guilty cat, more widths and seeds, the best mixture found by a
-search, and a short film: [x-who-ate-the-fish](https://github.com/bpsa2/video-projects/tree/main/x-who-ate-the-fish).
+Lamps and inks are simulated. Bands of 40 nm are narrower than those of ordinary pigments. The two whites are equal to the standard observer of
+1931; to the standard observers that the CIE has defined since they are 2 to 4 CIEDE2000 apart, a faint tint. The bands of the lamps were chosen
+for that ([choose_lamps.py](https://github.com/bpsa2/video-projects/blob/main/x-who-ate-the-fish/capture/choose_lamps.py)).
+
+A whole painting with a guilty cat, more widths and seeds, the best mixture found by a search, and a short film:
+[x-who-ate-the-fish](https://github.com/bpsa2/video-projects/tree/main/x-who-ate-the-fish).
 
 ## Run
 
@@ -53,7 +56,7 @@ search, and a short film: [x-who-ate-the-fish](https://github.com/bpsa2/video-pr
 PaintForTwoLamps [SEED [STEPS]]
 ```
 
-A bit over 2 minutes on one CPU core.
+About 2 minutes on one CPU core.
 
 See also [ClearGlassPicture](../ClearGlassPicture), another gradient through physics, and [HideColorsInGray](../HideColorsInGray).
 
