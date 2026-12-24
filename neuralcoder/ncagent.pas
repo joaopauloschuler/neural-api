@@ -748,6 +748,8 @@ begin
     else Event.WriteResult := nwrNotApproved;
     exit('');
   end;
+  Problem := FApproval.ChangeProblem(Event.WriteTarget);
+  if Problem <> '' then exit(Failure(Problem));
   try
     Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);

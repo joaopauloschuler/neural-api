@@ -26,9 +26,39 @@ Coded by Claude (AI).
 
 interface
 
+const
+  // How much of a file InspectWriteTarget reads and how much of it it returns.
+  csMaxDigestBytes = 16 * 1024 * 1024;
+  csMaxOldTextBytes = 128 * 1024;
+
+type
+  TNCTargetState = (
+    ntsNew,
+    ntsExists,
+    ntsUnreadable // no regular file, or the system does not tell
+  );
+
+  // What is at the path of a write before it is written.
+  TNCTargetInfo = record
+    State: TNCTargetState;
+    Size: Int64;          // of ntsExists
+    ModifiedTime: Int64;  // in a unit of the system, only to compare
+    IsRead: boolean;      // the content was asked for and could be read
+    Digest: string;       // MD5; '' when not read or above csMaxDigestBytes
+    Text: string;         // the bytes when IsRead, up to csMaxOldTextBytes, else ''
+  end;
+
 // The absolute path that a write to FileName reaches, symbolic links resolved.
 // A relative FileName starts at WorkingDirectory, which is absolute.
 function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
+// Looks at a path of ResolveWriteTarget without waiting: a pipe or a device is not
+// opened. The content is read only with ReadsContent.
+function InspectWriteTarget(const WriteTarget: string;
+  ReadsContent: boolean): TNCTargetInfo;
+// Whether a save would now replace something else than what Before describes; with
+// IsAppend only whether the file appeared or went away.
+function TargetHasChanged(const Before, Now: TNCTargetInfo;
+  IsAppend: boolean): boolean;
 // Replaces the file or appends to it, creating missing directories. Returns the
 // size of the file; raises an exception with the reason when it fails.
 function WriteTextFile(const WriteTarget, Content: string;
@@ -47,7 +77,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, SysUtils;
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
+  Classes, SysUtils, md5;
 
 function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 {$IFDEF UNIX}
@@ -94,6 +125,136 @@ begin
   Result := ExpandFileName(Result);
 end;
 {$ENDIF}
+
+// Fills the content fields of Info from Handle, which is a regular file.
+procedure ReadTarget(Handle: THandle; var Info: TNCTargetInfo);
+var
+  Context: TMD5Context;
+  Digest: TMD5Digest;
+  Buffer: array[0..65535] of char;
+  Piece: string;
+  ByteCount: longint;
+  TotalBytes: Int64;
+begin
+  MD5Init(Context);
+  TotalBytes := 0;
+  repeat
+    ByteCount := FileRead(Handle, Buffer, SizeOf(Buffer));
+    if ByteCount < 0 then
+    begin
+      Info.Text := '';
+      exit;
+    end;
+    Inc(TotalBytes, ByteCount);
+    MD5Update(Context, Buffer, ByteCount);
+    if TotalBytes <= csMaxOldTextBytes then
+    begin
+      SetString(Piece, @Buffer[0], ByteCount);
+      Info.Text := Info.Text + Piece;
+    end
+    else Info.Text := '';
+  until (ByteCount = 0) or (TotalBytes > csMaxDigestBytes);
+  Info.IsRead := true;
+  if ByteCount > 0 then exit;
+  MD5Final(Context, Digest);
+  Info.Digest := MD5Print(Digest);
+  Info.Size := TotalBytes; // the size and the content of one moment
+end;
+
+function InspectWriteTarget(const WriteTarget: string;
+  ReadsContent: boolean): TNCTargetInfo;
+{$IFDEF UNIX}
+var
+  Status: stat;
+  Handle: cint;
+
+  procedure TakeStatus();
+  begin
+    Result.Size := Status.st_size;
+    Result.ModifiedTime := Status.st_mtime;
+    {$IFDEF LINUX}
+    Result.ModifiedTime := Result.ModifiedTime * 1000000000 + Status.st_mtime_nsec;
+    {$ENDIF}
+  end;
+
+begin
+  Result := Default(TNCTargetInfo);
+  Result.State := ntsUnreadable;
+  // The system would look at the part before a NUL byte only.
+  if Pos(#0, WriteTarget) > 0 then exit;
+  if FpStat(WriteTarget, Status) <> 0 then
+  begin
+    if fpgeterrno = ESysENOENT then Result.State := ntsNew;
+    exit;
+  end;
+  if not fpS_ISREG(Status.st_mode) then exit;
+  Result.State := ntsExists;
+  TakeStatus();
+  if not ReadsContent then exit;
+  // A pipe may have taken the place of the file since: O_NONBLOCK does not wait.
+  Handle := FpOpen(WriteTarget, O_RDONLY or O_NONBLOCK);
+  if Handle < 0 then exit;
+  try
+    if (FpFStat(Handle, Status) <> 0) or not fpS_ISREG(Status.st_mode) then
+    begin
+      Result.State := ntsUnreadable;
+      exit;
+    end;
+    TakeStatus();
+    ReadTarget(Handle, Result);
+  finally
+    FpClose(Handle);
+  end;
+end;
+{$ELSE}
+const
+  csFileNotFound = 2; // ERROR_FILE_NOT_FOUND
+  csPathNotFound = 3; // ERROR_PATH_NOT_FOUND
+var
+  Found: TSearchRec;
+  Handle: THandle;
+  Status: longint;
+begin
+  Result := Default(TNCTargetInfo);
+  Result.State := ntsUnreadable;
+  if Pos(#0, WriteTarget) > 0 then exit;
+  Status := FindFirst(WriteTarget, faAnyFile, Found);
+  if Status = 0 then
+  begin
+    if (Found.Attr and faDirectory) = 0 then Result.State := ntsExists;
+    Result.Size := Found.Size;
+    Result.ModifiedTime := Found.Time;
+  end
+  else if (Status = csFileNotFound) or (Status = csPathNotFound) then
+    Result.State := ntsNew;
+  SysUtils.FindClose(Found);
+  if not ReadsContent or (Result.State <> ntsExists) then exit;
+  Handle := FileOpen(WriteTarget, fmOpenRead or fmShareDenyNone);
+  if Handle = THandle(-1) then exit;
+  try
+    {$IFDEF WINDOWS}
+    if GetFileType(Handle) <> FILE_TYPE_DISK then
+    begin
+      Result.State := ntsUnreadable;
+      exit;
+    end;
+    {$ENDIF}
+    ReadTarget(Handle, Result);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
+
+function TargetHasChanged(const Before, Now: TNCTargetInfo;
+  IsAppend: boolean): boolean;
+begin
+  if Before.State <> Now.State then exit(true);
+  if IsAppend or (Now.State <> ntsExists) then exit(false);
+  Result := (Before.Size <> Now.Size) or (Before.IsRead <> Now.IsRead) or
+    (Before.Digest <> Now.Digest) or
+    ((Now.Digest = '') and (Before.ModifiedTime <> Now.ModifiedTime));
+end;
 
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;

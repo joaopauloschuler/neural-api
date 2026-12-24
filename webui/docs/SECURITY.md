@@ -848,6 +848,16 @@ updated from the system's packages.
   `NEURALCODER_AUTO_APPROVE` has no effect. An answer counts only for the request
   whose id it names, once; a page left open from before a restart cannot answer a
   new request.
+- **A write is of the file that was shown.** The server looks at `write_target`
+  when it asks and again after the yes. It does not write when the path now leads to
+  another place, when a file appeared or went away, or when a file to replace has
+  other content (above 16 MB: another size or time). A file that only grew is still
+  appended to. Between this check and the write there is a very short time in which
+  another program can still change the file.
+- **The old text goes to the page.** While a request to replace a file waits,
+  `GET /api/coder` holds its text of up to 128 KB, whatever file the model named. It
+  is not in the events and goes away with the answer. The server does not open pipes
+  and devices to look at them.
 - **What the page shows is written by a model.** A command or a file can hold
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page shows the whole content as plain text
