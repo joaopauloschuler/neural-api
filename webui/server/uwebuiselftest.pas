@@ -7637,6 +7637,60 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'outputs: a kept output stays kept at the limit');
     end;
 
+    // Four transcripts of 10, 30, 10 and 10 bytes, listed newest first.
+    procedure TextsChecks();
+    const
+      csLetters = 'abcd';
+      csLetterCounts: array[1..4] of integer = (9, 29, 9, 9);
+    var
+      Outputs: TJSONArray;
+      Ids: array[1..4] of string;
+      LockedFile: TFileStream;
+      ItemPos, Total: integer;
+
+      // "<texts left out>:<text>|..."; '-' for an item without "text".
+      function TextsUpTo(MaxBytes: int64): string;
+      var
+        OutputPos: integer;
+      begin
+        Result := IntToStr(Store.AddMainTexts('transcript', Outputs, MaxBytes)) + ':';
+        for OutputPos := 0 to Outputs.Count - 1 do
+          Result := Result + Outputs.Objects[OutputPos].Get('text', '-') + '|';
+        Outputs.Free;
+        Outputs := Store.ListJSON('transcript', 0, 10, Total);
+      end;
+
+    begin
+      for ItemPos := 1 to 4 do
+      begin
+        PublishTranscript(StringOfChar(csLetters[ItemPos], csLetterCounts[ItemPos]));
+        Ids[ItemPos] := Id;
+        Sleep(2);   // created_ms orders the items
+      end;
+      Outputs := Store.ListJSON('transcript', 0, 10, Total);
+      Facts := TextsUpTo(60);
+      Check(Facts = '0:ddddddddd'#10'|ccccccccc'#10'|' + StringOfChar('b', 29) +
+        #10'|aaaaaaaaa'#10'|', 'outputs: texts up to exactly the limit: ' + Facts);
+      Facts := TextsUpTo(30);
+      Check(Facts = '1:ddddddddd'#10'|ccccccccc'#10'|-|aaaaaaaaa'#10'|',
+        'outputs: a text over the limit is left out, a smaller older one is not: ' + Facts);
+      Facts := TextsUpTo(29);
+      Check(Facts = '2:ddddddddd'#10'|ccccccccc'#10'|-|-|',
+        'outputs: every text over the limit counts: ' + Facts);
+      LockedFile := TFileStream.Create(Dir + Ids[3] + '.txt', fmOpenReadWrite or fmShareExclusive);
+      Facts := TextsUpTo(100);
+      LockedFile.Free;
+      Check(Pos('1:ddddddddd'#10'|-|bbb', Facts) = 1,
+        'outputs: a text that cannot be read counts as left out: ' + Facts);
+      DeleteFile(Dir + Ids[3] + '.txt');
+      Store.Delete('transcript', Ids[4]);
+      Facts := TextsUpTo(100);
+      Check(Pos('0:bbb', Facts) = 1,
+        'outputs: an item deleted, or without its file, since the listing is skipped: ' + Facts);
+      Outputs.Free;
+      for ItemPos := 1 to 4 do Store.Delete('transcript', Ids[ItemPos]);
+    end;
+
   const
     csOriginal = 'first/subtitles/6/first ';
   begin
@@ -7702,6 +7756,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       FreeAndNil(Item);
       Check((Replace(4, 'x') = wcrUnknownOutput) and (ItemFacts() = 'none'),
         'outputs: a deleted item is not corrected');
+      TextsChecks();
       KeepChecks();
     finally
       Info.Free;
@@ -14830,6 +14885,36 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           SectionInfo, Companions).Free;
       end;
 
+      // "<texts_left_out> <url> <text>" of the transcript in the list with texts.
+      function ListedText(): string;
+      var
+        Reply: TJSONObject;
+        ItemPos: integer;
+      begin
+        Reply := ParseJSONObject(Server.Call('GET',
+          '/api/outputs/transcript?texts=1&limit=200', ''));
+        if (Reply = nil) or (Reply.Find('texts_left_out') = nil) then Exit('none');
+        Result := IntToStr(Reply.Get('texts_left_out', -1));
+        for ItemPos := 0 to Reply.Arrays['outputs'].Count - 1 do
+          with Reply.Arrays['outputs'].Objects[ItemPos] do
+            if Get('id', '') = Id then
+              Result := Result + ' ' + Get('url', '') + ' ' + Get('text', '-');
+        Reply.Free;
+      end;
+
+      // The status codes of GET /api/outputs/ with these path ends.
+      function ListCodes(const PathEnds: array of string): string;
+      var
+        PathEnd: string;
+      begin
+        Result := '';
+        for PathEnd in PathEnds do
+        begin
+          Server.Call('GET', '/api/outputs/' + PathEnd, '');
+          Result := Result + IntToStr(Server.Code) + ' ';
+        end;
+      end;
+
       // "<revision> <is_corrected> <start>=<text>|..." of the transcript.
       function LinesText(): string;
       var
@@ -14912,6 +14997,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ' lines_invalid|400 lines_invalid|400 lines_invalid|400 lines_invalid|' +
           '400 lines_invalid|400 text_empty|500 transcript_not_saved',
           'transcribe: the refusals of a correction: ' + Codes);
+        Answer := ListedText();
+        Check(Answer = '0 /files/transcript/' + Id + '.txt Helo there. Bye now.'#10,
+          'transcribe: the list with texts gives the text: ' + Answer);
+        Answer := ListCodes(['transcript?texts=1', 'transcript?texts=0',
+          'transcript?texts=', 'transcript?texts=11', 'speech?texts=1']);
+        Check(Answer = '200 400 400 400 400 ', 'transcribe: only transcripts' +
+          ' have texts, and only for the value 1: ' + Answer);
+        Answer := Server.Call('GET', '/api/outputs/transcript', '');
+        Check((Server.Code = 200) and (Pos('"text"', Answer) = 0) and
+          (Pos('texts_left_out', Answer) = 0), 'transcribe: the list without' +
+          ' texts=1 has no texts');
         Answer := LinesText();
         Check(Answer = '0 original 0.25=Helo there.|2.00=Bye|4.00=now.|',
           'transcribe: the lines of a transcript with their times: ' + Answer);
@@ -14941,6 +15037,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (Pos('application/x-subrip', Codes) > 0),
           'transcribe: the text, preview and subtitles agree after a correction' +
           ' that removes a line: ' + Answer);
+        Answer := ListedText();
+        Check(Answer = '0 /files/transcript/' + Id + '.r1.txt Hello caf'#$C3#$A9 +
+          ' <b>. Bye'#10, 'transcribe: the list with texts gives the new text' +
+          ' and url after a correction: ' + Answer);
         Answer := Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b", "c"]}') +
           ' ' + LinesText();
         Check(Answer = '409 transcript_changed 1 corrected 0.25=Hello caf'#$C3#$A9 +

@@ -40,6 +40,7 @@ folder.
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
+- [Transcript texts (`client/js/transcript-texts.js`)](#transcript-texts-clientjstranscript-textsjs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
@@ -224,7 +225,7 @@ when its screen opens one result by its address.
 | Part | Does |
 | --- | --- |
 | Reading | On entry `readAll` reads every kind of `TOOLS` with `GET /api/outputs/<kind>?limit=200`, all at once; a failed kind keeps its rows. The lists of the task screens are not used: they usually hold 20. The first drawing waits for every reply; later the old rows stay while it reads. While the screen shows, `webui:outputs` reads that kind again; events during a read cause one more read after it |
-| Search | `webui.taskScreen.outputSearchText(output)` plus the list's `resultName`, made once per reply, with `webui.searchWords` and `webui.matchesWords` |
+| Search | `webui.taskScreen.outputSearchText(output)` plus the list's `resultName`, made once per reply and again for the transcripts at `webui:transcript-texts`, with `webui.searchWords` and `webui.matchesWords`. With All or Transcribe chosen, a search loads the [transcript texts](#transcript-texts-clientjstranscript-textsjs) |
 | Address | `#results/<kind or all>/<all or kept>/<encoded query>`, plain `#results` without filters. `writeAddress` uses `history.replaceState`: 200 ms after typing, at once for the other filters |
 | Back | A click on any link first writes the address and `history.state.resultsPlace` = `{drawnMax, scrollTop, openedHash}`; `openScreen` restores it |
 | Drawing | Rows are kept by address and days by date, so an update leaves the focus where it is |
@@ -421,7 +422,8 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transc
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
-| Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
+| Optional: `fullTexts` | `webui.transcriptTexts` (Transcribe): its `load(outputs)` runs at each change of the search and each drawing of the list while the search has words, its `hintText(outputs)` is the line under the search box |
+| Optional: `renderSearchedRow(row, output, words)` | Called for each row that shows after a change of the search or the list, with `words` empty without a search (Transcribe puts the excerpt in place of the preview) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle` (stands before the server's reason in the alert line of a failed single delete), `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
@@ -539,7 +541,7 @@ label from that heading ("Search recent clips"). `applySearch`, which ends every
 the list, since the clip comparison reads its labels from them. A row matches
 when every word (`webui.searchWords`, `webui.matchesWords`) is in its
 `data-field` texts or in `outputSearchText(output)`: text, description, title,
-sound, file name, start of a transcript, model and "Seed <info.seed>".
+sound, file name, text of a transcript, model and "Seed <info.seed>".
 The first word sends one request with `limit=200`, which replaces a pending
 Show more; further typing only filters, and every refresh during the search
 reads 200 too. When that request fails, the status line says how many results
@@ -1403,7 +1405,8 @@ settings writes the language and the task (a text without `settings.task` is in 
 spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length, with
-"in English" for a translation.
+"in English" for a translation; `renderSearchedRow` puts an excerpt in place of a preview
+whose first 60 characters (what a phone shows) lack the word.
 
 `#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
 and the limits are known. `presetPart` chooses Whole, for a sound over
@@ -1916,6 +1919,20 @@ the marking as opaque pixels of one colour; pointer places are converted to
 picture pixels. A pixel counts as marked from half opacity up. Undo keeps the
 last 50 strokes, clears and inversions and draws them again over `baseCanvas`,
 which holds the earlier ones, so no picture snapshots pile up.
+
+## Transcript texts (`client/js/transcript-texts.js`)
+
+Loaded before `taskscreen.js`. `webui.transcriptTexts` holds the whole texts of the
+transcripts, also in lower case, for the search of [Results](#results) and Transcribe. The key is the
+output's `url`, which contains the id and changes with every correction, so an
+old text is never found.
+
+| Function | Does |
+| --- | --- |
+| `load(outputs)` | Sends `GET /api/outputs/transcript?texts=1&limit=200` when an output has an unknown `url`, one request at a time; a `url` that comes up during a request causes at most one more after it. The reply replaces all texts. `webui:transcript-texts` on `document` tells the end, also of a failure. The screens call it only while a search has words |
+| `hintText(outputs)` | The sentence about the reading, a failure or the texts left out ([`DESIGN.md`](../DESIGN.md) `#results-hint`), or `''` |
+| `lowerText(output)` | The lower-case text, `''` while unknown; `outputSearchText` adds it to `info.preview` |
+| `excerpt(output, words, visibleText)` | The text around the first word that the transcript has and `visibleText` lacks, or `''`. A lower-case text can be longer than the original (İ), so `originalPos` translates its positions. Goes in as text, never as HTML |
 
 ## Sound file (`client/js/sound-file.js`)
 

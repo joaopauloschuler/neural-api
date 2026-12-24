@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/transcribe.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize and Blur Background (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
@@ -342,15 +342,15 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 
 | Part | Shows |
 | --- | --- |
-| `#results-search` | "Search all results". The list keeps the results that contain every word in their text, description, sound, file name, model or seed. "/" focuses it, Esc empties it |
-| `#results-hint` | "For Transcribe, searches file names and the start of each text."; hidden while another tool is chosen |
+| `#results-search` | "Search all results". The list keeps the results that contain every word in their text (of a transcript the whole text), description, sound, file name, model or seed. "/" focuses it, Esc empties it |
+| `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts were too large to search completely; only their start was searched." ("1 transcript was … only its start was searched."); "The transcripts could not be read; only the start of each was searched.", and the next typed character tries again; otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
 | `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
 | `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
 | `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
 | `#results-problem` | "Speak and Cut Out results could not be read." with "Try again"; the rows read earlier stay |
-| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day, and the pin of Keep when the result is marked Keep |
+| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day, and the pin of Keep when the result is marked Keep. During a search a transcript found by a word that its row does not show has a line `data-field="excerpt"`: the text around the first match, about 40 characters on either side, cut at spaces, with "…" |
 | `#results-more` | "Show more" adds 60 rows and focuses the first of them |
 | `#results-reading`, `#results-empty` | "Reading results…" until the first list; "No results yet. What you make with the tools is listed here." |
 
@@ -371,7 +371,7 @@ while it holds text or the focus; "Kept only" does not depend on that number.
 | `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty while nothing hides rows |
 | `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
 | `data-action="kept-only"` | "Kept only" (`aria-pressed`): the list keeps only the results marked Keep, together with the words of the box. Shows while a result is marked Keep or the button is on |
-| `data-field="hint"` | Transcribe only: "Searches file names and the start of each text." |
+| `data-field="hint"` | Transcribe only, during a search: the sentences of `#results-hint` ([Results](#results-screen-results)) |
 
 "Show more" is hidden during a search and while "Kept only" is on. The result area does not change: a
 result that does not match still appears there.
@@ -1231,7 +1231,8 @@ says "Text" with a microphone icon.
 Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
 name (`data-field="name"`), the start of the text (`preview`, the server's
 `info.preview`, cut by CSS to two lines; "No speech was found in this
-sound." when empty) and the length (`duration`, "3:12", translated "3:12 · in English"); then
+sound." when empty; during a search the text around a found word that the row
+does not show, as in Results) and the length (`duration`, "3:12", translated "3:12 · in English"); then
 `data-action="download"` ("Save text") and `delete`. Announcements: "The text
 is ready.", "Stopped.", "Text deleted.", the failure title and sentence. The
 focus goes to the text after the job, to Stop after Transcribe. Sections: each gives its own

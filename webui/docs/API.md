@@ -969,6 +969,14 @@ a folder has such a name, it answers 500 `output_not_deleted` with the folder
 in the sentence, and the output stays listed; the same `DELETE` works once the
 cause is gone.
 
+**Texts of the transcripts.** `GET /api/outputs/transcript?texts=1` (with
+`limit` and `offset` as above) adds `"text"`, the whole text file, to each item
+and `"texts_left_out": N` to the reply. The server reads the texts newest first,
+up to 4 MiB in total (`csWebUIOutputTextsMaxBytes`). A text that would pass this
+limit, or that the server cannot read, is left out: its item has no `"text"`, and
+N counts it. An output deleted during the reading is not in `outputs`. `texts`
+with another kind or another value is 400.
+
 **Companion files.** A job may write more files of one output beside it,
 `<id>.<extension>` (`TWebUIOutputJob.AddCompanion`, `CompanionTempName`):
 `Publish` renames them from `.tmp` with the output before it writes the

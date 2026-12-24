@@ -12,7 +12,6 @@
   var PAGE_ROWS = 60;
   var READ_LIMIT = 200; // GET /api/outputs/<kind> limit
   var ADDRESS_DELAY_MS = 200;
-  var TRANSCRIBE_HINT = 'For Transcribe, searches file names and the start of each text.';
   // The output kinds listed here and on Home: those whose screen opens one result by its address.
   var TOOLS = {
     speech: { name: 'Speak', icon: 'speak' },
@@ -41,6 +40,9 @@
     return TOOLS[list.kind];
   }).map(function (list) {
     return { list: list, results: [], total: 0, reading: null, mustReadAgain: false, hasFailed: false };
+  });
+  var transcriptReader = readers.find(function (reader) {
+    return reader.list.kind === 'transcript';
   });
   var filters = { kind: 'all', isKeptOnly: false, search: '' };
   var drawnMax = PAGE_ROWS;
@@ -78,6 +80,40 @@
 
   // ------------------------------------------------------------ reading
 
+  function searchTextOf(list, output) {
+    return webui.taskScreen.outputSearchText(output) + '\n' + list.resultName(output).toLowerCase();
+  }
+
+  function transcripts() {
+    return transcriptReader.results.map(function (result) {
+      return result.output;
+    });
+  }
+
+  function isSearchingTranscripts() {
+    return filters.search.trim() !== '' && (filters.kind === 'all' || filters.kind === 'transcript');
+  }
+
+  function loadTranscriptTexts() {
+    if (!screen.hidden && isSearchingTranscripts()) {
+      webui.transcriptTexts.load(transcripts());
+    }
+  }
+
+  function onTranscriptTexts() {
+    transcriptReader.results.forEach(function (result) {
+      result.searchText = searchTextOf(result.list, result.output);
+    });
+    // The rows found now must not push the one with the focus out of the drawn ones.
+    var focusedHash = dayList.contains(document.activeElement) ? document.activeElement.getAttribute('href') : '';
+    if (focusedHash) {
+      drawnMax = Math.max(drawnMax, 1 + matchingResults().findIndex(function (result) {
+        return result.hash === focusedHash;
+      }));
+    }
+    render();
+  }
+
   function applyReply(reader, reply) {
     reader.hasFailed = false;
     reader.total = reply.total;
@@ -86,7 +122,7 @@
         list: reader.list,
         output: output,
         hash: webui.outputHash(reader.list.kind, output.id),
-        searchText: webui.taskScreen.outputSearchText(output) + '\n' + reader.list.resultName(output).toLowerCase()
+        searchText: searchTextOf(reader.list, output)
       };
     });
   }
@@ -106,6 +142,9 @@
       if (reader.mustReadAgain) {
         reader.mustReadAgain = false;
         return read(reader);
+      }
+      if (reader === transcriptReader) {
+        loadTranscriptTexts();
       }
       render();
     });
@@ -179,6 +218,7 @@
   function onFilterChange() {
     drawnMax = PAGE_ROWS;
     placeToRestore = null;
+    loadTranscriptTexts();
     render();
   }
 
@@ -240,10 +280,20 @@
       : toolNames(failed) + ' results could not be read.');
     byId('results-problem').hidden = failed.length === 0;
     webui.setTextIfChanged(byId('results-hint'),
-      filters.kind === 'all' || filters.kind === 'transcript' ? TRANSCRIBE_HINT : '');
+      isSearchingTranscripts() ? webui.transcriptTexts.hintText(transcripts()) : '');
     byId('results-empty').hidden = resultCount > 0 || failed.length > 0;
     clearButton.hidden = !hasFilters();
     keptOnlyButton.setAttribute('aria-pressed', String(filters.isKeptOnly));
+  }
+
+  // The text around a found word that the row does not show; also hides the line again.
+  function renderExcerpt(row, result, words) {
+    var excerpt = result.list.kind !== 'transcript' ? ''
+      : webui.transcriptTexts.excerpt(result.output, words, ['title', 'tool', 'when'].map(function (name) {
+        return webui.field(row, name).textContent;
+      }).join('\n'));
+    webui.fillFields(row, { excerpt: excerpt });
+    webui.field(row, 'excerpt').hidden = !excerpt;
   }
 
   function daySection(date, title) {
@@ -255,6 +305,7 @@
   // The drawn rows by day; a row and a day that stay keep their elements.
   function renderDays(results) {
     var nowMs = webui.jobs.serverNow();
+    var words = webui.searchWords(filters.search);
     var shownRows = new Map();
     var shownDays = new Map();
     var rowsByDate = new Map();
@@ -267,6 +318,7 @@
         when: created.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
       });
       webui.field(row, 'kept').hidden = !result.output.kept_by_user;
+      renderExcerpt(row, result, words);
       if (!shownDays.has(date)) {
         shownDays.set(date, daySection(date, webui.classifiers.addedText(result.output.created_ms, nowMs)));
         rowsByDate.set(date, []);
@@ -340,6 +392,7 @@
     if (!isEntering) {
       byId('app-main').scrollTop = 0;
     }
+    loadTranscriptTexts();
     render();
     if (isEntering) {
       readAll();
@@ -401,6 +454,8 @@
       }
     });
   });
+
+  document.addEventListener('webui:transcript-texts', onTranscriptTexts);
 
   webui.results = { TOOLS: TOOLS, createRow: createRow };
 

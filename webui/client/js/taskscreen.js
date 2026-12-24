@@ -1187,10 +1187,15 @@
         row.hidden = (isKeptOnly && !output.kept_by_user) ||
           (searchedWords.length > 0 && !webui.matchesWords(searchTextOf(row, output), searchedWords));
         shownCount += row.hidden ? 0 : 1;
+        if (!row.hidden && config.renderSearchedRow) {
+          config.renderSearchedRow(row, output, searchedWords);
+        }
       });
       searchInput.hidden = outputTotal <= MAX_UNSEARCHED && !searchInput.value &&
         document.activeElement !== searchInput;
-      webui.field(searchGroup, 'hint').hidden = searchInput.hidden || !config.searchHint;
+      var hintText = config.fullTexts && searchedWords.length > 0 ? config.fullTexts.hintText(outputs) : '';
+      webui.setTextIfChanged(webui.field(searchGroup, 'hint'), hintText);
+      webui.field(searchGroup, 'hint').hidden = !hintText;
       keptOnlyButton.hidden = keptByUserTotal === 0 && !isKeptOnly && document.activeElement !== keptOnlyButton;
       keptOnlyButton.setAttribute('aria-pressed', String(isKeptOnly));
       selectButton.hidden = isSelecting || (outputs.length < 2 && document.activeElement !== selectButton);
@@ -1212,6 +1217,13 @@
       });
     }
 
+    // The whole texts of the listed outputs, for the words of the search.
+    function loadFullTexts() {
+      if (config.fullTexts && searchedWords.length > 0) {
+        config.fullTexts.load(outputs);
+      }
+    }
+
     // The first word, or Kept only, loads every output, in place of a pending Show more.
     function setFilter(words, isOnlyKept) {
       var wasFiltering = isFiltering();
@@ -1220,6 +1232,7 @@
       if (!wasFiltering && isFiltering() && (recentRequest || hasUnlistedOutputs())) {
         refreshRecent();
       }
+      loadFullTexts();
       applySearch();
     }
 
@@ -1245,10 +1258,10 @@
       searchInput.placeholder = label;
       searchInput.setAttribute('aria-label', label);
       searchInput.setAttribute('aria-controls', recentList.id);
-      if (config.searchHint) {
+      if (config.fullTexts) {
         hint.id = prefix + '-recent-search-hint';
-        hint.textContent = config.searchHint;
         searchInput.setAttribute('aria-describedby', hint.id);
+        document.addEventListener('webui:transcript-texts', applySearch);
       }
       searchInput.addEventListener('input', onSearchInput);
       searchInput.addEventListener('keydown', function (event) {
@@ -1587,6 +1600,7 @@
       if (comparison && findOutput(currentId)) {
         renderComparison();
       }
+      loadFullTexts();
       applySearch();
       document.dispatchEvent(new CustomEvent('webui:outputs', { detail: { kind: config.kind } }));
     }
@@ -2293,12 +2307,12 @@
     return (output.settings && output.settings.source) || {};
   }
 
-  // What a search finds an output by, in lower case; a transcript has only the start of its text here.
+  // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
     return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
       (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
-    ].filter(Boolean).join('\n').toLowerCase();
+    ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 
   // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.

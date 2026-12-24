@@ -1037,6 +1037,11 @@ h4[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
+.home-result-excerpt {
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
+
 .home-result-detail {
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
@@ -2900,6 +2905,12 @@ button.transcript-cue .transcript-cue-time {
   line-clamp: 2;
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
+}
+
+/* The text around a found word, short enough to show whole. */
+.transcript-row-preview.is-excerpt {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .picture-result {

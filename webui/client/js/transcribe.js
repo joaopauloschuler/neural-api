@@ -1165,13 +1165,28 @@
     }
   });
 
+  var PREVIEW_VISIBLE_CHARS = 60; // of a row's preview, on a phone too
+
+  function previewText(output) {
+    return (output.info || {}).preview || 'No speech was found in this sound.';
+  }
+
+  // During a search the text around a found word replaces a preview that does not show it.
+  function renderSearchedRow(row, output, words) {
+    var visibleText = [webui.field(row, 'name').textContent, webui.field(row, 'duration').textContent,
+      previewText(output).slice(0, PREVIEW_VISIBLE_CHARS)].join('\n');
+    var excerpt = webui.transcriptTexts.excerpt(output, words, visibleText);
+    webui.fillFields(row, { preview: excerpt || previewText(output) });
+    webui.field(row, 'preview').classList.toggle('is-excerpt', excerpt !== '');
+  }
+
   function renderItem(output) {
     var row = webui.cloneTemplate('tpl-transcript-row');
     var info = output.info || {};
     row.setAttribute('data-transcript-id', output.id);
     webui.fillFields(row, {
       name: sourceName(output),
-      preview: info.preview || 'No speech was found in this sound.',
+      preview: previewText(output),
       duration: [typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '',
         isTranslated(output) ? 'in English' : ''].filter(Boolean).join(' · ')
     });
@@ -1248,7 +1263,8 @@
     },
     resultBodyId: 'transcribe-result-body',
     recentListId: 'transcribe-list',
-    searchHint: 'Searches file names and the start of each text.',
+    fullTexts: webui.transcriptTexts,
+    renderSearchedRow: renderSearchedRow,
     resultActionIds: { reuse: 'transcribe-reuse-settings', remove: 'transcribe-delete' },
     focusAfterDoneId: 'transcribe-result-text',
     renderResult: renderResult,
