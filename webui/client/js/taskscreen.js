@@ -22,6 +22,8 @@
   var LEAVING_PAGE_MS = 1000; // a page that reloads is gone after it
   var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
+  // A name without such a character looks blank; U+2800 is an empty braille cell.
+  var VISIBLE_CHAR = /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
   // Of each task screen what home.js and results.js use of its results, see docs/CLIENT.md "Task screens".
   var resultLists = [];
@@ -2032,7 +2034,7 @@
     function saveName(outputId, name) {
       clearKeepErrors();
       return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/name',
-        { name: name }).then(function (reply) {
+        { name: VISIBLE_CHAR.test(name) ? name : '' }).then(function (reply) {
         var isNamed = Boolean(reply.output.name_by_user);
         replaceOutputs([reply.output]);
         showChangedResult();

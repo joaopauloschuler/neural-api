@@ -578,7 +578,8 @@
       setDisabledReason(el.save, 'running', 'Saving the name…');
       options.save(saved.id, el.input.value).then(function (doneText) {
         if (renaming === saved) {
-          stop(true);
+          // A user who went on elsewhere while it was saved stays there.
+          stop(document.activeElement === document.body || el.form.contains(document.activeElement));
         }
         webui.announce(doneText);
       }, function (error) {
