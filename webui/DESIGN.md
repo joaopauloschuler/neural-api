@@ -790,7 +790,9 @@ The coding agent, with the header, the message column and the composer of Chat.
 | `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
 | `#coder-new` | "New task": forgets the conversation; disabled during a turn |
 | `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
-| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
+| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
+| `.coder-card-target` | Under the path of a waiting file: "New file.", "Replaces existing file, 4,198 bytes.", "Adds to the end of the existing file, 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
+| `.coder-diff` | The changes line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
 | `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
 | `#coder-no-model` | Without a chat model on disk: a link to Models |
 | `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
