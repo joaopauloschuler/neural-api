@@ -2777,6 +2777,22 @@
         </div>
       </div>
       <div class="mb-4" data-settings-part="chat">
+        <label class="form-label" for="chat-answer-format">Answer format</label>
+        <select class="form-select" id="chat-answer-format" autocomplete="off" aria-describedby="chat-answer-format-help">
+          <option value="">Free text</option>
+          <option value="yes_no">Yes or No</option>
+          <option value="choices">One of my choices</option>
+          <option value="list">List</option>
+          <option value="json">JSON</option>
+        </select>
+        <div class="form-text" id="chat-answer-format-help">Applies to every new answer of this conversation. Every format but Free text makes the model answer without reasoning first.</div>
+        <div class="mt-3" id="chat-answer-choices-row" hidden>
+          <label class="form-label" for="chat-answer-choices">Choices, one per line</label>
+          <textarea class="form-control" id="chat-answer-choices" rows="4" autocomplete="off" aria-describedby="chat-answer-choices-invalid"></textarea>
+          <p class="form-text settings-invalid" id="chat-answer-choices-invalid" role="status"></p>
+        </div>
+      </div>
+      <div class="mb-4" data-settings-part="chat">
         <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>
         <input type="range" class="form-range" id="chat-creativity" min="0" max="1.5" step="0.1" value="0.7" aria-describedby="chat-creativity-help">
         <div class="slider-ends" aria-hidden="true"><span>Precise</span><span>Creative</span></div>
@@ -2797,7 +2813,7 @@
         <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
       </details>
       <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset" data-settings-part="chat">Use the model's defaults</button>
-      <p class="form-text" id="chat-settings-scope" data-settings-part="chat">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
+      <p class="form-text" id="chat-settings-scope" data-settings-part="chat">Instructions and the answer format belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
       <section class="engine-settings" id="engine-settings" aria-labelledby="engine-settings-heading">
         <h3 class="engine-settings-heading h6" id="engine-settings-heading">Speed and memory</h3>
         <p class="form-text">These settings apply to the whole program. A change applies to the next message or result of each task; anything running now finishes with the old settings.</p>

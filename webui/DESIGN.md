@@ -509,7 +509,7 @@ screen; the latter goes when the task ends.
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
 | `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
-| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px and from 768 to 991 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer, as does the notice of a cut-off answer. `hidden` while the conversation has no messages, disabled while a reply runs |
+| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px and from 768 to 991 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning, a JSON answer in a code block; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer, as does the notice of a cut-off answer. `hidden` while the conversation has no messages, disabled while a reply runs |
 | `#chat-settings-open`, `#chat-settings` | Settings offcanvas; the button shows only its icon at the widths where Save does |
 | `#chat-scroll` | The scrolling element; keep it scrolled to the end while text streams unless the user scrolled up. At the end it stays there when its size changes or the loading panel grows |
 | `#chat-jump`, `#chat-jump-button`, `#chat-jump-label` | "Jump to latest", or "Follow the answer" while the open conversation's reply streams: a row between the messages and the message box, `hidden` at the end. It goes to the end at once and follows the reply again; then the message box has the focus, on a touch screen `#chat-scroll` (no keyboard opens) |
@@ -518,18 +518,19 @@ screen; the latter goes when the task ends.
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
 | `[data-field="cut-off"]` | The notice above the statistics of an answer that a length limit ended: "Cut off at the longest answer (512 tokens).", "Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message." or, when the limit is not known, "Cut off at a length limit." |
 | "Speak" (`data-action="speak"`) | After Copy on a done or stopped answer that has text besides reasoning, also while another reply runs. Puts the answer in Speak ([Speak](#speak-screen-speak)) without its reasoning and Markdown marks |
-| "Continue the answer" (`data-action="continue"`) | Between Speak and "Continue in a new chat" on the last answer when it was stopped or cut off, except when the conversation is as long as the model can read, the answer has no text besides reasoning, or its reasoning may not have ended. Disabled while a reply runs. Sends the visible message "Continue your answer from where it stopped. Do not repeat what you already wrote."; the unsent text and the cards stay, and the message box gets the focus |
-| "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
+| "Continue the answer" (`data-action="continue"`) | Between Speak and "Continue in a new chat" on the last answer when it was stopped or cut off, except when the answer or the conversation has an answer format, the conversation is as long as the model can read, the answer has no text besides reasoning, or its reasoning may not have ended. Disabled while a reply runs. Sends the visible message "Continue your answer from where it stopped. Do not repeat what you already wrote."; the unsent text and the cards stay, and the message box gets the focus |
+| "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and answer format and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
 | `#chat-undo`, `#chat-undo-text`, `#chat-undo-button` | One line below the messages after Regenerate or Send again: "The earlier answer was replaced. **Bring it back**"; for Send again "The earlier question was replaced. **Bring it back**", "The earlier question and answer were replaced. **Bring them back**" or, with more after the question, "5 messages were removed. **Bring them back**". The button puts back the old question and everything after it, then the line reads "The earlier version is back. **Show the newer one**" and the button exchanges the two again; each exchange is announced and the button keeps the focus. The messages are replaced only when the model has loaded: until then, and when the load fails or is stopped or no model is chosen, they stay, as does an earlier line. Disabled while any reply runs or "Add it again" sends a file. One step per conversation: the next Send or "Continue the answer", a new Regenerate or Send again, a change in another tab, deleting the conversation and leaving the page end it. A copy starts without the line |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed, or the conversation or the chat settings were not saved; after a failed load and a failed save, both sentences). A load that was stopped elsewhere says where to try again: "Press Send again under your question.", "Press Regenerate." or "Press Send again in the message you edited." A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
-| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
+| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer), and choices of the answer format that cannot be sent |
 | `#chat-context-use` | Under the message box: "About 6,200 of 8,192 tokens used", rounded to two digits (only a full context shows the limit itself), after the last answer. From 80% in the warning colour with ". The next answer may be cut off. Start a new chat, or edit an earlier message.", which is announced when an answer crosses 80%. During a reply it keeps its text. `hidden` when the last answer has no count (stopped or failed), or another model gave it |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
+`#chat-answer-format` (below),
 `#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
 `#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`
 (label "Longest answer (tokens)"),
@@ -546,7 +547,7 @@ two, their placeholders read "0 (off)", and `#chat-advanced-help` says so in one
 line. Each Advanced box has one short hint (`form-text`, tied by
 `aria-describedby`): top-p, top-k, min-p "Limits choices to the likeliest ones;
 lower is more predictable."; the penalties "Discourage repeated words.".
-The instructions belong to the open conversation; the other settings
+The instructions and the answer format belong to the open conversation; the other settings
 apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
 text), one each per conversation, and `webui.chat.settings.v1`).
@@ -561,10 +562,27 @@ finished, or press Stop in that tab." Deleting several chats skips such a chat:
 chat that is not open, or during an answer here, is refused in the same way,
 and so is "Add it again" ("The picture was not added to the message again.");
 during an answer here the error shows when that answer ends. Rename, Pin,
-the instructions, "Continue in a new chat" and other chats work meanwhile.
+the instructions, the answer format, "Continue in a new chat" and other chats work
+meanwhile.
 When the other tab removed the message or added messages this tab did not show
 yet, the error is "This chat was changed in another tab. Nothing was sent or
 changed here. Look at the chat, then try again."
+
+Answer format, under the instructions:
+
+- `#chat-answer-format`: "Free text" (every new chat), "Yes or No", "One of my
+  choices", "List" or "JSON", for every new answer of the conversation.
+- `#chat-answer-choices-row` shows with "One of my choices" only:
+  `#chat-answer-choices`, one choice per line. Empty lines and repeats do not
+  count. The text stays when the user picks another format.
+- Choices that cannot be sent give the box a red border and Send a reason, also
+  in `#chat-answer-choices-invalid`: "The choices in Chat settings must be 2 to
+  20 different texts, one per line.", "Line 3 of the choices in Chat settings is
+  too long. …" or "Line 3 of the choices in Chat settings has a tab or an
+  invisible character. …". Regenerate and "Send again" show the same reason in
+  `#chat-attach-error`.
+- An answer with a format has no reasoning block. JSON shows in a code block; a
+  choice shows exactly as typed, not as Markdown.
 
 Saved instructions, under `#chat-system-prompt`:
 

@@ -41,6 +41,7 @@
   var SETTINGS_DISABLED_KEY = 'chat-settings';
   var ATTACHMENTS_DISABLED_KEY = 'chat-attachments';
   var CHANGE_DISABLED_KEY = 'chat-change';
+  var ANSWER_FORMAT_DISABLED_KEY = 'chat-answer-format';
   // The lock of a conversation, and the channel that replaces locks where the browser has none (plain HTTP).
   var CLAIM_NAME_PREFIX = 'webui.chat.';
   var CLAIM_CHANNEL = 'webui.chat.claims';
@@ -96,6 +97,18 @@
     { key: 'frequency_penalty', inputId: 'chat-frequency-penalty', isInteger: false },
     { key: 'presence_penalty', inputId: 'chat-presence-penalty', isInteger: false }
   ];
+  // "answer_format" of a request and the sentence that tells the model about it; without one: free text.
+  var ANSWER_FORMATS = {
+    yes_no: 'Answer only with Yes or No.',
+    choices: 'Answer only with one of these choices:',
+    list: 'Answer only with a list. Start each line with "- ".',
+    json: 'Answer only with JSON.'
+  };
+  // The server's bounds of "answer_choices" and what it refuses inside a choice.
+  var ANSWER_CHOICES_MIN = 2;
+  var ANSWER_CHOICES_MAX = 20;
+  var ANSWER_CHOICE_MAX_BYTES = 100;
+  var ANSWER_CHOICE_FORBIDDEN = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
   // From this share of the model's context on, the line under the message box warns.
   var CONTEXT_WARNING_SHARE = 0.8;
   var CONTEXT_WARNING_TEXT = 'The next answer may be cut off. Start a new chat, or edit an earlier message.';
@@ -132,6 +145,8 @@
   var instructionsNameRow = byId('chat-instructions-name-row');
   var instructionsNameInput = byId('chat-instructions-name');
   var instructionsDefaultBox = byId('chat-instructions-default');
+  var answerFormatSelect = byId('chat-answer-format');
+  var answerChoicesBox = byId('chat-answer-choices');
 
   var data = { openId: null, conversations: [] };
   var drafts = {};                  // conversation id -> unsent text of the message box
@@ -282,7 +297,7 @@
     return cleanConversation(parseStored(webui.storage.get(conversationKey(id))), !hasClaim);
   }
 
-  // Takes the pin, the instructions and a title the user chose from the stored version: any tab may change them.
+  // Takes the pin, the instructions, the answer format and a title the user chose from the stored version: any tab may change them.
   function takeDetails(conversation, stored) {
     if (unsavedDetailIds.has(conversation.id)) {
       return;
@@ -294,6 +309,7 @@
     } else {
       delete conversation.hasDefaultInstructions;
     }
+    setAnswerFormat(conversation, stored.answerFormat, stored.answerChoices);
     if (stored.isTitleSet) {
       conversation.title = stored.title;
       conversation.isTitleSet = true;
@@ -444,6 +460,9 @@
     if (typeof raw.model === 'string') {
       message.model = raw.model;
     }
+    if (hasOwn(ANSWER_FORMATS, raw.answerFormat)) {
+      message.answerFormat = raw.answerFormat;
+    }
     if (typeof raw.hasReasoning === 'boolean') {
       message.hasReasoning = raw.hasReasoning;
     }
@@ -481,6 +500,7 @@
     if (raw.hasDefaultInstructions === true) {
       conversation.hasDefaultInstructions = true;
     }
+    setAnswerFormat(conversation, raw.answerFormat, raw.answerChoices);
     setPinned(conversation, raw.isPinned === true);
     return conversation;
   }
@@ -948,6 +968,20 @@
     }
   }
 
+  // A free-text conversation has no answerFormat. The text of the choices box stays with any format.
+  function setAnswerFormat(conversation, format, choicesText) {
+    if (hasOwn(ANSWER_FORMATS, format)) {
+      conversation.answerFormat = format;
+    } else {
+      delete conversation.answerFormat;
+    }
+    if (typeof choicesText === 'string' && choicesText) {
+      conversation.answerChoices = choicesText;
+    } else {
+      delete conversation.answerChoices;
+    }
+  }
+
   function touch(conversation) {
     conversation.updatedMs = Date.now();
   }
@@ -984,7 +1018,7 @@
   // Instructions count only when the user gave them to this conversation.
   function hasContent(conversation, draft) {
     return conversation.messages.length > 0 ||
-      Boolean((conversation.systemPrompt && !conversation.hasDefaultInstructions) || draft);
+      Boolean((conversation.systemPrompt && !conversation.hasDefaultInstructions) || conversation.answerFormat || draft);
   }
 
   // Whether a reload keeps the conversation: it has content or a title the user chose, or is pinned.
@@ -1719,6 +1753,15 @@
     return message.role === 'user' ? message.text : splitReasoning(message).answer;
   }
 
+  // The answer as Markdown: JSON in a code block, a choice shown character by character.
+  function answerAsMarkdown(message) {
+    var text = answerText(message);
+    if (message.answerFormat === 'json' && text) {
+      return '```json\n' + text + '\n```';
+    }
+    return message.answerFormat === 'choices' ? text.replace(/[!-/:-@[-`{-~]/g, '\\$&') : text;
+  }
+
   // The notice of an answer that a length limit ended, or ''.
   function cutOffText(message) {
     if (message.cutOff === 'answer') {
@@ -1730,11 +1773,11 @@
     return message.cutOff === 'unknown' ? 'Cut off at a length limit.' : '';
   }
 
-  // True for an answer the model can go on with: stopped or cut off, with answer text to send back.
+  // True for an answer the model can go on with: free text, stopped or cut off, with answer text to send back.
   function canContinue(message) {
     var isUnfinished = message.state === 'stopped' ||
       message.state === 'done' && (message.cutOff === 'answer' || message.cutOff === 'unknown');
-    if (message.role !== 'assistant' || !isUnfinished || !answerText(message).trim()) {
+    if (message.role !== 'assistant' || message.answerFormat || !isUnfinished || !answerText(message).trim()) {
       return false;
     }
     // Without its end mark, a Qwen text may be all reasoning, whose opening mark is in the prompt.
@@ -1764,7 +1807,7 @@
   // The Markdown paragraphs of one message, its heading first.
   function messageParagraphs(message) {
     var paragraphs = [message.role === 'user' ? '## You' : '## Answer']
-      .concat((message.attachments || []).map(attachmentLine), withClosedFence(answerText(message)));
+      .concat((message.attachments || []).map(attachmentLine), withClosedFence(answerAsMarkdown(message)));
     if (message.state === 'stopped') {
       paragraphs.push('*This answer was stopped.*');
     } else if (message.state === 'failed') {
@@ -1866,7 +1909,7 @@
     showBackupResult(chatsText(backup.conversations.length) + ' saved to a file.', '');
   }
 
-  // The instructions and messages as text, equal for two copies of one chat.
+  // The instructions, answer format and messages as text, equal for two copies of one chat.
   function contentKey(conversation) {
     var copy = backupCopy(conversation);
     copy.messages.forEach(function (message) {
@@ -1875,7 +1918,7 @@
     allAttachments(copy).forEach(function (attachment) {
       delete attachment.isGone;
     });
-    return JSON.stringify([copy.systemPrompt, copy.messages]);
+    return JSON.stringify([copy.systemPrompt, copy.answerFormat, copy.answerChoices, copy.messages]);
   }
 
   // {conversation, draft} of a backup's entry made safe to keep, or null when nothing usable is left.
@@ -2223,7 +2266,7 @@
   // An answer without its reasoning and without Markdown marks, for Speak.
   function plainAnswerText(message) {
     var template = document.createElement('template');
-    template.innerHTML = safeHtml(answerText(message));
+    template.innerHTML = safeHtml(answerAsMarkdown(message));
     return plainText(template.content);
   }
 
@@ -2321,7 +2364,7 @@
     if (element.renderedAnswer !== parts.answer) {
       element.renderedAnswer = parts.answer;
       var answerField = webui.field(element, 'text');
-      renderMarkdown(answerField, parts.answer);
+      renderMarkdown(answerField, answerAsMarkdown(message));
       element.querySelector('[data-action="speak"]').hidden = !answerField.textContent.trim();
     }
     element.setAttribute('data-state', message.state);
@@ -2453,6 +2496,7 @@
       instructionsBox.value = conversation ? conversation.systemPrompt : defaultInstructionsText();
     }
     matchInstructions();
+    renderAnswerFormat();
   }
 
   // The user messages of the open conversation again (their pictures and sounds changed).
@@ -2483,7 +2527,7 @@
     var lastMessage = conversation ? conversation.messages[conversation.messages.length - 1] : null;
     messageList.querySelectorAll('[data-action="continue"]').forEach(function (button) {
       button.hidden = !lastMessage || button.closest('[data-message-id]') !== messageElements[lastMessage.id] ||
-        !canContinue(lastMessage);
+        Boolean(conversation.answerFormat) || !canContinue(lastMessage);
     });
     var isBeforeQuestion = false;
     for (var messagePos = conversation ? conversation.messages.length - 1 : -1; messagePos >= 0; messagePos--) {
@@ -2757,6 +2801,66 @@
     });
   }
 
+  // {choices, reason} of the choices box: a choice per line, without empty lines and repeats;
+  // reason says why they cannot be sent, or ''.
+  function readAnswerChoices(choicesText) {
+    var choices = [];
+    var reason = '';
+    choicesText.split('\n').forEach(function (line, linePos) {
+      var choice = line.trim();
+      if (!choice || choices.indexOf(choice) >= 0) {
+        return;
+      }
+      choices.push(choice);
+      if (reason) {
+        return;
+      }
+      if (ANSWER_CHOICE_FORBIDDEN.test(choice)) {
+        reason = 'Line ' + (linePos + 1) + ' of the choices in Chat settings has a tab or an invisible character. Type the line again.';
+      } else if (new window.TextEncoder().encode(choice).length > ANSWER_CHOICE_MAX_BYTES) {
+        reason = 'Line ' + (linePos + 1) + ' of the choices in Chat settings is too long. A choice has at most ' +
+          ANSWER_CHOICE_MAX_BYTES + ' letters, fewer with accents or other scripts.';
+      }
+    });
+    if (choices.length < ANSWER_CHOICES_MIN || choices.length > ANSWER_CHOICES_MAX) {
+      reason = 'The choices in Chat settings must be ' + ANSWER_CHOICES_MIN + ' to ' + ANSWER_CHOICES_MAX +
+        ' different texts, one per line.';
+    }
+    return { choices: choices, reason: reason };
+  }
+
+  // Why the answer format of a conversation (or null) cannot be sent, or ''.
+  function answerFormatBlockReason(conversation) {
+    return conversation && conversation.answerFormat === 'choices'
+      ? readAnswerChoices(conversation.answerChoices || '').reason : '';
+  }
+
+  // The answer format of the open conversation; Send waits while its choices cannot be sent.
+  function renderAnswerFormat() {
+    var conversation = openConversation();
+    var reason = answerFormatBlockReason(conversation);
+    answerFormatSelect.value = conversation && conversation.answerFormat || '';
+    byId('chat-answer-choices-row').hidden = answerFormatSelect.value !== 'choices';
+    if (document.activeElement !== answerChoicesBox) {
+      answerChoicesBox.value = conversation && conversation.answerChoices || '';
+    }
+    answerChoicesBox.classList.toggle('is-invalid', reason !== '');
+    webui.setTextIfChanged(byId('chat-answer-choices-invalid'), reason);
+    webui.setDisabledReason(sendButton, ANSWER_FORMAT_DISABLED_KEY, reason || null);
+  }
+
+  // The request fields of the conversation's answer format; none for free text.
+  function answerFormatRequestFields(conversation) {
+    var fields = {};
+    if (conversation.answerFormat) {
+      fields.answer_format = conversation.answerFormat;
+    }
+    if (conversation.answerFormat === 'choices') {
+      fields.answer_choices = readAnswerChoices(conversation.answerChoices || '').choices;
+    }
+    return fields;
+  }
+
   // The request fields the user set; unset ones are left out. A chosen sampler
   // sends the other two as 0, so it is the one the engine uses.
   function samplingRequestFields() {
@@ -2789,14 +2893,15 @@
     this.message = text;
   }
 
-  // The text of a user message, or its pictures and sounds as upload parts before the text.
-  function userContent(message) {
+  // The text of a user message, with formatText below it, or its pictures and sounds as upload parts before the text.
+  function userContent(message, formatText) {
+    var text = message.text + (formatText ? '\n\n' + formatText : '');
     if (!message.attachments || message.attachments.length === 0) {
-      return message.text;
+      return text;
     }
     return message.attachments.map(function (attachment) {
       return { type: UPLOAD_PART_TYPES[attachment.kind], upload: attachment.upload };
-    }).concat([{ type: 'text', text: message.text }]);
+    }).concat([{ type: 'text', text: text }]);
   }
 
   // The answer text the model gets for the question at messagePos: '' when no answer follows it,
@@ -2807,9 +2912,11 @@
   }
 
   // The instructions, then the turns before until; an earlier question without an answer
-  // is left out, so user and assistant alternate.
-  function requestMessages(conversation, until) {
+  // is left out, so user and assistant alternate. The last question names the answer format.
+  function requestMessages(conversation, until, answerFormatFields) {
     var messages = [];
+    var formatText = [ANSWER_FORMATS[answerFormatFields.answer_format]]
+      .concat(answerFormatFields.answer_choices || []).filter(Boolean).join('\n');
     if (conversation.systemPrompt.trim()) {
       messages.push({ role: 'system', content: conversation.systemPrompt });
     }
@@ -2819,7 +2926,7 @@
       var message = conversation.messages[messagePos];
       var answer = messagePos < maxMessagePos ? sentAnswer(conversation, messagePos) : '';
       if (message.role === 'user' && (answer || messagePos === maxMessagePos)) {
-        messages.push({ role: 'user', content: userContent(message) });
+        messages.push({ role: 'user', content: userContent(message, messagePos === maxMessagePos ? formatText : '') });
         if (answer) {
           messages.push({ role: 'assistant', content: answer });
         }
@@ -3004,12 +3111,12 @@
     var finishReason = null;
     var body = {
       model: request.entry.id,
-      messages: requestMessages(request.conversation, message),
+      messages: requestMessages(request.conversation, message, request.answerFormatFields),
       stream: true,
       stream_options: { include_usage: true },
       request_id: request.requestId
     };
-    Object.assign(body, request.samplingFields);
+    Object.assign(body, request.samplingFields, request.answerFormatFields);
     request.isStreaming = true;
     request.lastSaveMs = Date.now();
     webui.setScreenState(screen, 'generating');
@@ -3166,7 +3273,12 @@
     focusInput(unsentEditBox(request));
   }
 
+  // An answer with a format never has reasoning, whatever the model's defaults say.
   function setReasoning(message, entryDefaults) {
+    if (message.answerFormat) {
+      message.hasReasoning = false;
+      return;
+    }
     message.hasReasoning = entryDefaults ? entryDefaults.reasoning === true : false;
     if (entryDefaults && entryDefaults.reasoning_in_prompt === true) {
       message.isReasoningOpen = true;
@@ -3308,6 +3420,9 @@
     var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id };
     var entryDefaults = defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null;
     var samplingFields = samplingRequestFields();
+    if (conversation.answerFormat) {
+      message.answerFormat = conversation.answerFormat;
+    }
     setReasoning(message, entryDefaults);
     var request = {
       conversation: conversation,
@@ -3316,6 +3431,7 @@
       entry: entry,
       requestId: newId('r'),
       samplingFields: samplingFields,
+      answerFormatFields: answerFormatRequestFields(conversation),
       // The longest answer in tokens, or null when it is not known.
       maxTokens: samplingFields.max_tokens || (entryDefaults ? modelDefault('max_tokens') : null),
       attachmentKinds: [],
@@ -3421,7 +3537,7 @@
       return changeOpenConversation(function (conversation) {
         renderAttachControls();
         // Without a chat model the message box, its draft and the cards stay as they are.
-        return attachmentsBlockReason(true) || !hasChatModel() ? null : sendText(conversation, text);
+        return attachmentsBlockReason(true) || answerFormatBlockReason(conversation) || !hasChatModel() ? null : sendText(conversation, text);
       });
     }).then(function (isSent) {
       if (!isSent) {
@@ -3631,7 +3747,7 @@
   // Regenerate, Send again and "Continue the answer" obey the same reasons as Send.
   // Shows the reason, or empties an old one; true when there is one.
   function refuseResend() {
-    var reason = attachmentsBlockReason(false);
+    var reason = attachmentsBlockReason(false) || answerFormatBlockReason(openConversation());
     showAttachError(reason);
     return Boolean(reason);
   }
@@ -4682,20 +4798,40 @@
     }
   }
 
-  // Gives the open conversation these instructions and saves it.
-  function setInstructions(text) {
+  // The open conversation, or a new one, for a choice in the settings panel.
+  function conversationToSet() {
     var conversation = openConversation();
     if (!conversation) {
-      if (!text && !defaultInstructionsText()) {
-        return;
-      }
       conversation = createConversation();
       saveDraft();
       renderConversationList();
     }
+    return conversation;
+  }
+
+  // Gives the open conversation these instructions and saves it.
+  function setInstructions(text) {
+    if (!openConversation() && !text && !defaultInstructionsText()) {
+      return;
+    }
+    var conversation = conversationToSet();
     conversation.systemPrompt = text;
     delete conversation.hasDefaultInstructions;
-    saveDetails(conversation, ['systemPrompt', 'hasDefaultInstructions']);
+    savePanelDetails(conversation, ['systemPrompt', 'hasDefaultInstructions']);
+  }
+
+  // Gives the open conversation the answer format and choices of the settings panel and saves it.
+  function chooseAnswerFormat() {
+    var conversation = conversationToSet();
+    setAnswerFormat(conversation, answerFormatSelect.value, answerChoicesBox.value);
+    savePanelDetails(conversation, ['answerFormat', 'answerChoices']);
+    renderAnswerFormat();
+    renderBusy();
+  }
+
+  // saveDetails, with a failure shown in the settings panel.
+  function savePanelDetails(conversation, fieldNames) {
+    saveDetails(conversation, fieldNames);
     // The panel covers #chat-error. An error already shown is not read out at every key.
     var saveError = saveErrors.get(conversationKey(conversation.id));
     var errorText = saveError ? saveError.title + ' ' + saveError.text : '';
@@ -4956,6 +5092,8 @@
 
   function wireSettings() {
     wireInstructions();
+    answerFormatSelect.addEventListener('change', chooseAnswerFormat);
+    answerChoicesBox.addEventListener('input', chooseAnswerFormat);
     byId('chat-creativity').addEventListener('input', function (event) {
       settings.temperature = Number(event.target.value);
       saveSettings();
