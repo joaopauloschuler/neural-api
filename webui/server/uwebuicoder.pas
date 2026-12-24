@@ -226,7 +226,7 @@ type
 implementation
 
 uses
-  neuralchatengine, neuralpretrained, ncfiles, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, uwebuiuploads, ncfiles, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -251,18 +251,6 @@ function TextOrNull(const Text: string): TJSONData;
 begin
   if Text = '' then Result := TJSONNull.Create()
   else Result := TJSONString.Create(JSONString(Text));
-end;
-
-// Whether the files in ModelDir have a vision tower, by the engine's own test. Not
-// ChatAttachmentKindsOnDisk: that one knows the Gemma 4 family only.
-function HasVisionOnDisk(const ModelDir: string): boolean;
-var
-  Config: TChatAttachmentConfig;
-  Problem: string;
-begin
-  Result := ReadChatAttachmentConfig(ModelDir, ReadModelType(
-    IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config, Problem) and
-    Config.HasVision;
 end;
 
 // The "pictures" of an output event: names and sizes, no pixels.
@@ -383,7 +371,8 @@ begin
   FTokensPerByte := 0;
   // The system prompt is written before the first reply loads the model.
   FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
-    HasVisionOnDisk(Local.SourceDirs[0]);
+    IsStringInList(csWebUIAttachmentKindNames[wukImage],
+    ChatAttachmentKindsOnDisk(Local.SourceDirs[0]));
 end;
 
 function TWebUICoderBackend.TakesPictures(): boolean;

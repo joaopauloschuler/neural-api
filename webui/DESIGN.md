@@ -366,7 +366,7 @@ is `[]`): the Chat screen is then as above.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`, one file for "Add it again"; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
+| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture" (Qwen3.5), "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`, one file for "Add it again"; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
 | Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
 | `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
 | `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
@@ -386,8 +386,8 @@ is `[]`): the Chat screen is then as above.
   kind the model does not read: "Gemma 4 E2B cannot read sounds. Choose a
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
-  about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
-  when no such model is on the server). Announced: "Sending <name>…",
+  about a picture." ("… a sound." for a sound; "Download Gemma 4 E2B on the
+  Models screen …" when no such model is on the server). Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's

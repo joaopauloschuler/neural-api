@@ -955,12 +955,10 @@ function ChatClockMicroseconds(): Int64;
 // file cannot be read.
 function LoadChatAttachmentFile(const FileName: string;
   out Kind: TChatAttachmentKind): TNNetVolume;
-// True when the checkpoint in ModelDir has a Gemma 4 vision or audio tower and
-// its weights file; false + Problem ('' when it simply has none).
-function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
-  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
-// The same for a Gemma 4 or a Qwen3.5 (vision_config, preprocessor_config.json)
-// checkpoint, with the family's token ids.
+// True when the checkpoint in ModelDir has the towers and the weights file for
+// attachments: Gemma 4 (pictures, sounds) or Qwen3.5 (pictures; needs
+// preprocessor_config.json); false + Problem ('' when it simply has none).
+// The one test of what a checkpoint takes, also for a host that asks first.
 function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
   out Config: TChatAttachmentConfig; out Problem: string): boolean;
 // Why the vision tower of a checkpoint stays off for this load ('' = on).
@@ -1254,28 +1252,6 @@ begin
 end;
 
 function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
-  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
-begin
-  Result := false;
-  Config := Default(TGemma4MultimodalConfig);
-  WeightsFile := '';
-  Problem := '';
-  if ModelType <> 'gemma4' then exit;
-  try
-    Config := ReadGemma4MultimodalConfigFromJSONFile(
-      IncludeTrailingPathDelimiter(ModelDir) + 'config.json');
-  except
-    on E: Exception do
-    begin
-      Problem := E.Message;
-      exit;
-    end;
-  end;
-  if not (Config.HasVision or Config.HasAudio) then exit;
-  Result := FindChatTowerWeightsFile(ModelDir, WeightsFile, Problem);
-end;
-
-function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
   out Config: TChatAttachmentConfig; out Problem: string): boolean;
 var
   Folder, ProcessorFile: string;
@@ -1290,10 +1266,22 @@ begin
     OverrideRowId := -1;
   end;
   Problem := '';
+  Result := false;
+  Folder := IncludeTrailingPathDelimiter(ModelDir);
   if ModelType = 'gemma4' then
   begin
-    Result := ReadChatAttachmentConfig(ModelDir, ModelType, Config.Gemma4,
-      Config.WeightsFile, Problem);
+    try
+      Config.Gemma4 := ReadGemma4MultimodalConfigFromJSONFile(Folder +
+        'config.json');
+    except
+      on E: Exception do
+      begin
+        Problem := E.Message;
+        exit;
+      end;
+    end;
+    if not (Config.Gemma4.HasVision or Config.Gemma4.HasAudio) then exit;
+    Result := FindChatTowerWeightsFile(ModelDir, Config.WeightsFile, Problem);
     if not Result then exit;
     Config.Family := cafGemma4;
     Config.HasVision := Config.Gemma4.HasVision;
@@ -1312,9 +1300,7 @@ begin
     end;
     exit;
   end;
-  Result := false;
   if (ModelType <> 'qwen3_5') and (ModelType <> 'qwen3_5_moe') then exit;
-  Folder := IncludeTrailingPathDelimiter(ModelDir);
   try
     Config.Qwen3VL := ReadQwen3VLConfigFromJSONFile(Folder + 'config.json');
   except

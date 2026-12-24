@@ -238,8 +238,7 @@ function ReadUploadParts(RequestObject: TJSONObject;
 implementation
 
 uses
-  neuralvolume, neuraldatasets, neuralimageresize, neuralpretrained,
-  neuralgemma4mm;
+  neuralvolume, neuraldatasets, neuralimageresize, neuralpretrained;
 
 const
   // A cancel from the jobs list or the program stopping; also before the reply started.
@@ -362,13 +361,13 @@ end;
 
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 var
-  Config: TGemma4MultimodalConfig;
-  WeightsFile, Problem: string;
+  Config: TChatAttachmentConfig;
+  Problem: string;
 begin
   Result := nil;
   if not ReadChatAttachmentConfig(ModelDir, ReadModelType(
     IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config,
-    WeightsFile, Problem) then exit;
+    Problem) then exit;
   if Config.HasVision then
     Result := Concat(Result, [csWebUIAttachmentKindNames[wukImage]]);
   if Config.HasAudio then

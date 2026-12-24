@@ -1666,19 +1666,20 @@
     return 'This ' + KIND_NOUNS[kind] + ' is no longer on the server. Add it again, or remove it from the message.';
   }
 
-  // The sentence for a file dropped or pasted while the model reads neither.
-  function noAttachmentsText() {
+  // The sentence for a file of kind ('' = neither) dropped or pasted while the model reads neither.
+  function noAttachmentsText(kind) {
     var readers = webui.checkpoints ? webui.checkpoints.byTask('chat').filter(function (entry) {
-      return Array.isArray(entry.attachments) && entry.attachments.length > 0;
+      return Array.isArray(entry.attachments) && (kind ? entry.attachments.indexOf(kind) >= 0 : entry.attachments.length > 0);
     }) : [];
     var readerOnDisk = readers.filter(function (entry) {
       return webui.checkpoints.onDisk('chat').indexOf(entry) >= 0;
     })[0];
     var text = modelName() + ' cannot read pictures or sounds.';
+    var aim = ' to ask about ' + (kind ? 'a ' + KIND_NOUNS[kind] : 'a picture or a sound') + '.';
     if (readerOnDisk) {
-      return text + ' Choose ' + readerOnDisk.name + ' in the model list to ask about a picture or a sound.';
+      return text + ' Choose ' + readerOnDisk.name + ' in the model list' + aim;
     }
-    return readers[0] ? text + ' Download ' + readers[0].name + ' on the Models screen to ask about a picture or a sound.' : text;
+    return readers[0] ? text + ' Download ' + readers[0].name + ' on the Models screen' + aim : text;
   }
 
   function allAttachments(conversation) {
@@ -2038,7 +2039,7 @@
       return WAIT_DETAILS_TEXT;
     }
     if (kinds.length === 0) {
-      return noAttachmentsText();
+      return noAttachmentsText(kind);
     }
     if (!attachmentLimits()) {
       return WAIT_DETAILS_TEXT;

@@ -208,9 +208,11 @@ const
   // The pipeline tags of a model that may chat ('' = none given).
   csChatPipelineTags: array[0..3] of string = ('text-generation',
     'text2text-generation', 'conversational', 'image-text-to-text');
-  // Read by the chat engine when present (chat format, stop tokens).
-  csChatOptionalFiles: array[0..2] of string = ('tokenizer_config.json',
-    'chat_template.jinja', 'generation_config.json');
+  // Read by the chat engine when present (chat format, stop tokens, and the
+  // picture settings a Qwen3.5 vision tower needs, in either file).
+  csChatOptionalFiles: array[0..4] of string = ('tokenizer_config.json',
+    'chat_template.jinja', 'generation_config.json',
+    'preprocessor_config.json', 'processor_config.json');
   csAddFields: array[0..3] of string = ('model', 'name', 'licence_accepted',
     'download');
   csHubPrefixes: array[0..5] of string = ('https://huggingface.co/',

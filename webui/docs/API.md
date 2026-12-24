@@ -422,7 +422,7 @@ nothing changes on the server.
 | `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
 | `model_type` | From `config.json` |
 | `maker` | The owner, as written |
-| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja`, `generation_config.json`, `preprocessor_config.json` and `processor_config.json` it has; `size_bytes` null when the Hub gave none |
 | `size_bytes` | The sum of the known sizes |
 | `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
 | `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
@@ -588,8 +588,9 @@ section before the answer. `"reasoning_marks"` is `{"start": "<|channel>",
 a model may write a thinking block between those marks inside its reply (see
 below). `"attachments"` lists what a message to this model may carry,
 `"image"` and/or `"audio"`, read from its files by the engine's own test
-(`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
-`audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
+(`ReadChatAttachmentConfig`: a Gemma 4 or Qwen3.5 `model_type`, a
+`vision_config` / `audio_config` in `config.json`, `model.safetensors`, and
+for Qwen3.5 `preprocessor_config.json` or `processor_config.json`); `[]` for a text
 model. `"attachment_limits"` goes with a non-empty `attachments` (null
 otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 {"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
@@ -680,7 +681,7 @@ Synth Sound and Synth Music Studio put only the answer in **Agent’s reply**.
 
 A model whose `"attachments"` (in `GET /api/chat/defaults/<id>`) is not empty
 reads pictures and/or sounds sent with a message: Gemma 4 E2B and E4B
-(`gemma4` checkpoints with a vision and an audio tower). The bytes never go in
+(pictures and sounds), Qwen3.5, Qwen3.6 and Qwen3.8 (pictures). The bytes never go in
 the chat JSON (the 1 MiB rule of the chat routes stays): the page first sends
 each file to [`POST /api/uploads`](#post-apiuploads) (a picture; the server
 stores a PNG it wrote) or [`POST /api/uploads/audio`](#post-apiuploadsaudio)
@@ -728,9 +729,10 @@ nothing (it exists, waiting or held, with the part's kind; a sound is at most
 leaves the uploads as they were: waiting ones still waiting, held ones held.
 The job reads each file with the engine's `LoadChatAttachmentFile` (a WAV
 resampled to 16 kHz mono); a picture with transparent pixels is laid over white
-first, as the model's pictures have no transparency. The engine turns a
+first, as the model's pictures have no transparency. Gemma 4 turns a
 picture into at most 280 soft tokens (the checkpoint's
-`vision_soft_tokens_per_image`) and a sound into one soft token per 40 ms
+`vision_soft_tokens_per_image`), Qwen3.5 into one per 32 × 32 pixels, and
+Gemma 4 a sound into one soft token per 40 ms
 (Gemma 4 E2B: a 512 × 512 picture with "What is in this picture?" was a
 273-token prompt, an 8.55 s clip with a one-line question 232 tokens); the
 towers load at the first attachment and stay loaded. The engine takes all

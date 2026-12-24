@@ -467,7 +467,8 @@ begin
       'model.safetensors.index.json=' + IntToStr(Length(csFakeShardIndex)),
       'model-00001-of-00002.safetensors=1000',
       'model-00002-of-00002.safetensors=2000', 'tokenizer.json=2',
-      'chat_template.jinja=5'])
+      'chat_template.jinja=5', 'preprocessor_config.json=7',
+      'video_preprocessor_config.json=9'])
   else if Repo = 'hubtest/no-licence' then
     Result := FakeHubInfo('hubtest/no-licence', '', ['config.json=22',
       'model.safetensors=10', 'tokenizer.json=2'])
@@ -2373,6 +2374,22 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // The tiny Qwen3.5 with a vision tower, laid out as Repo in the Hub cache.
+  procedure InstallTinyVisionModel(const FixtureDir, Repo: string);
+  const
+    csFixtureEnds: array[0..3] of string = ('.safetensors', '_config.json',
+      '_tokenizer.json', '_preprocessor_config.json');
+    csSnapshotFiles: array[0..3] of string = ('model.safetensors',
+      'config.json', 'tokenizer.json', 'preprocessor_config.json');
+  var
+    FilePos: integer;
+  begin
+    ForceDirectories(ExtractFileDir(HubLocalPath(Repo, 'config.json')));
+    for FilePos := 0 to High(csFixtureEnds) do
+      CopyFixture(FixtureDir + 'tiny_qwen3_5_vl' + csFixtureEnds[FilePos],
+        HubLocalPath(Repo, csSnapshotFiles[FilePos]));
+  end;
+
   // Copies the files below Source into Target, creating its folders.
   procedure CopyFixtureTree(const Source, Target: string);
   var
@@ -2568,6 +2585,8 @@ function RunWebUISelfTest(): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
+        (Catalogue.FindById('qwen3.5-0.8b') <> nil) and
+        (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
         (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'cutout') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
@@ -3789,11 +3808,13 @@ function RunWebUISelfTest(): integer;
       Check((Code = 200) and (Found() <> nil) and
         (Found().Get('revision', '') = 'v1') and
         (Found().Get('model_type', '') = 'qwen2') and
-        (Found().Arrays['files'].Count = 6) and
+        (Found().Arrays['files'].Count = 7) and
         (Found().Arrays['files'].Objects[2].Get('file', '') =
         'model-00001-of-00002.safetensors') and
+        (Found().Arrays['files'].Objects[6].Get('file', '') =
+        'preprocessor_config.json') and
         (Found().Get('size_bytes', 0) = 22 + Length(csFakeShardIndex) + 1000 +
-        2000 + 2 + 5) and
+        2000 + 2 + 5 + 7) and
         (Found().Get('licence_tag', '') = 'llama3.2') and
         not Found().Get('licence_is_open', true) and
         (Found().Get('suggested_name', '') = 'chat sharded (v1)') and
@@ -4815,6 +4836,18 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // "usage.prompt_tokens" of a non-streamed chat reply, or 0.
+    function PromptTokens(const ReplyBody: string): integer;
+    var
+      ReplyObject: TJSONObject;
+    begin
+      Result := 0;
+      ReplyObject := ParseJSONObject(ReplyBody);
+      if (ReplyObject <> nil) and (ReplyObject.Find('usage') is TJSONObject) then
+        Result := ReplyObject.Objects['usage'].Get('prompt_tokens', 0);
+      ReplyObject.Free;
+    end;
+
     // Cancels ProbeId when it is still in the list.
     procedure EndProbe();
     begin
@@ -4937,6 +4970,7 @@ function RunWebUISelfTest(): integer;
     WriteTextFile(HubLocalPath('test/tiny-mm-vision', 'config.json'),
       StringReplace(FileBytes(FixtureDir + 'tiny_gemma4mm_config.json'),
       '"audio_config":', '"unused_audio_config":', []));
+    InstallTinyVisionModel(FixtureDir, 'test/tiny-qwen-vision');
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
       '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
@@ -4964,6 +4998,11 @@ function RunWebUISelfTest(): integer;
       ' "size_bytes": 300000, "attachments": ["image"], "sources": [{"repo":' +
       ' "test/tiny-mm-vision", "model_repo": true, "files":' +
       ' ["tokenizer.json"]}]},' +
+      '{"id": "tiny-qwen-vision", "name": "Tiny Qwen Vision", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "attachments": ["image"], "sources": [{"repo":' +
+      ' "test/tiny-qwen-vision", "model_repo": true, "files":' +
+      ' ["tokenizer.json"], "optional_files": ["preprocessor_config.json"]}]},' +
       csNoChatEntries + ']}', 'chat-test.json');
     Check(ParseArgs(['--cpu', '--ctx', '2048', '--test-chat-token-delay', '30'],
       ClientDir, Opt), 'chat: options --cpu --ctx 2048 --test-chat-token-delay 30');
@@ -4993,7 +5032,7 @@ function RunWebUISelfTest(): integer;
       if IsSeen then
       begin
         Models := Reply.Arrays['data'];
-        IsSeen := (Models.Count = 5) and
+        IsSeen := (Models.Count = 6) and
           (Models.Objects[0].Get('id', '') = 'tiny-chat') and
           (Models.Objects[1].Get('id', '') = 'tiny-chat-2') and
           (Models.Objects[2].Get('id', '') = 'odd-chat') and
@@ -5095,6 +5134,11 @@ function RunWebUISelfTest(): integer;
         Code, Headers);
       Check(Pos('"attachments" : ["image"]', Body) > 0,
         'chat: a config.json without audio_config gives pictures only: ' + Body);
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-qwen-vision',
+        '', Code, Headers);
+      Check((Pos('"attachments" : ["image"]', Body) > 0) and
+        (Pos('"attachment_limits" : {', Body) > 0),
+        'chat: a Qwen3.5 checkpoint with a vision tower takes pictures: ' + Body);
       Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-chat', '',
         Code, Headers);
       Check(Pos('"attachments" : []', Body) > 0,
@@ -5611,6 +5655,24 @@ function RunWebUISelfTest(): integer;
         (Pos('This picture is no longer on the server.', Body) > 0),
         'chat: a deleted held upload is 404 upload_unknown: ' + Body);
 
+      // The tiny Qwen3.5 with a vision tower reads the uploaded picture.
+      Body := PostJSON('/v1/chat/completions', AttachmentBody(
+        'tiny-qwen-vision', ''));
+      IsSeen := Code = 200;
+      ReadCount := PromptTokens(Body);
+      PictureId := PostUploadBytes(csWebUIUploadsPath, SamplePng(60, 30, false));
+      Body := PostJSON('/v1/chat/completions', AttachmentBody(
+        'tiny-qwen-vision', UploadPart('image_upload', PictureId)));
+      IsSeen := IsSeen and (Code = 200) and (ReadCount > 0) and
+        (PromptTokens(Body) > ReadCount + 2) and (Uploads.HeldCount() = 1);
+      JobObject := NewestJob('chat');
+      Check(IsSeen and (JobObject <> nil) and
+        (JobObject.Objects['result'].Get('attachments_encoded', 0) = 1),
+        Format('chat: a Qwen3.5 checkpoint reads an uploaded picture (%d' +
+        ' prompt tokens, %d without it): %s', [PromptTokens(Body), ReadCount,
+        Body]));
+      FreeAndNil(JobObject);
+
       // After CancelAll (the program stopping) a new request is refused.
       JobSystem.Jobs.CancelAll();
       Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
@@ -5642,10 +5704,6 @@ function RunWebUISelfTest(): integer;
       'tiny_qwen3_5_w32_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
-    csVisionFiles: array[0..3] of string = ('.safetensors', '_config.json',
-      '_tokenizer.json', '_preprocessor_config.json');
-    csVisionSnapshotFiles: array[0..3] of string = ('model.safetensors',
-      'config.json', 'tokenizer.json', 'preprocessor_config.json');
     csReplacementCharacter = #$EF#$BF#$BD;
     csGetPath = '/api/coder';
     csTaskPath = '/api/coder/task';
@@ -5845,10 +5903,7 @@ function RunWebUISelfTest(): integer;
     for FilePos := 0 to High(csFixtureFiles) do
       CopyFixture(FixtureDir + csFixtureFiles[FilePos],
         HubLocalPath('test/tiny-chat', csSnapshotFiles[FilePos]));
-    ForceDirectories(ExtractFileDir(HubLocalPath('test/tiny-vision', 'config.json')));
-    for FilePos := 0 to High(csVisionFiles) do
-      CopyFixture(FixtureDir + 'tiny_qwen3_5_vl' + csVisionFiles[FilePos],
-        HubLocalPath('test/tiny-vision', csVisionSnapshotFiles[FilePos]));
+    InstallTinyVisionModel(FixtureDir, 'test/tiny-vision');
     SaveTestPicture(WorkFolder + '/s.png');
     Snapshot := nil;
     Server := nil;

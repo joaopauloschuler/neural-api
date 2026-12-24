@@ -6,12 +6,13 @@
   "task": "chat",
   "family": "chat-engine",
   "licence_kind": "open",
+  "attachments": ["image"],
   "variants": [
     {
       "id": "qwen3.8-27b",
       "variant": "27B",
       "name": "Qwen3.8 27B",
-      "description": "A very large chat model, newer than Qwen3.6; needs a computer with a very large memory.",
+      "description": "A very large chat model, newer than Qwen3.6, that can also look at pictures; needs a computer with a very large memory.",
       "recommended": false,
       "size_bytes": 55575952204,
       "sources": [

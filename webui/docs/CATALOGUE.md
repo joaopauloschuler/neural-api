@@ -159,7 +159,8 @@ the engine's own test, see
 `google/gemma-4-E4B-it`, Apache 2.0, not gated) gives `["image", "audio"]`
 and lists `chat_template.jinja` as required: these repositories keep the
 chat template only there, and without it the engine would fall back to
-ChatML.
+ChatML. The Qwen3.5, Qwen3.6 and Qwen3.8 groups give `["image"]` and list
+`preprocessor_config.json`: without it the model takes no pictures.
 
 `can_edit` says what the checkpoint is, not only what the code can do: set it
 on an image entry whose model was trained for editing as well as for drawing
@@ -388,8 +389,8 @@ Limits:
   there is no token field on the page.
 - An added model has `"attachments": []` in the model list (its
   `added-models.json` item has no such field). Once it is downloaded, its
-  files decide: a `gemma4` checkpoint with a vision or audio tower reads
-  pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
+  files decide: a Gemma 4 or Qwen3.5 checkpoint with a vision or audio tower
+  reads pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
   engine's own test of `config.json` and the weights file), so the page
   should read that field, not the model list's.
 - The server builds every Hub address itself from the name it parsed; it
