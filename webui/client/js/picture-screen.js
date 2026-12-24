@@ -1,9 +1,10 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
- * Image Enlarge (enlarge.js) and Cut Out (cutout.js), which make a picture, and the
- * Classify view (classifiers-classify.js), whose answer is a list of classes: the
+ * Image Enlarge (enlarge.js), Cut Out (cutout.js) and Colorize (colorize.js), which
+ * make a picture, and the Classify view (classifiers-classify.js), whose answer is a
+ * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge or Cut Out to one of these screens.
+ * that send a result of Image, Image Enlarge, Cut Out or Colorize to one of these screens.
  * See docs/CLIENT.md "Picture screens".
  */
 (function () {
@@ -12,10 +13,12 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result.
-  var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' }];
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize button).
+  var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
+    { kind: 'colorize', action: 'colorize' }];
   // The caption of a result made from a result of another screen, by that result's kind.
-  var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out' };
+  var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out',
+    colorize: 'From Colorize' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var screensByKind = {};
@@ -333,7 +336,10 @@
         });
         return card;
       }
-      card.querySelector('[data-action="' + ownPictureAction.action + '"]').remove();
+      var ownButton = card.querySelector('[data-action="' + ownPictureAction.action + '"]');
+      if (ownButton) {
+        ownButton.remove();
+      }
       wireCardActions(card, config.kind, output, words.outputName);
       var cardEdit = card.querySelector('[data-action="edit"]');
       cardEdit.addEventListener('click', function () {

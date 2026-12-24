@@ -55,8 +55,8 @@ uses
 
 const
   csWebUISynthRenderKind = 'synth_render';
-  csWebUIOutputKinds: array[0..11] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
+  csWebUIOutputKinds: array[0..12] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'colorize', 'classify', 'video_upscale',
     'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;

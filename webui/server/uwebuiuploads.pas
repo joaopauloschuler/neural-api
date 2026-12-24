@@ -349,7 +349,7 @@ type
     IsUpload: boolean;
   end;
 
-// "name" and "upload" or "output" ({"kind": "image"|"upscale"|"cutout", "id"})
+// "name" and "upload" or "output" ({"kind": one of csImageSourceKinds, "id"})
 // into Settings.source; takes the upload last. IsCheckOnly: takes and adds nothing.
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
@@ -2088,7 +2088,8 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..2] of string = ('image', 'upscale', 'cutout');
+  csImageSourceKinds: array[0..3] of string = ('image', 'upscale', 'cutout',
+    'colorize');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2282,6 +2283,7 @@ begin
   if Kind = 'upload' then Result := Source.Get('name', 'image')
   else if Kind = 'image' then Result := 'image from Image'
   else if Kind = 'cutout' then Result := 'cut-out image'
+  else if Kind = 'colorize' then Result := 'colorized image'
   else Result := 'enlarged image';
 end;
 

@@ -2523,6 +2523,9 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       Int64. A crafted checkpoint can force allocations of many GB. The web
       UI's pinned revisions fix the bytes it downloads (found by reading,
       2026-12-15).
+- [ ] A model load that gets no memory from the system can end with "Access
+      violation" and the advice to delete the model and download it again, in
+      place of the out-of-memory sentence (seen with DDColor under a 3 GB cap).
 - [ ] A Cut Out result used as the source of Image Enlarge or Image edit
       carries RVM's colour estimate under its transparent pixels.
 
@@ -3559,10 +3562,15 @@ Open points left by removed tasks:
   - [ ] `--int8` on CodeFormer is unchecked: quantization error can flip the
         transformer's top-1 code choices. Compare the code ids and the restored
         face of `--int8` against FP32 on the real `codeformer.pth`.
-- [ ] DDColor follow-up (`BuildDDColorFromSafeTensors[Ex]` + examples/ColorizePhoto
-      landed; pico parity and OpenCL parity only): run `piddnad/ddcolor_paper_tiny`
-      and `ddcolor_modelscope` on real grayscale photos (CPU and `--gpu`) against
-      the official `basicsr` inference output before README calls it supported.
+- [ ] DDColor (`BuildDDColorFromSafeTensors`, examples/ColorizePhoto, the web UI's
+      Colorize). `piddnad/ddcolor_paper_tiny` works well on a real photo at input
+      256 on the CPU. Open:
+  - [ ] Memory: input 256 peaks at 4.4 GB and 512 above 13.6 GB, for 220 MB of
+        weights. Sharing or releasing layer outputs is not enough: at input 192 the
+        net still holds 2.4 GB after `ReleaseHostOutputs`, and at 256 the web UI
+        exceeds a 3 GB cap while it loads. Find what the layers keep.
+  - [ ] Compare with the official `basicsr` output on real photos, and run
+        `ddcolor_modelscope` and `--gpu`.
 - [ ] LPIPS follow-ups — the metric LANDED (ComputeLPIPSDistance /
       LPIPSStageDistance / LPIPSUnitNormalize in neuralpretrained.pas, reusing the
       VGG importer's 5 relu taps; unit-normalize -> squared-diff -> per-stage lin

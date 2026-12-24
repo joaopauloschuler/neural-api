@@ -1,5 +1,5 @@
 /*
- * picture-several.js -- 2 to 20 pictures at once on Image Enlarge and Cut Out (picture-screen.js): the
+ * picture-several.js -- 2 to 20 pictures at once on Image Enlarge, Cut Out and Colorize (picture-screen.js): the
  * list under the drop area, and the entries from which the task screen (taskscreen.js, a named run)
  * uploads and starts them one after another. See docs/CLIENT.md "Picture screens".
  */

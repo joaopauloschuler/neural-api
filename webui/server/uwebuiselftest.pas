@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
   uwebuipicturetransform,
@@ -2708,13 +2708,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'cutout') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'colorize') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), cutout last; Qwen3 has' +
+        ' pictures and sounds), colorize last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -15460,6 +15460,256 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/colorize with the pico DDColor fixture: catalogue, limits,
+  // refusals, records and pixels, alpha, a colorized source, Stop, uploads.
+  procedure ColorizeChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csDDColorEntry = '{"id": "%0:s", "name": "%1:s", "task": "colorize",' +
+      ' "family": "ddcolor", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "pytorch_model.bin"]}]}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, ColorizeDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    MaxDiff: double;
+    IsDone: boolean;
+
+    // Stores a fixture and the pico config.json as the snapshot of Repo.
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIDDColorConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_ddcolor_config.json'));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIDDColorWeightsFile, csRevision));
+    end;
+
+    // Submits RequestBody to Path, waits until the job ends in State; Phases
+    // gets its phases, error and title.
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(Path, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
+      Output := nil;
+      if State = 'done' then
+      begin
+        Output := Server.OutputOfJob();
+        Result := Result and (Output <> nil);
+      end;
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '') + ' ' +
+          Server.JobObject.Get('title', '');
+    end;
+
+    function LoadServed(const URL: string; Image: TNNetVolume): boolean;
+    begin
+      Body := Server.Call('GET', URL, '');
+      SaveBytes(TempRoot + '/served.png', Body);
+      Result := (Server.Code = 200) and LoadImageFromFileIntoVolume(TempRoot +
+        '/served.png', Image, true);
+    end;
+
+    // Max |served - expected| of a colorize output: DDColorColorize on a new
+    // net without shared outputs, and the input's own alpha; 99 when unreadable.
+    function ReferenceMaxDiff(Item: TJSONObject): double;
+    var
+      NN: TNNet;
+      Config: TDDColorConfig;
+      Served, Color, Alpha, Expected, Merged: TNNetVolume;
+      ValuePos: integer;
+    begin
+      Result := 99;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      Expected := TNNetVolume.Create;
+      Merged := TNNetVolume.Create;
+      try
+        if (Item = nil) or not LoadServed(Item.Get('input_url', ''), Served) then
+          exit;
+        SplitColorAndAlpha(Served, Color, Alpha);
+        NN := BuildDDColorFromSafeTensors(FixturesDir + 'tiny_ddcolor.pth',
+          Config, {pTrainable=}false, FixturesDir + 'tiny_ddcolor_config.json',
+          csWebUIColorizeNetSide);
+        DDColorColorize(NN, Config, Color, Expected);
+        MergeColorAndResizedAlpha(Expected, Alpha, Merged);
+        if not LoadServed(Item.Get('url', ''), Served) or
+          (Served.Size <> Merged.Size) then exit;
+        Result := 0;
+        for ValuePos := 0 to Served.Size - 1 do
+          Result := Max(Result, Abs(Served.FData[ValuePos] -
+            EnsureRange(Round(Merged.FData[ValuePos]), 0, 255)));
+      finally
+        NN.Free;
+        Merged.Free;
+        Expected.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Colorizes a new W x H upload and checks its record and pixels.
+    procedure CheckPicture(W, H: integer; WithAlpha: boolean);
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "name": "old.png"}', 'done');
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        (Output.Objects['info'].Get('has_alpha', not WithAlpha) = WithAlpha) and
+        (MaxDiff <= 1) and UploadGone(UploadId), Format('colorize: a %d x %d' +
+        ' picture (alpha: %s) equals DDColorColorize on a net without shared' +
+        ' outputs with its own alpha (max |diff| %g): %s', [W, H,
+        BoolToStr(WithAlpha, 'yes', 'no'), MaxDiff, Phases]));
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('colorize');
+      Check((Entry <> nil) and (Entry.Id = 'ddcolor-paper-tiny') and
+        (Entry.Family = csWebUIDDColorFamily) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIDDColorConfigFile + ' ' + csWebUIDDColorWeightsFile),
+        'colorize: webui/catalogue recommends DDColor Tiny (the two files the' +
+        ' loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-colorize-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-ddcolor', 'tiny_ddcolor.pth');
+    // The weights of another model.
+    PlaceModel('test/wrong-ddcolor', 'tiny_rvm_mobilenetv3.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'colorize-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csDDColorEntry, ['pico-ddcolor', 'Pico DDColor', 'true']) +
+      ', ' + Format(csDDColorEntry, ['wrong-ddcolor', 'Wrong DDColor', 'false']) +
+      ', ' + Format(csDDColorEntry, ['missing-ddcolor', 'Missing DDColor',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'colorize-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      ColorizeDir := Server.Store.KindDir('colorize');
+      Server.Start('colorize');
+      Check(Server.Code = 200, 'colorize: GET /api/outputs/colorize answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-ddcolor', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'colorize: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIColorizePath, '{}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"output": {"kind": "music",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"output": {"kind": "colorize",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "upscale-main"}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "missing-ddcolor"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded') and not UploadGone(UploadId),
+        'colorize: the refusals; the upload stays: ' + ErrorText);
+
+      CheckPicture(44, 36, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "old.png" }') and
+        (Output.Get('url', '') = '/files/colorize/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/colorize/' + FirstId +
+        '.input.png') and (Pos('"Loaded Pico DDColor"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Colorize · old.png', Phases) > 0) and
+        (FilesIn(ColorizeDir, '.tmp') = ''),
+        'colorize: an upload gives its record, input_url, phases and title: ' +
+        Phases);
+      CheckPicture(300, 40, false);
+      CheckPicture(9, 1, false);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "colorize",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 88) and
+        (Pos('Enlarge · colorized image', Phases) > 0),
+        'colorize: Image Enlarge takes a colorized result: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "wrong-ddcolor"}', 'failed');
+      Check(IsDone and (Pos('Wrong DDColor could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') = ''),
+        'colorize: the file of another model fails the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') =
+        ''), 'colorize: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure DatasetChecks(const ClientDir: string);
   var
     TempRoot, DatasetsDir, Id, OtherId, Answer, Listing: string;
@@ -20577,6 +20827,7 @@ begin
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

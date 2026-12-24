@@ -80,6 +80,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
+- **Colorize**: gives a black-and-white photo colours with DDColor. The colours
+  are a guess, not the real ones, and a colour photo is coloured again. The
+  result keeps the photo's size and detail. Up to 20 pictures chosen at once are
+  colorized one after another.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a
