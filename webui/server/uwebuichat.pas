@@ -1396,7 +1396,9 @@ begin
     begin
       Reply.Free;
       SendError(AResponse, 422, Format('%s cannot be used: %s. Choose another' +
-        ' model.', [Entry.Name, E.Message]), 'model_files_unreadable');
+        ' model.', [Entry.Name, StringReplace(E.Message,
+        IncludeTrailingPathDelimiter(Entry.SnapshotDir(0)), '', [rfReplaceAll])]),
+        'model_files_unreadable');
       exit;
     end;
   end;

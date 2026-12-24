@@ -1601,6 +1601,11 @@ begin
     IsJSONNestingWithin('["''",' + Deep));
   AssertTrue('an unclosed string', IsJSONNestingWithin('["' + Deep + '\'));
   AssertTrue('an empty text', IsJSONNestingWithin(''));
+  AssertTrue('a line break in a string', IsJSONNestingWithin('["a'#10'[" ]'));
+  AssertFalse('fpjson reads the brackets after a line break in a string again',
+    IsJSONNestingWithin('["a'#10 + Deep + '",'));
+  AssertFalse('text after #0 closes no list',
+    IsJSONNestingWithin('["a'#10 + Deep + '",'#0']'));
 end;
 
 procedure TTestNeuralHFTokenizer.TestDeeplyNestedJSONNamesTheFile;

@@ -5454,23 +5454,27 @@ end;
 
 function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
 var
-  CharPtr, TextEnd: PChar;
+  CharPtr: PChar;
   Depth: integer;
   OpeningQuote: char;
+  HasLineBreakInString: boolean;
 begin
   Depth := 0;
+  HasLineBreakInString := false;
   CharPtr := PChar(Text);
-  TextEnd := CharPtr + Length(Text);
-  while CharPtr < TextEnd do
+  // fpjson ends the text at the first #0, also inside a longer string.
+  while CharPtr^ <> #0 do
   begin
     case CharPtr^ of
       '"', '''':
         begin
           OpeningQuote := CharPtr^;
           Inc(CharPtr);
-          while (CharPtr < TextEnd) and (CharPtr^ <> OpeningQuote) do
+          while CharPtr^ <> OpeningQuote do
           begin
-            if CharPtr^ = '\' then Inc(CharPtr);
+            if CharPtr^ in [#10, #13] then HasLineBreakInString := true
+            else if CharPtr^ = '\' then Inc(CharPtr);
+            if CharPtr^ = #0 then exit(true); // fpjson raises: open string
             Inc(CharPtr);
           end;
         end;
@@ -5483,7 +5487,9 @@ begin
     end;
     Inc(CharPtr);
   end;
-  Result := true;
+  // After a string with a raw line break, the fpjson scanner continues an
+  // unclosed text at that break, so the string's own brackets nest too.
+  Result := (Depth = 0) or not HasLineBreakInString;
 end;
 
 procedure RaiseIfJSONNestsTooDeep(const Text, FileName: string;

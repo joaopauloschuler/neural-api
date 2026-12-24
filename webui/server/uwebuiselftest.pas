@@ -5631,8 +5631,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         if FileName = 'tokenizer_config.json' then
           Check((DefaultsCode = 422) and
             (Pos('"model_files_unreadable"', DefaultsBody) > 0) and
-            (Pos('Tiny Chat Two cannot be used: ', DefaultsBody) > 0) and
-            (Pos(FileName + ' nests lists and objects deeper than 64 levels, so' +
+            (Pos('Tiny Chat Two cannot be used: ' + FileName +
+            ' nests lists and objects deeper than 64 levels, so' +
             ' it cannot be read. Choose another model.', DefaultsBody) > 0),
             'chat: the defaults of a model with a deeply nested ' + FileName +
             ' are 422: ' + DefaultsBody)
