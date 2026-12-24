@@ -5771,12 +5771,6 @@ reviewer.
       from the checkpoint on that fallback.
       Also on the CPU: the tower's convolutions keep a second set of outputs
       (2.0 GB for Qwen3.5-0.8B at 1600x1000).
-- [ ] NC19 — Six OpenCL failures of `TTestNeuralNumerical` on an NVIDIA L4:
-      `TestBicubicUpsampleBackwardOpenCLParity`,
-      `FusedSDPANonCausalOpenCLParity`, `FusedSDPAFlashCausalOpenCLParity`,
-      `TestActivationOpenCLExtremeInputs`, `TestRoPEOpenCLExtremeInputs`
-      (results slightly over their limits) and `TestConvRowBiasOpenCLParity`
-      (expected 36284, was 108860).
 - [ ] NC20 — Web UI Chat offers no pictures for Qwen3.5 checkpoints: its file
       test (`ChatAttachmentKindsOnDisk`) knows only the Gemma 4 family.
 - [ ] NC21 — Small loop and report changes (measured with a strong API
