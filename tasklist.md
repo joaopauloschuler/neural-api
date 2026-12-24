@@ -4303,13 +4303,9 @@ Open points left by removed tasks:
       (BuildCLIPSegFromSafeTensors[WithConfig] + TCLIPSegConfig + RunCLIPSeg LANDED —
       frozen CLIP dual encoder + a FiLM-conditioned transposed-conv decoder emitting a
       single-channel mask for a free-text prompt; pico parity TestCLIPSegParity < 1e-4
-      vs the REAL HF CLIPSegForImageSegmentation float64 oracle; examples/CLIPSegPrompt
-      writes a binary-mask PPM; v1 = single text prompt -> one mask, inference-only):
-  - [ ] Real-checkpoint parity (CIDAS/clipseg-rd64-refined) — verify against the REAL
-        HF checkpoint logits (the offline env could not download it; the pico parity
-        already pins the math vs the real HF classes). Needs the ~600 MB checkpoint +
-        CLIP tokenizer ids; also exercises the default extract_layers [3,6,9] and
-        reduce_dim 64 (the pico uses [0,1]/6).
+      vs the REAL HF CLIPSegForImageSegmentation float64 oracle; the real
+      CIDAS/clipseg-rd64-refined logits match transformers < 1e-4; examples/CLIPSegPrompt
+      writes the mask of a picture and typed words; v1 = single text prompt -> one mask, inference-only):
   - [ ] Image-prompt (visual) conditioning — CLIPSeg can also condition on a PROMPT
         IMAGE (conditional_pixel_values -> clip.get_image_features pooled embedding)
         instead of text; v1 does text only. Add a RunCLIPSegImagePrompt path reusing
