@@ -365,6 +365,7 @@
             <select class="form-select" id="results-tool" aria-controls="results-days"><option value="all">All tools</option></select>
           </div>
           <button type="button" class="text-button keep-toggle" id="results-kept" aria-pressed="false" aria-controls="results-days"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
+          <button type="button" class="text-button" id="results-select" hidden>Select</button>
         </div>
         <p class="recent-note" id="results-hint"></p>
         <div class="results-status-row">
@@ -4157,6 +4158,7 @@
   <div class="recent-selection" role="group" aria-label="Selected results" hidden>
     <span class="recent-selection-status" data-field="status" role="status"></span>
     <button type="button" class="btn btn-sm btn-outline-secondary" data-action="select-all">Select all shown</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="keep-selected" title="Never delete these automatically" hidden>Keep</button>
     <button type="button" class="btn btn-sm btn-outline-secondary" data-action="save-selected">Save</button>
     <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete-selected">Delete</button>
     <button type="button" class="btn btn-sm btn-outline-secondary" data-action="end-selection">Done</button>

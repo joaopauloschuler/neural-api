@@ -1091,6 +1091,16 @@ h4[tabindex="-1"]:focus {
   margin-top: 1.25rem;
 }
 
+.results-day li:has(> .row-select) {
+  display: flex;
+  align-items: center;
+}
+
+.results-day .row-select + .home-result {
+  flex: 1;
+  min-width: 0;
+}
+
 /* The pin of a pressed Keep button. */
 .home-result-kept {
   color: var(--bs-primary-text-emphasis);
@@ -2360,6 +2370,10 @@ h4[tabindex="-1"]:focus {
 
 /* On a phone the buttons share the line under the count. */
 @media (max-width: 575.98px) {
+  .recent-selection {
+    column-gap: 0.25rem;
+  }
+
   .recent-selection-status {
     flex-basis: 100%;
   }
@@ -2388,7 +2402,8 @@ h4[tabindex="-1"]:focus {
 }
 
 /* A row that gets the focus must not stay under the bar. */
-.recent-selection:not([hidden]) ~ :is(ul, #chat-conversation-list) [data-action] {
+.recent-selection:not([hidden]) ~ :is(ul, #chat-conversation-list) [data-action],
+.recent-selection:not([hidden]) ~ #results-days :is(a, input) {
   scroll-margin-top: 6rem;
 }
 

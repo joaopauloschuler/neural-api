@@ -338,8 +338,8 @@ The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px. The link
 
 "All results", reached from the navigation link "Results", Home and "All
 screens": the results of the tools of `#home-results`, newest first. Each row looks
-like one on Home and opens the result on its screen. Keep, Delete and Save are
-on those screens. Synth Music (its Library) and Classify are not listed.
+like one on Home and opens the result on its screen. Keep, Save and Delete work
+here on selected results. Synth Music (its Library) and Classify are not listed.
 
 | Part | Shows |
 | --- | --- |
@@ -347,6 +347,7 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 | `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts could not be searched completely; only their start was searched." ("1 transcript could … only its start was searched.") for texts too large or not readable; "The transcripts could not be read; only the start of each was searched." when no text is known. After a failed reading the next typed character tries again. Otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
+| `#results-select` | "Select": Keep, Save and Delete for several results, see below |
 | `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
 | `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
 | `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
@@ -357,6 +358,18 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 
 Back returns to the same filters, rows and scroll position, with the focus on
 the row that was opened. The navigation link opens the list without filters.
+
+"Select" works as in [Select several results](#select-several-results), across
+the tools, with these differences:
+
+- The bar also has "Keep" (`data-action="keep-selected"`). It turns Keep on for
+  the ticked results that do not have it, and never off; it is disabled when
+  there are none. The ticks stay. Announces "3 kept."; after a failure the bar
+  shows "2 of 3 kept. 1 was not kept:" and the reason.
+- "Not shown" also counts the ticked results that "Show more" would add.
+- For several results the question is "Delete 3 results?".
+- Opening a result or another screen ends the selection. A run that goes on
+  then still ends, and a failure is announced and stays in the bar.
 
 ## Search in the recent lists
 
@@ -400,7 +413,7 @@ Keep it adds "It is marked Keep; deleting removes it anyway."
 ## Select several results
 
 "Select" (`data-action="start-selection"`), beside the search box of those
-screens, shows while the list has 2 or more results. It gives every row a
+screens (on [Results](#results-screen-results) beside "Kept only"), shows while the list has 2 or more results. It gives every row a
 checkbox ("Select <name>"; on a card over the corner of the picture) and shows
 the bar `tpl-recent-selection` above the list, which stays in view while the
 list scrolls.

@@ -232,6 +232,7 @@ when its screen opens one result by its address.
 | Address | `#results/<kind or all>/<all or kept>/<encoded query>`, plain `#results` without filters. `writeAddress` uses `history.replaceState`: 200 ms after typing, at once for the other filters |
 | Back | A click on any link first writes the address and `history.state.resultsPlace` = `{drawnMax, scrollTop, openedHash}`; `openScreen` restores it |
 | Drawing | Rows are kept by address and days by date, so an update leaves the focus where it is |
+| Several results | `selectedHashes` holds the ticks by address, not stored; `renderSelection` drops those of results that are gone. `runSelection` takes the ticked results one after another; a connection error ends the run, any other failure does not. At its end `updateToolLists` gives the changes to the task screens, once per kind (`forgetOutputs`, `replaceOutputs`), and reads the kind again. A reply that was asked for before such a change is dropped |
 
 ## Models screen
 
@@ -437,9 +438,14 @@ shownIds() (the rows a search leaves visible, and the result shown large), isBus
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
-Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}`
+Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
+fileName(output), deletionQuestion(output), requestDeletion(output), requestKeep(outputId, isKept),
+forgetOutputs(deleted), replaceOutputs(changed)}`
 to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
-request of the list, also a failed one. `webui:outputs` fires on `document`
+request of the list, also a failed one. The two requests change no list:
+`forgetOutputs` takes deleted outputs out of the screen's list, player and
+result area, `replaceOutputs` puts in the outputs that `requestKeep` gave, and
+both read the list again. `webui:outputs` fires on `document`
 (`detail`: `{kind}`) each time a screen has drawn its recent list.
 
 Several jobs from one submit (`batchBodies` returned more than one body): the
