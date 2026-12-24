@@ -19749,7 +19749,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
       FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
-      LateId, ContinuedId, ChainId: string;
+      LateId, ContinuedId, ChainId, KeptFolders, KeptName: string;
     Store: TWebUIDatasetStore;
     Uploads: TWebUIUploadStore;
     Catalogue, Restarted: TWebUICheckpointCatalogue;
@@ -20405,6 +20405,108 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (JobResult().Find('classifier') is TJSONNull) and
         (Pos('changed', JobResult().Get('summary', '')) > 0),
         'classifiers: the queued job rejects a replaced held-out picture');
+    end;
+
+    // A training that fails after its first epoch keeps that epoch's network:
+    // listed, or in <folder>.kept when it cannot be listed.
+    procedure EarlyEndChecks();
+    var
+      ShadesId, Folder, Summary, AddedTempName: string;
+      Facts: TWebUITrainedClassifierFacts;
+      RecordObject: TJSONObject;
+
+      // Starts a training and waits for its first saved network; its folder.
+      function PartialOfTraining(Epochs: integer): string;
+      var
+        Name: string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          ShadesId + '", "batch_size": 4, "epochs": ' + IntToStr(Epochs) +
+          ', "flip": false, "layers": ' + csHandBuiltLayers + '}');
+        if not WaitEpochs(1) then exit;
+        for Name in FolderNames(ClassifiersDir).Split([',']) do
+          if ExtractFileExt(Name) = csWebUIPartialClassifierExtension then
+            Result := ClassifiersDir + Name + PathDelim;
+        // The result lists the epoch just before its network is saved.
+        while (Result <> '') and (GetTickCount64() - StartTick < 60000) and
+          not FileExists(Result + csWebUIClassifierModelFile) do Sleep(1);
+      end;
+
+      procedure CheckListedEarly(const Reason, CheckName: string);
+      var
+        ModelId: string;
+        IsLoaded: boolean;
+      begin
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        Summary := Outcome.Get('summary', '');
+        IsLoaded := false;
+        if Outcome.Find('classifier') is TJSONObject then
+        begin
+          ModelId := Outcome.Objects['classifier'].Get('id', '');
+          Folder := Catalogue.FindById(ModelId).SnapshotDir(0);
+          Facts := ReadTrainedClassifierFacts(Folder);
+          LoadTrainedClassifierNetwork(Folder, Facts).Free;
+          RecordObject := TJSONObject(uwebuioutputs.ReadJSONFile(
+            IncludeTrailingPathDelimiter(Folder) + csWebUIClassifierRecordFile));
+          IsLoaded := (Facts.BestEpoch = Outcome.Get('best_epoch', 0)) and
+            (Pos(Reason, RecordObject.Get('ended_early', '')) > 0) and
+            (Pos('fit.', FolderNames(Folder)) = 0);
+          RecordObject.Free;
+        end;
+        Check(IsLoaded and (Server.JobObject.Get('state', '') = 'done') and
+          (Pos('Training ended early after ', Summary) = 1) and
+          (Pos(Reason, Summary) > 0) and (Pos('Kept the network of epoch ',
+          Summary) > 0) and (Pos('nothing was kept', Summary) = 0) and
+          (Pos(Reason, Outcome.Get('ended_early', '')) > 0),
+          'classifiers: ' + CheckName + ' ends the training early and lists the' +
+          ' best network: ' + Summary);
+      end;
+
+      procedure CheckKeptUnlisted(const CheckName: string);
+      var
+        Entries: integer;
+      begin
+        Entries := Catalogue.Count();
+        Server.WaitJob(JobId, 'failed', 60000);
+        Summary := JobResult().Get('summary', '');
+        Folder := '';
+        if Pos('in the folder ', Summary) > 0 then
+          Folder := Copy(Summary, Pos('in the folder ', Summary) + 14, MaxInt);
+        SetLength(Folder, Max(0, Length(Folder) - 1));
+        Check((Server.JobObject.Get('state', '') = 'failed') and
+          (ExtractFileExt(Folder) = csWebUIKeptClassifierExtension) and
+          FileExists(Folder + PathDelim + csWebUIClassifierModelFile) and
+          (Catalogue.Count() = Entries) and
+          (Pos(csWebUIPartialClassifierExtension, FolderNames(ClassifiersDir)) = 0),
+          'classifiers: ' + CheckName + ' leaves the network in a .kept folder: ' +
+          Summary);
+        KeptFolders := KeptFolders + ExtractFileName(Folder) + ',';
+      end;
+
+    begin
+      // Four shades: the first epoch does not get all four right.
+      ShadesId := SmallDataset('Shades', ['s1', 's2', 's3', 's4']);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      ForceDirectories(PartialOfTraining(300) + csWebUIClassifierModelFile +
+        '.tmp');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      CheckListedEarly('could not be saved', 'a failed save of a better network');
+
+      ForceDirectories(PartialOfTraining(2) + csWebUIClassifierRecordFile + '.tmp');
+      CheckKeptUnlisted('a record that cannot be written');
+
+      AddedTempName := TempRoot + PathDelim + csWebUIAddedModelsFile + '.tmp';
+      ForceDirectories(AddedTempName);
+      PartialOfTraining(1);
+      CheckKeptUnlisted('a model list that cannot be written');
+      RemoveDir(AddedTempName);
+
+      if PartialOfTraining(50) <> '' then
+        RemoveFolderTree(Store.PartFolder(ShadesId, wdpTraining) + '000');
+      CheckListedEarly('000001.png', 'a deleted training picture');
+      Server.Handler.Options.TestStepDelayMs := 25;
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -21902,6 +22004,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if LateId <> '' then ClassifierCheckChecks();
       if LateId <> '' then ExplanationChecks();
       CheckTrainingSizes();
+      KeptFolders := '';
+      EarlyEndChecks();
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
@@ -22014,6 +22118,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'classifiers: a restart lists the trained classifier again and' +
           ' deletes a partial training folder and an unlisted trained one: ' +
           FolderNames(ClassifiersDir) + ' / ' + Answer);
+        IsSeen := KeptFolders <> '';
+        for KeptName in KeptFolders.TrimRight(',').Split([',']) do
+          IsSeen := IsSeen and FileExists(ClassifiersDir + KeptName + PathDelim +
+            csWebUIClassifierModelFile);
+        Check(IsSeen, 'classifiers: a restart leaves the .kept folders: ' +
+          KeptFolders);
       finally
         Restarted.Free;
       end;

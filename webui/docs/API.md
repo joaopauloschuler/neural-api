@@ -3516,8 +3516,7 @@ estimate leaves no room for one worker. The job rounds `batch_size` down
 to a multiple of `threads`. An epoch is `training pictures div batch` batches. The result
 gives `threads` and the batch used (`settings.batch_size`). A thread that
 fails (a picture file that cannot be opened, for example) ends the fit with
-its error; the job then fails with "The training failed (<the error>), so nothing
-was kept.".
+its error; **A failure** below says what the job then keeps.
 
 **Counted held-out pictures.** The library's held-out pass
 (`TNeuralDataLoadingFit.TestNNThread`) splits the held-out list into one block
@@ -3545,7 +3544,7 @@ This example abbreviates the layer list.
  "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
- "classifier": null, "stopped": false}
+ "classifier": null, "stopped": false, "ended_early": null}
 ```
 
 `name` gives the full model name from the request or the dataset. The job
@@ -3554,7 +3553,7 @@ title cuts it at 48 bytes. `network` contains
 default so **Train from scratch** can resubmit custom layers with the
 recorded input size and no `start_from`. At submission the job reports
 `input_width`, `input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
-`classifier` and `stopped`. Each completed held-out pass adds an item to
+`classifier`, `stopped` and `ended_early`. Each completed held-out pass adds an item to
 `epochs`, up to 500 new items per run.
 
 `training_accuracy` is the share of the epoch's training
@@ -3607,8 +3606,8 @@ some accuracy before it gains. Picture size and class count are the model's.
 
 **The starting model is never written.** The job reads its folder only; it
 trains into a new `<folder>.partial/` and publishes a new folder and a new
-list item as any training, and Stop or a failure deletes only that partial
-folder. At its start (also after waiting in the queue) the job reserves the
+list item as any training, and Stop or a failure before the first epoch ended
+deletes only that partial folder. At its start (also after waiting in the queue) the job reserves the
 model as a load does (`TWebUICheckpointCatalogue.Reserve` under `FilesLock`:
 a removal meanwhile answers 409 `in_use`), reads its name (a rename while it
 waited is taken), record, class names and network, then lets it go. A model
@@ -3647,15 +3646,24 @@ already finished. Nothing was stopped." **The program's stop** (Ctrl+C)
 cancels every job, so a training then acts as Stop: the best network of the
 ended epochs is kept and listed before the program ends. Before the
 first epoch ended nothing is kept ("Stopped before the first epoch ended, so
-nothing was kept."). A failure ends `failed` with one sentence ("The training
-failed (<reason>), so nothing was kept."; "There was not enough memory to
-train this classifier, so nothing was kept. Choose a smaller batch size or
-close other programs, then train again.") and nothing is listed.
+nothing was kept.").
+
+**A failure** before an epoch's network was saved ends `failed` with one
+sentence ("The training failed (<reason>), so nothing was kept."; "There was
+not enough memory to train this classifier, so nothing was kept. Choose a
+smaller batch size or close other programs, then train again.") and nothing is
+listed. After that the job keeps and lists the best network and ends `done`,
+also when saving a better network fails: "Training ended early after 3 of 6
+epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
+of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
 (`<folder>` a time id) and, when it keeps a network, writes the files below,
 renames the folder to `<data>/classifiers/<folder>/` and only then adds the
-item to `added-models.json`; when that fails the folder is deleted. At start,
+item to `added-models.json`. When that fails the job ends `failed` and renames
+the folder to `<folder>.kept/`; the error names it (or, when the rename fails
+too, the folder to copy before a restart). The server never lists, reads or
+deletes a `.kept` folder. At start,
 after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
 `<folder>.partial/` (a program killed while training) is deleted, and so is a
 `<folder>/` that no `added-models.json` item lists (an item removed by hand,
@@ -3670,7 +3678,7 @@ folder alone). The start prints how many of each it deleted.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:

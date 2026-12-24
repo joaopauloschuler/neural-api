@@ -1014,12 +1014,15 @@ best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
-`OnEvaluate`) adds each epoch to the result, writes `classifier.nn` when the
-held-out accuracy is the best so far, and after the last epoch calls
-`TWebUIJob.EndCancel`, so a late Stop leaves the job done. The job then writes `categories.json` and `training.json`,
+`OnEvaluate`) adds each epoch to the result, replaces `classifier.nn` (through
+`classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
+`TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
+saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
+end. The job then writes `categories.json` and `training.json`,
 renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
-and it share `ListUserEntry`). An entry with such a source is
+and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
+folder to `<folder>.kept`. An entry with such a source is
 `IsTrainedByUser`: never downloaded, its files not deleted by `DELETE
 /api/checkpoints/<id>`, and `TWebUICheckpointFeature.RemoveTrainedEntry`
 deletes its folder when it is removed from the list. `LoadTrainedClassifier`
