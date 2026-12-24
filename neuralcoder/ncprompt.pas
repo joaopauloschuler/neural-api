@@ -487,8 +487,9 @@ begin
   case Doubt of
     nfdNone: exit('');
     nfdTexts: Result := csReplacedTextsAdvice + ' ';
-    nfdClosingTag: Result := 'the response holds one more closing tag of a file, ' +
-      csTooEarly;
+    nfdClosingTag: Result := 'the response holds a closing tag of a file that is left' +
+      ' over or in backticks, ' + csTooEarly + 'In your own words behind a file tag,' +
+      ' name such a tag without its </. ';
     nfdTextBehindBlock: Result := 'text follows the <runcode> or <final_answer> block, ' +
       csTooEarly + 'End a response with file tags right behind that block. ';
     nfdCut: Result := 'the response was cut at the output token limit, ' + csTooEarly +

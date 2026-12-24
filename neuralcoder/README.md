@@ -94,18 +94,18 @@ commands. Nothing of a reply with file tags is written or run when:
 
 - text follows its `<runcode>` or `<final_answer>` block. NeuralCoder reads on behind the
   block to see this;
-- a closing tag of a file tag is left over anywhere behind that file, other than in
-  backticks on both sides;
+- a closing tag of a file tag is left over anywhere behind that file, or the one that ends
+  a file has backticks on both sides;
 - a `<replaceinfile>` holds more than its two texts, or a `<replaceinfile>` tag;
 - the token limit cut the reply behind a file, other than inside the next file tag.
 
 The model is told why, and to write `<@/` for the `</` of such tags and to put them right
 with a command. Two cases look like what the model means and are not refused:
 
-- a quoted closing tag with a whole quoted opening tag of the same kind behind it. The
-  second file is written, or asked for; quoted commands still do not run;
-- a reply that ends right behind the quoted block, without the real closing tag. The
-  block runs, or is asked for.
+- a quoted closing tag without backticks and, behind it, a quoted opening tag of the same
+  kind. Both files are written, or asked for; quoted commands still do not run;
+- a quoted closing tag without backticks in a reply that lacks the real one. The shortened
+  file is written, and a quoted block at the very end runs, or each is asked for.
 
 The new content goes to a temporary file in the same folder, which then takes the place of
 the old one, so a full disk leaves the old file. A file with several hard links, of another

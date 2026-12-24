@@ -394,8 +394,15 @@ const
 begin
   CheckDoubt(csSave + csAppend + csSave + csRun, nfdNone, 'files and a block');
   CheckDoubt(csSave + csRun + #10'```'#10, nfdNone, 'a Markdown fence behind the block');
-  CheckDoubt(csSave + ' `</savetofile>` ends it.' + csRun, nfdNone, 'a quoted closing tag');
-  CheckDoubt(csSave + ' `</savetofile>' + csRun, nfdClosingTag, 'a backtick before the end');
+  CheckDoubt(csSave + ' `</savetofile>` ends it.' + csRun, nfdClosingTag,
+    'a closing tag in backticks behind a file');
+  CheckDoubt(csSave + 't</savetofile >' + csRun, nfdClosingTag, 'a closing tag with a blank');
+  CheckDoubt('<savetofile filename="a">x `</savetofile>` y'#10 + csRun, nfdClosingTag,
+    'a file that ends in backticks');
+  CheckDoubt('<replaceinfile filename="a"><old>x</old><new>y `</new></replaceinfile>`' + csRun,
+    nfdClosingTag, 'a replacement that ends in backticks');
+  CheckDoubt('<savetofile filename="a">`x`</savetofile>'#10'```'#10 + csRun, nfdNone,
+    'a backtick at the end of a file');
   CheckDoubt(csSave + csRun + 't', nfdTextBehindBlock, 'text behind the block');
   CheckDoubt(csSave + csRun + 'é', nfdTextBehindBlock, 'text that is not ASCII');
   CheckDoubt(csSave + '<final_answer>ok</final_answer>t', nfdTextBehindBlock,
@@ -472,7 +479,7 @@ begin
     '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
     'replaceinfile|a|<old>x</old><new>y</new>|closed;savetofile|b|z|closed;', nrkNoTag, '',
     'a stray closing tag');
-  CheckUnclear('<old>x</old><new>y</new></replaceinfile> `</new>` is there', false);
+  CheckUnclear('<old>x</old><new>y</new></replaceinfile> `</new>` is there', true);
   CheckUnclear('<old>mv <old> <new></old><new>y</new></replaceinfile>', false);
   CheckUnclear('<old>x</old><new>y</new></replaceinfile>z</new>', true);
   CheckUnclear('<old><replaceinfile filename="b"><old>x</old><new>y</new></replaceinfile>' +

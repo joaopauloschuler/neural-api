@@ -64,7 +64,7 @@ type
   TNCFileDoubt = (
     nfdNone,
     nfdTexts,           // a <replaceinfile> does not hold just its two texts
-    nfdClosingTag,      // a closing tag of a file tag is left over
+    nfdClosingTag,      // a closing tag of a file tag is left over, or in backticks
     nfdTextBehindBlock, // the reply goes on behind its block
     nfdCut              // the rest of the reply is missing
   );
@@ -328,24 +328,6 @@ begin
     (Trim(Copy(Content, Position, MaxInt)) = '');
 end;
 
-// Whether Text holds CloseTag, in any case, other than as `CloseTag`. A backtick on one
-// side is not enough: it may be the last character of the file.
-function HoldsClosingTag(const Text, CloseTag: string): boolean;
-var
-  LowerText: string;
-  ClosePos: integer;
-begin
-  LowerText := LowerCase(Text);
-  ClosePos := Pos(CloseTag, LowerText);
-  while ClosePos > 0 do
-  begin
-    if (ClosePos = 1) or (Text[ClosePos - 1] <> '`') or
-      (Copy(Text, ClosePos + Length(CloseTag), 1) <> '`') then exit(true);
-    ClosePos := PosEx(CloseTag, LowerText, ClosePos + 1);
-  end;
-  Result := false;
-end;
-
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
 var
   Position, ClosePos: integer;
@@ -376,16 +358,28 @@ var
     end;
   end;
 
-  // Whether the end of a file tag before Text is left over in Text.
+  // Whether the end of a file tag before Text is left over in Text, also as
+  // </savetofile > with blanks, which ends no file.
   function HoldsFileEnd(const Text: string; IsFileContent: boolean): boolean;
   var
     Kind: TNCTagKind;
+    LowerText: string;
   begin
+    LowerText := LowerCase(Text);
     for Kind in SeenKinds do
-      if HoldsClosingTag(Text, ClosingTag(Kind)) then exit(true);
+      if Pos('</' + csTagNames[Kind], LowerText) > 0 then exit(true);
     // Another <replaceinfile> has its own texts.
     Result := not IsFileContent and (ntkReplaceInFile in SeenKinds) and
-      (HoldsClosingTag(Text, '</old>') or HoldsClosingTag(Text, '</new>'));
+      ((Pos('</old>', LowerText) > 0) or (Pos('</new>', LowerText) > 0));
+  end;
+
+  // Whether the closing tag behind TagBody, with or without the </new> before it, has
+  // backticks on both sides, as a text that names it.
+  function IsQuotedEnd(): boolean;
+  begin
+    Result := IsClosed and
+      (Copy(Reply, ClosePos + Length(ClosingTag(Tag.Kind)), 1) = '`') and
+      (AnsiEndsStr('`', TagBody) or AnsiEndsStr('`</new>', TagBody));
   end;
 
   // Whether the <replaceinfile> in TagBody holds anything but two texts without its
@@ -470,7 +464,8 @@ begin
       continue;
     end;
     AddFile();
-    if HoldsFileEnd(TagBody, {IsFileContent=}true) then SetDoubt(nfdClosingTag)
+    if HoldsFileEnd(TagBody, {IsFileContent=}true) or IsQuotedEnd() then
+      SetDoubt(nfdClosingTag)
     else if IsClosed and (Tag.Kind = ntkReplaceInFile) and HasUnclearTexts() then
       SetDoubt(nfdTexts);
     if not IsClosed or (Result.Files[0].Doubt <> nfdNone) then exit;
