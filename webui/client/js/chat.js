@@ -1668,9 +1668,15 @@
 
   // The sentence for a file of kind ('' = neither) dropped or pasted while the model reads neither.
   function noAttachmentsText(kind) {
+    var chosen = selectedEntry();
     var readers = webui.checkpoints ? webui.checkpoints.byTask('chat').filter(function (entry) {
       return Array.isArray(entry.attachments) && (kind ? entry.attachments.indexOf(kind) >= 0 : entry.attachments.length > 0);
     }) : [];
+    // The model list says the chosen model reads it, its files say no: a file it needs is not on disk.
+    if (chosen && readers.indexOf(chosen) >= 0) {
+      return chosen.name + ' was downloaded without a file it needs to read ' + kindsNoun(chosen.attachments, 'and') +
+        '. Delete it on the Models screen and download it again.';
+    }
     var readerOnDisk = readers.filter(function (entry) {
       return webui.checkpoints.onDisk('chat').indexOf(entry) >= 0;
     })[0];

@@ -387,7 +387,10 @@ is `[]`): the Chat screen is then as above.
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
   about a picture." ("… a sound." for a sound; "Download Gemma 4 E2B on the
-  Models screen …" when no such model is on the server). Announced: "Sending <name>…",
+  Models screen …" when no such model is on the server); a model that would
+  read it but whose files lack the picture settings: "Qwen3.5 4B was
+  downloaded without a file it needs to read pictures. Delete it on the Models
+  screen and download it again." Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
