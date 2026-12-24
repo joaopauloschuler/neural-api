@@ -299,7 +299,13 @@ it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 that is part of the program whose file is missing or damaged; such an entry
 also carries `unusable_message`, the sentence of `model_not_downloaded`, here
 and in `GET /api/checkpoints/<id>`). `download_error` is the
-sentence of the last failed download, cleared by the next one. An entry not
+sentence of the last failed download, cleared by the next one. Three fields
+come only with an entry that is `on_disk` and only where they apply:
+`missing_files`, the optional files the entry names that are not on disk (a
+file the repository answered 404 for is not among them), `missing_bytes`,
+their size (null when unknown), and `file_list_outdated` true for an added
+model whose saved file list was made before the program asked for some file
+(`POST /api/added-models/<id>/refresh`). An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
 entry was last read; `free_bytes` is asked of the file system
 on each request (null when unknown).
@@ -361,6 +367,10 @@ lane, titled "Download <name>"; while one runs for the entry, the same job is
 returned. Files come one by one through one `THubFetcher` (a file in the
 cache is not fetched again, so a new download resumes after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
+For an entry that is on disk but has `missing_files` the job is titled
+"Download the missing files of <name>", asks only for those files, and its
+`bytes_*` count only them. A model in memory stays usable meanwhile and is
+loaded again by the next request once a file has come.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
 tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
@@ -534,9 +544,19 @@ deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
 it, so they cannot be kept."); 409 `unsafe_path` when a folder between
 `<data>` and its network file is a link.
 
-Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+### `POST /api/added-models/<id>/refresh`
+
+Body `{}`. Reads the repository's file list again and saves it; id, name and
+place in the list stay. When the model is on disk and the new list has files
+that are not, the download job of those files starts. Reply `{"now_ms",
+"catalogue_version", "job", "checkpoint"}`, `job` null when nothing is missing.
+409 `no_repository` for a classifier trained here, 409 `downloading` while the
+model downloads, 429 `hub_busy`, and the Hugging Face errors of `POST
+/api/hub/inspect`; after an error the saved list is as before.
+
+All three: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
 ("<name> is in the program's model list, so it cannot be renamed. Only the
-models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+models you added can."; the DELETE says "cannot be removed", the refresh has its own words); 500 `added_models_not_saved` when `added-models.json` cannot be
 written ("The change could not be saved to <file>, so the model list did not
 change. Free some disk space or check the folder's rights, then try again.").
 An add answers that too.
@@ -591,7 +611,8 @@ below). `"attachments"` lists what a message to this model may carry,
 (`ReadChatAttachmentConfig`: a Gemma 4 or Qwen3.5 `model_type`, a
 `vision_config` / `audio_config` in `config.json`, `model.safetensors`, and
 for Qwen3.5 `preprocessor_config.json` or `processor_config.json`); `[]` for a text
-model. `"attachment_limits"` goes with a non-empty `attachments` (null
+model. `"attachments_incomplete"` is true when the model has a picture or sound
+part but its files on disk are not enough to use it (`attachments` is `[]`). `"attachment_limits"` goes with a non-empty `attachments` (null
 otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 {"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
 "sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
@@ -1604,7 +1625,7 @@ order:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
-| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Download it again on the Models screen, then press Edit again." |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Get its missing file on the Models screen, then press Edit again." |
 | 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
 | 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
 | 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |

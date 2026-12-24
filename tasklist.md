@@ -5785,7 +5785,3 @@ reviewer.
       then each block is filled, armed and released in turn (table and LM
       head first, the head in row slices). Target peak: the largest tensor
       plus one strip. A failed upload loads again on the CPU.
-- [ ] NC28 — Web UI: a downloaded chat model that lacks one small file
-      (Qwen3.5 without `preprocessor_config.json`) can only be fixed by
-      deleting and downloading the whole model. Fetch just the missing files,
-      from the page, also for models added from Hugging Face.

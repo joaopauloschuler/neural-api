@@ -479,10 +479,9 @@ another address on a network you do not trust. The details are in
   the program starts; the page has no token field.
 - Pictures and sounds in Chat: Gemma 4 E2B and E4B read both, Qwen3.5,
   Qwen3.6 and Qwen3.8 read pictures; a sound of at most 30 seconds, at most
-  10 pictures and sounds in a conversation. A Qwen model on disk without
-  `preprocessor_config.json` reads no pictures: delete and download it
-  again (one you added from Hugging Face: remove it from the list and add it
-  again).
+  10 pictures and sounds in a conversation. When a model on the
+  server lacks a small file it needs for them, Chat and the Models screen offer
+  to get only that file.
   The program keeps a conversation's files until the conversation is deleted,
   the program stops, or the limit of kept files pushes out the least recently
   used; then the page asks to add them again. Other chat models are text only.

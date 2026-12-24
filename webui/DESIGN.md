@@ -387,11 +387,21 @@ is `[]`): the Chat screen is then as above.
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
   about a picture." ("… a sound." for a sound; "Download Gemma 4 E2B on the
-  Models screen …" when no such model is on the server); a model that would
-  read it but whose files lack the picture settings: "Qwen3.5 4B was
-  downloaded without a file it needs to read pictures. Delete it on the Models
-  screen and download it again." Announced: "Sending <name>…",
+  Models screen …" when no such model is on the server); a model that
+  lacks a file it needs for them: the offer below. Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
+- **A model that lacks a file.** The paper clip shows as usual. A picture that
+  is chosen, dropped or pasted opens `#chat-missing` above the message box:
+  "Qwen3.5 4B needs one more file to read pictures (390 bytes)." with "Get it
+  and add the picture" and Close. While the file comes: "Getting what Qwen3.5
+  4B needs to read pictures…" and Send waits; Close cancels the download. Then
+  the kept picture becomes a card, and the box goes, or says "Qwen3.5 4B can
+  read pictures now. It is loaded again with your next message, so that reply
+  starts later." when the model is in memory. A failure shows the server's
+  sentence with "Try again". A conversation that already has pictures opens the
+  same box with "Get it". When nothing can be fetched the box says so: "Qwen3.5
+  4B cannot read pictures with its files on the server; one may be damaged.
+  Delete it on the Models screen and download it again."
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -1483,11 +1493,17 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `not-downloaded` | "Not downloaded" | Download |
 | `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte) | Continue download, plus a secondary "Delete files" |
 | `downloading` | "Downloading · 42%", plus bar, bytes, ETA, current file and the download note | Cancel download |
-| `on-disk` | "Downloaded" | Delete |
+| `on-disk` | "Downloaded", or "Downloaded · 1 file missing" | Get the missing file (only when one is missing), Delete |
 | `loading` | "Loading into memory" | Delete |
-| `loaded` | "Downloaded · in memory now" | Delete |
+| `loaded` | "Downloaded · in memory now", also with " · 1 file missing" | as `on-disk` |
 | `bundled` | “Ready”, “Loading into memory” or “Ready · in memory now” for built-in models, trained classifiers and folder imports | none |
 | `unusable` | “Model file missing” for built-in models or “Damaged: cannot be used” for trained classifiers and folder imports. The error field explains the problem. | none |
+
+`missing` stands above the buttons: "One file of this model is not on the
+server (390 bytes). It works, but may not do everything it can." A model added
+by an earlier version of the program, whose file list may lack a file, says
+that and has "Check for missing files", which also gets what it finds; when
+nothing is missing `note` says "No file is missing."
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
