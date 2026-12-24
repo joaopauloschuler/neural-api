@@ -462,7 +462,7 @@ type
       FDataPtr: TNeuralFloatArrPtr;
     public
       procedure ReSize(pSizeX, pSizeY, pDepth: integer); override;
-      function GetMemSize(): integer; {$IFDEF Release} inline; {$ENDIF}
+      function GetMemSize(): int64; {$IFDEF Release} inline; {$ENDIF}
       // Makes FData the same dynamic array as Original.FData, so a write through
       // either volume reaches both. Sizes must match unless pAdoptShape is set.
       procedure ShareDataWith(Original: TNNetVolume; pAdoptShape: boolean = false);
@@ -14393,9 +14393,9 @@ begin
   Result := Length(FData) >= FSize;
 end;
 
-function TNNetVolume.GetMemSize(): integer;
+function TNNetVolume.GetMemSize(): int64;
 begin
-  Result := FSize * csNeuralFloatSize;
+  Result := int64(FSize) * csNeuralFloatSize;
 end;
 
 // inspired on: http://caffe.berkeleyvision.org/tutorial/layers/lrn.html
