@@ -7395,9 +7395,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     TempRoot, Id, Dir, Facts: string;
     Store: TWebUIOutputStore;
     Item, Info: TJSONObject;
-    Companions: TWebUIOutputCompanions;
     Status: integer;
     ErrorCode, ErrorText: string;
+    IsKeepLimitReached: boolean;
 
     function Replace(Revision: integer; const Text: string): TWebUICorrectionResult;
     var
@@ -7415,8 +7415,39 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Files[1].Text := 'vtt of ' + Text;
       end;
       Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files,
-        Text, Item);
+        Text, Item, IsKeepLimitReached);
       FreeAndNil(Item);
+    end;
+
+    procedure PublishTranscript(const Text: string);
+    var
+      Companions: TWebUIOutputCompanions;
+    begin
+      Id := Store.AllocateId('transcript');
+      WriteTextFile(Store.TempFileName('transcript', Id, 'txt'), Text);
+      WriteTextFile(Store.TempFileName('transcript', Id, 'vtt'), 'subtitles');
+      SetLength(Companions, 1);
+      Companions[0].Name := 'vtt';
+      Companions[0].Extension := 'vtt';
+      Store.Publish('transcript', Id, 'txt', '', '', nil, Info, Companions).Free;
+    end;
+
+    procedure SetKept(IsKept: boolean);
+    begin
+      Store.SetKeptByUser('transcript', Id, IsKept, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+    end;
+
+    // "kept" or "free", with " limit" when the last Replace met the limit of Keep.
+    function KeepFacts(): string;
+    var
+      Stored: TJSONObject;
+    begin
+      Stored := Store.ItemJSON('transcript', Id);
+      if Stored = nil then Exit('none');
+      Result := BoolToStr(Stored.Get('kept_by_user', false), 'kept', 'free') +
+        BoolToStr(IsKeepLimitReached, ' limit', '');
+      Stored.Free;
     end;
 
     // "<revision> <corrected> <text>/<vtt text>/<bytes>/<preview> <file names>".
@@ -7438,6 +7469,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Stored.Free;
     end;
 
+    // The store holds 4 items, of which 2 can be marked Keep.
+    procedure KeepChecks();
+    var
+      FirstId, KeepSteps: string;
+      ItemPos: integer;
+    begin
+      PublishTranscript('first');
+      CreateDir(Dir + Id + '.json.tmp');
+      Check((Replace(0, 'fixed') = wcrNotSaved) and (KeepFacts() = 'free') and
+        (Pos('0 original first/', ItemFacts()) = 1), 'outputs: a correction' +
+        ' whose sidecar fails changes neither the text nor Keep');
+      RemoveDir(Dir + Id + '.json.tmp');
+      Replace(0, '');
+      KeepSteps := KeepFacts();
+      Replace(0, 'fixed');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Replace(1, '');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      SetKept(false);
+      Replace(2, 'again');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Replace(3, '');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Check(KeepSteps = 'free,kept,kept,free,free', 'outputs: only the first' +
+        ' correction marks Keep, and a restore leaves the mark: ' + KeepSteps);
+      Store.Delete('transcript', Id);
+
+      PublishTranscript('first');
+      FirstId := Id;
+      Replace(0, 'fixed');
+      for ItemPos := 1 to 5 do PublishTranscript('later');
+      Id := FirstId;
+      Check((KeepFacts() = 'kept') and (Pos('1 corrected fixed/', ItemFacts()) = 1),
+        'outputs: newer outputs do not push out a corrected one: ' + ItemFacts());
+      PublishTranscript('second');
+      SetKept(true);
+      PublishTranscript('third');
+      Check((Replace(0, 'fixed') = wcrDone) and (KeepFacts() = 'free limit') and
+        (Pos('1 corrected fixed/', ItemFacts()) = 1), 'outputs: at the limit of' +
+        ' Keep a correction is saved without the mark');
+      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'free'),
+        'outputs: a second correction does not ask for Keep');
+      Id := FirstId;
+      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'kept'),
+        'outputs: a kept output stays kept at the limit');
+    end;
+
   const
     csOriginal = 'first/subtitles/6/first ';
   begin
@@ -7447,15 +7525,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Info := TJSONObject.Create(['preview', 'first']);
     try
       Dir := Store.KindDir('transcript');
-      Id := Store.AllocateId('transcript');
-      WriteTextFile(Store.TempFileName('transcript', Id, 'txt'), 'first');
-      WriteTextFile(Store.TempFileName('transcript', Id, 'vtt'), 'subtitles');
-      SetLength(Companions, 1);
-      Companions[0].Name := 'vtt';
-      Companions[0].Extension := 'vtt';
-      Store.Publish('transcript', Id, 'txt', '', '', nil, Info, Companions).Free;
-      Store.SetKeptByUser('transcript', Id, true, Item, Status, ErrorCode, ErrorText);
-      FreeAndNil(Item);
+      PublishTranscript('first');
+      SetKept(true);
       Facts := ItemFacts();
       // A failure at the first file, at the second file and at the sidecar.
       CreateDir(Dir + Id + '.r1.txt');
@@ -7510,6 +7581,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       FreeAndNil(Item);
       Check((Replace(4, 'x') = wcrUnknownOutput) and (ItemFacts() = 'none'),
         'outputs: a deleted item is not corrected');
+      KeepChecks();
     finally
       Info.Free;
       Store.Free;
@@ -14574,6 +14646,27 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Cues: TWebUITimedTexts;
       Companions: TWebUIOutputCompanions;
       SectionInfo, Edited: TJSONObject;
+      KeptIds: TStringList;
+      IsLimitTold: boolean;
+
+      // Marks new transcripts Keep until the limit refuses one.
+      procedure FillKeep();
+      var
+        Item: TJSONObject;
+        NewId, ErrorCode, ErrorText: string;
+        Status: integer;
+        IsKept: boolean;
+      begin
+        repeat
+          NewId := Server.Store.AllocateId('transcript');
+          SaveTextFile(Server.Store.TempFileName('transcript', NewId, 'txt'), 'x');
+          Server.Store.Publish('transcript', NewId, 'txt', '', '', nil, SectionInfo).Free;
+          KeptIds.Add(NewId);
+          IsKept := Server.Store.SetKeptByUser('transcript', NewId, true, Item,
+            Status, ErrorCode, ErrorText);
+          Item.Free;
+        until not IsKept;
+      end;
 
       function PublishTranscript(const Text: string): string;
       begin
@@ -14612,12 +14705,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Reply := ParseJSONObject(Answer);
         if (Reply <> nil) and (Reply.Find('output') <> nil) then
           Edited := TJSONObject(Reply.Extract('output'));
+        IsLimitTold := (Reply <> nil) and Reply.Get('keep_limit_reached', false);
         Reply.Free;
         Result := (Server.Code = 200) and (Edited <> nil);
       end;
 
     begin
       Edited := nil;
+      KeptIds := TStringList.Create;
       SectionInfo := TJSONObject.Create(['preview', 'Helo there. Bye now.']);
       try
         SetLength(Companions, 2);
@@ -14670,6 +14765,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'transcribe: the lines of a transcript with their times: ' + Answer);
         Check(Save('{"revision": 0, "lines": [" Hello caf\u00e9 <b>. ", "Bye", ""]}'),
           'transcribe: a correction is saved: ' + Answer);
+        Check((Edited <> nil) and Edited.Get('kept_by_user', false) and
+          (Pos('keep_limit_reached', Answer) = 0),
+          'transcribe: a first correction marks the transcript Keep: ' + Answer);
         Answer := '';
         if Edited <> nil then
         begin
@@ -14710,7 +14808,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((Answer = '3 corrected 0.25=Hello.|2.00=Good|4.00=bye.|') and
           (Server.Code = 404), 'transcribe: the files of an earlier correction' +
           ' are gone: ' + Answer);
+        Id := PublishTranscript('Helo there. Bye now.'#10);
+        LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
+        FillKeep();
+        Check(Save('{"revision": 0, "lines": ["Hello.", "Good", "bye."]}') and
+          IsLimitTold and (Edited.Find('kept_by_user') = nil),
+          'transcribe: at the limit of Keep the answer of a correction says so: ' + Answer);
       finally
+        while KeptIds.Count > 0 do
+        begin
+          Server.Store.Delete('transcript', KeptIds[0]);
+          KeptIds.Delete(0);
+        end;
+        KeptIds.Free;
         SectionInfo.Free;
         Edited.Free;
       end;

@@ -424,7 +424,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe screens. Ele
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
 sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
-deleteOutput(output, button, errorLine), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id),
+deleteOutput(output, button, errorLine), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id), maxKeptByUser(),
 shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
@@ -1424,6 +1424,9 @@ the player and `refreshRecent`, which after a save brings the new files to the s
 After `transcript_changed` or an error of `webui.isUploadRetryable`, `failureText` reads the lines again: when they are
 the sent ones, the save counts as done; with the old `revision` it can be sent again; otherwise Save stays disabled. The
 typed text stays in every case.
+When the answer has `keep_limit_reached`, `onKeepLimit` shows `#transcribe-keep-note`; `renderKeepNote` hides it
+once the output is marked Keep, its original text is back or the user opens another text. After a lost answer
+only "The corrections were saved." is announced, and the Keep button shows the state.
 
 The player plays the decoded samples with Web Audio, because the CSP allows no
 `blob:` media. Its `AudioContext` is made at the first Play and suspended while

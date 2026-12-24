@@ -6,6 +6,7 @@
  *   isPlayable(output)                    whether the player holds the output's sound
  *   play(startSeconds, onRefused)         plays it from a place in the chosen sound
  *   pause()
+ *   onKeepLimit(output)                   a first correction was saved without the Keep mark: too many have it
  */
 (function () {
   'use strict';
@@ -171,11 +172,12 @@
     // The dialog stays open until the screen shows the new text.
     async function send(body, isCarriedOut, button, doneText) {
       var problem = '';
+      var reply = null;   // stays null when it was lost but the request was carried out
       webui.setAlertText(errorLine, '');
       setSaving(true);
       element.focus();   // the pressed button is disabled; Escape needs the focus inside
       try {
-        await webui.api.post(edit.path, body);
+        reply = await webui.api.post(edit.path, body);
       } catch (error) {
         problem = await failureText(error, body, isCarriedOut);
       }
@@ -186,9 +188,16 @@
         button.focus();
         return;
       }
+      var wasKept = edit.output.kept_by_user;
       edit = null;
       modal.hide();
-      webui.announce(doneText);
+      if (reply && reply.keep_limit_reached) {
+        config.onKeepLimit(reply.output);
+        return;
+      }
+      // Only the first correction marks a transcript Keep.
+      var isNowKept = reply && body.revision === 0 && !wasKept && reply.output.kept_by_user;
+      webui.announce(doneText + (isNowKept ? ' This transcript is now marked Keep.' : ''));
     }
 
     byId('transcript-edit-form').addEventListener('submit', function (event) {

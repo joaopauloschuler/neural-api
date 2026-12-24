@@ -46,11 +46,13 @@
   var timesError = byId('transcribe-times-error');
   var wholeError = byId('transcribe-whole-error');
   var wholeNote = byId('transcribe-whole-note');
+  var keepNote = byId('transcribe-keep-note');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
   var shownText = null;           // {url, text} of the output in the result area, once read
   var shownOutput = null;         // the output in the result area
+  var unprotectedId = null;       // the corrected output that keepNote tells about
   var isTimesWanted = false;      // Show times was pressed; an output without subtitles shows its text
   var shownTimes = null;          // {url, cues} of the output whose times are shown; cues null until read
   var drawnTimes = null;          // {cues, isPlayable} as the result area holds them, null for a text
@@ -83,6 +85,28 @@
     play: playFrom,
     pause: function () {
       pausePlayer(playerSeconds());
+    },
+    onKeepLimit: function (output) {
+      unprotectedId = output.id;
+      keepNote.textContent = 'The corrections were saved, but this transcript is not protected: ' +
+        taskScreen.maxKeptByUser() + ' transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here.';
+      renderKeepNote();
+      webui.announce(keepNote.textContent);
+    }
+  });
+
+  // Hidden while a job that ended meanwhile shows its own text; gone once Keep is set or the original is back.
+  function renderKeepNote() {
+    var output = unprotectedId && taskScreen.findOutput(unprotectedId);
+    if (output && (output.kept_by_user || (output.correction && !output.correction.original))) {
+      unprotectedId = null;
+    }
+    keepNote.hidden = !unprotectedId || !shownOutput || shownOutput.id !== unprotectedId;
+  }
+
+  document.addEventListener('webui:outputs', function (event) {
+    if (event.detail.kind === 'transcript' && taskScreen) {
+      renderKeepNote();
     }
   });
 
@@ -868,8 +892,12 @@
     var hadFocus = byId('transcribe-result-body').contains(focused);
     if (!shownOutput || shownOutput.id !== output.id) {
       showWholeResult('', '');
+      if (shownOutput && shownOutput.id === unprotectedId) {
+        unprotectedId = null;
+      }
     }
     shownOutput = output;
+    renderKeepNote();
     byId('transcribe-whole').hidden = !recordingOf(output);
     webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));

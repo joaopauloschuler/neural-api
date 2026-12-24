@@ -2228,6 +2228,12 @@ gives only the lines left, and a restore brings all back. The times do not
 change, and a long line may take more than two subtitle lines. Restoring a
 transcript that is not corrected changes nothing and succeeds.
 
+The first correction of a transcript (`revision` 0) also marks it Keep
+(`output.kept_by_user`), so newer transcripts do not push it out. When
+`kept_by_user_max` transcripts are marked already, the correction is saved without
+the mark and the answer also has `"keep_limit_reached": true`, absent otherwise.
+Later corrections and a restore leave Keep as it is.
+
 A correction writes `<id>.r<revision>.txt`, `.srt` and `.vtt`, and the item's
 `file`, `companions`, `bytes`, `info.preview`, `url`, `srt_url` and `vtt_url`
 name them. The item then has `"correction": {"revision": 1, "original": {"file",

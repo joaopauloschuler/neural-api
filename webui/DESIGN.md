@@ -1216,6 +1216,7 @@ says "Text" with a microphone icon.
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
 | `#transcribe-correct` | "Correct text": opens the dialog below. `hidden` for a text without subtitles |
 | `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
+| `#transcribe-keep-note` | "The corrections were saved, but this transcript is not protected: 100 transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here." (the number is the server's `kept_by_user_max`), also announced, until Keep is on, the original text is back or another text is opened |
 | `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[Not transcribed: 20:00 to 29:41]" in the text and a gap in the subtitles |
 | `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. Not transcribed: 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " Not transcribed: 20:00 to 29:41." when sections are missing |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
@@ -1241,7 +1242,8 @@ FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 are corrected together; the times stay. A line left empty is removed." One row per line: "Play from
 0:12" / "Pause" (only while "Show times" would offer it), the time and the text, at most 500 characters.
 Enter adds no line break. Save waits with "Change a line first."; "The corrections were saved." is
-announced, the dialog closes and the screen shows the new text. "Restore original", only for a
+announced, the dialog closes and the screen shows the new text. The first correction also turns Keep on:
+"The corrections were saved. This transcript is now marked Keep." "Restore original", only for a
 corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Escape and a change of the
 screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
 reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was

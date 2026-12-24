@@ -199,7 +199,7 @@ type
     // Checks and saves the request's lines, or restores the original ones; true
     // with the item JSON (caller frees), else false with the refusal.
     function SaveLines(const Id: string; RequestObject: TJSONObject;
-      out Item: TJSONObject; out Status: integer;
+      out Item: TJSONObject; out IsKeepLimitReached: boolean; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
@@ -1335,7 +1335,8 @@ begin
 end;
 
 function TWebUITranscribeFeature.SaveLines(const Id: string;
-  RequestObject: TJSONObject; out Item: TJSONObject; out Status: integer;
+  RequestObject: TJSONObject; out Item: TJSONObject;
+  out IsKeepLimitReached: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Text, SubtitleText: string;
@@ -1389,6 +1390,7 @@ var
 
 begin
   Item := nil;
+  IsKeepLimitReached := false;
   Files := nil;
   // First: later code could raise the pending error.
   RevisionNode := FindRequestValue(RequestObject, 'revision');
@@ -1419,7 +1421,7 @@ begin
   end;
   if not IsStale then
     case FStore.ReplaceItemFiles('transcript', Id, Revision, Files,
-      WebUIOneLineStart(Text, csWebUITranscriptPreviewBytes), Item) of
+      WebUIOneLineStart(Text, csWebUITranscriptPreviewBytes), Item, IsKeepLimitReached) of
       wcrDone: Exit(true);
       wcrUnknownOutput: Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
       wcrNotSaved: Exit(WebUIRefuse(500, 'transcript_not_saved', Format('The' +
@@ -1435,20 +1437,27 @@ end;
 procedure TWebUITranscribeFeature.HandleSaveLines(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
-  RequestObject, Item: TJSONObject;
+  RequestObject, Item, Reply: TJSONObject;
   Id, ErrorCode, ErrorText: string;
   Status: integer;
-  IsSaved: boolean;
+  IsSaved, IsKeepLimitReached: boolean;
 begin
   if not ParseLinesPath(ARequest, AResponse, PathRest, Id) or
     not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
-    IsSaved := SaveLines(Id, RequestObject, Item, Status, ErrorCode, ErrorText);
+    IsSaved := SaveLines(Id, RequestObject, Item, IsKeepLimitReached, Status,
+      ErrorCode, ErrorText);
   finally
     RequestObject.Free;
   end;
-  if IsSaved then SendJSONWithTime(AResponse, 200, 'output', Item)
-  else SendError(AResponse, Status, ErrorText, ErrorCode);
+  if not IsSaved then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'output', Item]);
+  if IsKeepLimitReached then Reply.Add('keep_limit_reached', true);
+  SendJSON(AResponse, 200, Reply);
 end;
 
 initialization

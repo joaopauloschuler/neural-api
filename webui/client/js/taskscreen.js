@@ -2118,6 +2118,10 @@
         return outputs;
       },
       findOutput: findOutput,
+      // The most outputs that can be marked Keep; 0 until the list was read.
+      maxKeptByUser: function () {
+        return maxKeptByUser;
+      },
       shownIds: shownIds,
       isBusy: function () {
         return tracked !== null || batch !== null;

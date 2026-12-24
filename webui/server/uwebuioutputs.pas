@@ -120,6 +120,8 @@ type
     // Deletes the oldest items beyond the cap, never PublishedId nor an item
     // the user marked Keep. Caller holds FLock.
     procedure DeleteBeyondCap(const Kind, PublishedId: string);
+    // Whether no further item of Kind can be marked Keep. Caller holds FLock.
+    function IsAtKeepLimit(const Kind: string): boolean;
   public
     constructor Create(const AOutputsDir: string;
       AMaxItemsPerKind: integer = csWebUIMaxOutputsPerKind);
@@ -161,11 +163,11 @@ type
     // ('' when it has none), all of one revision.
     function ItemWithTexts(const Kind, Id, CompanionName: string;
       out MainText, CompanionText: string): TJSONObject;
-    // Makes Files (every file of the item) its files and Preview its info.preview, or its
-    // original ones again when Files is empty; wcrDone with the item JSON (caller frees).
+    // Makes Files (all of the item) and Preview the item's, its original ones when Files is empty; wcrDone with Item
+    // (caller frees). The first correction marks it Keep, unless IsKeepLimitReached.
     function ReplaceItemFiles(const Kind, Id: string; Revision: integer;
       const Files: TWebUICorrectedFiles; const Preview: string;
-      out Item: TJSONObject): TWebUICorrectionResult;
+      out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
     // The most items of one kind the user can mark Keep: half the cap.
     function MaxKeptByUser(): integer;
     // Deletes every file of the item; false when no such published item or a file is left.
@@ -1367,12 +1369,12 @@ end;
 
 function TWebUIOutputStore.ReplaceItemFiles(const Kind, Id: string;
   Revision: integer; const Files: TWebUICorrectedFiles; const Preview: string;
-  out Item: TJSONObject): TWebUICorrectionResult;
+  out Item: TJSONObject; out IsKeepLimitReached: boolean): TWebUICorrectionResult;
 var
   Sidecar, Original, ItemInfo, Correction, Companions: TJSONObject;
   OldNames, NewNames: TStringList;
   FilePos: integer;
-  IsCorrected: boolean;
+  IsCorrected, IsWithoutKeep: boolean;
 
   // Target's Name becomes a copy of Source's, or absent when Source has none.
   procedure CopyField(Source, Target: TJSONObject; const Name: string);
@@ -1392,9 +1394,11 @@ var
 
 begin
   Item := nil;
+  IsKeepLimitReached := false;
   if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then
     Exit(wcrUnknownOutput);
   Original := nil;
+  IsWithoutKeep := false;
   OldNames := TStringList.Create;
   NewNames := TStringList.Create;
   FLock.Enter;
@@ -1457,6 +1461,13 @@ begin
               end;
             end;
             ItemInfo.Strings['preview'] := Preview;
+            // Only the first one, so that a Keep turned off later stays off.
+            if (Revision = 0) and not IsKeptByUser(Sidecar) then
+            begin
+              IsWithoutKeep := IsAtKeepLimit(Kind);
+              Sidecar.Delete(csKeptByUserField);
+              if not IsWithoutKeep then Sidecar.Add(csKeptByUserField, true);
+            end;
           end;
           // The sidecar decides which files are the item's.
           if not WriteFileReplacing(KindDir(Kind) + Id + csSidecarExtension,
@@ -1470,6 +1481,7 @@ begin
             Exit(wcrNotSaved);
           end;
         end;
+        IsKeepLimitReached := IsWithoutKeep;
         DeleteNamed(OldNames);
       end;
     finally
@@ -1490,26 +1502,26 @@ begin
   Result := FMaxItemsPerKind div 2;
 end;
 
+function TWebUIOutputStore.IsAtKeepLimit(const Kind: string): boolean;
+var
+  Sidecars: TFPList;
+  ItemPos: integer;
+begin
+  Sidecars := ReadAllSidecars(Kind);
+  try
+    Result := CountKeptByUser(Sidecars) >= MaxKeptByUser();
+    for ItemPos := 0 to Sidecars.Count - 1 do
+      TJSONObject(Sidecars[ItemPos]).Free;
+  finally
+    Sidecars.Free;
+  end;
+end;
+
 function TWebUIOutputStore.SetKeptByUser(const Kind, Id: string;
   IsKept: boolean; out Item: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Sidecar: TJSONObject;
-
-  function IsAtLimit(): boolean;
-  var
-    Sidecars: TFPList;
-    ItemPos: integer;
-  begin
-    Sidecars := ReadAllSidecars(Kind);
-    try
-      Result := CountKeptByUser(Sidecars) >= MaxKeptByUser();
-      for ItemPos := 0 to Sidecars.Count - 1 do
-        TJSONObject(Sidecars[ItemPos]).Free;
-    finally
-      Sidecars.Free;
-    end;
-  end;
 
 begin
   Item := nil;
@@ -1530,7 +1542,7 @@ begin
     try
       if IsKeptByUser(Sidecar) <> IsKept then
       begin
-        if IsKept and IsAtLimit() then
+        if IsKept and IsAtKeepLimit(Kind) then
           Exit(WebUIRefuse(409, 'keep_limit', Format('%d results of this kind' +
             ' are kept already, the most there can be. Turn off Keep on one' +
             ' of them, then try again.', [MaxKeptByUser()]), Status, ErrorCode,
