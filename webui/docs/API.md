@@ -469,8 +469,9 @@ WebUI reads the file's metadata, tensor table and tokenizer before it lists
 the model. 400 `model_import_invalid` refuses more than one `.gguf` file, a
 part of a split model, a weight type the reader cannot decode, an unsupported
 `general.architecture`, a tensor the model would not use, and a damaged file;
-`message` gives the reason. In a
-folder with `config.json`, WebUI ignores `.gguf` files.
+`message` gives the reason. For a damaged file, `message` is "<file> is damaged
+or incomplete. Copy or download the file again." and the server log has the
+technical reason. In a folder with `config.json`, WebUI ignores `.gguf` files.
 
 To upload from a browser, send `{"name":"Local model","files":[{"name":"config.json","size":123},...]}`.
 List only root files with extensions `.json`, `.bin`, `.safetensors` or `.jinja`,

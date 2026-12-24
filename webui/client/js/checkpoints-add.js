@@ -130,10 +130,12 @@
     return file.size ? '' : '"' + file.name + '" is empty. Choose another GGUF file.';
   }
 
-  // The chosen file under a name the server accepts: ASCII letters, digits, ".", "_" and "-".
+  // The chosen file under a name the server accepts: ASCII letters, digits, ".", "_"
+  // and "-", and not a name Windows reserves, such as "con".
   function ggufUpload(file) {
     var baseName = file.name.slice(0, -5).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^\.+/, '').slice(0, 200);
-    return new File([file], (baseName || 'model') + '.gguf');
+    var isReserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(baseName);
+    return new File([file], (isReserved ? 'model-' : '') + (baseName || 'model') + '.gguf');
   }
 
   function showSource() {

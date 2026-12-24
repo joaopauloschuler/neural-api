@@ -16345,6 +16345,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     const
       csChatFixture = 'tiny_llama_chat.gguf';
       csSamplingFixture = 'tiny_llama_chat_sampling.gguf';
+      csDamagedGGUF = '"model.gguf is damaged or incomplete. Copy or download' +
+        ' the file again."';
     var
       FixtureDir, ModelId, Bytes, Folder: string;
       Reply, Checkpoint: TJSONObject;
@@ -16403,7 +16405,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Answer := UploadGGUF(Bytes, 2);
       TakeModelId();
       Check((Summary(Answer) = '200 checkpoint My GGUF') and (ModelId <> '') and
-        (FileBytes(Folder + PathDelim + 'model.gguf') = Bytes),
+        (FileBytes(Folder + PathDelim + 'model.gguf') = Bytes) and
+        (Pos('A chat model from a GGUF file.', Answer) > 0),
         'folder uploads: a .gguf file in two chunks is a model: ' + Answer);
       if ModelId = '' then exit;
       Answer := Defaults();
@@ -16463,9 +16466,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '[{"name":"a.gguf","size":4},{"name":"b.json","size":4}]}');
       Check((Server.Code = 400) and (Pos('without other files', Answer) > 0),
         'folder uploads: a .gguf file with another file is refused: ' + Answer);
-      CheckRefusal(Copy(Bytes, 1, Length(Bytes) - 64), 'model.gguf cannot be used: ',
+      CheckRefusal(Copy(Bytes, 1, Length(Bytes) - 64), csDamagedGGUF,
         'a .gguf file cut at its end');
-      CheckRefusal(Copy(Bytes, 1, 300), 'model.gguf cannot be used: ',
+      CheckRefusal(Copy(Bytes, 1, 300), csDamagedGGUF,
         'a .gguf file cut in its header');
       CheckRefusal(FileBytes(FixtureDir + 'tiny_kquant.gguf'),
         'model.gguf cannot be used: ', 'a .gguf file without a chat model');
@@ -16477,8 +16480,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       // After the key: u32 type, u32 element type, u64 count.
       ArrayPos := Pos('tokenizer.ggml.tokens', Bytes) + Length('tokenizer.ggml.tokens');
       CheckRefusal(Copy(Bytes, 1, ArrayPos + 7) + #255#255#255#127#0#0#0#0 +
-        Copy(Bytes, ArrayPos + 16, MaxInt), 'runs past the end of file',
+        Copy(Bytes, ArrayPos + 16, MaxInt), csDamagedGGUF,
         'a .gguf file with a false array count');
+      CheckRefusal(Copy(Bytes, 1, 4) + #1 + Copy(Bytes, 6, MaxInt),
+        'model.gguf cannot be used: gguf: unsupported version 1 (supported: 2, 3)"',
+        'a .gguf file of an older version');
       // After the name: u32 n_dims, two u64 dimensions, u32 dtype.
       ArrayPos := Pos('blk.0.ffn_up.weight', Bytes) + Length('blk.0.ffn_up.weight');
       CheckRefusal(Copy(Bytes, 1, ArrayPos + 19) + #15#0#0#0 +

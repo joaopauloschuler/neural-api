@@ -89,7 +89,7 @@ implementation
 uses
   Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
   neuralpretrained, neuralgguf, neuralhftokenizer, neuralchatengine,
-  uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+  uwebuiuploads, uwebuijobs, ncapproval {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
@@ -460,6 +460,14 @@ begin
     csGGUFExtension]);
 end;
 
+// True when the reader found the bytes wrong, not a GGUF feature it lacks.
+function IsGGUFDamage(Problem: Exception): boolean;
+begin
+  Result := (Problem is EReadError) or ((Problem is EGGUFError) and
+    (Pos('gguf: ', Problem.Message) = 1) and
+    (Pos('supported', Problem.Message) = 0));
+end;
+
 // Refuses a .gguf file the chat engine could not load, before it is listed.
 procedure RequireReadableGGUF(const GGUFFile: string);
 var
@@ -467,6 +475,21 @@ var
   Tokenizer: TNeuralHFTokenizer;
   Problem: string;
   TypePos: integer;
+
+  // The engine's sentence names the file by its path on the server.
+  procedure TakeProblem(E: Exception);
+  begin
+    if IsGGUFDamage(E) then
+    begin
+      WriteLn(MarkControlCharacters(Format('Error: %s is damaged: %s: %s',
+        [GGUFFile, E.ClassName, E.Message]), false));
+      Require(false, ExtractFileName(GGUFFile) + ' is damaged or incomplete.' +
+        ' Copy or download the file again.');
+    end;
+    Problem := StringReplace(StringReplace(E.Message, ': ' + GGUFFile, '', []),
+      ExtractFilePath(GGUFFile), '', [rfReplaceAll]);
+  end;
+
 begin
   Problem := '';
   Settings := Default(TGGUFChatSettings);
@@ -474,7 +497,7 @@ begin
     Settings := ReadGGUFChatSettings(GGUFFile);
   except
     on E: EOutOfMemory do raise;
-    on E: Exception do Problem := E.Message;
+    on E: Exception do TakeProblem(E);
   end;
   for TypePos := 0 to High(Settings.MatrixGGMLTypes) do
     Require(GGMLRowStreamable(Settings.MatrixGGMLTypes[TypePos]), Format(
@@ -489,16 +512,14 @@ begin
         Tokenizer.LoadFromGGUF(GGUFFile);
       except
         on E: EOutOfMemory do raise;
-        on E: Exception do Problem := E.Message;
+        on E: Exception do TakeProblem(E);
       end;
     finally
       Tokenizer.Free;
     end;
   end;
-  // The engine's sentence names the file by its path on the server.
   Require(Problem = '', Format('%s cannot be used: %s', [
-    ExtractFileName(GGUFFile), StringReplace(Problem,
-    ExtractFilePath(GGUFFile), '', [rfReplaceAll])]));
+    ExtractFileName(GGUFFile), Problem]));
 end;
 
 function TWebUIFolderImports.RegisterModel(const Name, Folder, Id: string;
@@ -615,11 +636,14 @@ function TWebUIFolderImports.PublishModel(const Name, Folder, Id: string;
 var
   Item, Source: TJSONObject;
   Entry, Existing: TWebUICheckpointEntry;
-  Destination: string;
+  Destination, Description: string;
 begin
+  Description := 'A chat model from a folder.';
+  if (Files.Count = 1) and (ExtractFileExt(Files.Strings[0]) = csGGUFExtension) then
+    Description := 'A chat model from a GGUF file.';
   Source := TJSONObject.Create(['repo', 'local/' + Id, 'files', Files]);
   Item := TJSONObject.Create(['name', Trim(Name), 'task', 'chat',
-    'family', 'chat-engine', 'description', 'A chat model from a folder.',
+    'family', 'chat-engine', 'description', Description,
     'maker', 'Local', 'sources', TJSONArray.Create([Source]),
     'added_by_user', true, 'added_ms', WebUIUnixMs()]);
   try
