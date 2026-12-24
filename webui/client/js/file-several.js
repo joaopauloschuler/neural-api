@@ -1,7 +1,7 @@
 /*
  * file-several.js -- a list of 2 to 20 files chosen at once: the rows under the drop area, and the
  * entries from which the task screen (taskscreen.js, a named run) uploads and starts them one after
- * another. picture-several.js says what the list needs to know about pictures. See docs/CLIENT.md
+ * another. picture-several.js says what the list needs to know about pictures, transcribe.js about sounds. See docs/CLIENT.md
  * "Picture screens".
  */
 (function () {
@@ -13,7 +13,7 @@
   var MAX_FILES = 20;
 
   // config: the screen's prefix, words, busyText(), onOpen() and onChange(), and what differs between kinds of
-  // files: noun, nouns, readRow, problemText, detailText, makeBody, followers. See the table in docs/CLIENT.md.
+  // files: noun, nouns, readRow, problemText, detailText, makeBody, ... See the table in docs/CLIENT.md.
   function createFileSeveral(config) {
     var prefix = config.prefix;
     var block = byId(prefix + '-several');
@@ -86,7 +86,11 @@
       if (rows.some(function (row) { return row.isReading; })) {
         return 'Wait until the ' + config.nouns + ' have been read.';
       }
-      return rows.some(isSendable) ? '' : 'None of these ' + config.nouns + ' can be used. Choose other ' + config.nouns + '.';
+      var sendableRows = rows.filter(isSendable);
+      if (sendableRows.length === 0) {
+        return 'None of these ' + config.nouns + ' can be used. Choose other ' + config.nouns + '.';
+      }
+      return config.listProblem ? config.listProblem(sendableRows) : '';
     }
 
     function showRefusal(text, isForBusy) {
@@ -144,9 +148,8 @@
       readRows(rows, chooseSerial, wasChooseFocused);
     }
 
-    // The files of one choice, drop or paste: true when they are taken or refused here;
-    // one file is left to the single choice.
-    function takeFiles(files) {
+    // Whether these files cannot be taken now; the reason shows then.
+    function refuses(files) {
       var busyText = config.busyText();
       if (busyText) {
         showRefusal(busyText, true);
@@ -157,6 +160,15 @@
         return true;
       }
       showRefusal('');
+      return false;
+    }
+
+    // The files of one choice, drop or paste: true when they are taken or refused here;
+    // one file is left to the single choice.
+    function takeFiles(files) {
+      if (refuses(files)) {
+        return true;
+      }
       if (files.length === 1) {
         clear();
         return false;
@@ -182,10 +194,17 @@
       }));
     }
 
-    // A busy program says nothing about the file, which can be sent again.
+    // A busy program or a full run (isAboutRun) says nothing about the file, which can be sent again.
     function refuseRow(row, error) {
-      row.problem = error.code === 'busy' ? '' : error.message;
+      row.problem = error.code === 'busy' || error.isAboutRun ? '' : error.message;
       setRows(rows);
+    }
+
+    // The file sends nothing more in the run of fields: what makeBody kept for its followers can go.
+    function release(row, fields) {
+      if (config.release) {
+        config.release(row, fields);
+      }
     }
 
     // The entry of a file in the run (taskscreen.js, isNamedRun). The first accepted file also takes the
@@ -203,14 +222,21 @@
           }));
         }
       }
-      return { name: row.name, makeBody: function () {
+      function onUnsent() {
+        release(row, fields);
+      }
+      var entry = { name: row.name, makeBody: function () {
         return makeBody(row, fields);
       }, followers: function () {
-        return (config.followers ? config.followers(row, fields) : []).map(function (follower) {
-          return { name: follower.name, makeBody: follower.makeBody, onEnd: function () {}, onStopped: onStopped };
+        var followers = config.followers ? config.followers(row, fields) : [];
+        entry.name = row.firstJobName || row.name;
+        return followers.map(function (follower) {
+          return { name: follower.name, makeBody: follower.makeBody, onEnd: function () {}, onStopped: onStopped,
+            onUnsent: onUnsent };
         });
       }, onEnd: function (error) {
         if (error) {
+          release(row, fields);
           refuseRow(row, error);
           return;
         }
@@ -218,7 +244,8 @@
           rows = rows.filter(isSendable);
         }
         removeRow(row);
-      }, onStopped: onStopped };
+      }, onStopped: onStopped, onUnsent: onUnsent };
+      return entry;
     }
 
     // The body of the first file that can go; the others follow through batchBodies.
@@ -235,6 +262,7 @@
         }) };
         return body;
       } catch (error) {
+        release(sentRows[0], fields);
         if (webui.pictureScreens.isRefusalForAll(error)) {
           throw error;
         }
@@ -268,6 +296,7 @@
     });
 
     return {
+      refuses: refuses,
       takeFiles: takeFiles,
       isOpen: function () {
         return rows.length > 0;

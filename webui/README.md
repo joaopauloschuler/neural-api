@@ -64,7 +64,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays) or of a microphone recording into text (up to 10 minutes; a sound
-  file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper; the
+  file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper.
+  Up to 20 sound files chosen at once are transcribed one after another. The
   language is detected or chosen, and the text is in that language or translated
   to English. The text can be copied, saved, or put in Speak or a new chat.
   Subtitles can be saved as SRT or VTT, or shown as lines with

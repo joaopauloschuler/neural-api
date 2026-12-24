@@ -2223,10 +2223,10 @@
             <div class="mb-3">
               <p class="form-label" id="transcribe-sound-label">Sound file</p>
               <div class="file-choice-drop" id="transcribe-drop" data-state="empty" role="group" aria-labelledby="transcribe-sound-label">
-                <input type="file" id="transcribe-file" accept="audio/*,video/*,.m4a,.opus,.flac,.ogg,.webm" hidden>
+                <input type="file" id="transcribe-file" accept="audio/*,video/*,.m4a,.opus,.flac,.ogg,.webm" multiple hidden>
                 <div class="file-choice-empty" data-show-when="empty">
                   <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-microphone"/></svg>
-                  <p class="file-choice-text">Drop a sound file here.</p>
+                  <p class="file-choice-text">Drop a sound file here. Choose up to 20 to transcribe them one after another.</p>
                   <div class="file-choice-actions sound-record-actions">
                     <button type="button" class="btn btn-outline-primary" id="transcribe-choose" aria-describedby="transcribe-choose-reason">Choose a sound file</button>
                     <button type="button" class="btn btn-outline-primary" id="transcribe-record" aria-describedby="transcribe-choose-reason"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Record</button>
@@ -2257,6 +2257,14 @@
                 <div class="disabled-reason" id="transcribe-choose-reason"></div>
               </div>
               <div class="form-text" id="transcribe-reuse-note" hidden></div>
+            </div>
+            <p class="file-choice-status text-danger-emphasis" id="transcribe-several-refusal" role="alert"></p>
+            <div class="picture-several mb-3" id="transcribe-several" data-show-in="missing downloading ready failed" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="transcribe-several-heading"></h2>
+                <button type="button" class="text-button" id="transcribe-several-clear">Clear list</button>
+              </div>
+              <ul class="picture-several-list" id="transcribe-several-list" tabindex="0" aria-labelledby="transcribe-several-heading"></ul>
             </div>
             <p class="file-choice-status" id="transcribe-send-status" role="status"></p>
             <fieldset class="mb-3" id="transcribe-part" hidden>
@@ -2294,7 +2302,7 @@
             <div class="alert alert-warning memory-warning" id="transcribe-memory-warning" hidden></div>
             <p class="swap-note" id="transcribe-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="transcribe-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="transcribe-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe
+              <svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> <span data-field="label">Transcribe</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="transcribe-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop

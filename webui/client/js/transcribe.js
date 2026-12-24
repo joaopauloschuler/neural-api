@@ -3,7 +3,7 @@
  * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it or of the chosen part, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each,
- * whose texts can be saved as one (transcript-join.js);
+ * whose texts can be saved as one (transcript-join.js); 2 to 20 files chosen at once go one after another (file-several.js);
  * texts from GET /api/outputs/transcript, corrected in the dialog of transcript-edit.js, their times from
  * the .vtt file beside each. The limits and the languages come from "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
@@ -59,6 +59,7 @@
   var sentItem = null;            // the chosen sound of the last Transcribe
   var sentPart = null;            // the samples its first upload holds, as chosenPart() gives them
   var sentEntries = null;         // the sections of the last Transcribe as a named run; null: one job
+  var isListRun = false;          // the last named run came from the list of several sound files
   var startedSound = null;        // {jobId, item} of the last job this page started
   var itemsByOutput = {};         // the sound of each text made from the sound still chosen, by output or recording id
   var taskScreen = null;
@@ -73,6 +74,7 @@
 
   var KEPT_SECONDS = 7200;        // a sound up to this length, or the model's longer limit, can give a part
   var CUT_SPAN_SECONDS = 60;      // a section ends in this span before the limit
+  var RUN_TEXTS_MAX = 100;        // of a list: the server holds 200 texts and deletes the oldest
   var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
@@ -296,14 +298,18 @@
     return quietest;
   }
 
-  // The parts, as chosenPart gives one, in which a whole recording over the limit is sent.
-  function sectionsOf(item) {
-    var secondsMax = limits.seconds_max;
+  // A section ends in this many seconds before the limit.
+  function cutSpanSeconds(secondsMax) {
+    return Math.min(CUT_SPAN_SECONDS, secondsMax / 6);
+  }
+
+  // The parts, as chosenPart gives one, in which a whole recording longer than secondsMax is sent.
+  function sectionsOf(item, secondsMax) {
     if (item.sections && item.sectionSecondsMax === secondsMax) {
       return item.sections;
     }
     var sectionSamplesMax = Math.floor(secondsMax * soundFile.SAMPLE_RATE);
-    var spanSteps = Math.floor(Math.min(CUT_SPAN_SECONDS, secondsMax / 6) * 10);
+    var spanSteps = Math.floor(cutSpanSeconds(secondsMax) * 10);
     var spanSamples = spanSteps * soundFile.SAMPLE_RATE / 10;
     var sections = [];
     var firstSample = 0;
@@ -321,7 +327,7 @@
   // "Sent as 13 sections of at most 10:00."; '' for a part and for a sound within the limit.
   function sectionsText(item) {
     return partRange.checked || !isOverLimit(item.seconds) ? ''
-      : 'Sent as ' + sectionsOf(item).length + ' sections of at most ' + lengthText(limits.seconds_max) + '.';
+      : 'Sent as ' + sectionsOf(item, limits.seconds_max).length + ' sections of at most ' + lengthText(limits.seconds_max) + '.';
   }
 
   // The samples to send: {isWhole, firstSample, endSample, reason (why they cannot go, or ''),
@@ -415,6 +421,22 @@
     });
   });
 
+  // Why a sound of these fields cannot be taken, whatever its part; '' when it can.
+  function soundProblem(sound) {
+    if (sound.isFileTooLarge) {
+      return 'This file is larger than ' + webui.formatBytes(soundFile.FILE_BYTES_MAX) + '; this program takes recordings up to ' +
+        lengthText(keptSecondsMax()) + '. Choose a shorter recording, or save only its sound.';
+    }
+    if (sound.seconds < soundFile.SHORTEST_SECONDS) {
+      return soundFile.tooShortText;
+    }
+    if (sound.seconds > keptSecondsMax()) {
+      return 'This recording is ' + lengthText(sound.seconds) + ' long; this program takes at most ' +
+        lengthText(keptSecondsMax()) + '. Choose a shorter recording, or cut this one first.';
+    }
+    return '';
+  }
+
   // The item's sound fields: seconds, samples (mono 16 kHz floats; null for a sound too long
   // to keep) and isFileTooLarge; isPartChosen once the user has changed the part.
   var choice = webui.createFileChoice({
@@ -426,15 +448,17 @@
       return !isRecorderBusy();
     },
     takeFiles: function (files) {
-      if (isAskingToReplace) {
+      if (isAskingToReplace || several.refuses(files)) {
         return true;
       }
-      if (!isRecordingUnsaved() || choice.isUploading()) {
-        return false;
+      if (!isRecordingUnsaved()) {
+        return several.takeFiles(files);
       }
       askToReplace(chooseOtherButton, function () {
-        holdUnsavedRecording();
-        choice.choose(files[0]);
+        if (!several.takeFiles(files)) {
+          holdUnsavedRecording();
+          choice.choose(files[0]);
+        }
       });
       return true;
     },
@@ -465,18 +489,7 @@
       return soundFile.unreadableText;
     },
     problemText: function (item) {
-      if (item.isFileTooLarge) {
-        return 'This file is larger than ' + webui.formatBytes(soundFile.FILE_BYTES_MAX) + '; this program takes recordings up to ' +
-          lengthText(keptSecondsMax()) + '. Choose a shorter recording, or save only its sound.';
-      }
-      if (item.seconds < soundFile.SHORTEST_SECONDS) {
-        return soundFile.tooShortText;
-      }
-      if (item.seconds > keptSecondsMax()) {
-        return 'This recording is ' + lengthText(item.seconds) + ' long; this program takes at most ' +
-          lengthText(keptSecondsMax()) + '. Choose a shorter recording, or cut this one first.';
-      }
-      return chosenPart(item).reason;
+      return soundProblem(item) || chosenPart(item).reason;
     },
     detailText: function (item) {
       return item.isFileTooLarge ? '' : lengthText(item.seconds);
@@ -519,12 +532,123 @@
     }
   });
 
+  // Why no file can be taken now, or ''. Sections of one recording may still be on their way: they keep its samples.
+  function sendingText() {
+    return isListRun && taskScreen.isBatchPosting() ? 'Wait until the sound files have been sent, or press Stop.'
+      : choice.isUploading() || (several.isOpen() && taskScreen.isSending()) ? WAIT_SENT_TEXT : '';
+  }
+
   webui.fileTargets.transcribe = {
     busyText: function () {
-      return isRecorderBusy() ? STOP_FIRST_TEXT : choice.isUploading() ? WAIT_SENT_TEXT : '';
+      return isRecorderBusy() ? STOP_FIRST_TEXT : sendingText();
     },
     choose: choice.takeShown
   };
+
+  // ------------------------------------------------------------ several sound files
+
+  // About how many texts a sound of this length gives; exact only once its sections are cut.
+  function textCountOf(seconds) {
+    return isOverLimit(seconds)
+      ? Math.max(2, Math.ceil(seconds / (limits.seconds_max - cutSpanSeconds(limits.seconds_max) / 2))) : 1;
+  }
+
+  function decodeForList(file) {
+    return soundFile.decode(file).catch(function (error) {
+      window.console.error('Transcribe: the file could not be read', error);
+      throw new Error(soundFile.unreadableText);
+    });
+  }
+
+  // The first body of a file, decoded again at its turn. run, of one submit: {language, task, secondsMax, textCount
+  // (texts of the files accepted so far), sound (the one decoded sound, kept until its last section is made)}.
+  async function listBody(row, run) {
+    run.sound = null;
+    var fields = soundFile.soundFields(await decodeForList(row.file), keptSecondsMax());
+    var problem = soundProblem(fields);
+    if (problem) {
+      throw new Error(problem);
+    }
+    var sound = newSound(row.sentName, fields, run.secondsMax);
+    sound.shownName = row.name;
+    sound.row = row;
+    var newCount = sound.sections ? sound.sections.length : 1;
+    if (run.textCount + newCount > RUN_TEXTS_MAX) {
+      var error = new Error('This recording gives ' + newCount + ' texts, more than fit in one run of at most ' +
+        RUN_TEXTS_MAX + '. Press Transcribe again for the files left in the list.');
+      error.isAboutRun = true;
+      throw error;
+    }
+    run.sound = sound;
+    return partBody(sound, sound.sections ? sound.sections[0] : wholePart(sound.samples), run);
+  }
+
+  // The first job of the file was accepted: its other sections.
+  function listFollowers(row, run) {
+    var sound = run.sound;
+    var sections = sound.sections || [];
+    run.textCount += Math.max(1, sections.length);
+    row.firstJobName = sections.length > 0 ? sectionName(sound, sections[0]) : '';
+    if (sections.length === 0) {
+      releaseSound(row, run);
+    }
+    return sections.slice(1).map(function (section, sectionPos) {
+      return { name: sectionName(sound, section), makeBody: function () {
+        var body = partBody(sound, section, run); // it takes the samples before it returns
+        if (sectionPos === sections.length - 2) {
+          releaseSound(row, run);
+        }
+        return body;
+      } };
+    });
+  }
+
+  // The task screen keeps the entries of a run, so the samples must leave the sound itself.
+  function releaseSound(row, run) {
+    if (run.sound && run.sound.row === row) {
+      run.sound.samples = null;
+      run.sound = null;
+    }
+  }
+
+  var several = webui.createFileSeveral({
+    prefix: 'transcribe',
+    noun: 'sound file',
+    nouns: 'sound files',
+    words: { submitLabel: 'Transcribe' },
+    busyText: sendingText,
+    onOpen: function () {
+      heldRecordings = [];
+      keptNote = '';
+      recorder.clearNote();
+      reuseNote.hidden = true;
+      choice.clear();
+    },
+    onChange: function () {
+      taskScreen.validate();
+    },
+    // The length comes from a decode: the page's CSP lets no media element open a chosen file.
+    readRow: async function (row) {
+      var decoded = await decodeForList(row.file);
+      row.isFileTooLarge = decoded.isFileTooLarge === true;
+      row.seconds = row.isFileTooLarge ? 0 : decoded.duration;
+    },
+    problemText: soundProblem,
+    detailText: function (row) {
+      var textCount = textCountOf(row.seconds);
+      return lengthText(row.seconds) + (textCount > 1 ? ' · about ' + textCount + ' sections' : '');
+    },
+    listProblem: function (sendableRows) {
+      var textCount = sendableRows.reduce(function (sum, row) {
+        return sum + textCountOf(row.seconds);
+      }, 0);
+      return textCount <= RUN_TEXTS_MAX ? '' : 'These sound files give about ' + textCount +
+        ' texts; this program makes at most ' + RUN_TEXTS_MAX + ' at once. Choose fewer files.';
+    },
+    makeBody: listBody,
+    followers: listFollowers,
+    release: releaseSound
+  });
 
   // ------------------------------------------------------------ the recording
 
@@ -632,6 +756,9 @@
       isRecordingSaved = false;
       keptNote = '';
       renderRecorder();
+      if (several.isOpen()) {
+        several.takeFiles([file]); // one file closes the list
+      }
       choice.choose(file);
     }
   });
@@ -672,7 +799,7 @@
 
   [recordButton, recordOtherButton].forEach(function (button) {
     button.addEventListener('click', function () {
-      if (isAskingToReplace) {
+      if (isAskingToReplace || several.refuses([])) {
         return;
       }
       if (isRecordingUnsaved()) {
@@ -753,7 +880,7 @@
       webui.checkpoints.select('transcribe', values.model);
     }
     var noteText = (isModelHere ? '' : 'The model of this text is not on the server; the model was left as it is. ') +
-      (choice.chosen() ? '' : 'The sound itself is not kept: choose the sound file again.');
+      (choice.chosen() || several.isOpen() ? '' : 'The sound itself is not kept: choose the sound file again.');
     webui.setTextIfChanged(reuseNote, noteText);
     reuseNote.hidden = noteText === '';
     if (noteText) {
@@ -765,56 +892,83 @@
     if (isRecorderBusy()) {
       return STOP_FIRST_TEXT;
     }
+    if (several.isOpen()) {
+      return several.reason();
+    }
     return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
   }
 
-  // The upload, then POST /api/transcribe; no language means Detect, and no task is sent to a model that
-  // cannot translate. Of several sections only the first is sent here: the task screen sends the others from
-  // sentEntries, also when another sound is chosen by then.
+  // A decoded item {samples, seconds} as the requests need it: name ('' for none), recordingId (new for each
+  // attempt) and sections (null within secondsMax).
+  function newSound(name, item, secondsMax) {
+    return { name: name, samples: item.samples, seconds: item.samples.length / soundFile.SAMPLE_RATE,
+      recordingId: webui.newId('rec-'), sections: item.seconds > secondsMax ? sectionsOf(item, secondsMax) : null };
+  }
+
+  function wholePart(samples) {
+    return { isWhole: true, firstSample: 0, endSample: samples.length };
+  }
+
+  // sound.shownName is what a list shows for a file without a usable name.
+  function sectionName(sound, section) {
+    return sound.name ? partName(sound.name, section)
+      : (sound.shownName ? sound.shownName + ', section ' : 'Section ') + (sound.sections.indexOf(section) + 1);
+  }
+
+  // Adds the fields of part to body, which holds the upload. settings: {language ('' for Detect), task (null for a
+  // model that cannot translate)}.
+  function completeBody(body, sound, part, settings) {
+    if (sound.name) {
+      body.name = part.isWhole ? sound.name : partName(sound.name, part);
+    }
+    if (!part.isWhole) {
+      body.part_start_seconds = part.firstSample / soundFile.SAMPLE_RATE;
+    }
+    if (settings.language) {
+      body.language = settings.language;
+    }
+    if (settings.task) {
+      body.task = settings.task;
+    }
+    if (sound.sections) {
+      body.recording = { id: sound.recordingId, part: sound.sections.indexOf(part) + 1, part_count: sound.sections.length,
+        seconds: sound.seconds };
+    }
+    return body;
+  }
+
+  // Uploads the part and gives its request body.
+  async function partBody(sound, part, settings) {
+    var wav = soundFile.wavBlob(sound.samples.subarray(part.firstSample, part.endSample));
+    var reply = await webui.fileChoice.uploadBlob('/api/uploads/audio', wav);
+    return completeBody({ upload: reply.upload.id }, sound, part, settings);
+  }
+
+  // The upload, then POST /api/transcribe. Of several sections or files only the first is sent here: the task
+  // screen sends the others from the entries, also when another sound is chosen by then.
   function requestBody(values) {
+    var settings = { language: values.language, task: limits.can_translate ? values.task : null };
+    sentEntries = null;
+    if (several.isOpen()) {
+      sentItem = null;
+      return several.firstBody(Object.assign(settings, { secondsMax: limits.seconds_max, textCount: 0, sound: null }));
+    }
     var item = choice.chosen();
-    var samples = item.samples;
-    var recordingId = webui.newId('rec-');
-    var sections = null;
-    var task = limits.can_translate ? values.task : null;
     sentItem = item;
     sentPart = chosenPart(item);
-    if (sentPart.isWhole && isOverLimit(item.seconds)) {
-      sections = sectionsOf(item);
-      sentPart = sections[0];
+    var sound = newSound(item.name, item, sentPart.isWhole ? limits.seconds_max : Infinity);
+    if (sound.sections) {
+      sentPart = sound.sections[0];
     }
-
-    function completeBody(body, part) {
-      if (!part.isWhole) {
-        body.part_start_seconds = part.firstSample / soundFile.SAMPLE_RATE;
-        if (item.name) {
-          body.name = partName(item.name, part);
-        }
-      }
-      if (values.language) {
-        body.language = values.language;
-      }
-      if (task) {
-        body.task = task;
-      }
-      if (sections) {
-        body.recording = { id: recordingId, part: sections.indexOf(part) + 1, part_count: sections.length,
-          seconds: samples.length / soundFile.SAMPLE_RATE };
-      }
-      return body;
-    }
-
     return choice.sourceBody().then(function (body) {
       reuseNote.hidden = true;
-      itemsByOutput[recordingId] = item;
-      sentEntries = sections && sections.map(function (section, sectionPos) {
-        return { name: item.name ? partName(item.name, section) : 'Section ' + (sectionPos + 1), makeBody: async function () {
-          var wav = soundFile.wavBlob(samples.subarray(section.firstSample, section.endSample));
-          var reply = await webui.fileChoice.uploadBlob('/api/uploads/audio', wav);
-          return completeBody({ upload: reply.upload.id }, section);
+      itemsByOutput[sound.recordingId] = item;
+      sentEntries = sound.sections && sound.sections.map(function (section) {
+        return { name: sectionName(sound, section), makeBody: function () {
+          return partBody(sound, section, settings);
         }, onEnd: function () {}, onStopped: function () {} };
       });
-      return completeBody(body, sentPart);
+      return completeBody(body, sound, sentPart, settings);
     });
   }
 
@@ -1231,15 +1385,24 @@
     validate: validate,
     requestBody: requestBody,
     batchBodies: function (body) {
-      var entries = sentEntries || [body];
+      var entries = several.batchBodies(body);
+      isListRun = entries[0] !== body;
+      entries = isListRun ? entries : sentEntries || [body];
       sentEntries = null; // it holds the samples of the whole recording
       return entries;
     },
     // The job itself already says "Part 2 of 20".
-    batchPartName: 'Section',
+    batchPartName: function () {
+      return isListRun ? 'Text' : 'Section';
+    },
+    batchSendingText: 'Sending the sound',
     showsFirstOfBatch: true,
     isRefusalForAll: webui.pictureScreens.isRefusalForAll,
-    unsentText: function (unsentCount) {
+    unsentText: function (unsentCount, unsentNames, partName) {
+      if (partName === 'Text') {
+        return 'The page was reloaded before these sounds were sent: "' + unsentNames.join('", "') +
+          '". Choose their files again.';
+      }
       return 'The page was reloaded before ' + (unsentCount === 1 ? '1 section was' : unsentCount + ' sections were') +
         ' sent. Choose the recording again and transcribe the missing part.';
     },

@@ -390,13 +390,19 @@
     function startBatch(bodies, firstJob) {
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
         wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? entryNames(bodies) : null,
+        partName: currentPartName(),
         entryPositions: [0], sentCount: 1, failures: [],
         isPosting: true, isStopping: false, hasFocus: false };
       runJobIds[firstJob.id] = true;
     }
 
-    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped(), followers()}: bodies made
-    // at their turn; followers (optional) gives more entries once the entry's own job was accepted.
+    // config.batchPartName, or what it returns for the run that starts.
+    function currentPartName() {
+      return typeof config.batchPartName === 'function' ? config.batchPartName() : config.batchPartName;
+    }
+
+    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped()}: bodies made at their turn.
+    // Optional: followers() gives more entries once the entry's own job was accepted; onUnsent(): it got no job.
     function isNamedRun(bodies) {
       return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
     }
@@ -419,11 +425,15 @@
       entries.splice.apply(entries, [entryPos + 1, 0].concat(followers));
     }
 
-    // Followers that were never sent, though the entry before them was: as if their jobs had been stopped.
-    function returnUnsentFollowers(entries, sentCount) {
+    // The sending ended. Followers that were never sent, though the entry before them was: as if their jobs had
+    // been stopped.
+    function endUnsentEntries(entries, sentCount) {
       entries.slice(sentCount).forEach(function (entry) {
         if (entry.isFollower) {
           entry.onStopped();
+        }
+        if (entry.onUnsent) {
+          entry.onUnsent();
         }
       });
     }
@@ -469,7 +479,7 @@
       var total = batch.isPosting || batch.names ? batch.wantedCount : batch.jobs.length;
       var entryPos = !batch.names ? batch.pos
         : batch.pos < batch.jobs.length ? batch.entryPositions[batch.pos] : batch.sentCount;
-      return total > 1 ? config.batchPartName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
+      return total > 1 ? batch.partName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
     }
 
     function noteBatchError(text, code) {
@@ -499,7 +509,7 @@
     function showBatchSending() {
       webui.setScreenState(screen, 'generating');
       webui.setTextIfChanged(byId(prefix + '-progress-text'),
-        batchPrefix() + 'Sending the ' + config.batchPartName.toLowerCase());
+        batchPrefix() + (config.batchSendingText || 'Sending the ' + batch.partName.toLowerCase()));
       webui.setTextIfChanged(byId(prefix + '-progress-eta'), '');
       webui.setProgress(byId(prefix + '-progress-bar'), null);
     }
@@ -595,7 +605,7 @@
           noteBatchError(error.message, error.code);
         }
       } finally {
-        returnUnsentFollowers(bodies, ownBatch.sentCount);
+        endUnsentEntries(bodies, ownBatch.sentCount);
       }
       if (isPosting()) {
         ownBatch.isPosting = false;
@@ -743,9 +753,9 @@
     // The files of a named run that were still to be sent are gone with the page.
     function noteUnsentEntries(unsentNames) {
       var unsentCount = unsentNames.length;
-      var noun = config.batchPartName.toLowerCase();
+      var noun = batch.partName.toLowerCase();
       if (unsentCount > 0) {
-        noteBatchError(config.unsentText ? config.unsentText(unsentCount, unsentNames)
+        noteBatchError(config.unsentText ? config.unsentText(unsentCount, unsentNames, batch.partName)
           : 'The page was reloaded before the other ' + (unsentCount === 1
           ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
       }
@@ -767,6 +777,7 @@
         return false;
       }
       batch = stored;
+      batch.partName = batch.partName || currentPartName(); // a page of an older version stored none
       // A page of an older version stored only how many outputs were made and the last one.
       batch.outputIds = batch.outputIds || Array(batch.madeCount).fill(batch.lastOutputId);
       if (batch.isPosting) {
@@ -873,6 +884,9 @@
         if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
           name = '"' + bodies[0].name + '": ';
           bodies[0].onEnd(error);
+        }
+        if (isNamedRun(bodies)) {
+          endUnsentEntries(bodies, 0);
         }
         showError(word('failureTitle'), name + message, error.code);
         if (isPhone()) {

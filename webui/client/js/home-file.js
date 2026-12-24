@@ -78,7 +78,8 @@
 
   function takeFiles(files) {
     if (files.length > 1) {
-      setChosen(null, 'Choose one file here. Enlarge, Cut Out, Colorize and Blur Background take several images on their own screens.');
+      setChosen(null, 'Choose one file here. On their own screens, Enlarge, Cut Out, Colorize and ' +
+        'Blur Background take several images, and Transcribe takes several sound files.');
     } else if (files.length === 1) {
       var isTaken = kindOf(files[0]) !== '';
       setChosen(isTaken ? files[0] : null, isTaken ? '' : 'Home takes an image, an MP4 or MOV video, or a sound file.');
