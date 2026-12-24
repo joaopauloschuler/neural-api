@@ -904,7 +904,7 @@ the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
 Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
-focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
+focuses the description, and returns `''`, or the sentence why not while the Image screen sends a picture; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
 Qwen-Image 2.1, which is not on the server. Download it on the Models
 screen first." while no model on disk edits, or with the pixel or shape
@@ -1230,13 +1230,18 @@ sourceKind, outputOf, nameOf)` wires the large view's `#<prefix>-enlarge` and
 `data-action="enlarge"`, `"cutout"` and `"again"`, each when present; Image,
 Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase use both. A press calls the target screen's
 `takeOutput(sourceKind, output, name)`. While the target sends a picture
-(`isSending`, `isUploading`) it only announces "Wait until the image has been
-sent.", and during a run of several (`isBatchRunning`) "Wait until the images are finished,
-or press Stop."; otherwise it switches to the screen. Before the list of models has
-been read it keeps the result and decides at the next store change. While the
+(`isSending`, `isUploading`) it only returns "Wait until the image has been
+sent.", during a run of several (`isBatchRunning`) "Wait until the images are finished,
+or press Stop.", and for a result above the limits while a job runs the pixel sentence;
+otherwise it switches to the screen and returns `''`.
+`.showActionRefusal(button, text)` shows the returned sentence of `takeOutput`,
+`imageEdit.editOutput` and `classifyView.takeOutput` in a `[data-action-refusal]` element that it adds
+after the button's `.result-actions` or `.image-card-actions`; the next press on a result
+and `webui:route` clear it. Before the list of models has
+been read it keeps the result and decides at the next store change, where a refusal is only
+announced: the pressed button is on another screen. While the
 target's model is on disk it sends `{"output": {kind, id}}` with `sendBody` (a
-result above the limits shows the pixel sentence in the error area, or is
-announced while a job runs); otherwise it puts the result in the drop area
+result above the limits shows the pixel sentence in the error area); otherwise it puts the result in the drop area
 (`chooseOutput`) and announces that the model must be downloaded first, or, while
 a list of several pictures is open, keeps the list and says so (`refuseOutput`).
 Each wired button carries `data-picture-target`; `.refreshActions()` (on
@@ -1250,8 +1255,7 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 `wireResultActions` also wires the large view's `#<prefix>-chat`
 (`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
-`#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server, and
-`#<prefix>-classify-error` shows why Classify did not take the picture until the screen is left.
+`#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server.
 `.createJpegSave(prefix, fileName, background)` wires "Save as JPEG" (`#<prefix>-save-jpeg`,
 `#<prefix>-jpeg-error`) for the picture screens and Image, which call its `show(output)` for each result shown.
 A press makes the file in the browser with `imageChoice.jpegOverBackground` from the output and the background of
@@ -1471,6 +1475,11 @@ clears them. `showSelection` puts one `.detect-mark` per ticked object into
 `info.height`. "Hide selected" posts `{id, objects, style}` with
 `taskScreen.sendBody(body, true)`, as Blur Background's Apply.
 
+"Erase…" fetches `input_url`, since `{"output": {"kind": "detect"}}` would name the picture
+with the boxes drawn in, and makes the marking with `maskDialog.fileOfBoxes`. `grownBox`
+grows each box as the server does for "Hide selected". `webui.eraseScreen` (below) takes
+both files.
+
 A result with `info.hidden` was made that way: it shows what is hidden and
 `#detect-check-note`, no list, and is named "photo-hidden.png". The other screens get
 its `output.url`, so never the uncovered input.
@@ -1483,6 +1492,10 @@ marking (below) is the `secondUpload` of the picture choice, so `POST /api/erase
 the picture and `mask_upload`; `formProblem` holds Erase back without one. "Erase
 more" calls the screen's own `takeOutput`, and `onOutputChosen` opens the marking
 dialog on the result. A saved file is named "photo-erased.png".
+
+`webui.eraseScreen` serves "Erase…" of Find Objects: `busyText()` is why no picture can come
+now, or `''`, also while a job of Erase runs; `takeMarked(file, markingFile)` chooses the
+picture with its marking on the shown screen.
 
 ## Transcribe
 
@@ -2070,7 +2083,8 @@ paint over a part of a picture in `#mask-dialog`. `original` is
 `dialogWords` is `{title, hint, markFirst}`, the last the reason of "Use the marking" while nothing is marked. `onClose(file)` gets an
 opaque PNG of the picture's size, white where marked and black elsewhere, or null
 after Cancel, Escape, another address or `close()`. The promise rejects when
-`startFile` cannot be read.
+`startFile` cannot be read. `webui.maskDialog.fileOfBoxes(width, height, boxes)` promises
+the same kind of PNG without the dialog, with the boxes `{x, y, width, height}` marked.
 
 `#mask-canvas` has the picture's full size whatever its size on screen, and holds
 the marking as opaque pixels of one colour; pointer places are converted to

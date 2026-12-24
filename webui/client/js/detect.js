@@ -3,7 +3,8 @@
  * POST /api/detect marks the things it knows in the chosen picture; "detections" of the
  * result's info fills the counts and the list below it. "Hide selected" covers the ticked
  * objects in the unmarked input (POST /api/detect/hide, no model needed): a new result whose
- * info has "hidden" and no "detections". Results: GET /api/outputs/detect.
+ * info has "hidden" and no "detections". "Erase…" opens Erase with that input and the ticked
+ * objects marked. Results: GET /api/outputs/detect.
  * See docs/CLIENT.md "Find Objects".
  */
 (function () {
@@ -13,6 +14,7 @@
   var byId = webui.byId;
 
   var OBJECTS_MAX = 100;          // the most objects the server returns
+  var OUTPUT_NAME = 'Image from Find Objects';
   var slider = byId('detect-confidence');
 
   function showConfidence() {
@@ -53,6 +55,7 @@
   var list = byId('detect-list');
   var marks = byId('detect-marks');
   var hideButton = byId('detect-hide-apply');
+  var eraseButton = byId('detect-erase-selected');
   var hideError = byId('detect-hide-error');
   var shownOutput = null;         // the result that the list belongs to
 
@@ -78,7 +81,9 @@
       return mark;
     }));
     webui.setAlertText(hideError, '');
-    webui.setDisabledReason(hideButton, 'selection', positions.length ? null : 'Select an object first.');
+    [hideButton, eraseButton].forEach(function (button) {
+      webui.setDisabledReason(button, 'selection', positions.length ? null : 'Select an object first.');
+    });
   }
 
   function selectAll(isSelected) {
@@ -135,6 +140,14 @@
     showSelection();
   }
 
+  // Ends the wait of a pressed button, which lost the focus while it was disabled.
+  function endSending(button, output) {
+    webui.setDisabledReason(button, 'sending', null);
+    if (shownOutput === output && document.activeElement === document.body) {
+      button.focus();
+    }
+  }
+
   function hideSelected() {
     var hiddenFrom = shownOutput;
     var busyText = webui.fileTargets.detect.busyText();
@@ -145,11 +158,61 @@
     webui.setDisabledReason(hideButton, 'sending', true);
     pictureScreen.taskScreen.sendBody({ id: hiddenFrom.id, objects: selectedPositions(),
       style: byId('detect-hide-pixels').checked ? 'pixels' : 'solid' }, true).finally(function () {
-      webui.setDisabledReason(hideButton, 'sending', null);
-      // Refused: the button lost the focus while it was disabled.
-      if (shownOutput === hiddenFrom && document.activeElement === document.body) {
-        hideButton.focus();
+      endSending(hideButton, hiddenFrom);
+    });
+  }
+
+  // {first, count} of a side of a box, grown by 5% (at least 2 pixels) at both ends and cut to size, as "Hide selected" does.
+  function grownSpan(start, count, size) {
+    var margin = Math.max(2, Math.ceil(count / 20));
+    var first = Math.max(0, start - margin);
+    return { first: first, count: Math.min(size, start + count + margin) - first };
+  }
+
+  function grownBox(detection, info) {
+    var across = grownSpan(detection.x, detection.width, info.width);
+    var down = grownSpan(detection.y, detection.height, info.height);
+    return { x: across.first, y: down.first, width: across.count, height: down.count };
+  }
+
+  // Opens Erase with the unmarked input and the ticked objects marked; the user presses Erase there.
+  function eraseSelected() {
+    var output = shownOutput;
+    var info = output.info;
+    var boxes = selectedPositions().map(function (position) {
+      return grownBox(info.detections[position], info);
+    });
+    var busyText = webui.eraseScreen.busyText();
+    webui.setAlertText(hideError, busyText);
+    if (busyText) {
+      return;
+    }
+
+    // The user can go elsewhere while the picture is read.
+    function isStillShown() {
+      return shownOutput === output && !byId('screen-detect').hidden;
+    }
+
+    webui.setDisabledReason(eraseButton, 'sending', true);
+    Promise.all([
+      webui.fileChoice.fetchFile(output.input_url, webui.taskScreen.outputSource(output).name || OUTPUT_NAME),
+      webui.maskDialog.fileOfBoxes(info.width, info.height, boxes)
+    ]).then(function (files) {
+      var laterBusyText = webui.eraseScreen.busyText();
+      if (isStillShown() && laterBusyText) {
+        webui.setAlertText(hideError, laterBusyText);
+      } else if (isStillShown()) {
+        webui.openScreen('erase', function () {
+          webui.eraseScreen.takeMarked(files[0], files[1]);
+        });
       }
+    }, function (error) {
+      window.console.error('Find Objects: the picture could not be handed to Erase', error);
+      if (isStillShown()) {
+        webui.setAlertText(hideError, 'The original image could not be read. Try again.');
+      }
+    }).finally(function () {
+      endSending(eraseButton, output);
     });
   }
 
@@ -164,6 +227,11 @@
     selectAll(false);
   });
   hideButton.addEventListener('click', hideSelected);
+  eraseButton.addEventListener('click', eraseSelected);
+  // A sentence about a busy screen is over once the user has been elsewhere.
+  document.addEventListener('webui:route', function () {
+    webui.setAlertText(hideError, '');
+  });
 
   // ------------------------------------------------------------ the screen
 
@@ -213,7 +281,7 @@
       deletedAnnouncement: 'Image deleted.',
       keptNoun: 'images from Find Objects',
       alt: hiddenOrMarked('Objects hidden', 'Objects marked'),
-      outputName: 'Image from Find Objects'
+      outputName: OUTPUT_NAME
     }
   });
 })();

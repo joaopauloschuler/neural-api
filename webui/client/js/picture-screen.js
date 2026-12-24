@@ -66,6 +66,38 @@
     document.querySelectorAll('[data-picture-target]').forEach(showActionBlock);
   }
 
+  // Shows why the pressed action on a result did nothing under its row of buttons, until the next press on a result
+  // or another screen; '' shows nothing.
+  function showActionRefusal(button, text) {
+    if (!text) {
+      return;
+    }
+    var actions = button.closest('.result-actions, .image-card-actions');
+    var refusal = actions.nextElementSibling;
+    if (!refusal || !refusal.hasAttribute('data-action-refusal')) {
+      refusal = document.createElement('div');
+      refusal.className = 'form-error';
+      refusal.setAttribute('role', 'alert');
+      refusal.setAttribute('data-action-refusal', '');
+      actions.after(refusal);
+    }
+    webui.setAlertText(refusal, text);
+  }
+
+  function clearActionRefusals() {
+    document.querySelectorAll('[data-action-refusal]').forEach(function (refusal) {
+      webui.setAlertText(refusal, '');
+    });
+  }
+
+  document.addEventListener('webui:route', clearActionRefusals);
+  // While capturing: before the pressed button's own listener shows a new one.
+  document.addEventListener('click', function (event) {
+    if (event.target.closest('.result-actions, .image-card')) {
+      clearActionRefusals();
+    }
+  }, true);
+
   // nameOf(output): the result's name in the drop area of the target screen.
   function wireAction(button, targetKind, sourceKind, outputOf, nameOf, isCard) {
     button.setAttribute('data-picture-target', targetKind);
@@ -73,7 +105,7 @@
     button.addEventListener('click', function () {
       var output = outputOf();
       if (output && screensByKind[targetKind]) {
-        screensByKind[targetKind].takeOutput(sourceKind, output, nameOf(output));
+        showActionRefusal(button, screensByKind[targetKind].takeOutput(sourceKind, output, nameOf(output)));
       }
     });
     showActionBlock(button);
@@ -89,7 +121,7 @@
     });
   }
 
-  function wireClassifyAction(button, errorElement, sourceKind, outputOf, nameOf) {
+  function wireClassifyAction(button, sourceKind, outputOf, nameOf) {
     function showBlock() {
       webui.setDisabledReason(button, 'picture-action', webui.checkpoints.reply &&
         !webui.checkpoints.onDisk('classify').length ? NO_CLASSIFIER_TEXT : null);
@@ -97,12 +129,8 @@
     button.addEventListener('click', function () {
       var output = outputOf();
       if (output) {
-        webui.setAlertText(errorElement, webui.classifyView.takeOutput(sourceKind, output, nameOf(output)));
+        showActionRefusal(button, webui.classifyView.takeOutput(sourceKind, output, nameOf(output)));
       }
-    });
-    // The refusal may be over when the user comes back to the result.
-    document.addEventListener('webui:route', function () {
-      webui.setAlertText(errorElement, '');
     });
     webui.checkpoints.subscribe(showBlock);
     showBlock();
@@ -123,7 +151,7 @@
     }
     var classifyButton = byId(prefix + '-classify');
     if (classifyButton) {
-      wireClassifyAction(classifyButton, byId(prefix + '-classify-error'), sourceKind, outputOf, nameOf);
+      wireClassifyAction(classifyButton, sourceKind, outputOf, nameOf);
     }
   }
 
@@ -395,32 +423,33 @@
     }
 
     // A result sent here: the job starts while the model is on disk; otherwise, and always with config.onOutputChosen,
-    // the result waits in the drop area beside the model's download, or for a field to fill. Each refusal is said.
+    // the result waits in the drop area beside the model's download, or for a field to fill. Returns '', or why the
+    // result was not taken and the screen did not change.
     function takeOutput(sourceKind, output, name) {
-      if (taskScreen.isSending() || choice.isUploading()) {
-        webui.announce('Wait until the image has been sent.');
-        return;
-      }
-      if (taskScreen.isBatchRunning()) {
-        webui.announce('Wait until the images are finished, or press Stop.');
-        return;
+      var refusal = taskScreen.isBatchRunning() ? 'Wait until the images are finished, or press Stop.' : busyText();
+      if (refusal) {
+        return refusal;
       }
       if (config.onOutputChosen) {
         webui.openScreen(prefix, function () {
           choice.chooseOutput(sourceKind, output, name);
           config.onOutputChosen();
         });
-        return;
+        return '';
+      }
+      var problem = sourceTooLargeText(output);
+      var modelState = webui.checkpoints.availability(config.task).state;
+      // The error area would hide the progress and Stop of the running job.
+      if (webui.checkpoints.reply && modelState === 'ready' && problem && taskScreen.isBusy()) {
+        return problem;
       }
       if (window.location.hash !== '#' + prefix) {
         window.location.hash = '#' + prefix;
       }
       if (!webui.checkpoints.reply) {
         pendingTake = { sourceKind: sourceKind, output: output, name: name };
-        return;
+        return '';
       }
-      var problem = sourceTooLargeText(output);
-      var modelState = webui.checkpoints.availability(config.task).state;
       if (modelState !== 'ready' && isSeveral()) {
         several.refuseOutput();
       } else if (modelState !== 'ready') {
@@ -428,9 +457,6 @@
         webui.announce('The image is in the drop area. ' + (modelState === 'downloading'
           ? 'Press ' + words.submitLabel + ' when the download finishes.'
           : 'Download the model first, then press ' + words.submitLabel + '.'));
-      } else if (problem && taskScreen.isBusy()) {
-        // The error area would hide the progress and Stop of the running job.
-        webui.announce(problem);
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
       } else if (formProblem() && isSeveral()) {
@@ -442,11 +468,12 @@
         // A list of pictures chosen but not started stays.
         taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));
       }
+      return '';
     }
 
     // A result of this screen goes to the Image screen as the picture to change.
-    function editOutput(output) {
-      webui.imageEdit.editOutput(config.kind, output, words.outputName);
+    function editOutput(button, output) {
+      showActionRefusal(button, webui.imageEdit.editOutput(config.kind, output, words.outputName));
     }
 
     function altText(output) {
@@ -531,7 +558,7 @@
       wireCardActions(card, config.kind, output, words.outputName);
       var cardEdit = card.querySelector('[data-action="edit"]');
       cardEdit.addEventListener('click', function () {
-        editOutput(output);
+        editOutput(cardEdit, output);
       });
       webui.imageEdit.showEditBlock(cardEdit, true, output);
       return card;
@@ -541,7 +568,7 @@
       editButton.addEventListener('click', function () {
         var output = taskScreen.currentOutput();
         if (output) {
-          editOutput(output);
+          editOutput(editButton, output);
         }
       });
     }
@@ -638,7 +665,11 @@
       var waiting = pendingTake;
       if (waiting && webui.checkpoints.reply) {
         pendingTake = null;
-        takeOutput(waiting.sourceKind, waiting.output, waiting.name);
+        // The pressed button is on another screen.
+        var refusal = takeOutput(waiting.sourceKind, waiting.output, waiting.name);
+        if (refusal) {
+          webui.announce(refusal);
+        }
       }
     });
 
@@ -664,6 +695,7 @@
     createJpegSave: createJpegSave,
     refreshActions: refreshActions,
     showResultActionBlock: showResultActionBlock,
+    showActionRefusal: showActionRefusal,
     outputName: outputName,
     isRefusalForAll: isRefusalForAll
   };

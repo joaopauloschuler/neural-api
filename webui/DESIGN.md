@@ -134,7 +134,7 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
 `#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
-`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, "Hide selected" `#detect-hide-reason`, their Classify buttons
+`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, "Hide selected" and "Erase…" `#detect-hide-reason`, their Classify buttons
 `#<prefix>-classify-reason`, the
 "Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
@@ -1449,6 +1449,8 @@ navigation link "Objects". It differs in:
 | `#detect-select-all`, `#detect-select-none` | "Select all" and "Clear selection", above the list |
 | `#detect-hide` | "Hide": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised." |
 | `#detect-hide-apply` | "Hide selected" makes a new result with the ticked objects covered and no boxes drawn, and keeps this one; it needs no model. Disabled with "Select an object first." (`#detect-hide-reason`) |
+| `#detect-erase-selected` | "Erase…", with the same reason: opens Erase with the picture without boxes and the ticked objects marked, each a little over its edges. Nothing runs until Erase, which takes the focus ("Change marking" does while Erase cannot be pressed). "The chosen objects are marked. Press Erase, or change the marking." is announced |
+| `#detect-hide-error` | Why "Hide selected" or "Erase…" did nothing, until the next press, another choice of objects or another screen: "Wait until the image has been sent.", "Wait until Erase has finished, or press Stop on its screen.", "The original image could not be read. Try again." |
 | `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both." |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
 | `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
@@ -1480,7 +1482,7 @@ The Home tile says "Remove a person or a thing from a photo.", the navigation li
 | `#erase-download` | The file is "<name>-erased.png", else "erased-<id>.png" |
 | `#erase-gallery` | "Recent images with an erased part": cards as on Colorize |
 
-No result of another screen has an Erase button.
+Of the other screens' results only those of Find Objects lead here, with "Erase…" (above).
 
 ### Actions on a picture result
 
@@ -1502,9 +1504,11 @@ Chat" and "Classify" (below). Enlarge and Cut out send `{"output": {"kind",
   image is in the drop area. Type what to cut out." is announced.
 - The list of models has not been read yet (just after a reload): the page
   switches to the screen and decides when the list arrives.
-- The target is sending a picture: nothing changes and "Wait until the image
-  has been sent." is announced; while it works through several, "Wait until the
-  images are finished, or press Stop."
+- The target is sending a picture: the page stays and "Wait until the image
+  has been sent." shows under the row of buttons, in the large view or on the card;
+  while it works through several, "Wait until the images are finished, or press
+  Stop." The sentence goes at the next press on a result and on another screen.
+  Edit and Classify show theirs in the same place.
 
 A button of the large view is disabled with a sentence in its reason element,
 and a card's button is hidden, when the result cannot go: the target's model is
@@ -1526,7 +1530,7 @@ blurred result, also while "Change blur" shows the original.
 - "Classify" opens the Classify view with the picture in its drop area and the model used
   last. Without a trained classifier it is disabled: "Train a classifier first on the Train
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
-  works through several, the page stays and `#<prefix>-classify-error` says so.
+  works through several, the page stays and the sentence shows under the buttons.
 
 "Save as JPEG" (`#<prefix>-save-jpeg`), after "Save image" in the large view, not on the cards,
 saves a smaller file, named as the PNG but ending in `.jpg`; "Save image" stays the PNG. See-through

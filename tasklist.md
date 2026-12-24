@@ -1987,11 +1987,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
-- [ ] "Enlarge", "Cut out" and "Edit" on a result show nothing when the target
-      screen is busy: `takeOutput` (`webui/client/js/picture-screen.js`) and
-      `editOutput` (`webui/client/js/image.js`) only call `webui.announce`,
-      which writes text for screen readers. Show the sentence by the button,
-      as Classify does.
 - [ ] A result named like a Windows device ("CON") is saved as `CON.png`:
       `savedBase` (`webui/client/js/taskscreen.js`) has no guard for these names.
 - [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
@@ -2159,7 +2154,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
-- [ ] Proposal: Find Objects opens Erase with the unmarked picture (`input_url`) and the ticked objects marked.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
 - [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.
