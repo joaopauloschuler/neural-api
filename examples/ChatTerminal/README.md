@@ -426,12 +426,16 @@ program than the one you are profiling.
 
 With `--fp32 --gpu`, `--low-memory` (the default) uploads the embedding table
 and the linear layers one at a time and frees their host weights, so GPU memory
-holds the only copy. When copying the model to the GPU fails, for example because
-GPU memory runs out, a notice says so and the model is loaded again to run on
-the CPU, as with `--cpu`. Host memory peaks at about one copy of the weights, while
+holds the only copy. Host memory peaks at about one copy of the weights, while
 the checkpoint is read. A layer that runs on the CPU, such as the embedding of a
 prompt with pictures, reads its weights back from the GPU first and keeps them.
 `--max-fast-memory` keeps every host copy: about three times the weights.
+
+When the GPU cannot hold the model or run its first step, for example because
+GPU memory runs out, a notice says so and the model is loaded again to run on
+the CPU, as with `--cpu`. When an OpenCL call fails later, during a reply, the
+reply stops with an error and the program must be started again. `--int8`,
+`--int4` and a smaller `--ctx` need less GPU memory.
 
 **int8 + `--gpu`** (both defaults) run together: quantized layers use a
 dedicated int8 device forward (`cai_dot_product_int8`) instead of the fp32

@@ -446,6 +446,7 @@ begin
         // Before the first token of the reply. Each refusal leaves one picture less.
         on ENCPictureRefused do IsPictureRefused := true;
         on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
+        on E: EChatOpenCLFailure do raise ENCBackendError.Create(E.Message);
       end;
     until not IsPictureRefused;
     FInputTokens := FEngine.LastPromptTokens;

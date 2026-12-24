@@ -469,6 +469,10 @@ type
       property Machine: TNNetGrammarMachine read FMachine;
   end;
 
+  // An OpenCL call failed while the nets computed: the text would be wrong, so
+  // the reply ends before it. No ENeuralChatError: the request was fine.
+  EChatOpenCLFailure = class(Exception);
+
   TChatEngine = class(TObject)
   public
     // Resolved launch options: LoadModel's copy of the options it was given,
@@ -634,7 +638,8 @@ type
     {$IFDEF OpenCL}
     GpuCL: TEasyOpenCL;          // platform/device handle for OpenCL offload
     {$ENDIF}
-    // Why a load with Opt.Gpu runs on the CPU; '' when it does not. Set by LoadModel.
+    // Why a load with Opt.Gpu runs on the CPU, or why OpenCL stopped a reply
+    // (Loaded is false then); '' when neither happened.
     OpenCLProblem: string;
     OnToken: TChatTextEvent;
     OnNotice: TChatTextEvent;
@@ -660,12 +665,14 @@ type
     // directory or a .gguf checkpoint file) and resolves the sampling
     // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
     // a hard error (no tokenizer, unknown --format name). Call once.
-    // When the GPU cannot take the model, a notice says so and the model is
-    // loaded again as with Opt.Gpu = false.
+    // When the GPU cannot take the model or run its first step, a notice says
+    // so and the model is loaded again as with Opt.Gpu = false.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
     // error or a refused prompt (CheckQwen3VLMessageText), state untouched.
+    // Every call that runs the nets raises EChatOpenCLFailure when an OpenCL
+    // call fails meanwhile; the model must then be loaded again.
     function ChatReply(const Msgs: TChatMessages;
       const GenOpt: TChatOptions): string; overload;
     // The same with pictures and sound clips: Attachments in the order their
@@ -787,6 +794,11 @@ type
     // Empties CachedTokens and the live points and resets every session, so
     // the next call prefills in full: the cleanup after a failed call.
     procedure ResetLiveState();
+    // Starts the public method Caller: raises unless a model is loaded.
+    procedure BeginCall(const Caller: string);
+    // Raises EChatOpenCLFailure when an OpenCL call failed since BeginCall:
+    // what the nets computed since then is wrong.
+    procedure CheckOpenCLStep();
   private
     // The ids PrefillDecisionPrefix fed, and their recurrent state (owned;
     // nil without recurrent layers or before the first prefix).
@@ -810,7 +822,8 @@ type
     // from the merged grids of the image SoftSources.
     procedure BuildRopePositions(const PromptIds: TNeuralIntegerArray);
     // Steps ASession over InV, whose rows are rows FirstRow.. of the sequence,
-    // at their rope positions; logits only when WithLogits.
+    // at their rope positions; logits only when WithLogits. CheckOpenCLStep
+    // follows.
     procedure StepAtRopePositions(ASession: TNNetStreamingDecoder;
       InV: TNNetVolume; FirstRow: integer; WithLogits: boolean);
     function ReplyFromMessages(const Msgs: TChatMessages;
@@ -863,18 +876,25 @@ type
     function PlaceholderPromptIds(
       const PromptIds: TNeuralIntegerArray): TNeuralIntegerArray;
   {$IFDEF OpenCL}
+  private
+    OpenCLFailureMark: integer; // OpenCLFailureCount at BeginCall
   protected
     // The OpenCL forward of EncodeQwen3VLPatches; virtual so that a test can
     // make it fail.
     procedure EncodeQwen3VLPatchesOnOpenCL(Patches: TNNetVolume;
       GridH, GridW: integer; Merged: TNNetVolume); virtual;
     // Raises EChatOpenCLLoadError when an OpenCL call failed since
-    // OpenCLFailureCount() was FailureMark, or when NN is not armed.
+    // OpenCLFailureCount() was FailureMark.
     procedure CheckOpenCLLoad(FailureMark: integer);
-    // The two arming steps of LoadModel: NN, then the prefill twins. Virtual
-    // so that a test can make them fail.
+    // The OpenCL steps of LoadModel: arm NN, arm the prefill twins, run the
+    // first forward. Virtual so that a test can make them fail.
     procedure ArmNNOnOpenCL(); virtual;
     procedure ArmTwinsOnOpenCL(); virtual;
+    // One window of every prefill rung, one step with logits and one capture
+    // into each state checkpoint. The KV caches are made for the whole context
+    // at the first step, and drivers may allocate a buffer at its first use:
+    // afterwards a reply of any length needs no more OpenCL memory.
+    procedure RunFirstOpenCLStep(); virtual;
   {$ENDIF}
   public
     // The Qwen3.5 vision tower; nil before the first image attachment.
@@ -3111,22 +3131,75 @@ begin
   ActiveSession := Session;
 end;
 
+// The options that lower the OpenCL memory of a model with these weights.
+function LessOpenCLMemoryAdvice(WeightMode: TChatWeightMode): string;
+begin
+  case WeightMode of
+    cwmFP32: Result := '--int8, --int4 and a smaller --ctx need less GPU memory';
+    cwmInt8: Result := '--int4 and a smaller --ctx need less GPU memory';
+  else Result := 'a smaller --ctx needs less GPU memory';
+  end;
+end;
+
+procedure TChatEngine.BeginCall(const Caller: string);
+begin
+  if not Loaded then
+  begin
+    // NN is there after a failed reply, and not before a load.
+    if Assigned(NN) and (OpenCLProblem <> '') then
+      raise EChatOpenCLFailure.Create(OpenCLProblem);
+    raise Exception.Create('TChatEngine.' + Caller + ' before LoadModel');
+  end;
+  {$IFDEF OpenCL}
+  OpenCLFailureMark := OpenCLFailureCount();
+  {$ENDIF}
+end;
+
+procedure TChatEngine.CheckOpenCLStep();
+{$IFDEF OpenCL}
+var
+  FailureCount: integer;
+begin
+  if not Assigned(GpuCL) then exit;
+  FailureCount := OpenCLFailureCount() - OpenCLFailureMark;
+  if FailureCount = 0 then exit;
+  // A buffer whose upload failed counts as uploaded, so a later reply could be
+  // wrong without a failing call: the engine takes no more calls.
+  Loaded := false;
+  OpenCLProblem := Format('the GPU failed during the reply (%d OpenCL call(s),' +
+    ' most likely because GPU memory ran out), so the reply was stopped. Load' +
+    ' the model again: %s, and --cpu needs none',
+    [FailureCount, LessOpenCLMemoryAdvice(Opt.WeightMode)]);
+  raise EChatOpenCLFailure.Create(OpenCLProblem);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
 {$IFDEF OpenCL}
 type
-  // The nets of a load could not be put on the GPU; the message says why.
+  // The nets of a load could not run on the GPU; the message says why.
   // TChatEngine.LoadModel answers it with a load for the CPU.
   EChatOpenCLLoadError = class(Exception);
 
-// False when the device takes no context or no neural.cl kernel. The process
-// keeps the compiled program, so the arming does not compile it again.
-function OpenCLStarts(EasyCL: TEasyOpenCL;
-  PlatformIdx, DeviceIdx: integer): boolean;
+// Why the device cannot run neural.cl; '' when it can. The process keeps the
+// compiled program, so the arming does not compile it again.
+function OpenCLStartProblem(EasyCL: TEasyOpenCL;
+  PlatformIdx, DeviceIdx: integer): string;
 var
   Kernel: TNeuralKernel;
 begin
+  if FindNeuralKernelSource() = '' then
+    exit('the file neural.cl was not found; it belongs next to the program');
   Kernel := TNeuralKernel.Create(EasyCL.PlatformIds[PlatformIdx],
     EasyCL.Devices[DeviceIdx], 'cai_dot_product', {pHideMessages=}true);
-  Result := Assigned(Kernel.Commands) and Assigned(Kernel.Kernel);
+  if (Kernel.Context = nil) or (Kernel.Commands = nil) then
+    Result := 'the GPU did not start OpenCL, most likely because it has no' +
+      ' memory left'
+  else if Kernel.Kernel = nil then
+    Result := 'neural.cl did not compile for this GPU'
+  else Result := '';
   Kernel.Free;
 end;
 
@@ -3139,10 +3212,8 @@ begin
   FailureCount := OpenCLFailureCount() - FailureMark;
   if FailureCount <> 0 then
     raise EChatOpenCLLoadError.Create(Format('%d OpenCL call(s) failed while' +
-      ' the model was copied to the GPU, most likely because GPU memory ran' +
+      ' the model was loaded on the GPU, most likely because GPU memory ran' +
       ' out', [FailureCount]));
-  if not NN.OpenCLEnabled() then
-    raise EChatOpenCLLoadError.Create('OpenCL could not be started');
 end;
 
 procedure TChatEngine.ArmNNOnOpenCL();
@@ -3171,6 +3242,40 @@ begin
   end;
 end;
 
+procedure TChatEngine.RunFirstOpenCLStep();
+var
+  Tokens: TNeuralIntegerArray;
+  InV: TNNetVolume;
+  FedCount, WindowLen, WindowCount, TailLen, TailCount, SlotPos: integer;
+begin
+  FedCount := 1;
+  if Assigned(WindowIn) then Inc(FedCount, WindowIn.SizeX);
+  if Assigned(TailIn) then Inc(FedCount, TailIn.SizeX);
+  FedCount := Min(FedCount, SeqLen - 1);
+  SetLength(Tokens, FedCount); // the ids do not matter: all 0
+  InV := TNNetVolume.Create(1, 1, 1);
+  try
+    ActiveSession := PlanPrefillLadder(FedCount, WindowLen, WindowCount,
+      TailLen, TailCount);
+    ActiveSession.Reset();
+    FeedPrefillLadder(Tokens, 0, FedCount, InV, nil, WindowCount, TailCount);
+    for SlotPos := 0 to High(Checkpoints) do
+      Session.CaptureStateInto(Checkpoints[SlotPos]);
+    for SlotPos := 0 to High(KVSlots) do
+      if Assigned(KVSlots[SlotPos].LastUserState) then
+        Session.CaptureStateInto(KVSlots[SlotPos].LastUserState);
+    if Assigned(LiveUserState) then Session.CaptureStateInto(LiveUserState);
+    InV.FData[0] := 0;
+    StepAtRopePositions(Session, InV, FedCount, not Opt.OmitLMHead);
+    // Without logits the last output stays on the GPU: reading it waits for the
+    // queue, whose failed launches are counted then.
+    if Opt.OmitLMHead then NN.GetLastLayer().ForceOutputOnRAM();
+  finally
+    InV.Free;
+  end;
+  ResetLiveState();
+end;
+
 function TChatEngine.LoadModel(const AOpt: TChatOptions;
   out ErrorMsg: string): boolean;
 const
@@ -3178,10 +3283,10 @@ const
     ' the CPU failed too: ';
 var
   CPUOpt: TChatOptions;
-  Advice: string;
 begin
   CPUOpt := AOpt; // AOpt may be Opt itself, which the load changes
   CPUOpt.Gpu := false;
+  OpenCLProblem := '';
   try
     exit(LoadModelOnce(AOpt, ErrorMsg));
   except
@@ -3192,13 +3297,9 @@ begin
   FreeLoadedModel();
   ClearOpenCLProgramCache();
   ReturnFreedHostMemory();
-  case CPUOpt.WeightMode of
-    cwmFP32: Advice := '; --int8 and --int4 need less GPU memory';
-    cwmInt8: Advice := '; --int4 needs less GPU memory';
-  else Advice := '';
-  end;
   Notice('[--gpu: ' + OpenCLProblem + '. The model is loaded again and runs' +
-    ' on the CPU, which is much slower' + Advice + ']');
+    ' on the CPU, which is much slower; ' +
+    LessOpenCLMemoryAdvice(CPUOpt.WeightMode) + ']');
   try
     Result := LoadModelOnce(CPUOpt, ErrorMsg);
     if not Result then ErrorMsg := csCPULoadFailure + ErrorMsg;
@@ -3241,6 +3342,7 @@ var
   OpenCLOn: boolean;            // OpenCL offload is live (not fallen back)
   {$IFDEF OpenCL}
   FailureMark: integer;         // OpenCLFailureCount before the arming
+  HostPrefillStep: TChatNotifyEvent; // OnPrefillStep as the host set it
   Int4Layers, HalfScaleLayers: integer; // int4 layers of NN after the
                                 // upload; of those, with half block scales
   {$ENDIF}
@@ -3374,14 +3476,14 @@ begin
   begin
     GpuCL := TEasyOpenCL.Create();
     if GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
-      OpenCLProblem) and
-      (not OpenCLStarts(GpuCL, Opt.GpuPlatform, Opt.GpuDevice)) then
-      OpenCLProblem := 'OpenCL could not start: neural.cl is missing or did' +
-        ' not compile, or the GPU has no memory left';
+      OpenCLProblem) then
+      OpenCLProblem := OpenCLStartProblem(GpuCL, Opt.GpuPlatform,
+        Opt.GpuDevice);
     if OpenCLProblem <> '' then
     begin
       Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
       FreeAndNil(GpuCL);
+      Opt.Gpu := false; // the notices below speak of a CPU load
     end
     else
       Notice('[--gpu: OpenCL on ' + GpuCL.PlatformNames[Opt.GpuPlatform] +
@@ -3726,6 +3828,8 @@ begin
       ArmNNOnOpenCL();
       // A twin would upload again what failed here.
       CheckOpenCLLoad(FailureMark);
+      if not NN.OpenCLEnabled() then
+        raise EChatOpenCLLoadError.Create('OpenCL could not be started');
       ArmTwinsOnOpenCL();
     except
       // Weights that cannot be read back raise: that is a failed call too.
@@ -3931,6 +4035,28 @@ begin
   end;
   SetLength(CandidateOrder, Length(Checkpoints) +
     Length(KVSlots) * (Ord(High(TConversationSlotPoint)) + 1));
+  {$IFDEF OpenCL}
+  if OpenCLOn then
+  begin
+    HostPrefillStep := OnPrefillStep; // it belongs to replies
+    OnPrefillStep := nil;
+    OpenCLFailureMark := FailureMark;
+    try
+      try
+        RunFirstOpenCLStep();
+      except
+        on Exception do
+        begin
+          CheckOpenCLLoad(FailureMark);
+          raise;
+        end;
+      end;
+    finally
+      OnPrefillStep := HostPrefillStep;
+    end;
+    CheckOpenCLLoad(FailureMark);
+  end;
+  {$ENDIF}
   if Opt.OmitLMHead then Line := 'no LM head'
   else Line := 'vocab ' + IntToStr(VocabSize);
   Line := Format('Model: %s, %d params, %s, context %d, chat format ',
@@ -4683,6 +4809,8 @@ begin
         LoadQwen3VLVisionTower();
       end;
     end;
+    // Answered here: the reply goes on.
+    Inc(OpenCLFailureMark, OpenCLFailureCount() - FailureMark);
   end;
   {$ENDIF}
   Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);
@@ -4810,6 +4938,7 @@ begin
     // No mapping (RopeDelta 0), or rows past the prompt.
     if WithLogits then ASession.StepForward(InV, FirstRow + RopeDelta)
     else ASession.StepForwardToHidden(InV, FirstRow + RopeDelta);
+    CheckOpenCLStep();
     exit;
   end;
   SetLength(PosT, RowCount);
@@ -4841,6 +4970,7 @@ begin
   end
   else if WithLogits then ASession.StepForward(InV, PosT, PosH, PosW)
   else ASession.StepForwardToHidden(InV, PosT, PosH, PosW);
+  CheckOpenCLStep();
 end;
 
 function TChatEngine.LoadPromptWindow(ASession: TNNetStreamingDecoder;
@@ -4933,9 +5063,7 @@ begin
   if Length(Attachments) = 0 then
     exit(GenerateFromIds(PromptIds, GenOpt, SystemPromptTokenCount,
       LastUserTokenCount, AllButLastTwoTokenCount, FirstHalfTokenCount));
-  if not Loaded then
-    raise Exception.Create('TChatEngine.GenerateFromIdsWithAttachments before' +
-      ' LoadModel');
+  BeginCall('GenerateFromIdsWithAttachments');
   if not HasMM then
     raise ENeuralChatError.Create('TChatEngine: attachments need a' +
       ' checkpoint with a vision or audio tower that is on');
@@ -5081,8 +5209,7 @@ var
   PrefixLen, WindowLen, WindowCount, TailLen, TailCount: integer;
   InV: TNNetVolume;
 begin
-  if not Loaded then
-    raise Exception.Create('TChatEngine.PrefillDecisionPrefix before LoadModel');
+  BeginCall('PrefillDecisionPrefix');
   PrefixLen := Length(PrefixIds);
   if PrefixLen >= SeqLen then
     raise Exception.CreateFmt('TChatEngine.PrefillDecisionPrefix: %d prefix' +
@@ -5107,10 +5234,12 @@ begin
           DecisionPrefixState := Session.NewStateCheckpoint();
         Session.CaptureStateInto(DecisionPrefixState);
       end;
+      CheckOpenCLStep();
       DecisionPrefixIds := Copy(PrefixIds);
       CachedTokens := Copy(PrefixIds);
     except
       ResetLiveState();
+      CheckOpenCLStep(); // when a failed call is behind the exception
       raise;
     end;
   finally
@@ -5148,8 +5277,7 @@ var
     end;
   end;
 begin
-  if not Loaded then
-    raise Exception.Create('TChatEngine.ScoreDecisionBranch before LoadModel');
+  BeginCall('ScoreDecisionBranch');
   PrefixLen := Length(DecisionPrefixIds);
   BranchLen := Length(BranchIds);
   if BranchLen = 0 then
@@ -5204,8 +5332,10 @@ begin
         NN.GetLastLayer().ForceOutputOnRAM();
         Logits.Copy(Session.Output());
       end;
+      CheckOpenCLStep();
     except
       ResetLiveState();
+      CheckOpenCLStep();
       raise;
     end;
   finally
@@ -5433,8 +5563,7 @@ var
   end;
 begin
   Result := '';
-  if not Loaded then
-    raise Exception.Create('TChatEngine.GenerateFromIds before LoadModel');
+  BeginCall('GenerateFromIds');
   if Opt.OmitLMHead then
     raise Exception.Create('TChatEngine.GenerateFromIds: the model was loaded' +
       ' without its LM head (TChatOptions.OmitLMHead), so it has no logits' +
@@ -5920,6 +6049,12 @@ begin
     if StateReuse then CaptureAt(Session, Len - 1, cckReplyEnd);
     // The cached conversation's reply end, for SaveLiveConversation.
     if Length(KVSlots) > 0 then RecordLivePoint(cspReplyEnd, Len - 1);
+    // The text is right but the checkpoint above is not: the next call raises.
+    try
+      CheckOpenCLStep();
+    except
+      on EChatOpenCLFailure do ;
+    end;
     // Lifetime usage totals, kept whether or not --stats prints them.
     // Input time is the prefill; output time runs from the end of prefill
     // to the end of decode (it includes the first decode step).
@@ -6065,6 +6200,7 @@ begin
   end;
   except
     ResetLiveState();
+    CheckOpenCLStep(); // when a failed call is behind the exception
     raise;
   end;
 end;

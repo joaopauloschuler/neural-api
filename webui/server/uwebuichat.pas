@@ -665,6 +665,9 @@ var
 begin
   Values := FEngineSettings.Values();
   FChatOptions := FEngineSettings.ChatLaunchOptions(Values);
+  // An engine whose reply OpenCL stopped takes no more calls: load it again.
+  if (FSlot.Current is TWebUIChatCheckpoint) and
+    not TWebUIChatCheckpoint(FSlot.Current).Engine.Loaded then FSlot.Unload();
   Result := (BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
     @LoadChatCheckpoint, Values, csWebUIChatEngineSettings) as
     TWebUIChatCheckpoint).Engine;

@@ -974,9 +974,10 @@ type
     // weights read back from OpenCL memory or, when that fails, loaded again;
     // --max-fast-memory keeps the host weights of the vision tower.
     procedure TestQwen35VLChatVisionFallback;
-    // A --gpu load whose arming fails (NN's weights, a twin, an exception) ends
-    // as a --cpu load does; a harmless OpenCL message changes nothing; a failed
-    // second load gives an error.
+    // A --gpu load whose arming (NN's weights, a twin, an exception) or first
+    // step fails ends as a --cpu load does; a harmless OpenCL message changes
+    // nothing; a failed second load gives an error. A call that fails during a
+    // reply ends it before the next token, and later replies.
     procedure TestChatLoadOpenCLFallback;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
@@ -48772,7 +48773,7 @@ end;
 {$IFDEF OpenCL}
 type
   TLoadFailure = (lfNone, lfHarmless, lfWeights, lfTwin, lfTwinRaises,
-    lfCPULoadToo);
+    lfFirstStep, lfCPULoadToo);
 
   TLoadFailureEngine = class(TChatEngine)
   private
@@ -48781,10 +48782,25 @@ type
   protected
     procedure ArmNNOnOpenCL(); override;
     procedure ArmTwinsOnOpenCL(); override;
+    procedure RunFirstOpenCLStep(); override;
   public
     Failure: TLoadFailure;
-    NNArmings, TwinArmings: integer;
+    NNArmings, TwinArmings, DecodeSteps: integer;
+    // An OnDecodeStep: an OpenCL call fails after the first token.
+    procedure FailAfterFirstToken();
   end;
+
+// A buffer asked of no context: CreateBuffer counts the failure, while
+// TryCreateBuffer, whose callers do without the buffer, only prints it.
+procedure FailOpenCLCall(IsCounted: boolean);
+var
+  EasyCL: TEasyOpenCL;
+begin
+  EasyCL := TEasyOpenCL.Create();
+  if IsCounted then EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4)
+  else EasyCL.TryCreateBuffer(CL_MEM_READ_WRITE, 4);
+  EasyCL.Free;
+end;
 
 procedure TLoadFailureEngine.FailWeightUpload();
 var
@@ -48816,19 +48832,24 @@ begin
 end;
 
 procedure TLoadFailureEngine.ArmTwinsOnOpenCL();
-var
-  EasyCL: TEasyOpenCL;
 begin
   Inc(TwinArmings);
   inherited ArmTwinsOnOpenCL();
-  if Failure = lfNone then exit;
-  // A buffer asked of no context: CreateBuffer counts the failure, while
-  // TryCreateBuffer, whose callers do without the buffer, only prints it.
-  EasyCL := TEasyOpenCL.Create();
-  if Failure = lfHarmless then EasyCL.TryCreateBuffer(CL_MEM_READ_WRITE, 4)
-  else EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4);
-  EasyCL.Free;
+  if Failure in [lfHarmless, lfTwin, lfTwinRaises] then
+    FailOpenCLCall(Failure <> lfHarmless);
   if Failure = lfTwinRaises then raise Exception.Create('forced');
+end;
+
+procedure TLoadFailureEngine.RunFirstOpenCLStep();
+begin
+  inherited RunFirstOpenCLStep();
+  if Failure = lfFirstStep then FailOpenCLCall({IsCounted=}true);
+end;
+
+procedure TLoadFailureEngine.FailAfterFirstToken();
+begin
+  Inc(DecodeSteps);
+  if DecodeSteps = 1 then FailOpenCLCall({IsCounted=}true);
 end;
 {$ENDIF}
 
@@ -48843,7 +48864,7 @@ var
   Expected, Actual: TChatTurnRecord;
   Prompt: TNeuralIntegerArray;
   Failure: TLoadFailure;
-  TokenPos: integer;
+  TokenPos, ReplyPos: integer;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
 
@@ -48941,7 +48962,7 @@ begin
     AssertTrue('CPU LoadModel: ' + ErrorMsg, Load(CPUEngine, '--cpu'));
     AssertEquals('no reason on --cpu', '', CPUEngine.OpenCLProblem);
     Reply(CPUEngine, Expected);
-    for Failure := lfNone to lfTwinRaises do CheckMode();
+    for Failure := lfNone to lfFirstStep do CheckMode();
     FreeAndNil(CPUEngine);
 
     WeightFlag := '--int8';
@@ -48960,6 +48981,30 @@ begin
     AssertTrue('the error names both failures: ' + ErrorMsg,
       Pos('loading it for the CPU failed too: ', ErrorMsg) > 0);
     AssertFalse('not loaded', Engine.Loaded or Assigned(Engine.NN));
+    FreeAndNil(Engine);
+
+    RemoveChatModelDir(Dir);
+    Dir := MakeQwen35ChatModelDir();
+    Engine := TLoadFailureEngine.Create();
+    Engine.Failure := lfNone;
+    AssertTrue('LoadModel: ' + ErrorMsg, Load(Engine, '--gpu'));
+    AssertTrue('OpenCL is on', Engine.NN.OpenCLEnabled());
+    AssertTrue('a reply longer than one token: ' +
+      IntToStr(Expected.Completion), Expected.Completion > 1);
+    Engine.OnDecodeStep := @Engine.FailAfterFirstToken;
+    for ReplyPos := 1 to 2 do
+    begin
+      ErrorMsg := '';
+      try
+        Engine.GenerateFromIds(Prompt, Engine.Opt);
+      except
+        on E: EChatOpenCLFailure do ErrorMsg := E.Message;
+      end;
+      AssertTrue('a failed reply raises: ' + ErrorMsg,
+        Pos('Load the model again', ErrorMsg) > 0);
+      AssertEquals('no token after the failure', 1, Engine.DecodeSteps);
+      AssertFalse('the engine takes no more calls', Engine.Loaded);
+    end;
   finally
     Engine.Free;
     CPUEngine.Free;
