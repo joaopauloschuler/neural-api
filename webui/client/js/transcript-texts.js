@@ -9,6 +9,7 @@
   var webui = window.webui;
 
   var TEXTS_ADDRESS = '/api/outputs/transcript?texts=1&limit=200';
+  var READ_TIMEOUT_MS = 60000; // up to 4 MiB of text, over a slow connection too
   var CONTEXT_CHARS = 40; // of an excerpt, on either side of the match
 
   // By the output's url, which holds its id and changes with every correction:
@@ -40,7 +41,7 @@
     isReading = true;
     hasFailed = false;
     urlsAskedMeanwhile = new Set();
-    webui.api.get(TEXTS_ADDRESS).then(function (reply) {
+    webui.api.get(TEXTS_ADDRESS, { timeoutMs: READ_TIMEOUT_MS }).then(function (reply) {
       applyReply(reply, askedUrls);
     }).catch(function () {
       hasFailed = true;
@@ -72,16 +73,19 @@
 
   // What a search over outputs does not cover, or ''.
   function hintText(outputs) {
-    if (outputs.some(isUnknown)) {
-      return isReading ? 'Reading the transcripts…'
-        : hasFailed ? 'The transcripts could not be read; only the start of each was searched.' : '';
+    var unknownCount = outputs.filter(isUnknown).length;
+    if (unknownCount > 0 && !hasFailed) {
+      return isReading ? 'Reading the transcripts…' : '';
     }
-    var leftOutCount = outputs.filter(function (output) {
-      return entries.get(output.url).isLeftOut;
+    if (unknownCount > 0 && unknownCount === outputs.length) {
+      return 'The transcripts could not be read; only the start of each was searched.';
+    }
+    var leftOutCount = unknownCount + outputs.filter(function (output) {
+      return !isUnknown(output) && entries.get(output.url).isLeftOut;
     }).length;
     return leftOutCount === 0 ? ''
-      : leftOutCount === 1 ? '1 transcript was too large to search completely; only its start was searched.'
-        : leftOutCount + ' transcripts were too large to search completely; only their start was searched.';
+      : leftOutCount === 1 ? '1 transcript could not be searched completely; only its start was searched.'
+        : leftOutCount + ' transcripts could not be searched completely; only their start was searched.';
   }
 
   // The whole text in lower case; '' while it is not known, and for other outputs.

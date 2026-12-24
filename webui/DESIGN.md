@@ -343,7 +343,7 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 | Part | Shows |
 | --- | --- |
 | `#results-search` | "Search all results". The list keeps the results that contain every word in their text (of a transcript the whole text), description, sound, file name, model or seed. "/" focuses it, Esc empties it |
-| `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts were too large to search completely; only their start was searched." ("1 transcript was … only its start was searched."); "The transcripts could not be read; only the start of each was searched.", and the next typed character tries again; otherwise empty |
+| `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts could not be searched completely; only their start was searched." ("1 transcript could … only its start was searched.") for texts too large or not readable; "The transcripts could not be read; only the start of each was searched." when no text is known. After a failed reading the next typed character tries again. Otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
 | `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
