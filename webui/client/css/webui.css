@@ -2541,6 +2541,29 @@ h4[tabindex="-1"]:focus {
   margin-bottom: 0.75rem;
 }
 
+.image-style-problem {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+/* The confirm dialog opens above another dialog, and dims it. */
+#confirm-dialog {
+  --bs-modal-zindex: 1070;
+}
+
+.modal-backdrop ~ .modal-backdrop {
+  --bs-backdrop-zindex: 1065;
+}
+
+/* The name of a style can be 80 characters without a space. */
+#confirm-dialog .modal-body,
+#image-reuse-note,
+#image-result-detail,
+#image-error-text {
+  overflow-wrap: anywhere;
+}
+
 /* The Image form draws a new image, edits the chosen one or starts from it (data-mode on #image-form). */
 #image-form[data-mode="draw"] [data-show-mode]:not([data-show-mode~="draw"]),
 #image-form[data-mode="edit"] [data-show-mode]:not([data-show-mode~="edit"]),
@@ -2807,6 +2830,35 @@ button.transcript-cue:focus-visible {
 
 button.transcript-cue .transcript-cue-time {
   color: var(--bs-link-color);
+}
+
+.transcript-edit-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript-edit-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.transcript-edit-line textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content; /* else the two lines of its rows attribute */
+  resize: none;
+}
+
+/* A line of its own above the buttons. */
+.transcript-edit-state {
+  flex: 1 0 100%;
+}
+
+.transcript-edit-state .disabled-reason {
+  margin-top: 0;
 }
 
 .transcript-text + .result-detail {
@@ -3281,6 +3333,84 @@ button.transcript-cue .transcript-cue-time {
 /* The two stay together when the line wraps. */
 .image-mask-buttons {
   white-space: nowrap;
+}
+
+/* Blur Background: the picture with the pad that takes the point in focus; on a result the pad lies in the
+   compare view, which shows the whole original meanwhile. */
+.focus-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin-bottom: 0.5rem;
+  vertical-align: top;
+}
+
+.focus-frame img {
+  margin: 0;
+}
+
+.focus-pad {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+}
+
+/* Inside, because the compare view cuts what is outside. */
+.focus-pad:focus-visible {
+  outline: 3px solid var(--bs-primary);
+  outline-offset: -3px;
+}
+
+/* A white ring and dot with black edges, which show on any picture. */
+.focus-marker {
+  position: absolute;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.focus-marker::after {
+  position: absolute;
+  inset: 0;
+  width: 0.375rem;
+  height: 0.375rem;
+  margin: auto;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px #000;
+  content: "";
+}
+
+.compare[data-picking="on"] .compare-before {
+  clip-path: none;
+}
+
+.compare[data-picking="on"] .compare-line,
+.compare[data-picking="on"] ~ .compare-control {
+  display: none;
+}
+
+/* As high with and without its button, so that the controls below stay in place. */
+.focus-state {
+  min-height: 2.25rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.focus-change {
+  max-width: 28rem;
+  margin: 0 auto 1rem;
+}
+
+.focus-change-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.5rem;
 }
 
 /* A touch screen has no use for the keys; the canvas still names them for screen readers. */

@@ -44,6 +44,7 @@ var
   NoticePrinter: TNoticeToStdErr;
   FirstAttachmentMs: double;
   FirstTTFTMs, FirstPrefillMs: int64;
+  LoadOK: boolean;
 
   function IdsJson(const Ids: TNeuralIntegerArray; FirstPos, LastPos: integer): string;
   var
@@ -104,7 +105,17 @@ begin
   Engine := TChatEngine.Create();
   NoticePrinter := TNoticeToStdErr.Create();
   Engine.OnNotice := @NoticePrinter.Write;
-  if not Engine.LoadModel(Opt, ErrorMsg) then
+  // A load error is one stderr line and exit code 1, never an unhandled exception.
+  try
+    LoadOK := Engine.LoadModel(Opt, ErrorMsg);
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, 'Error: ', E.Message);
+      Halt(1);
+    end;
+  end;
+  if not LoadOK then
   begin
     WriteLn(StdErr, 'Error: ', ErrorMsg);
     Halt(1);

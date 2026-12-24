@@ -82,6 +82,7 @@
     var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
     var maxKeptByUser = 0;
     var currentId = null;         // the output in the result area
+    var currentUrl = null;        // its url as shown
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
     var pair = null;              // {A, B}: the earlier clip and the result to compare it with
     var pendingTime = 0;          // seconds to seek once the new WAV has metadata
@@ -780,8 +781,9 @@
 
     // makeBody() returns the body or a promise of it (Image Enlarge uploads first);
     // a refusal on the way shows in the error area. A running job gives way to the new one.
-    function send(makeBody, hadFocus) {
-      var entry = config.task ? webui.checkpoints.selected(config.task) : null;
+    // isWithoutModel: a job that needs no model (Change blur) names none.
+    function send(makeBody, hadFocus, isWithoutModel) {
+      var entry = config.task && !isWithoutModel ? webui.checkpoints.selected(config.task) : null;
       var sentBody = null;
       var bodies = [];
       isSending = true;
@@ -921,6 +923,7 @@
         webui.setAlertText(resultKeepError, '');
       }
       currentId = output ? output.id : null;
+      currentUrl = output ? output.url : null;
       renderKeepButton(keepButton, findOutput(currentId));
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
@@ -1642,6 +1645,8 @@
           showLinkedResult();
         } else if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
+        } else if (findOutput(currentId).url !== currentUrl) {
+          showResult(findOutput(currentId), false); // a corrected transcript has new files
         }
         if (isLinkedMissing && !wasLinkedMissing) {
           scrollToLinked();
@@ -2090,13 +2095,13 @@
       showError: showError,
       // Starts a job with this body, not from the form (Enlarge again); the
       // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
-      sendBody: function (body) {
+      sendBody: function (body, isWithoutModel) {
         if (isSending) {
           return Promise.resolve(null);
         }
         return send(function () {
           return body;
-        }, true);
+        }, true, isWithoutModel === true);
       },
       isSending: function () {
         return isSending;
@@ -2114,6 +2119,10 @@
         return outputs;
       },
       findOutput: findOutput,
+      // The most outputs that can be marked Keep; 0 until the list was read.
+      maxKeptByUser: function () {
+        return maxKeptByUser;
+      },
       shownIds: shownIds,
       isBusy: function () {
         return tracked !== null || batch !== null;
@@ -2279,7 +2288,7 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }

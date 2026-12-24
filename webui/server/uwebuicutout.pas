@@ -23,8 +23,8 @@ Coded by Claude (AI).
 
 // uwebuicutout -- the Cut Out feature of WebUIServer:
 //   POST /api/cutout  {"upload": "<id>", "name"?, "model"?}
-//                  or {"output": {"kind": "image"|"upscale"|"cutout", "id"},
-//                      "model"?}
+//                  or {"output": {"kind": "image"|"upscale"|"cutout"|
+//                      "colorize"|"blur", "id"}, "model"?}
 // The HTTP thread checks the request and takes the upload; a TWebUICutoutJob
 // (a TWebUIGenerateJob of kind "cutout") loads the catalogue entry of task
 // "cutout" (family "rvm") into a kept TWebUIRVMMatter when needed, runs Robust

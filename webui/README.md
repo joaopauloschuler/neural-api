@@ -55,6 +55,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   refines it. Stable Diffusion can also start from a picture you choose: "How
   much to change" sets whether the result stays close to it or follows the
   description, and "Change only a part" changes only what you paint over.
+  **Add a style** under Advanced uploads a LoRA file for Stable Diffusion 1.5
+  (`.safetensors`, at most 1 GB); then choose it and its strength.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video
@@ -66,7 +68,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   language is detected or chosen, and the text is in that language or translated
   to English. The text can be copied, saved, or put in Speak or a new chat.
   Subtitles can be saved as SRT or VTT, or shown as lines with
-  their times; pressing a line plays the sound from there. The texts or subtitles
+  their times; pressing a line plays the sound from there. **Correct text** changes
+  the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
   of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
@@ -78,6 +81,17 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
+- **Colorize**: gives a black-and-white photo colours with DDColor. The colours
+  are a guess, not the real ones, and a colour photo is coloured again. The
+  result keeps the photo's size and detail. Up to 20 pictures chosen at once are
+  colorized one after another.
+- **Blur Background**: blurs what is nearer or farther than the part in focus,
+  using a depth estimated by Depth Anything V2 Small. The nearest part stays
+  sharp, or the part you click. **Change blur** on a result tries another
+  strength or point without the model and keeps the first result. The depth is
+  coarse: hair and other thin edges are soft, and small or dark details can be
+  blurred with the background. Up to 20 pictures chosen at once are blurred one
+  after another.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a
@@ -554,6 +568,8 @@ another address on a network you do not trust. The details are in
   files until no conversation uses them, the program stops, or the limit of
   kept files pushes out the least recently used; then the page asks to add
   them again. Other chat models are text only.
+- An image uses at most one style, and only Stable Diffusion takes one. LCM
+  styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10

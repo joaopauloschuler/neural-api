@@ -1,9 +1,10 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
- * Image Enlarge (enlarge.js) and Cut Out (cutout.js), which make a picture, and the
- * Classify view (classifiers-classify.js), whose answer is a list of classes: the
+ * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js) and Blur
+ * Background (blur.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
+ * list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
- * that send a result of Image, Image Enlarge or Cut Out to one of these screens.
+ * that send a result of Image, Image Enlarge, Cut Out, Colorize or Blur Background to one of these screens.
  * See docs/CLIENT.md "Picture screens".
  */
 (function () {
@@ -12,10 +13,12 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result.
-  var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' }];
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize or Blur button).
+  var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
+    { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' }];
   // The caption of a result made from a result of another screen, by that result's kind.
-  var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out' };
+  var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out',
+    colorize: 'From Colorize', blur: 'From Blur Background' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var screensByKind = {};
@@ -124,6 +127,11 @@
         upload_bytes_max: limits.upload_bytes_max, taker: words.taker } : null;
     }
 
+    // The screen's own fields of a request (Blur Background); hasPicture: for the picture in the drop area.
+    function requestFields(hasPicture) {
+      return config.requestFields ? config.requestFields(hasPicture) : {};
+    }
+
     // Why no picture can be taken now, or ''.
     function busyText() {
       return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
@@ -166,6 +174,9 @@
       onMadeSmaller: config.onMadeSmaller,
       canCrop: config.canCrop,
       onChange: function () {
+        if (config.onChoice) {
+          config.onChoice(choice.chosen());
+        }
         taskScreen.validate();
       },
       // The Choose button went away with the choice: the focus goes on.
@@ -257,7 +268,7 @@
         taskScreen.showError(words.failureTitle, problem);
       } else {
         several.clear();
-        taskScreen.sendBody({ output: { kind: sourceKind, id: output.id } });
+        taskScreen.sendBody(Object.assign({ output: { kind: sourceKind, id: output.id } }, requestFields(false)));
       }
     }
 
@@ -333,7 +344,10 @@
         });
         return card;
       }
-      card.querySelector('[data-action="' + ownPictureAction.action + '"]').remove();
+      var ownButton = card.querySelector('[data-action="' + ownPictureAction.action + '"]');
+      if (ownButton) {
+        ownButton.remove();
+      }
       wireCardActions(card, config.kind, output, words.outputName);
       var cardEdit = card.querySelector('[data-action="edit"]');
       cardEdit.addEventListener('click', function () {
@@ -374,18 +388,22 @@
       fileName: fileName,
       // The server words each step: "Reading the image", "Enlarging part 12 of 48", "Cutting out".
       progressText: config.progressText || webui.taskScreen.jobDetailText,
-      readForm: function () {
+      readForm: config.readForm || function () {
         return {};
       },
-      writeForm: function () {},
+      writeForm: config.writeForm || function () {},
       validate: validate,
       // The upload, then the POST of the screen.
       requestBody: function () {
+        // Read before the upload, during which the user can change them.
+        var fields = requestFields(!isSeveral());
         if (isSeveral()) {
-          return several.firstBody();
+          return several.firstBody(fields);
         }
         sentFile = choice.chosen().file;
-        return choice.sourceBody();
+        return choice.sourceBody().then(function (body) {
+          return Object.assign(body, fields);
+        });
       },
       batchBodies: several ? several.batchBodies : undefined,
       batchPartName: 'Image',

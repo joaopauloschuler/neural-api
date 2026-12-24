@@ -1966,10 +1966,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       log shows the time ("Prepared the answer format in N ms").
 - [ ] No automated check covers the answer format controls of the Chat page
       (`webui/client/js/chat.js`): the self-test checks only the server side.
-- [ ] A request body with `\uXXXX` escapes above ASCII loses those characters
-      (`?`, or a byte that is not UTF-8): `ParseJSONObjectBody`
-      (`neural/neuralchathttp.pas`) needs `joUTF8`, or the program a UTF-8
-      widestring manager. The page sends plain UTF-8, so it is not affected.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -2005,6 +2001,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Browser Back leaves an open question (`confirmAction`,
       `webui/client/js/webui.js`) over the next screen; the focus is lost after
       the answer.
+- [ ] After a question over another dialog (Correct text), Tab can leave that
+      dialog for the page behind it: Bootstrap removes the focus trap of both
+      when the question closes (`confirmAction`, `webui/client/js/webui.js`).
 - [ ] Synth Studio, Score file: a `text` request that times out, and that the
       server handles after the page has reopened the project, leaves a
       duplicate version.
@@ -2073,6 +2072,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
       (`uwebuiselftest.pas`, `uwebuisettings.pas`).
+- [ ] `WebUIServer --selftest=datasets,folder-uploads` fails now and then on a
+      loaded computer: a request sent right after another can still get
+      `429 busy` (seen in the picture and model upload checks). It passes when
+      it runs alone.
 - [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
       violation after the first `upscale:` checks: an allocation that fails
       there is not reported as such. It completes under the limit as
@@ -2115,14 +2118,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Classifier import behind a proxy or tunnel: a 502 or 504 of the proxy is not
-      a lost connection for the page, so it still ends the import and deletes
-      the pictures sent (`postPicture` and `finishDataset`,
-      `webui/client/js/classifiers.js`).
-- [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
-      `webui/client/js/webui.js`): when the reply to the first POST or the
-      cancel is lost, the unfinished upload blocks new ones ("Another upload is
-      in progress") until its idle hour ends or the server restarts.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
@@ -2160,6 +2155,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
       already exists but is not among the listed clips, it opens without
       playing. A newly joined file plays.
+- [ ] Chat, a GGUF model whose file is damaged after it was added:
+      `GET /api/chat/defaults/<id>` answers with the technical reason of the
+      reader, not the plain sentence of the import (`HandleDefaults`,
+      `uwebuichat.pas`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2531,6 +2530,14 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       Int64. A crafted checkpoint can force allocations of many GB. The web
       UI's pinned revisions fix the bytes it downloads (found by reading,
       2026-12-15).
+- [ ] Folder upload: when a proxy delivers the first POST after the page's cancel,
+      the server opens the upload that was cancelled. It stays until the next
+      upload offers to discard it (`CancelUnfinished` could remember the last
+      cancelled id, `webui/server/uwebuidatasetimports.pas`).
+- [ ] Image Enlarge and Video Enlarge: an access violation while the model
+      loads (too little memory) gives the advice to install the program again
+      (`CreateUpscaleSession`, `webui/server/uwebuiupscale.pas`). Read in the
+      code.
 - [ ] A Cut Out result used as the source of Image Enlarge or Image edit
       carries RVM's colour estimate under its transparent pixels.
 
@@ -3006,7 +3013,8 @@ Open points left by removed tasks:
       reassemble+fusion neck + 3-conv depth head, TDPTConfig.OutIndices block
       selection, pico parity TestDepthAnythingV2Parity max|diff|<1e-4 vs
       transformers float64 DepthAnythingForDepthEstimation; examples/DepthAnythingV2):
-  - [ ] real-checkpoint parity not run (no weights downloaded).
+  - [ ] compare the depth map of the real Small checkpoint with transformers
+        (the checkpoint loads and runs in examples/DepthAnythingV2).
   - [ ] metric-depth Depth-Anything-V2 (indoor/outdoor, depth_estimation_type
         "metric") untested on a real ckpt.
   - [ ] register-token DINOv2 backbones still rejected by BuildDPT:
@@ -3567,10 +3575,15 @@ Open points left by removed tasks:
   - [ ] `--int8` on CodeFormer is unchecked: quantization error can flip the
         transformer's top-1 code choices. Compare the code ids and the restored
         face of `--int8` against FP32 on the real `codeformer.pth`.
-- [ ] DDColor follow-up (`BuildDDColorFromSafeTensors[Ex]` + examples/ColorizePhoto
-      landed; pico parity and OpenCL parity only): run `piddnad/ddcolor_paper_tiny`
-      and `ddcolor_modelscope` on real grayscale photos (CPU and `--gpu`) against
-      the official `basicsr` inference output before README calls it supported.
+- [ ] DDColor (`BuildDDColorFromSafeTensors`, examples/ColorizePhoto, the web UI's
+      Colorize). `piddnad/ddcolor_paper_tiny` works well on a real photo at input
+      256 on the CPU. Open:
+  - [ ] Memory: input 256 peaks at 4.4 GB and 512 above 13.6 GB, for 220 MB of
+        weights. Sharing or releasing layer outputs is not enough: at input 192 the
+        net still holds 2.4 GB after `ReleaseHostOutputs`, and at 256 the web UI
+        exceeds a 3 GB cap while it loads. Find what the layers keep.
+  - [ ] Compare with the official `basicsr` output on real photos, and run
+        `ddcolor_modelscope` and `--gpu`.
 - [ ] LPIPS follow-ups — the metric LANDED (ComputeLPIPSDistance /
       LPIPSStageDistance / LPIPSUnitNormalize in neuralpretrained.pas, reusing the
       VGG importer's 5 relu taps; unit-normalize -> squared-diff -> per-stage lin

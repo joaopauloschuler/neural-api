@@ -25,7 +25,7 @@ Coded by Claude (AI).
 //   POST /api/classify  {"model": "<trained classifier>", "upload": "<id>",
 //                        "name"?, "top"?}
 //                    or {"model", "output": {"kind": "image"|"upscale"|
-//                        "cutout", "id"}, "top"?}
+//                        "cutout"|"colorize"|"blur", "id"}, "top"?}
 // The HTTP thread checks the request, reads the classifier's category names
 // and training record (uwebuiclassifiers) and takes the upload; a
 // TWebUIClassifyJob (a TWebUIGenerateJob of kind "classify") loads the

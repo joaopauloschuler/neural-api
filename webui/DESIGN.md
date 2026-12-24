@@ -25,17 +25,18 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js`, `client/js/transcript-join.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/transcribe.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
-| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge and Cut Out (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize and Blur Background (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
-| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
 | `client/js/mask-dialog.js` | The dialog "Change only a part" (`#mask-dialog`) of the Image screen; see "Change only a part" and `docs/CLIENT.md` "Marking dialog" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -64,7 +65,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -84,7 +85,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
@@ -102,9 +103,10 @@ The item id goes in the attribute named in the table.
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
-| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list` | none (`data-state`: `chosen`, `refused`) |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery` | `data-image-id` |
+| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
+| `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
 | `tpl-dataset-row` | `#classifiers-dataset-list` | `data-dataset-id`, `data-dataset-state` (`ready`, `receiving`, `broken`) |
@@ -123,12 +125,14 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
-`#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
-`#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
-`#enlarge-edit-reason` and `#cutout-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
+`#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
+`#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
+`#blur-enlarge-reason` and `#blur-cutout-reason`, the
+"Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
+`#cutout-edit-reason`, `#colorize-edit-reason` and `#blur-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
 Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
@@ -241,7 +245,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -260,7 +264,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 
 | File | Tools |
 | --- | --- |
-| Image | "Enlarge", "Cut Out" and, while a model on the server edits images, "Edit in Image" |
+| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background" and, while a model on the server edits images, "Edit in Image" |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
 | Sound or WebM | "Transcribe" |
 
@@ -272,7 +276,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -283,8 +287,8 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
-Speak, Transcribe, Music; Image, Cut Out, Train Image Classifiers, Models;
-Datasets, System Dependencies). From 1200 px the Home container
+Speak, Transcribe, Music; Image, Cut Out, Colorize, Blur Background;
+Train Image Classifiers, Models, Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -314,8 +318,8 @@ download size and no Download or Delete button. The catalogue flag
 uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
-of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos) and
-Transcribe, newest first. It is hidden while there are none. Each item is one
+of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
+Blur Background and Transcribe, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -355,7 +359,7 @@ the row that was opened. The navigation link opens the list without filters.
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge and Cut Out with their Video modes, Transcribe, Classify) has a search
+Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Transcribe, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -465,7 +469,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge and Cut Out have no
+hides the choice when no model is on disk. Image Enlarge, Cut Out, Colorize and Blur Background have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -1002,7 +1006,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-count` | Radio buttons "Number of images": 1, 2 or 4; `hidden` until the presets are known, not shown while a picture is chosen. "4 images are ready." is announced once, at the end. With a fixed seed each image takes the next seed; when the last one would pass `seed_max`, Generate is disabled with "For 4 images, the seed under Advanced can be at most 2147483644." |
 | `#image-highres` | Below the number of images, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while a picture is chosen). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
-| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
+| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), `#image-style-box` (only for a model that takes styles, Stable Diffusion): the select "Style" ("None" first), the slider "Style strength" (0.1 to 2, only with a style), the hint "A style is a LoRA file for Stable Diffusion. Changing the style or its strength reads the model again, so the next image takes longer.", "Add a style" and "Delete style" (disabled at None), seed (hint as in Music) |
 | `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 17 GB of memory while it works (an estimate). The server has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above the server's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"), in Chat also Regenerate, "Continue the answer" and Send again; Cancel sends nothing, keeps an open edit box and puts the focus back |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
@@ -1043,7 +1047,7 @@ shows only in the modes it names (CSS).
 | `#image-picture` | Above the description, `hidden` unless the chosen model can edit or start from an image. Label "Start from an image (optional)" |
 | `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `file-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choice-shrink` "Use it at 2508 × 1672" (as `#cutout-choice-shrink`, only when the edit takes that shape; then "2508 × 1672 → 1248 × 832 · made smaller from 6000 × 4000"), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
 | `#image-prompt` and its label | Label "What to change" in `edit` mode ("Describe the image" in `draw`); placeholder "For example: Make the red ball blue (Ctrl+Enter edits)" |
-| `#image-size`, `#image-sampler-box` | `data-show-mode="draw start"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
+| `#image-size`, `#image-sampler-box`, `#image-style-box` | `data-show-mode="draw start"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
 | `#image-steps` | Placeholder `defaults.edit_steps` (40) while editing, `defaults.steps` otherwise. Advanced is otherwise as for a new image |
 | `#image-send-status` | `role="status"` above the button: "Preparing the image…" / "Sending the image…" during the upload, as on Image Enlarge |
 | `#image-submit` | "Edit" (pencil icon) in `edit` mode, "Generate" otherwise; while editing its `data-label` is "Edit", the word `#image-swap-note` then uses ("Edit first replaces it with …") |
@@ -1053,8 +1057,8 @@ shows only in the modes it names (CSS).
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
-| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge and Cut Out card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's and Blur Background's result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image" |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out, Colorize and Blur Background card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
 | Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from the server.' |
@@ -1073,7 +1077,7 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
 | `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
 | `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
-| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out"); the card shows the description alone |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
@@ -1120,7 +1124,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "The server holds up to 200 enlarged images and deletes the oldest automatically. Enlarged images marked Keep stay (3 of at most 100)." and Show more |
 
-Card (`tpl-picture-card`, shared with Cut Out): `data-action="open"` (shows it large with the
+Card (`tpl-picture-card`, shared with Cut Out, Colorize and Blur Background): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 `data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
 `data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
@@ -1129,7 +1133,7 @@ comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 sends upright PNG and JPEG files directly. It draws other pictures it can
 open (WebP, GIF, AVIF, BMP, ...) into a canvas and sends them as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
-again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
+again", and the "Enlarge" of Image, Cut Out, Colorize and Blur Background (to the screen's heading when
 the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
@@ -1211,7 +1215,9 @@ says "Text" with a microphone icon.
 | `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language; for a translation "Portuguese, detected, translated to English · ..."); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0; `#transcribe-result-part-note` "Times in the saved subtitles count from the start of the part." for a part with subtitles |
 | `#transcribe-times` | "Show times" / "Show text" (`#transcribe-times-label`): the result area holds the subtitles, one line per cue (`.transcript-cue`: "0:12" and its text; "Reading the times…" meanwhile; for a part the times are those of the whole recording), or the text; the choice stays for the next results. While the sound this page sent for the text is still chosen and no recording runs, each line is a button "Play from 0:12" that plays the sound from its time, also when the player was paused; Pause is in `#transcribe-player`. Otherwise, also after a reload or when the same file is chosen again, the lines are plain. `hidden` for a text without subtitles, which shows its text |
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
+| `#transcribe-correct` | "Correct text": opens the dialog below. `hidden` for a text without subtitles |
 | `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
+| `#transcribe-keep-note` | "The corrections were saved, but this transcript is not protected: 100 transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here." (the number is the server's `kept_by_user_max`), also announced, until Keep is on, the original text is back or another text is opened |
 | `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[Not transcribed: 20:00 to 29:41]" in the text and a gap in the subtitles |
 | `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. Not transcribed: 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " Not transcribed: 20:00 to 29:41." when sections are missing |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
@@ -1232,6 +1238,17 @@ announced. Formats: the
 page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
 FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 16-bit WAV only.
+
+**Correct text** (`#transcript-edit-dialog`, the whole window on a phone): "The text and the subtitles
+are corrected together; the times stay. A line left empty is removed." One row per line: "Play from
+0:12" / "Pause" (only while "Show times" would offer it), the time and the text, at most 500 characters.
+Enter adds no line break. Save waits with "Change a line first."; "The corrections were saved." is
+announced, the dialog closes and the screen shows the new text. The first correction also turns Keep on:
+"The corrections were saved. This transcript is now marked Keep." "Restore original", only for a
+corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Escape and a change of the
+screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
+reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was
+corrected somewhere else meanwhile, Save stays disabled and the sentence says to copy what to keep and open the dialog again.
 
 ## Cut Out (`#screen-cutout`)
 
@@ -1292,9 +1309,54 @@ Announcements: "Cutting out the video: Frame 1 of 24." at the first frame,
 then at most once a minute; "The cut-out video is ready.". Without ffmpeg's
 VP9 or Opus encoder only the MP4 is made and offered.
 
+## Colorize (`#screen-colorize`)
+
+Cut Out's Picture mode with the prefix `colorize`, without backgrounds and
+without a Video mode: choose a black-and-white picture, press Colorize, get the
+same picture with colours. The server part is `POST /api/colorize`
+([`docs/API.md`](docs/API.md#colorize)); the model is a download (DDColor Tiny,
+220 MB). The Home tile says "Give a black-and-white photo colours." It differs in:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#colorize-guess-note` | "The colours are a guess, not the real ones. A colour photo is coloured again." above the drop area |
+| `#colorize-progress-text` | "Reading the image", "Colorizing", "Saving the image"; a busy bar during the one pass, which Stop does not interrupt |
+| `#colorize-error` | "The image was not colorized." and the server's sentence |
+| `#colorize-compare` | As `#cutout-compare`, ends "Original" and "Colorized" |
+| `#colorize-download`, `#colorize-actual-size`, `#colorize-enlarge`, `#colorize-cutout`, `#colorize-edit`, `#colorize-delete` | "Save image" (file "<name>-colorized.png", else "colorized-<id>.png"), "Actual size", "Enlarge", "Cut out", "Edit", "Delete" |
+| `#colorize-gallery` | "Recent colorized images": cards with the same icon buttons |
+
+No result has a Colorize button, and there is no "Colorize again": the model
+sees only the lightness, which a result keeps.
+
+## Blur Background (`#screen-blur`)
+
+Cut Out's Picture mode with the prefix `blur`, without backgrounds and without a
+Video mode: choose a picture, press "Blur background", get it with one part sharp.
+The server part is `POST /api/blur` ([`docs/API.md`](docs/API.md#blur-background));
+the model is a download (Depth Anything V2 Small, 99 MB). The Home tile says "Keep
+one part of a photo sharp and blur the rest." It differs in:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#blur-note` | "Blurs what is nearer or farther than the point in focus." above the drop area |
+| `#blur-focus-pad` | Over the chosen picture. A click or tap puts the mark (`#blur-focus-marker`, a white ring with a dot) there; with the keyboard the first arrow key puts it in the middle and the next ones move it by 5%, with Shift by 1% |
+| `#blur-focus-help`, `#blur-focus-text` | "Click the picture to choose what stays sharp."; "The nearest part stays sharp." without a mark, else "The marked part stays sharp." |
+| `#blur-focus-reset` | "Focus automatically", while there is a mark: removes it. Crop, Undo crop and another picture remove it too |
+| `#blur-strength` | "Blur strength", 1 to 100, 50 at first |
+| `#blur-submit` | "Blur background"; "Blur background of 3 images" with several, which share the strength and keep the nearest part of each sharp |
+| `#blur-error` | "The background was not blurred." and the server's sentence |
+| `#blur-compare` | As `#cutout-compare`, ends "Original" and "Blurred" |
+| `#blur-change-open` | "Change blur", the first button of a result: opens `#blur-change` under the picture, with the same controls (`#blur-change-…`) set as for this result. Meanwhile the picture is the whole original and the compare slider is hidden |
+| `#blur-change-apply`, `#blur-change-cancel` | "Apply" makes a new result and keeps this one; it needs no model. "Cancel" closes the panel |
+| `#blur-download` and the other actions | As on Colorize; the file is "<name>-blurred.png", else "blurred-<id>.png" |
+| `#blur-gallery` | "Recent blurred images": cards as on Colorize |
+
+No result of another screen has a Blur button.
+
 ### Actions on a picture result
 
-Image, Image Enlarge and Cut Out results carry the actions in one order:
+Image, Image Enlarge, Cut Out, Colorize and Blur Background results carry the actions in one order:
 Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
 (on a card the text button; the other actions are icon buttons); a cut-out
 has Enlarge and Edit only. Enlarge and Cut out send `{"output": {"kind",
@@ -1335,7 +1397,7 @@ shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
 
-"Crop" under a chosen picture file on Image Enlarge, Cut Out and Image edit opens
+"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background and Image edit opens
 `#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
 the area bright and the rest dark. The user drags the area, its 4 edges or its 4
 corners with the mouse or a finger, or enters Left, Top, Width and Height in
@@ -1989,7 +2051,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-route-status` | The screen checks the catalogue when a link names an unknown model or Classifiers has no entries. This line reports progress, a missing model or a failed lookup. |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |

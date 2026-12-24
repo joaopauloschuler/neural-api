@@ -4,8 +4,8 @@
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it or of the chosen part, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each,
  * whose texts can be saved as one (transcript-join.js);
- * texts from GET /api/outputs/transcript, their times from the .vtt file beside each. The limits and the languages come from
- * "limits" of the chosen model in GET /api/checkpoints/<id>.
+ * texts from GET /api/outputs/transcript, corrected in the dialog of transcript-edit.js, their times from
+ * the .vtt file beside each. The limits and the languages come from "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
 (function () {
   'use strict';
@@ -41,17 +41,20 @@
   var copyButton = byId('transcribe-copy');
   var speakButton = byId('transcribe-speak');
   var chatButton = byId('transcribe-chat');
+  var correctButton = byId('transcribe-correct');
   var timesButton = byId('transcribe-times');
   var timesError = byId('transcribe-times-error');
   var wholeError = byId('transcribe-whole-error');
   var wholeNote = byId('transcribe-whole-note');
+  var keepNote = byId('transcribe-keep-note');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
-  var shownText = null;           // {id, text} of the output in the result area, once read
+  var shownText = null;           // {url, text} of the output in the result area, once read
   var shownOutput = null;         // the output in the result area
+  var unprotectedId = null;       // the corrected output that keepNote tells about
   var isTimesWanted = false;      // Show times was pressed; an output without subtitles shows its text
-  var shownTimes = null;          // {id, cues} of the output whose times are shown; cues null until read
+  var shownTimes = null;          // {url, cues} of the output whose times are shown; cues null until read
   var drawnTimes = null;          // {cues, isPlayable} as the result area holds them, null for a text
   var sentItem = null;            // the chosen sound of the last Transcribe
   var sentPart = null;            // the samples its first upload holds, as chosenPart() gives them
@@ -73,6 +76,39 @@
   var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
+
+  var textEdit = webui.createTranscriptEdit({
+    refresh: function () {
+      return taskScreen.refreshRecent();
+    },
+    isPlayable: isSoundPlayable,
+    play: playFrom,
+    pause: function () {
+      pausePlayer(playerSeconds());
+    },
+    onKeepLimit: function (output) {
+      unprotectedId = output.id;
+      keepNote.textContent = 'The corrections were saved, but this transcript is not protected: ' +
+        taskScreen.maxKeptByUser() + ' transcripts are marked Keep already. Turn off Keep on one of them, then press Keep here.';
+      renderKeepNote();
+      webui.announce(keepNote.textContent);
+    }
+  });
+
+  // Hidden while a job that ended meanwhile shows its own text; gone once Keep is set or the original is back.
+  function renderKeepNote() {
+    var output = unprotectedId && taskScreen.findOutput(unprotectedId);
+    if (output && (output.kept_by_user || (output.correction && !output.correction.original))) {
+      unprotectedId = null;
+    }
+    keepNote.hidden = !unprotectedId || !shownOutput || shownOutput.id !== unprotectedId;
+  }
+
+  document.addEventListener('webui:outputs', function (event) {
+    if (event.detail.kind === 'transcript' && taskScreen) {
+      renderKeepNote();
+    }
+  });
 
   function isRecorderBusy() {
     return recorder !== null && recorder.state() !== 'idle';
@@ -101,6 +137,7 @@
 
   function renderPlayer() {
     var samples = playableSamples();
+    textEdit.showPlaying(playedSource !== null);
     byId('transcribe-player').hidden = !samples;
     if (!samples) {
       return;
@@ -855,8 +892,12 @@
     var hadFocus = byId('transcribe-result-body').contains(focused);
     if (!shownOutput || shownOutput.id !== output.id) {
       showWholeResult('', '');
+      if (shownOutput && shownOutput.id === unprotectedId) {
+        unprotectedId = null;
+      }
     }
     shownOutput = output;
+    renderKeepNote();
     byId('transcribe-whole').hidden = !recordingOf(output);
     webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
@@ -871,8 +912,12 @@
     }
   }
 
+  // A correction from another page deletes the files of the one before: the list then gives the new addresses.
   function fetchText(url) {
     return window.fetch(url, { cache: 'no-store' }).then(function (reply) {
+      if (reply.status === 404) {
+        taskScreen.refreshRecent();
+      }
       if (!reply.ok) {
         throw new Error('HTTP ' + reply.status);
       }
@@ -882,11 +927,11 @@
 
   // The whole text comes from the output's .txt file; a reply for another output is dropped.
   function readText(output) {
-    if (shownText && shownText.id === output.id) {
+    if (shownText && shownText.url === output.url) {
       showText(shownText.text);
       return;
     }
-    shownText = { id: output.id, text: null };
+    shownText = { url: output.url, text: null };
     showText(null);
     var request = shownText;
     fetchText(output.url).then(function (text) {
@@ -920,6 +965,7 @@
     var hasSubtitles = Boolean(output.vtt_url);
     webui.setAlertText(timesError, '');
     timesButton.hidden = !hasSubtitles;
+    correctButton.hidden = !hasSubtitles;
     byId('transcribe-result-part-note').hidden = !hasSubtitles || partStartSeconds(output) === null;
     byId('transcribe-subtitles').hidden = !hasSubtitles;
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
@@ -953,8 +999,8 @@
 
   // A reply for another output is dropped; after a failure the text shows again.
   function readTimes(output) {
-    if (!shownTimes || shownTimes.id !== output.id) {
-      var request = { id: output.id, cues: null };
+    if (!shownTimes || shownTimes.url !== output.vtt_url) {
+      var request = { url: output.vtt_url, cues: null };
       shownTimes = request;
       fetchText(output.vtt_url).then(function (vtt) {
         return parseCues(vtt, partStartSeconds(output) || 0);
@@ -967,7 +1013,7 @@
           return;
         }
         shownTimes = null;
-        if (areTimesShown() && shownOutput.id === request.id) {
+        if (areTimesShown() && shownOutput.vtt_url === request.url) {
           isTimesWanted = false;
           renderResult(shownOutput);
           webui.setAlertText(timesError, 'The times could not be read. Press Show times to try again.');
@@ -977,11 +1023,11 @@
     renderTimes();
   }
 
-  // Whether the player holds the sound of the shown text and can play.
-  function isShownSoundPlayable() {
-    var recording = recordingOf(shownOutput);
+  // Whether the player holds the sound of the text and can play.
+  function isSoundPlayable(output) {
+    var recording = recordingOf(output);
     return playableSamples() !== null && !isRecorderBusy() &&
-      itemsByOutput[recording ? recording.id : shownOutput.id] === choice.chosen();
+      itemsByOutput[recording ? recording.id : output.id] === choice.chosen();
   }
 
   function playCue(cue) {
@@ -1012,11 +1058,11 @@
 
   // Draws the shown times again only when the lines change or start or stop to be buttons.
   function renderTimes() {
-    if (!shownOutput || !areTimesShown() || !shownTimes || shownTimes.id !== shownOutput.id) {
+    if (!shownOutput || !areTimesShown() || !shownTimes || shownTimes.url !== shownOutput.vtt_url) {
       return;
     }
     var cues = shownTimes.cues;
-    var isPlayable = isShownSoundPlayable();
+    var isPlayable = isSoundPlayable(shownOutput);
     if (drawnTimes && drawnTimes.cues === cues && drawnTimes.isPlayable === isPlayable) {
       return;
     }
@@ -1034,6 +1080,10 @@
       textBox.focus({ preventScroll: true });
     }
   }
+
+  correctButton.addEventListener('click', function () {
+    textEdit.open(correctButton, shownOutput);
+  });
 
   timesButton.addEventListener('click', function () {
     isTimesWanted = !isTimesWanted;

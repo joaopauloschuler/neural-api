@@ -1,5 +1,6 @@
 /*
- * picture-several.js -- 2 to 20 pictures at once on Image Enlarge and Cut Out (picture-screen.js): the
+ * picture-several.js -- 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize and Blur
+ * Background (picture-screen.js): the
  * list under the drop area, and the entries from which the task screen (taskscreen.js, a named run)
  * uploads and starts them one after another. See docs/CLIENT.md "Picture screens".
  */
@@ -78,7 +79,7 @@
       block.hidden = rows.length === 0;
       webui.setTextIfChanged(byId(prefix + '-several-heading'), imagesText(rows.length));
       webui.setTextIfChanged(webui.field(submitButton, 'label'),
-        config.words.submitLabel + (goodCount ? ' ' + imagesText(goodCount) : ''));
+        goodCount ? (config.words.severalLabel || config.words.submitLabel) + ' ' + imagesText(goodCount) : config.words.submitLabel);
       rows.forEach(function (row) {
         row.element.setAttribute('data-state', problemText(row) ? 'refused' : 'chosen');
         webui.fillFields(row.element, { name: row.name, detail: detailText(row) });
@@ -187,8 +188,8 @@
 
     // ------------------------------------------------------------ sending
 
-    // The upload of one picture, read again at its turn: a promise of its request body.
-    async function makeBody(row) {
+    // The upload of one picture, read again at its turn: a promise of its request body with the fields of the run.
+    async function makeBody(row, fields) {
       var problem = problemText(row);
       if (problem) {
         throw new Error(problem);
@@ -205,7 +206,8 @@
         picture.bitmap.close();
       }
       var reply = await webui.fileChoice.uploadBlob('/api/uploads', blob);
-      return row.sentName ? { upload: reply.upload.id, name: row.sentName } : { upload: reply.upload.id };
+      return Object.assign(row.sentName ? { upload: reply.upload.id, name: row.sentName } : { upload: reply.upload.id },
+        fields);
     }
 
     function removeRow(row) {
@@ -222,10 +224,10 @@
 
     // The first accepted picture also takes the refused ones off the list; a stopped one returns to its
     // place, unless the user chose other pictures meanwhile.
-    function entryOf(row, rowPos) {
+    function entryOf(row, rowPos, fields) {
       var serial = chooseSerial;
       return { name: row.name, makeBody: function () {
-        return makeBody(row);
+        return makeBody(row, fields);
       }, onEnd: function (error) {
         if (error) {
           refuseRow(row, error);
@@ -245,14 +247,17 @@
     }
 
     // The body of the first picture that can go; the others follow through batchBodies.
-    async function firstBody() {
+    // fields: the screen's own request fields, the same for every picture of the run.
+    async function firstBody(fields) {
       var sentRows = rows.filter(isSendable);
       var sendStatus = byId(prefix + '-send-status');
       showRefusal('');
       webui.setTextIfChanged(sendStatus, 'Sending the image…');
       try {
-        var body = await makeBody(sentRows[0]);
-        prepared = { body: body, entries: sentRows.map(entryOf) };
+        var body = await makeBody(sentRows[0], fields);
+        prepared = { body: body, entries: sentRows.map(function (row, rowPos) {
+          return entryOf(row, rowPos, fields);
+        }) };
         return body;
       } catch (error) {
         if (webui.pictureScreens.isRefusalForAll(error)) {

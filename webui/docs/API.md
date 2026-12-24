@@ -23,6 +23,8 @@ them too. The request checks every route passes are in
 - [Image Edit](#image-edit)
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out) (and Video Cut Out)
+- [Colorize](#colorize)
+- [Blur Background](#blur-background)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -201,7 +203,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -340,7 +342,8 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (family
 `rvm`) carry the picture limits, the same `video` object and `backgrounds`
-(see `POST /api/cutout/video`). Transcribe entries
+(see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) and Blur
+Background entries (family `depth_anything_v2`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -350,7 +353,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -481,8 +484,8 @@ each file name, no leading dot. Include at most 4096 nonempty files. The
 reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
 as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
 using zero-based file indexes and byte offsets. Each intermediate reply
-includes `received: true`. The position query, the repeated chunks and both
-forms of cancel work as for [folder imports](#folder-imports) at
+includes `received: true`. `upload_id`, `upload_in_progress`, the position
+query, the repeated chunks and both forms of cancel work as for [folder imports](#folder-imports) at
 `/api/model-imports/<id>`, with `checkpoint` in place of `dataset`. A plain
 `DELETE /api/model-imports/<id>` removes only an unfinished upload.
 The server discards unfinished uploads on restart or after one hour of
@@ -589,7 +592,10 @@ A load that fails ends the job `failed` with two sentences: when the network
 builder refuses the kind of model (`EPretrainedImportError`, for example an
 unknown `model_type`), `CheckpointKindFailureText`: "<name> could not be
 loaded: this program cannot run this kind of model (<engine words>). Choose
-another model on the Models screen." Any other exception from the engine, or
+another model on the Models screen." Running out of memory gives "The server
+ran out of memory while loading <name>. Free some memory or choose a smaller
+model."; an access violation gives the sentence of the generation features
+(`CheckpointLoadExceptionText`). Any other exception from the engine, or
 `LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
 not be loaded (<words>). If its files are damaged, delete it on the Models
 screen and download it again." When <words> contain "missing tensor", its last
@@ -926,7 +932,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -971,7 +977,8 @@ each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
 marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out
-input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
+and Colorize inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
+Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
@@ -1156,11 +1163,14 @@ or choose a shorter length, then press Generate again."
 
 All three generation features share these failure rules in
 `TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "The
-server ran out of memory while <loading the model | making the image |
+server ran out of memory while <loading <name> | making the image |
 making the music | speaking the text>. <a smaller-settings advice>", never the
 damaged-download sentence; any other exception of `LoadCheckpoint`, or of
 `Generate` while the job's `FIsReadingWeights` is set, gives
-`CheckpointLoadFailureText`.
+`CheckpointLoadFailureText`, but `EAccessViolation` gives "<name> could not be
+loaded: the program hit an internal error (Access violation). Too little free
+memory can cause this. Free some memory or choose a smaller model, then try
+again."
 
 
 Music entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
@@ -1462,7 +1472,8 @@ A style is a LoRA file for Stable Diffusion 1.x or 2.x that the user uploaded.
 
 To add one, POST `{"name": "Watercolour", "files": [{"name":
 "any.safetensors", "size": 151112}]}`: one `.safetensors` file of at most
-1 GiB, and a name of 1 to 80 characters. The `upload` reply, the chunks to
+1 GiB, and a name of 1 to 80 characters. `upload_id`, the `upload` reply,
+`upload_in_progress`, the chunks to
 `/api/image-styles/<id>?index=0&offset=N`, the position query, the repeated
 chunks and `DELETE /api/image-styles/<id>?unfinished=1` work as for
 [folder imports](#folder-imports), with `style` in place of `dataset`. The
@@ -1691,7 +1702,7 @@ the next request). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1699,8 +1710,8 @@ name the user chose, for display only (1 to 255 characters once trimmed, no
 control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
-from Image", "Enlarge · enlarged image" and "Enlarge · cut-out image" for an
-output source). Refusals
+from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
+colorized image" and "Enlarge · blurred image" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1708,7 +1719,7 @@ output source). Refusals
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale" or "cutout", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize" or "blur", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1759,7 +1770,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
+"upscale" | "cutout" | "colorize" | "blur", "id"}` (an output enlarged again, or a Cut Out
 result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
@@ -1873,7 +1884,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -1952,7 +1963,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout", "id"}`). A record with `source` and
+`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id"}`). A record with `source` and
 `strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -2202,6 +2213,52 @@ other features.
    model, the language and the task; the sound is not kept, so the user chooses the
    file again.
 
+### `GET /api/transcribe/<id>/lines`, `POST /api/transcribe/<id>/lines`
+
+The lines of a stored transcript, one per subtitle cue, and their correction.
+`GET` answers:
+
+```json
+{"now_ms": ..., "revision": 0, "is_corrected": false,
+ "lines": [{"start_seconds": 11.64, "text": "He hoped there would be stew for dinner,"}]}
+```
+
+`start_seconds` counts from the start of the upload, as the subtitle files do
+(add `settings.part_start_seconds`). `text` is the exact piece of the `.txt`
+file on one line. `revision` is 0 for a transcript never corrected; each
+correction and each restore adds 1.
+
+`POST` takes `{"revision": 0, "lines": ["...", "..."]}`, one text for each line
+of `GET`, or `{"revision": 1, "restore": true}` for the original text (`lines` is
+then ignored). Both answer `{"now_ms", "output"}` with the item. White space at
+the ends of a line is removed. An empty text removes its line: the next `GET`
+gives only the lines left, and a restore brings all back. The times do not
+change, and a long line may take more than two subtitle lines. Restoring a
+transcript that is not corrected changes nothing and succeeds.
+
+The first correction of a transcript (`revision` 0) also marks it Keep
+(`output.kept_by_user`), so newer transcripts do not push it out. When
+`kept_by_user_max` transcripts are marked already, the correction is saved without
+the mark and the answer also has `"keep_limit_reached": true`, absent otherwise.
+Later corrections and a restore leave Keep as it is.
+
+A correction writes `<id>.r<revision>.txt`, `.srt` and `.vtt`, and the item's
+`file`, `companions`, `bytes`, `info.preview`, `url`, `srt_url` and `vtt_url`
+name them. The item then has `"correction": {"revision": 1, "original": {"file",
+"companions", "bytes", "preview"}}`; after a restore `original` is absent. The
+original files stay under their own URLs; the files of an earlier correction are
+deleted. The `result.output` of the job does not follow. Refusals:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `unknown_output` | No such transcript |
+| 409 `transcript_changed` | `revision` is not the current one: read the lines again |
+| 409 `transcript_not_editable` | The transcript has no subtitles, or its files do not match each other; `GET` too |
+| 400 `revision_invalid` | `revision` is missing or not a whole number of 0 or more |
+| 400 `lines_invalid` | Not a list with as many texts as there are lines, or a line with a control character or over 500 characters; the sentence names the line |
+| 400 `text_empty` | Every line is empty |
+| 500 `transcript_not_saved` | The files could not be written, or the original text to restore is missing; the transcript stays as it was |
+
 ## Cut Out
 
 ### `POST /api/cutout`
@@ -2214,7 +2271,7 @@ subjects may come out wrong. Body, one source, exactly as Image Enlarge:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
-{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `cutout` entry. No other setting.
@@ -2285,7 +2342,7 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout", "id"}`. `has_alpha` is always true; `input_has_alpha`
+"upscale" | "cutout" | "colorize" | "blur", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
 backbone. The server keeps up to 200 and deletes the oldest not marked Keep.
 A `cutout` result is a source for Image
@@ -2402,6 +2459,96 @@ Failures (job `error`): those of Video Enlarge, with "The video could not be
 cut out (<reason>). Choose another video and try again." for a failure of
 the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
+## Colorize
+
+### `POST /api/colorize`
+
+Gives a black-and-white picture colours with DDColor (`server/uwebuicolorize.pas`),
+on the graphics card or the CPU as `use_graphics_card` says. A colour picture's own
+colours are replaced. The body, the answer and the refusals are those of
+[`POST /api/cutout`](#post-apicutout) without `image_shape_not_supported`:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "ddcolor-paper-tiny"}                                 // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "model": "..."}
+```
+
+The job has the kind `colorize` and the title "Colorize · <name>". `limits` of
+`GET /api/checkpoints/<id>` are the upload store's picture limits. Each request
+adds the phases `Reading the image` and `Saving the image`; the one pass of the
+net shows "Colorizing" without a fraction, and Stop does not interrupt it.
+
+How it computes (`DDColorColorize`, as `examples/ColorizePhoto`): the net sees the
+picture's lightness at 256 × 256 (`csWebUIColorizeNetSide`) and gives its two
+colour channels, which are resized to the picture's size and joined with its
+full-size lightness. So the net is built once, at the load, for pictures of any
+size; it shares its outputs by liveness and frees them after each picture.
+
+Output: `<id>.png` in `outputs/colorize/`, the input's size, RGBA when a pixel of
+the input is not fully opaque, else RGB; the input is `<id>.input.png`. `info` is
+`{"width", "height", "has_alpha", "elapsed_seconds"}`, and `settings.source` is
+Image Enlarge's. The result is a source for the other picture routes too.
+
+## Blur Background
+
+### `POST /api/blur`
+
+Blurs what is nearer or farther than the part in focus
+(`server/uwebuiblur.pas`): Depth Anything V2 estimates how near each part of the
+picture is, on the graphics card or the CPU as `use_graphics_card` says. The
+body, the answer and the refusals are those of [`POST /api/colorize`](#colorize),
+with two more fields:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "<entry id>",                  // optional
+ "strength": 50,                         // optional, 1 to 100
+ "focus": {"x": 0.45, "y": 0.8}}         // optional: a point, 0 to 1 from the top left
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur", "id": "<output id>"}, "strength": 50}
+```
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `strength_invalid` | `strength` is not a whole number from 1 to 100 |
+| 400 | `focus_invalid` | `focus` is not `{"x", "y"}` with numbers from 0 to 1 |
+
+Without `focus` the focus is automatic: the depth that 90% of the depth map does
+not exceed is in focus, and all that is nearer stays sharp too.
+
+The job has the kind `blur` and the title "Blur Background · <name>". Its phases
+are `Reading the image`, `Preparing the model for this size` (a picture whose
+depth input has another size than the last one), `Blurring` and `Saving the
+image`; Stop does not interrupt the one pass of the net ("Estimating the depth").
+
+Output in `outputs/blur/`: `<id>.png`, the input's size with the input's alpha;
+the input `<id>.input.png`; and the depth `<id>.depth.png`, 8-bit grey from 0
+(farthest) to 255 (nearest), at most 518 pixels a side. `info` is `{"focus_depth",
+"width", "height", "has_alpha", "elapsed_seconds"}`, `focus_depth` being the depth
+in focus from 0 to 1. `settings` holds `strength` (the default when none was sent),
+`focus` only when one was sent, and `source` as Image Enlarge's. The result is a
+source for the other picture routes too.
+
+### `POST /api/blur/adjust`
+
+Blurs the stored input of a result again from its stored depth, without a model:
+the model may be deleted, and the one in memory stays.
+
+```jsonc
+{"id": "<id of a blur output>", "strength": 80,
+ "focus": {"x": 0.45, "y": 0.8}}         // optional: automatic without it
+```
+
+The answer is that of `POST /api/blur`. The job makes a new result with its own
+copies of the input and the depth, so either result can be deleted. It keeps the
+first one's `checkpoint` and `settings.source`.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `strength_invalid`, `focus_invalid` | As above; `strength` is required |
+| 404 | `unknown_output` | No blur output has this `id` |
+| 409 | `depth_missing` | "The depth of this result is missing. Blur the original image again." |
+
 ## Datasets
 
 ### Folder imports
@@ -2432,12 +2579,19 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   For a client folder, POST `{"name":"Example","kind":"text","files":[{"name":"sample.txt","size":12}]}`
   to `/api/dataset-imports` (manifest up to 1 MiB, positive sizes).
   The response includes `upload.id` and `upload.chunk_bytes` (8 MiB).
+  An optional `upload_id` chooses the id: 36 characters of a-z, 0-9 and `-`.
+  The same `upload_id` while that upload is receiving gives the same reply and
+  changes nothing, so a client that lost the reply can send the request again
+  or cancel the upload. The id of a finished upload is 409 `upload_id_taken`.
   POST the file bytes in manifest order as `application/octet-stream` to
   `/api/dataset-imports/<id>?index=0&offset=0`, with zero-based file index
   and byte offset within that file. The server returns `received:true`
   until the last byte, then `dataset`. The server stores files by index
   and extension under `<data>/imported-datasets/<id>/`. One upload at a
-  time. The server drops unfinished uploads on restart or after one idle
+  time: another one is 409 `upload_in_progress`, and the error object adds
+  `"upload":{"id":"...","name":"Example","idle_seconds":720}`, the active upload
+  and the seconds since its client last sent data or asked for its position.
+  The server drops unfinished uploads on restart or after one idle
   hour at the next request.
 - `GET /api/dataset-imports/<id>` tells where to continue an upload:
   `{"now_ms":...,"upload":{"id":"...","state":"receiving","index":0,"offset":8388608,"chunk_bytes":8388608}}`.
@@ -3574,8 +3728,8 @@ optional.
  "upload": "<upload id>", "name": "photo.jpg", "top": 3}
 ```
 
-For an existing output, use `output` with its `kind` (`image`, `upscale`
-or `cutout`) and `id`.
+For an existing output, use `output` with its `kind` (`image`, `upscale`,
+`cutout`, `colorize` or `blur`) and `id`.
 
 ```json
 {"model": "added.trained-20261215-141500-500",

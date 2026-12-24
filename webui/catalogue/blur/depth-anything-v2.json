@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "depth-anything-v2",
+  "name": "Depth Anything V2",
+  "maker": "The University of Hong Kong, TikTok",
+  "task": "blur",
+  "family": "depth_anything_v2",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "depth-anything-v2-small",
+      "variant": "Small",
+      "name": "Depth Anything V2 Small",
+      "description": "Estimates how near each part of a picture is, for Blur Background. It can miss thin or small dark details.",
+      "recommended": true,
+      "size_bytes": 99175385,
+      "ram_bytes": 1840000000,
+      "sources": [
+        {"repo": "depth-anything/Depth-Anything-V2-Small-hf", "revision": "5426e4f0f36572d16453bbda7a8389317b1bef99", "files": ["config.json", "preprocessor_config.json", "model.safetensors"]}
+      ]
+    }
+  ]
+}

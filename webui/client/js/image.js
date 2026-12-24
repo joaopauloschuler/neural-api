@@ -3,7 +3,8 @@
  * image model, the Advanced settings (empty box = the model's default; the
  * sampler of a Stable Diffusion model starts on its default), the optional
  * picture to change (a model that edits) or to start from (image-choice.js), the
- * marking of the only part to change (mask-dialog.js), and
+ * marking of the only part to change (mask-dialog.js), the style
+ * (image-styles.js), and
  * webui.createTaskScreen for POST /api/image or POST /api/image-edit and the
  * gallery of GET /api/outputs/image. Sizes, ranges and defaults come from the
  * image model's "sizes", "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -58,6 +59,17 @@
   var reusedSamplerName = '';   // the sampler of a reused image, until the select shows
   var shownSamplersKey = '';
   var taskScreen = null;
+  var styles = webui.createImageStyles(function (isByUser) {
+    // A reused style found deleted keeps the Undo of Reuse settings.
+    if (isByUser) {
+      taskScreen.forgetReuse();
+    }
+    taskScreen.rememberForm();
+    taskScreen.validate();
+  }, function (name, isReused) {
+    addReuseNote((isReused ? 'This image was made with the style ' + name + ', which was deleted'
+      : 'The style ' + name + ' was deleted') + '; Style was set to None.');
+  });
 
   // How much a start image is changed, as "strength": above 0, at most 1.
   function chosenStrength() {
@@ -240,11 +252,8 @@
       });
       chosenSampler = isOffered && id !== defaultSamplerId() ? id : '';
       if (!isOffered && reusedSamplerName !== '') {
-        var note = byId('image-reuse-note');
-        webui.setTextIfChanged(note, 'This image was made with ' + reusedSamplerName +
+        addReuseNote('This image was made with ' + reusedSamplerName +
           ', which is no longer offered; Sampler under Advanced was set to the default.');
-        note.hidden = false;
-        webui.announce(note.textContent);
       }
     }
     reusedSamplerName = '';
@@ -358,13 +367,10 @@
     if (chosenHighResScale !== null && highRes.scales.indexOf(chosenHighResScale) < 0) {
       chosenHighResScale = null;
       if (reusedHighResScale !== null && highResSwitch.checked) {
-        var note = byId('image-reuse-note');
         var runningScale = runningHighResScale();
-        webui.setTextIfChanged(note, 'This image was made with "High res fix" at ' +
+        addReuseNote('This image was made with "High res fix" at ' +
           scaleText(reusedHighResScale) + ', which is not offered' +
           (runningScale !== null ? '; it was set to ' + scaleText(runningScale) : '') + '.');
-        note.hidden = false;
-        webui.announce(note.textContent);
       }
     }
     reusedHighResScale = null;
@@ -715,7 +721,7 @@
     webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image, Image Enlarge and Cut Out, after a change of the models on the server.
+  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize and Blur Background, after a change of the models on the server.
   function refreshEditBlocks() {
     document.querySelectorAll('[data-edit-button]').forEach(function (button) {
       showEditBlock(button);
@@ -747,7 +753,7 @@
     }
   };
 
-  // An earlier result (Image, Image Enlarge or Cut Out) becomes the picture to change; the description box takes the focus.
+  // An earlier result (Image, Image Enlarge, Cut Out, Colorize or Blur Background) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
     if (choice.isUploading()) {
       webui.announce(UPLOAD_WAIT_TEXT);
@@ -774,12 +780,20 @@
     byId('image-reuse-note').hidden = true;
   }
 
+  // Shows and announces a sentence under the description, after one already shown.
+  function addReuseNote(text) {
+    var note = byId('image-reuse-note');
+    note.textContent = (note.hidden ? '' : note.textContent + ' ') + text;
+    note.hidden = false;
+    webui.announce(text);
+  }
+
   function imageName(output) {
     return webui.taskScreen.excerpt(output.settings && output.settings.prompt, 60) || 'Earlier image';
   }
 
   // settings.source of an image made from a picture: {kind: 'upload', name} or
-  // {kind: 'image' | 'upscale' | 'cutout', id}; null otherwise.
+  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; null otherwise.
   function pictureSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
@@ -798,7 +812,8 @@
     return Boolean(output.settings && output.settings.mask);
   }
 
-  var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out' };
+  var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
+    blur: 'a blurred image' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {
@@ -882,6 +897,7 @@
     defaults = entry.defaults || {};
     renderSizes(entry);
     renderSamplers();
+    styles.setLimits(limits.styles);
     if (limits.start_image) {
       strengthDefault.setDefault(strengthPercent(limits.start_image.strength_default));
       showStrength();
@@ -919,7 +935,9 @@
       karrasSampler: karrasSampler,
       highRes: highResSwitch.checked,
       highResScale: chosenHighResScale,
-      strength: chosenStrength()
+      strength: chosenStrength(),
+      style: styles.chosen(),
+      styleStrength: styles.strength()
     });
   }
 
@@ -951,12 +969,19 @@
       strengthDefault.setChosen(strengthPercent(values.strength));
       showStrength();
     }
+    if (typeof values.styleStrength === 'number' && values.styleStrength > 0) {
+      styles.setStrength(values.styleStrength);
+    }
+    if (values.style !== undefined) {
+      styles.choose(values.style, Boolean(values.isStyleReused));
+    }
     if (limits) {
       renderSamplers();
       renderHighRes();
       choice.render();
     }
-    advanced.write(values, negativeBox.value.trim() !== '' || chosenSampler !== '' || karrasOverride !== null);
+    advanced.write(values, negativeBox.value.trim() !== '' || chosenSampler !== '' || karrasOverride !== null ||
+      styles.chosen() !== null);
   }
 
   function validate(values) {
@@ -1034,6 +1059,10 @@
     if (mode === 'start') {
       body.strength = values.strength;
     }
+    var style = styles.requestValue();
+    if (style) {
+      body.style = style;
+    }
     advanced.addToBody(values, body);
     return mode === 'draw' ? body : choice.sourceBody().then(function (source) {
       return Object.assign(source, body);
@@ -1099,12 +1128,15 @@
       karrasSampler: info.sampler || '',
       reusedSamplerName: info.sampler_name || '',
       strength: settings.strength,
+      style: settings.style || null,
+      styleStrength: settings.style ? settings.style.strength : undefined,
+      isStyleReused: Boolean(settings.style),
       seedMode: Number.isInteger(info.seed) ? 'fixed' : 'random',
       seed: Number.isInteger(info.seed) ? info.seed : ''
     };
   }
 
-  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s", after the pictureSourceText of one;
+  // "512 × 512 · 25 steps · DPM++ 2M Karras · style Ink (0.8) · took 1 min 12 s", after the pictureSourceText of one;
   // a high res fix adds its first size: "768 × 768 (high res fix from 512 × 512)".
   function detailText(output) {
     var info = output.info || {};
@@ -1119,6 +1151,9 @@
     }
     if (info.sampler_name) {
       parts.push(info.sampler_name + (info.karras_sigmas ? ' Karras' : ''));
+    }
+    if (settings.style) {
+      parts.push('style ' + settings.style.name + ' (' + settings.style.strength + ')');
     }
     if (typeof info.elapsed_seconds === 'number') {
       parts.push(webui.taskScreen.tookText(info.elapsed_seconds));
@@ -1247,6 +1282,14 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    onRefused: function (body, error) {
+      // Another style chosen while the picture was being sent stays chosen.
+      if (error.code !== 'style_unknown' || !styles.dropUnknown(body.style.id)) {
+        return '';
+      }
+      return 'This style is no longer on the server, so Style was set to None. Choose another style, or press' +
+        ' Generate to make the image without one.';
+    },
     batchBodies: batchBodies,
     batchPartName: 'Image',
     settingsFromOutput: settingsFromOutput,

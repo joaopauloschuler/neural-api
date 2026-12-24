@@ -48,11 +48,11 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..7] of string = ('chat', 'speech', 'music', 'image',
-    'upscale', 'transcribe', 'cutout', 'classify');
+  csWebUITaskNames: array[0..9] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true, true, true);
+    false, false, false, true, true, true, true, true, true);
   // The task and catalogue "family" of the image classifiers the user trains
   // (uwebuiclassifiers).
   csWebUIClassifyTask = 'classify';
@@ -102,6 +102,10 @@ const
   csWebUIWhisperFamily = 'whisper';
   // The catalogue "family" of the Cut Out feature (uwebuicutout).
   csWebUIRVMFamily = 'rvm';
+  // The catalogue "family" of the Colorize feature (uwebuicolorize).
+  csWebUIDDColorFamily = 'ddcolor';
+  // The catalogue "family" of the Blur Background feature (uwebuiblur).
+  csWebUIDepthAnythingV2Family = 'depth_anything_v2';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -638,6 +642,9 @@ function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
 function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
 // The "limits" of a speech entry: max_text_chars, speed_min, speed_max.
 function SpeechLimitsJSON(): TJSONObject;
+// glibc keeps what the compute thread freed (the read weights, the nets of the
+// last size) in its arenas; malloc_trim, looked up so musl libc still links.
+procedure ReturnFreedHostMemory();
 // True when Node is a JSON number from Low to High, whole when IsWhole.
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
@@ -707,6 +714,10 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
+// The job error when the loader of Name raised E: too little memory is never
+// worded as damaged files. SmallerText: the advice when memory ran out.
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
 // The two sentences of a bundled or trained entry whose file is missing or
 // damaged (a trained one's record: the registered problem, read again).
 function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
@@ -775,7 +786,8 @@ implementation
 
 uses
   {$IFDEF UNIX}Unix,{$ENDIF}
-  Math, md5, uwebuiuploads;
+  Math, md5, uwebuiuploads
+  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
 
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
@@ -971,6 +983,25 @@ begin
     'speed_min', csWebUISpeechMinSpeed, 'speed_max', csWebUISpeechMaxSpeed]);
 end;
 
+procedure ReturnFreedHostMemory();
+{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
+type
+  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
+var
+  LibC: TLibHandle;
+  MallocTrim: TMallocTrim;
+begin
+  LibC := LoadLibrary('libc.so.6');
+  if LibC = NilHandle then exit;
+  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
+  if Assigned(MallocTrim) then MallocTrim(0);
+  UnloadLibrary(LibC);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
 begin
@@ -993,13 +1024,15 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..8, 0..2] of string = (
+  csWebUITaskFamilies: array[0..10, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
     ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''),
+    ('colorize', csWebUIDDColorFamily, ''),
+    ('blur', csWebUIDepthAnythingV2Family, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
@@ -1487,6 +1520,21 @@ begin
   else
     Result := Result + 'If its files are damaged, delete it on the Models' +
       ' screen and download it again.';
+end;
+
+function CheckpointLoadExceptionText(const Name: string; E: Exception;
+  const SmallerText: string): string;
+begin
+  if E is EOutOfMemory then
+    Result := 'The server ran out of memory while loading ' + Name + '. ' +
+      SmallerText
+  else if E is EAccessViolation then
+    // Code that does not check an allocation meets a nil pointer.
+    Result := Name + ' could not be loaded: the program hit an internal error' +
+      ' (Access violation). Too little free memory can cause this. Free some' +
+      ' memory or choose a smaller model, then try again.'
+  else
+    Result := CheckpointLoadFailureText(Name, E.Message);
 end;
 
 function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;

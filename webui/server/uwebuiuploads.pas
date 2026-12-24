@@ -349,7 +349,7 @@ type
     IsUpload: boolean;
   end;
 
-// "name" and "upload" or "output" ({"kind": "image"|"upscale"|"cutout", "id"})
+// "name" and "upload" or "output" ({"kind": one of csImageSourceKinds, "id"})
 // into Settings.source; takes the upload last. IsCheckOnly: takes and adds nothing.
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
@@ -380,9 +380,17 @@ procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
+// ReadImageSource split into Color (W, H, 3) and Alpha (W, H, 1) of 0..255;
+// HasAlpha: a pixel is not opaque.
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
 // Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
 // model whose pictures have no transparency.
 procedure LayImageOverWhite(Image: TNNetVolume);
+// Color (W, H, 3) and, if HasAlpha, Alpha (W, H, 1) of 0..255 into the PNG
+// FileName; adds "width", "height" and "has_alpha" to Info.
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
 
 type
   // A job whose input is one file of CheckImageSourceRequest (Image Enlarge,
@@ -400,8 +408,7 @@ type
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; override;
     function EngineSettingKinds(): TWebUIEngineSettingSet; override;
-    // ReadImageSource into InputName ('': the "input" companion), split into
-    // Color (W, H, 3) and Alpha (W, H, 1) of 0..255; HasAlpha: a pixel not opaque.
+    // ReadSplitImage of the job's source, InputName '': the "input" companion.
     procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
       out HasAlpha: boolean; const InputName: string = '');
     procedure Finished(); override;
@@ -2088,7 +2095,8 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..2] of string = ('image', 'upscale', 'cutout');
+  csImageSourceKinds: array[0..4] of string = ('image', 'upscale', 'cutout',
+    'colorize', 'blur');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2282,6 +2290,8 @@ begin
   if Kind = 'upload' then Result := Source.Get('name', 'image')
   else if Kind = 'image' then Result := 'image from Image'
   else if Kind = 'cutout' then Result := 'cut-out image'
+  else if Kind = 'colorize' then Result := 'colorized image'
+  else if Kind = 'blur' then Result := 'blurred image'
   else Result := 'enlarged image';
 end;
 
@@ -2368,6 +2378,21 @@ begin
   end;
 end;
 
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
+var
+  Image: TNNetVolume;
+begin
+  Image := TNNetVolume.Create;
+  try
+    ReadImageSource(Source, Image, InputName);
+    SplitColorAndAlpha(Image, Color, Alpha);
+  finally
+    Image.Free;
+  end;
+  HasAlpha := Alpha.GetMin() < 255;
+end;
+
 procedure LayImageOverWhite(Image: TNNetVolume);
 var
   Color, Alpha: TNNetVolume;
@@ -2391,6 +2416,27 @@ begin
     Color.Free;
     Alpha.Free;
   end;
+end;
+
+procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
+  const FileName: string; Info: TJSONObject);
+var
+  Merged: TNNetVolume;
+begin
+  if HasAlpha then
+  begin
+    Merged := TNNetVolume.Create;
+    try
+      MergeColorAndResizedAlpha(Color, Alpha, Merged);
+      SaveImageFromVolumeIntoPNGFile(Merged, FileName);
+    finally
+      Merged.Free;
+    end;
+  end
+  else SaveImageFromVolumeIntoPNGFile(Color, FileName);
+  Info.Add('width', Color.SizeX);
+  Info.Add('height', Color.SizeY);
+  Info.Add('has_alpha', HasAlpha);
 end;
 
 { TWebUIImageSourceJob }
@@ -2448,19 +2494,11 @@ end;
 
 procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;
   out HasAlpha: boolean; const InputName: string);
-var
-  Image: TNNetVolume;
 begin
-  Image := TNNetVolume.Create;
-  try
-    if InputName = '' then
-      ReadImageSource(FSource, Image, CompanionTempName('input.png'))
-    else ReadImageSource(FSource, Image, InputName);
-    SplitColorAndAlpha(Image, Color, Alpha);
-  finally
-    Image.Free;
-  end;
-  HasAlpha := Alpha.GetMin() < 255;
+  if InputName = '' then
+    ReadSplitImage(FSource, Color, Alpha, HasAlpha,
+      CompanionTempName('input.png'))
+  else ReadSplitImage(FSource, Color, Alpha, HasAlpha, InputName);
 end;
 
 { TWebUIImageSourceFeature }

@@ -454,8 +454,7 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, ncapproval, neuraldatasets, neuralhftokenizer, neuralimageresize
-  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
+  Math, ncapproval, neuraldatasets, neuralhftokenizer, neuralimageresize;
 
 const
   // The mask's file in the settings of a new TWebUIImageStartJob, which takes
@@ -523,27 +522,6 @@ begin
       if IsMarked then Result := true;
     end;
 end;
-
-// glibc keeps what the compute thread freed (the read weights, the nets of the
-// last size) in its arena; malloc_trim, looked up so musl libc still links.
-procedure ReturnFreedHostMemory();
-{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
-type
-  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
-var
-  LibC: TLibHandle;
-  MallocTrim: TMallocTrim;
-begin
-  LibC := LoadLibrary('libc.so.6');
-  if LibC = NilHandle then exit;
-  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
-  if Assigned(MallocTrim) then MallocTrim(0);
-  UnloadLibrary(LibC);
-end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
 
 // "prompt" (refused with EmptyText or TooLongFormat) and "negative_prompt" of
 // an image request; false with the refusal.

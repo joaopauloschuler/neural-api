@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
   uwebuipicturetransform,
@@ -1414,7 +1414,21 @@ begin
   Inc(Count);
 end;
 
+const
+  // What follows the model's name when its load ends in an access violation.
+  csAccessViolationText = ' could not be loaded: the program hit an internal' +
+    ' error (Access violation). Too little free memory can cause this. Free' +
+    ' some memory or choose a smaller model, then try again.';
+
 type
+  // A load whose first engine notice raises FailureClass.
+  TFailingChatLoadJob = class(TWebUIChatLoadJob)
+  protected
+    procedure NoticeToPhase(const S: string); override;
+  public
+    FailureClass: ExceptClass;
+  end;
+
   // A TWebUIGenerateJob with a stand-in loader and generator: StepCount
   // steps through ReportStep, then a short file; FailAtStep > 0 raises there.
   TDummyGenerateJob = class(TWebUIGenerateJob)
@@ -1427,10 +1441,18 @@ type
     StepCount, FailAtStep: integer;
     FailLoad: boolean;
     TempFileSeen: boolean;
-    // EOutOfMemory in the load or at that step; a read failure at that step.
-    IsLoadOutOfMemory: boolean;
+    // The class of a failure in the load (nil: none).
+    LoadFailureClass: ExceptClass;
+    // EOutOfMemory at that step; a read failure at that step, an
+    // EAccessViolation when IsReadAccessViolation.
+    IsReadAccessViolation: boolean;
     OutOfMemoryAtStep, ReadFailAtStep: integer;
   end;
+
+procedure TFailingChatLoadJob.NoticeToPhase(const S: string);
+begin
+  raise FailureClass.Create('dummy load failure');
+end;
 
 function TDummyGenerateJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
   TWebUILoadedCheckpoint;
@@ -1438,7 +1460,8 @@ begin
   if FailLoad then
     raise Exception.Create('Gen Music could not be loaded (dummy). Delete it' +
       ' and download it again.');
-  if IsLoadOutOfMemory then raise EOutOfMemory.Create('Out of memory');
+  if LoadFailureClass <> nil then
+    raise LoadFailureClass.Create('dummy load failure');
   AddPhase('Reading dummy weights');
   Result := TWebUILoadedCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
 end;
@@ -1461,6 +1484,8 @@ begin
       if StepIndex = ReadFailAtStep then
       begin
         FIsReadingWeights := true;
+        if IsReadAccessViolation then
+          raise EAccessViolation.Create('Access violation');
         raise Exception.Create('dummy read failure');
       end;
       ReportStep(StepIndex / StepCount, StepIndex, StepCount, '');
@@ -1510,7 +1535,41 @@ type
     // POST /api/uploads of Bytes (Path: the sound route); the upload id or ''.
     function PostUpload(const Bytes: string;
       const Path: string = csWebUIUploadsPath): string;
+    // Submits RequestBody to Path and waits until the job ends in State; Phases
+    // gets its phases, error and title, Output its result.output (or nil).
+    function RunJob(const Path, RequestBody, State: string; out JobId: integer;
+      out Output: TJSONObject; out Phases: string): boolean;
+    // GET URL into Image (W, H, 4 of 0..255).
+    function LoadPicture(const URL: string; Image: TNNetVolume): boolean;
   end;
+
+function TGenerateTestServer.RunJob(const Path, RequestBody, State: string;
+  out JobId: integer; out Output: TJSONObject; out Phases: string): boolean;
+begin
+  JobId := Submit(Path, RequestBody);
+  Result := (JobId > 0) and WaitJob(JobId, State, 30000);
+  Output := nil;
+  if State = 'done' then
+  begin
+    Output := OutputOfJob();
+    Result := Result and (Output <> nil);
+  end;
+  Phases := '';
+  if JobObject <> nil then
+    Phases := JobObject.Arrays['phases'].AsJSON + ' ' +
+      JobObject.Get('error', '') + ' ' + JobObject.Get('title', '');
+end;
+
+function TGenerateTestServer.LoadPicture(const URL: string;
+  Image: TNNetVolume): boolean;
+var
+  Body, FileName: string;
+begin
+  Body := Call('GET', URL, '');
+  FileName := Handler.Options.DataDir + '/served.png';
+  SaveTextFile(FileName, Body);
+  Result := (Code = 200) and LoadImageFromFileIntoVolume(FileName, Image, true);
+end;
 
 constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
   Catalogue: TWebUICheckpointCatalogue; const ChatArgs: TStringArray);
@@ -2708,13 +2767,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'cutout') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'blur') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), cutout last; Qwen3 has' +
+        ' pictures and sounds), blur last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -5617,6 +5676,67 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A load of tiny-chat-2 whose engine raises FailureClass fails with Wanted
+    // and empties the slot.
+    procedure CheckFailedChatLoad(FailureClass: ExceptClass; const Wanted: string);
+    var
+      LoadJob: TFailingChatLoadJob;
+      StateName, LoadedId: string;
+    begin
+      LoadJob := TFailingChatLoadJob.Create('chat-load', 'Failing load',
+        Catalogue, JobSystem.CheckpointSlot, Catalogue.FindById('tiny-chat-2'),
+        Handler.EngineSettings);
+      LoadJob.FailureClass := FailureClass;
+      JobSystem.SubmitHeld(LoadJob);
+      LoadJob.WaitUntilFinished(30000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((LoadJob.State = wjsFailed) and (LoadJob.ErrorText() = Wanted) and
+        (StateName = 'empty'), 'chat: ' + FailureClass.ClassName + ' in the' +
+        ' load empties the slot and fails with: ' + LoadJob.ErrorText());
+      LoadJob.Release();
+    end;
+
+    // The sentence of each kind of failed load; then a load that works.
+    procedure CheckFailedChatLoads();
+    var
+      LoadJob: TWebUIChatLoadJob;
+      ModelFile, WeightsText: string;
+    begin
+      CheckFailedChatLoad(EOutOfMemory, 'The server ran out of memory while' +
+        ' loading Tiny Chat Two. Free some memory or choose a smaller model.');
+      CheckFailedChatLoad(EAccessViolation, 'Tiny Chat Two' +
+        csAccessViolationText);
+      CheckFailedChatLoad(EStreamError, 'Tiny Chat Two could not be loaded' +
+        ' (dummy load failure). If its files are damaged, delete it on the' +
+        ' Models screen and download it again.');
+      ModelFile := HubLocalPath('test/tiny-chat-2', 'model.safetensors');
+      WeightsText := FileBytes(ModelFile);
+      SaveBytes(ModelFile, Copy(WeightsText, 1, Length(WeightsText) div 2));
+      try
+        LoadJob := TWebUIChatLoadJob.Create('chat-load', 'Truncated load',
+          Catalogue, JobSystem.CheckpointSlot,
+          Catalogue.FindById('tiny-chat-2'), Handler.EngineSettings);
+        JobSystem.SubmitHeld(LoadJob);
+        LoadJob.WaitUntilFinished(30000);
+        Check((LoadJob.State = wjsFailed) and
+          (Pos('Tiny Chat Two could not be loaded (', LoadJob.ErrorText()) = 1) and
+          (Pos('). If its files are damaged, delete it on the Models screen' +
+          ' and download it again.', LoadJob.ErrorText()) > 0),
+          'chat: a truncated weights file keeps the damaged-files advice: ' +
+          LoadJob.ErrorText());
+        LoadJob.Release();
+      finally
+        SaveBytes(ModelFile, WeightsText);
+      end;
+      LoadJob := TWebUIChatLoadJob.Create('chat-load', 'Load', Catalogue,
+        JobSystem.CheckpointSlot, Catalogue.FindById('tiny-chat-2'),
+        Handler.EngineSettings);
+      JobSystem.SubmitHeld(LoadJob);
+      Check(LoadJob.WaitUntilFinished(30000) and (LoadJob.State = wjsDone),
+        'chat: the load after the failed ones works ' + LoadJob.ErrorText());
+      LoadJob.Release();
+    end;
+
     // Puts deeply nested JSON into FileName of tiny-chat-2, asks for its chat
     // defaults and its load, then restores the file.
     procedure CheckNestedModelFile(const FileName: string);
@@ -5855,6 +5975,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
       for FilePos := 0 to High(csNestedFiles) do
         CheckNestedModelFile(csNestedFiles[FilePos]);
+      CheckFailedChatLoads();
 
       // Attachments: the catalogue field, the files' answer, the refusals.
       Check((Pos('field "attachments" belongs to a "chat" entry.',
@@ -7388,6 +7509,207 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // TWebUIOutputStore.ReplaceItemFiles: replace, restore, and a failure at each
+  // step before the sidecar. A folder with a file's name makes its writing fail.
+  procedure CorrectedOutputChecks();
+  var
+    TempRoot, Id, Dir, Facts: string;
+    Store: TWebUIOutputStore;
+    Item, Info: TJSONObject;
+    Status: integer;
+    ErrorCode, ErrorText: string;
+    IsKeepLimitReached: boolean;
+
+    function Replace(Revision: integer; const Text: string): TWebUICorrectionResult;
+    var
+      Files: TWebUICorrectedFiles;
+    begin
+      Files := nil;
+      if Text <> '' then
+      begin
+        SetLength(Files, 2);
+        Files[0].Name := '';
+        Files[0].Extension := 'txt';
+        Files[0].Text := Text;
+        Files[1].Name := 'vtt';
+        Files[1].Extension := 'vtt';
+        Files[1].Text := 'vtt of ' + Text;
+      end;
+      Result := Store.ReplaceItemFiles('transcript', Id, Revision, Files,
+        Text, Item, IsKeepLimitReached);
+      FreeAndNil(Item);
+    end;
+
+    procedure PublishTranscript(const Text: string);
+    var
+      Companions: TWebUIOutputCompanions;
+    begin
+      Id := Store.AllocateId('transcript');
+      WriteTextFile(Store.TempFileName('transcript', Id, 'txt'), Text);
+      WriteTextFile(Store.TempFileName('transcript', Id, 'vtt'), 'subtitles');
+      SetLength(Companions, 1);
+      Companions[0].Name := 'vtt';
+      Companions[0].Extension := 'vtt';
+      Store.Publish('transcript', Id, 'txt', '', '', nil, Info, Companions).Free;
+    end;
+
+    procedure SetKept(IsKept: boolean);
+    begin
+      Store.SetKeptByUser('transcript', Id, IsKept, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+    end;
+
+    // "kept" or "free", with " limit" when the last Replace met the limit of Keep.
+    function KeepFacts(): string;
+    var
+      Stored: TJSONObject;
+    begin
+      Stored := Store.ItemJSON('transcript', Id);
+      if Stored = nil then Exit('none');
+      Result := BoolToStr(Stored.Get('kept_by_user', false), 'kept', 'free') +
+        BoolToStr(IsKeepLimitReached, ' limit', '');
+      Stored.Free;
+    end;
+
+    // "<revision> <corrected> <text>/<vtt text>/<bytes>/<preview> <file names>".
+    function ItemFacts(): string;
+    var
+      Stored: TJSONObject;
+      MainText, CompanionText: string;
+      IsCorrected: boolean;
+    begin
+      Stored := Store.ItemWithTexts('transcript', Id, 'vtt', MainText,
+        CompanionText);
+      if Stored = nil then Exit('none');
+      Result := IntToStr(OutputRevision(Stored, IsCorrected)) + ' ';
+      Result := Result + BoolToStr(IsCorrected, 'corrected', 'original') + ' ' +
+        Trim(MainText) + '/' + Trim(CompanionText) + '/' +
+        IntToStr(Stored.Get('bytes', 0)) + '/' +
+        Stored.Objects['info'].Get('preview', '') + ' ' +
+        StringReplace(FilesIn(Dir, ''), Id, '', [rfReplaceAll]);
+      Stored.Free;
+    end;
+
+    // The store holds 4 items, of which 2 can be marked Keep.
+    procedure KeepChecks();
+    var
+      FirstId, KeepSteps: string;
+      ItemPos: integer;
+    begin
+      PublishTranscript('first');
+      CreateDir(Dir + Id + '.json.tmp');
+      Check((Replace(0, 'fixed') = wcrNotSaved) and (KeepFacts() = 'free') and
+        (Pos('0 original first/', ItemFacts()) = 1), 'outputs: a correction' +
+        ' whose sidecar fails changes neither the text nor Keep');
+      RemoveDir(Dir + Id + '.json.tmp');
+      Replace(0, '');
+      KeepSteps := KeepFacts();
+      Replace(0, 'fixed');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Replace(1, '');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      SetKept(false);
+      Replace(2, 'again');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Replace(3, '');
+      KeepSteps := KeepSteps + ',' + KeepFacts();
+      Check(KeepSteps = 'free,kept,kept,free,free', 'outputs: only the first' +
+        ' correction marks Keep, and a restore leaves the mark: ' + KeepSteps);
+      Store.Delete('transcript', Id);
+
+      PublishTranscript('first');
+      FirstId := Id;
+      Replace(0, 'fixed');
+      for ItemPos := 1 to 5 do PublishTranscript('later');
+      Id := FirstId;
+      Check((KeepFacts() = 'kept') and (Pos('1 corrected fixed/', ItemFacts()) = 1),
+        'outputs: newer outputs do not push out a corrected one: ' + ItemFacts());
+      PublishTranscript('second');
+      SetKept(true);
+      PublishTranscript('third');
+      Check((Replace(0, 'fixed') = wcrDone) and (KeepFacts() = 'free limit') and
+        (Pos('1 corrected fixed/', ItemFacts()) = 1), 'outputs: at the limit of' +
+        ' Keep a correction is saved without the mark');
+      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'free'),
+        'outputs: a second correction does not ask for Keep');
+      Id := FirstId;
+      Check((Replace(1, 'again') = wcrDone) and (KeepFacts() = 'kept'),
+        'outputs: a kept output stays kept at the limit');
+    end;
+
+  const
+    csOriginal = 'first/subtitles/6/first ';
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-corrected-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 4);
+    Info := TJSONObject.Create(['preview', 'first']);
+    try
+      Dir := Store.KindDir('transcript');
+      PublishTranscript('first');
+      SetKept(true);
+      Facts := ItemFacts();
+      // A failure at the first file, at the second file and at the sidecar.
+      CreateDir(Dir + Id + '.r1.txt');
+      Check((Replace(0, 'fixed') = wcrNotSaved) and (ItemFacts() = Facts),
+        'outputs: a correction whose first file fails changes nothing: ' + Facts);
+      RemoveDir(Dir + Id + '.r1.txt');
+      CreateDir(Dir + Id + '.r1.vtt');
+      Check((Replace(0, 'fixed') = wcrNotSaved) and (ItemFacts() = Facts),
+        'outputs: a correction whose second file fails leaves the old files');
+      RemoveDir(Dir + Id + '.r1.vtt');
+      CreateDir(Dir + Id + '.json.tmp');
+      Check((Replace(0, 'fixed') = wcrNotSaved) and (ItemFacts() = Facts),
+        'outputs: a correction whose sidecar fails leaves the old files');
+      RemoveDir(Dir + Id + '.json.tmp');
+      Check((Copy(Facts, 1, 11 + Length(csOriginal)) = '0 original ' + csOriginal) and
+        (Replace(1, 'fixed') = wcrStale) and (Replace(0, '') = wcrDone) and
+        (ItemFacts() = Facts), 'outputs: another revision is refused, and' +
+        ' restoring original files changes nothing: ' + Facts);
+      Check(Replace(0, 'fixed') = wcrDone, 'outputs: a correction is saved');
+      Facts := ItemFacts();
+      Check((Pos('1 corrected fixed/vtt of fixed/5/fixed ', Facts) = 1) and
+        (Pos('.r1.txt', Facts) > 0) and (Pos('.r1.vtt', Facts) > 0),
+        'outputs: a correction has its own files, bytes and preview: ' + Facts);
+      Check((Replace(0, 'late') = wcrStale) and (Replace(1, 'again') = wcrDone),
+        'outputs: a stale correction is refused, a second one saved');
+      Facts := ItemFacts();
+      Check((Pos('2 corrected again/vtt of again/5/again ', Facts) = 1) and
+        (Pos('.r1.', Facts) = 0) and FileExists(Dir + Id + '.txt') and
+        FileExists(Dir + Id + '.vtt'), 'outputs: a second correction deletes' +
+        ' the files of the first and keeps the original ones: ' + Facts);
+      CreateDir(Dir + Id + '.json.tmp');
+      Check((Replace(2, '') = wcrNotSaved) and (ItemFacts() = Facts),
+        'outputs: a failed restore leaves the corrected files');
+      RemoveDir(Dir + Id + '.json.tmp');
+      RenameFile(Dir + Id + '.txt', Dir + 'moved.txt');
+      Check((Replace(2, '') = wcrNotSaved) and FileExists(Dir + Id + '.r2.txt') and
+        (Pos('2 corrected again/', ItemFacts()) = 1), 'outputs: a restore' +
+        ' without the original file leaves the corrected files');
+      RenameFile(Dir + 'moved.txt', Dir + Id + '.txt');
+      Check(Replace(2, '') = wcrDone, 'outputs: the original files are restored');
+      Facts := ItemFacts();
+      Check((Pos('3 original ' + csOriginal, Facts) = 1) and
+        (Pos('.r2.', Facts) = 0), 'outputs: a restored item has its first' +
+        ' files, bytes and preview: ' + Facts);
+      Replace(3, 'last');
+      Item := Store.ItemJSON('transcript', Id);
+      Check((Item <> nil) and Item.Get('kept_by_user', false) and
+        (Item.Get('vtt_url', '') = '/files/transcript/' + Id + '.r4.vtt') and
+        Store.Delete('transcript', Id) and (FilesIn(Dir, '') = ''),
+        'outputs: Keep survives corrections, and Delete removes the original' +
+        ' and the corrected files: ' + FilesIn(Dir, ''));
+      FreeAndNil(Item);
+      Check((Replace(4, 'x') = wcrUnknownOutput) and (ItemFacts() = 'none'),
+        'outputs: a deleted item is not corrected');
+      KeepChecks();
+    finally
+      Info.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // A catalogue with one recommended entry per task: gen-music (family test,
   // on disk in the test cache), tiny-kokoro (the tiny Kokoro fixture) and absent ones.
   function OutputTestCatalogue(): TWebUICheckpointCatalogue;
@@ -7462,6 +7784,33 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Items := Store.ListJSON('music', 0, 100, Total);
       Result := Items.Count;
       FreeAndNil(Items);
+    end;
+
+    // A load of tiny-kokoro that raises FailureClass fails with Wanted and
+    // empties the slot; the next load works.
+    procedure CheckFailedLoad(FailureClass: ExceptClass; const Wanted: string);
+    var
+      StateName, LoadedId: string;
+    begin
+      Job := TDummyGenerateJob.Create('speech', 'Speak · x', Catalogue,
+        JobSystem.CheckpointSlot, Store, Catalogue.FindById('tiny-kokoro'),
+        nil, 'wav', 0);
+      Job.LoadFailureClass := FailureClass;
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = Wanted) and
+        (StateName = 'empty'), 'generate: ' + FailureClass.ClassName +
+        ' in the load empties the slot and fails with: ' + Job.ErrorText());
+      Job.Release();
+      Job := NewJob(1, 0);
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      JobSystem.CheckpointSlot.ReadState(StateName, LoadedId);
+      Check((Job.State = wjsDone) and (StateName = 'loaded') and
+        (LoadedId = 'gen-music'), 'generate: the load after ' +
+        FailureClass.ClassName + ' works ' + Job.ErrorText());
+      Job.Release();
     end;
 
   begin
@@ -7574,19 +7923,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "Unloaded Gen Music": ' + Job.ErrorText());
       Job.Release();
 
-      // Out of memory is never worded as a damaged download.
-      Job := TDummyGenerateJob.Create('speech', 'Speak · x', Catalogue,
-        JobSystem.CheckpointSlot, Store, Catalogue.FindById('tiny-kokoro'),
-        nil, 'wav', 0);
-      Job.IsLoadOutOfMemory := true;
-      JobSystem.SubmitHeld(Job);
-      Job.WaitUntilFinished(10000);
-      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'The server ran' +
-        ' out of memory while loading ' + Catalogue.FindById('tiny-kokoro').Name +
-        '. Choose smaller settings or a smaller model.'),
-        'generate: running out of memory in the load gives the memory sentence: ' +
-        Job.ErrorText());
-      Job.Release();
+      // Too little memory is never worded as a damaged download.
+      CheckFailedLoad(EOutOfMemory, 'The server ran out of memory while' +
+        ' loading Tiny Kokoro. Choose smaller settings or a smaller model.');
+      CheckFailedLoad(EAccessViolation, 'Tiny Kokoro' + csAccessViolationText);
+      CheckFailedLoad(EStreamError, 'Tiny Kokoro could not be loaded (dummy' +
+        ' load failure). If its files are damaged, delete it on the Models' +
+        ' screen and download it again.');
       Job := NewJob(3, 0);
       Job.OutOfMemoryAtStep := 2;
       JobSystem.SubmitHeld(Job);
@@ -7605,6 +7948,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' (dummy read failure)', Job.ErrorText()) = 1),
         'generate: a failure while the job reads weights gives the load' +
         ' sentence: ' + Job.ErrorText());
+      Job.Release();
+      Job := NewJob(3, 0);
+      Job.ReadFailAtStep := 2;
+      Job.IsReadAccessViolation := true;
+      JobSystem.SubmitHeld(Job);
+      Job.WaitUntilFinished(10000);
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'Gen Music' +
+        csAccessViolationText),
+        'generate: an access violation while the job reads weights gives the' +
+        ' internal error sentence: ' + Job.ErrorText());
       Job.Release();
     finally
       FreeAndNil(Snapshot);
@@ -14154,12 +14507,40 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // The lines of the transcript Text with the white space before each, after
+    // its cues went through a .vtt file; LineToDrop (from 0) is then emptied, and
+    // the transcript and its cues that remain follow. "/" is a line break.
+    function CorrectedText(const Text: string; IsUnspaced: boolean;
+      LineToDrop: integer = -1): string;
+    var
+      Cues, ParsedCues: TWebUITimedTexts;
+      Separators: TStringArray;
+      CuePos: integer;
+      Subtitles: string;
+    begin
+      Subtitles := VttText(GroupSubtitleCues(ShareTimeOverText(Text, 6, IsUnspaced)));
+      if not ParseVttText(Subtitles, Cues) then Exit('no cues');
+      if not SplitTextAtCues(Text + #10, Cues, Separators) then Exit('no match');
+      Result := '';
+      for CuePos := 0 to High(Cues) do
+        Result := Result + '[' + Separators[CuePos] + ']' + Cues[CuePos].Text;
+      ParsedCues := Copy(Cues);
+      if (JoinCueLines(ParsedCues, Separators) <> Text + #10) or
+        (VttText(ParsedCues) <> Subtitles) then
+        Result := Result + ' (unchanged lines gave another transcript)';
+      if LineToDrop < 0 then exit;
+      Cues[LineToDrop].Text := '';
+      Result := Result + '|' + StringReplace(JoinCueLines(Cues, Separators), #10,
+        '/', [rfReplaceAll]) + '|' + IntToStr(Length(Cues));
+    end;
+
   const
     csNi = #$E4#$BD#$A0;           // one Chinese character
     csFullStop = #$E3#$80#$82;     // the ideographic full stop
   var
     Text: string;
     WordPos: integer;
+    Lines: TStringArray;
   begin
     Text := NarrowedText(0) + '|' + NarrowedText(0.02) + '|' + NarrowedText(0.2);
     Check(Text = '1.45-2.05 2.50-3.00|1.45-2.05 2.50-3.00|0.50-2.50 2.50-3.00',
@@ -14217,6 +14598,51 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Check(Text = 'WEBVTT'#10#10'01:01:01.001 --> 01:01:02.500'#10'a&lt;b &amp;' +
       ' --&gt; c'#10#10'01:01:04.000 --> 01:01:05.250'#10'caf'#$C3#$A9#10#10,
       'subtitles: the VTT text escapes & < >: ' + Text);
+    Check(ParseVttText(Text, Words) and (Length(Words) = 2) and
+      (Words[0].Text = 'a<b & --> c') and (Abs(Words[0].StartSeconds - 3661.001) <
+      1e-6) and (Abs(Words[0].EndSeconds - 3662.5) < 1e-6) and
+      (VttText(Words) = Text) and
+      ParseVttText('WEBVTT'#10#10'00:00:00.000 --> 00:00:01.000'#10'&amp;lt;'#10#10,
+      Words) and (Words[0].Text = '&lt;'), 'subtitles: ParseVttText reads what' +
+      ' VttText writes, & < > and an arrow included');
+    Check(not ParseVttText('', Words) and not ParseVttText('WEBVTT'#10#10, Words) and
+      not ParseVttText(Text + 'NOTE x'#10#10, Words) and
+      not ParseVttText(StringReplace(Text, '01:01:04', '01:61:04', []), Words) and
+      not ParseVttText(StringReplace(Text, ' --> ', ' -> ', []), Words) and
+      not ParseVttText(StringReplace(Text, #10, #13#10, [rfReplaceAll]), Words),
+      'subtitles: ParseVttText refuses every other text');
+    Words := nil;
+    Text := CorrectedText('Hello  there. How are <you> & me? Fine.', false, 1);
+    Check(Text = '[]Hello  there.[ ]How are <you> & me?[ ]Fine.|' +
+      'Hello  there. Fine./|2', 'subtitles: an English transcript in lines,' +
+      ' then without the second one: ' + Text);
+    Text := CorrectedText(csNi + csNi + csFullStop + csNi + 'iPhone 15' + csNi +
+      csFullStop + csNi, true, 0);
+    Check(Text = '[]' + csNi + csNi + csFullStop + '[]' + csNi + 'iPhone 15' +
+      csNi + csFullStop + '[]' + csNi + '|' + csNi + 'iPhone 15' + csNi +
+      csFullStop + csNi + '/|2', 'subtitles: an unspaced transcript with' +
+      ' "iPhone 15" in lines, then without the first one: ' + Text);
+    Text := CorrectedText('Go. ' + DupeString('x', 60) + ' now', false);
+    Check(StringReplace(StringReplace(Text, '[', '', [rfReplaceAll]), ']', '',
+      [rfReplaceAll]) = 'Go. ' + DupeString('x', 60) + ' now',
+      'subtitles: a word of 60 characters stays whole: ' + Text);
+    AddWord('one', 0, 1);
+    Check(not SplitTextAtCues('one two', Words, Lines) and
+      not SplitTextAtCues('on', Words, Lines) and
+      not SplitTextAtCues('One', Words, Lines) and
+      SplitTextAtCues(' one'#10, Words, Lines), 'subtitles: cues that do not' +
+      ' hold exactly the text do not match it');
+    SetLength(Words, 0);
+    AddWord('a', 0, 1);
+    AddWord('', 1, 2);
+    AddWord(DupeString('long ', 20) + '-->' + DupeString(' ', 60) + 'b', 2, 3);
+    Text := JoinCueLines(Words, [' ', ' ', '']);
+    Check((Text = 'a ' + DupeString('long ', 20) + '-->' + DupeString(' ', 60) +
+      'b'#10) and (Length(Words) = 2) and (Pos(#10 + 'long long long long long' +
+      ' long long long'#10'long long long long long long long long'#10'long' +
+      ' long long long '#$E2#$86#$92' b'#10#10, SrtText(Words)) > 0) and
+      SplitTextAtCues(Text, Words, Lines), 'subtitles: a dropped line leaves' +
+      ' its space, and a long line takes three subtitle lines: ' + Text);
   end;
 
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
@@ -14363,6 +14789,193 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Server.JobObject <> nil then
         Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
           Server.JobObject.Get('error', '');
+    end;
+
+    // GET and POST /api/transcribe/<id>/lines on a made-up transcript.
+    procedure LineChecks();
+    var
+      Id, LinesPath, Answer, Codes, SrtURL: string;
+      Cues: TWebUITimedTexts;
+      Companions: TWebUIOutputCompanions;
+      SectionInfo, Edited: TJSONObject;
+      KeptIds: TStringList;
+      IsLimitTold: boolean;
+
+      // Marks new transcripts Keep until the limit refuses one.
+      procedure FillKeep();
+      var
+        Item: TJSONObject;
+        NewId, ErrorCode, ErrorText: string;
+        Status: integer;
+        IsKept: boolean;
+      begin
+        repeat
+          NewId := Server.Store.AllocateId('transcript');
+          SaveTextFile(Server.Store.TempFileName('transcript', NewId, 'txt'), 'x');
+          Server.Store.Publish('transcript', NewId, 'txt', '', '', nil, SectionInfo).Free;
+          KeptIds.Add(NewId);
+          IsKept := Server.Store.SetKeptByUser('transcript', NewId, true, Item,
+            Status, ErrorCode, ErrorText);
+          Item.Free;
+        until not IsKept;
+      end;
+
+      function PublishTranscript(const Text: string): string;
+      begin
+        Result := Server.Store.AllocateId('transcript');
+        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'txt'), Text);
+        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'srt'), SrtText(Cues));
+        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'vtt'), VttText(Cues));
+        Server.Store.Publish('transcript', Result, 'txt', '', '', nil,
+          SectionInfo, Companions).Free;
+      end;
+
+      // "<revision> <is_corrected> <start>=<text>|..." of the transcript.
+      function LinesText(): string;
+      var
+        Reply: TJSONObject;
+        LinePos: integer;
+      begin
+        Reply := ParseJSONObject(Server.Call('GET', LinesPath, ''));
+        if (Reply = nil) or (Reply.Find('lines') = nil) then Exit('none');
+        Result := Format('%d %s ', [Reply.Get('revision', -1),
+          BoolToStr(Reply.Get('is_corrected', false), 'corrected', 'original')]);
+        for LinePos := 0 to Reply.Arrays['lines'].Count - 1 do
+          Result := Result + Format('%.2f=%s|', [Reply.Arrays['lines'].Objects[
+            LinePos].Get('start_seconds', 0.0), Reply.Arrays['lines'].Objects[
+            LinePos].Get('text', '')]);
+        Reply.Free;
+      end;
+
+      // POST of RequestBody; Edited gets the answer's "output" or nil.
+      function Save(const RequestBody: string): boolean;
+      var
+        Reply: TJSONObject;
+      begin
+        FreeAndNil(Edited);
+        Answer := Server.Call('POST', LinesPath, RequestBody);
+        Reply := ParseJSONObject(Answer);
+        if (Reply <> nil) and (Reply.Find('output') <> nil) then
+          Edited := TJSONObject(Reply.Extract('output'));
+        IsLimitTold := (Reply <> nil) and Reply.Get('keep_limit_reached', false);
+        Reply.Free;
+        Result := (Server.Code = 200) and (Edited <> nil);
+      end;
+
+    begin
+      Edited := nil;
+      KeptIds := TStringList.Create;
+      SectionInfo := TJSONObject.Create(['preview', 'Helo there. Bye now.']);
+      try
+        SetLength(Companions, 2);
+        Companions[0].Name := 'srt';
+        Companions[0].Extension := 'srt';
+        Companions[1].Name := 'vtt';
+        Companions[1].Extension := 'vtt';
+        SetLength(Cues, 3);
+        Cues[0].Text := 'Helo there.';
+        Cues[0].StartSeconds := 0.25;
+        Cues[0].EndSeconds := 1;
+        Cues[1].Text := 'Bye';
+        Cues[1].StartSeconds := 2;
+        Cues[1].EndSeconds := 3;
+        Cues[2].Text := 'now.';
+        Cues[2].StartSeconds := 4;
+        Cues[2].EndSeconds := 5;
+        Id := PublishTranscript('Another text'#10);
+        LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
+        Server.Call('GET', LinesPath, '');
+        Codes := IntToStr(Server.Code) + '|' + Server.Refusal(LinesPath,
+          '{"revision": 0, "lines": ["a", "b", "c"]}');
+        Id := PublishTranscript('Helo there. Bye now.'#10);
+        LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
+        Codes := Codes + '|' + Server.Refusal(csWebUITranscribePath +
+          '/nope/lines', '{"revision": 0, "restore": true}') + '|' +
+          Server.Refusal(csWebUITranscribePath + '/' + Id, '{}') + '|' +
+          Server.Refusal(LinesPath, '{"lines": ["a", "b", "c"]}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 1e999, "restore": true}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 1, "lines": ["a"]}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 0}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b"]}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b", 5]}') +
+          '|' + Server.Refusal(LinesPath,
+          '{"revision": 0, "lines": ["a", "b\nc", "d"]}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b", "' +
+          DupeString('x', 501) + '"]}') + '|' +
+          Server.Refusal(LinesPath, '{"revision": 0, "lines": ["", " ", ""]}');
+        CreateDir(OutputDir + Id + '.r1.srt');
+        Codes := Codes + '|' + Server.Refusal(LinesPath,
+          '{"revision": 0, "lines": ["a", "b", "c"]}');
+        RemoveDir(OutputDir + Id + '.r1.srt');
+        Check(Codes = '409|409 transcript_not_editable|404 unknown_output|404 |' +
+          '400 revision_invalid|400 revision_invalid|409 transcript_changed|400' +
+          ' lines_invalid|400 lines_invalid|400 lines_invalid|400 lines_invalid|' +
+          '400 lines_invalid|400 text_empty|500 transcript_not_saved',
+          'transcribe: the refusals of a correction: ' + Codes);
+        Answer := LinesText();
+        Check(Answer = '0 original 0.25=Helo there.|2.00=Bye|4.00=now.|',
+          'transcribe: the lines of a transcript with their times: ' + Answer);
+        Check(Save('{"revision": 0, "lines": [" Hello caf\u00e9 <b>. ", "Bye", ""]}'),
+          'transcribe: a correction is saved: ' + Answer);
+        Check((Edited <> nil) and Edited.Get('kept_by_user', false) and
+          (Pos('keep_limit_reached', Answer) = 0),
+          'transcribe: a first correction marks the transcript Keep: ' + Answer);
+        Answer := '';
+        if Edited <> nil then
+        begin
+          Answer := Server.Call('GET', Edited.Get('url', ''), '') + '|' +
+            Edited.Objects['info'].Get('preview', '') + '|';
+          Codes := Server.Headers;
+          Answer := Answer + Server.Call('GET', Edited.Get('vtt_url', ''), '') + '|';
+          Codes := Codes + Server.Headers;
+          SrtURL := Edited.Get('srt_url', '');
+          Answer := Answer + Server.Call('GET', SrtURL, '');
+          Codes := Codes + Server.Headers;
+        end;
+        Check((Answer = 'Hello caf'#$C3#$A9' <b>. Bye'#10'|Hello caf'#$C3#$A9 +
+          ' <b>. Bye|WEBVTT'#10#10'00:00:00.250 --> 00:00:01.000'#10'Hello caf' +
+          #$C3#$A9' &lt;b&gt;.'#10#10'00:00:02.000 --> 00:00:03.000'#10'Bye'#10#10 +
+          '|1'#10'00:00:00,250 --> 00:00:01,000'#10'Hello caf'#$C3#$A9' <b>.'#10 +
+          #10'2'#10'00:00:02,000 --> 00:00:03,000'#10'Bye'#10#10) and
+          (Pos('text/plain', Codes) > 0) and (Pos('text/vtt', Codes) > 0) and
+          (Pos('application/x-subrip', Codes) > 0),
+          'transcribe: the text, preview and subtitles agree after a correction' +
+          ' that removes a line: ' + Answer);
+        Answer := Server.Refusal(LinesPath, '{"revision": 0, "lines": ["a", "b", "c"]}') +
+          ' ' + LinesText();
+        Check(Answer = '409 transcript_changed 1 corrected 0.25=Hello caf'#$C3#$A9 +
+          ' <b>.|2.00=Bye|', 'transcribe: a stale correction is refused, and' +
+          ' the lines are the corrected ones: ' + Answer);
+        Check(Save('{"revision": 1, "restore": true}') and (Edited.Get('url', '') =
+          '/files/transcript/' + Id + '.txt') and (Edited.Objects['info'].Get(
+          'preview', '') = 'Helo there. Bye now.'), 'transcribe: Restore gives' +
+          ' the first files again: ' + Answer);
+        Answer := LinesText();
+        Check((Answer = '2 original 0.25=Helo there.|2.00=Bye|4.00=now.|') and
+          Save('{"revision": 2, "lines": ["Hello.", "Good", "bye."]}'),
+          'transcribe: after Restore all lines are back and can be corrected' +
+          ' again: ' + Answer);
+        Answer := LinesText();
+        Server.Call('GET', SrtURL, '');
+        Check((Answer = '3 corrected 0.25=Hello.|2.00=Good|4.00=bye.|') and
+          (Server.Code = 404), 'transcribe: the files of an earlier correction' +
+          ' are gone: ' + Answer);
+        Id := PublishTranscript('Helo there. Bye now.'#10);
+        LinesPath := csWebUITranscribePath + '/' + Id + '/lines';
+        FillKeep();
+        Check(Save('{"revision": 0, "lines": ["Hello.", "Good", "bye."]}') and
+          IsLimitTold and (Edited.Find('kept_by_user') = nil),
+          'transcribe: at the limit of Keep the answer of a correction says so: ' + Answer);
+      finally
+        while KeptIds.Count > 0 do
+        begin
+          Server.Store.Delete('transcript', KeptIds[0]);
+          KeptIds.Delete(0);
+        end;
+        KeptIds.Free;
+        SectionInfo.Free;
+        Edited.Free;
+      end;
     end;
 
     function AudioGone(const Id: string): boolean;
@@ -14654,6 +15267,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         FileExists(Base + '.srt') and FileExists(Base + '.vtt'),
         'transcribe: the subtitle files, their URLs and content types: ' +
         ErrorText + Bytes);
+      ErrorText := Server.Call('GET', csWebUITranscribePath + '/' +
+        ExtractFileName(Base) + '/lines', '');
+      Check(Server.Code = 200, 'transcribe: the lines of a transcript just made: ' +
+        ErrorText);
       Server.Call('DELETE', '/api/outputs/transcript/' + ExtractFileName(Base), '');
       Check((Server.Code = 200) and (Base <> '') and
         not FileExists(Base + '.txt') and not FileExists(Base + '.srt') and
@@ -14688,6 +15305,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         1300.5) < 1e-9),
         'transcribe: the settings hold task, part_start_seconds and recording');
 
+      LineChecks();
       PublishSection('rec-other', 'fr', 'Bonjour');
       PublishSection('rec-2', 'de', '');
       Check(FindRecordingLanguage(Server.Store, 'rec-2') < 0,
@@ -15453,6 +16071,754 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Expected.Free;
       Frame.Free;
       Served.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/colorize with the pico DDColor fixture: catalogue, limits,
+  // refusals, records and pixels, alpha, a colorized source, Stop, uploads.
+  procedure ColorizeChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csDDColorEntry = '{"id": "%0:s", "name": "%1:s", "task": "colorize",' +
+      ' "family": "ddcolor", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "pytorch_model.bin"]}]}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, ColorizeDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    MaxDiff: double;
+    IsDone: boolean;
+
+    // Stores a fixture and the pico config.json as the snapshot of Repo.
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIDDColorConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_ddcolor_config.json'));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIDDColorWeightsFile, csRevision));
+    end;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    // Max |served - expected| of a colorize output: DDColorColorize on a new
+    // net without shared outputs, and the input's own alpha; 99 when unreadable.
+    function ReferenceMaxDiff(Item: TJSONObject): double;
+    var
+      NN: TNNet;
+      Config: TDDColorConfig;
+      Served, Color, Alpha, Expected, Merged: TNNetVolume;
+      ValuePos: integer;
+    begin
+      Result := 99;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      Expected := TNNetVolume.Create;
+      Merged := TNNetVolume.Create;
+      try
+        if (Item = nil) or not Server.LoadPicture(Item.Get('input_url', ''), Served) then
+          exit;
+        SplitColorAndAlpha(Served, Color, Alpha);
+        NN := BuildDDColorFromSafeTensors(FixturesDir + 'tiny_ddcolor.pth',
+          Config, {pTrainable=}false, FixturesDir + 'tiny_ddcolor_config.json',
+          csWebUIColorizeNetSide);
+        DDColorColorize(NN, Config, Color, Expected);
+        MergeColorAndResizedAlpha(Expected, Alpha, Merged);
+        if not Server.LoadPicture(Item.Get('url', ''), Served) or
+          (Served.Size <> Merged.Size) then exit;
+        Result := 0;
+        for ValuePos := 0 to Served.Size - 1 do
+          Result := Max(Result, Abs(Served.FData[ValuePos] -
+            EnsureRange(Round(Merged.FData[ValuePos]), 0, 255)));
+      finally
+        NN.Free;
+        Merged.Free;
+        Expected.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Colorizes a new W x H upload and checks its record and pixels.
+    procedure CheckPicture(W, H: integer; WithAlpha: boolean);
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "name": "old.png"}', 'done');
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        (Output.Objects['info'].Get('has_alpha', not WithAlpha) = WithAlpha) and
+        (MaxDiff <= 1) and UploadGone(UploadId), Format('colorize: a %d x %d' +
+        ' picture (alpha: %s) equals DDColorColorize on a net without shared' +
+        ' outputs with its own alpha (max |diff| %g): %s', [W, H,
+        BoolToStr(WithAlpha, 'yes', 'no'), MaxDiff, Phases]));
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('colorize');
+      Check((Entry <> nil) and (Entry.Id = 'ddcolor-paper-tiny') and
+        (Entry.Family = csWebUIDDColorFamily) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIDDColorConfigFile + ' ' + csWebUIDDColorWeightsFile),
+        'colorize: webui/catalogue recommends DDColor Tiny (the two files the' +
+        ' loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-colorize-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-ddcolor', 'tiny_ddcolor.pth');
+    // The weights of another model.
+    PlaceModel('test/wrong-ddcolor', 'tiny_rvm_mobilenetv3.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'colorize-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csDDColorEntry, ['pico-ddcolor', 'Pico DDColor', 'true']) +
+      ', ' + Format(csDDColorEntry, ['wrong-ddcolor', 'Wrong DDColor', 'false']) +
+      ', ' + Format(csDDColorEntry, ['missing-ddcolor', 'Missing DDColor',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'colorize-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      ColorizeDir := Server.Store.KindDir('colorize');
+      Server.Start('colorize');
+      Check(Server.Code = 200, 'colorize: GET /api/outputs/colorize answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-ddcolor', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'colorize: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIColorizePath, '{}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"output": {"kind": "music",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"output": {"kind": "colorize",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "upscale-main"}') + '|' +
+        Server.Refusal(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "missing-ddcolor"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded') and not UploadGone(UploadId),
+        'colorize: the refusals; the upload stays: ' + ErrorText);
+
+      CheckPicture(44, 36, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "old.png" }') and
+        (Output.Get('url', '') = '/files/colorize/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/colorize/' + FirstId +
+        '.input.png') and (Pos('"Loaded Pico DDColor"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Colorize · old.png', Phases) > 0) and
+        (FilesIn(ColorizeDir, '.tmp') = ''),
+        'colorize: an upload gives its record, input_url, phases and title: ' +
+        Phases);
+      CheckPicture(300, 40, false);
+      CheckPicture(9, 1, false);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "colorize",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 88) and
+        (Pos('Enlarge · colorized image', Phases) > 0),
+        'colorize: Image Enlarge takes a colorized result: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '", "model": "wrong-ddcolor"}', 'failed');
+      Check(IsDone and (Pos('Wrong DDColor could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') = ''),
+        'colorize: the file of another model fails the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIColorizePath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(ColorizeDir, '.tmp') =
+        ''), 'colorize: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
+  // strength, flat depths, transparent pixels, the automatic focus.
+  procedure BlurByDepthChecks();
+  const
+    csSide = 96;
+  var
+    Color, Original, Alpha, Depth: TNNetVolume;
+    X, Y, InputWidth, InputHeight: integer;
+    WeakChange: TNeuralFloat;
+
+    // A red square (depth 230) on a grey chequerboard (depth 40).
+    procedure MakePicture();
+    var
+      IsSubject: boolean;
+      Grey, X, Y: integer;
+    begin
+      Original.ReSize(csSide, csSide, 3);
+      Alpha.ReSize(csSide, csSide, 1);
+      Alpha.Fill(255);
+      Depth.ReSize(csSide, csSide, 1);
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+        begin
+          IsSubject := (X >= 32) and (X < 64) and (Y >= 32) and (Y < 64);
+          Grey := 90 + 60 * ((X div 4 + Y div 4) mod 2);
+          Original[X, Y, 0] := IfThen(IsSubject, 255, Grey);
+          Original[X, Y, 1] := IfThen(IsSubject, 0, Grey);
+          Original[X, Y, 2] := IfThen(IsSubject, 0, Grey);
+          Depth[X, Y, 0] := IfThen(IsSubject, 230, 40);
+        end;
+      Color.Copy(Original);
+    end;
+
+    // The largest R - G outside the subject and its edge pixels (in the depth).
+    function RednessOutside(): TNeuralFloat;
+    var
+      X, Y: integer;
+    begin
+      Result := 0;
+      for Y := 0 to csSide - 1 do
+        for X := 0 to csSide - 1 do
+          if (X < 31) or (X > 64) or (Y < 31) or (Y > 64) then
+            Result := Max(Result, Color[X, Y, 0] - Color[X, Y, 1]);
+    end;
+
+    function SubjectChange(): TNeuralFloat;
+    var
+      X, Y: integer;
+    begin
+      Result := 0;
+      for Y := 34 to 61 do
+        for X := 34 to 61 do
+          Result := Max(Result, Abs(Color[X, Y, 0] - Original[X, Y, 0]));
+    end;
+
+  begin
+    Color := TNNetVolume.Create;
+    Original := TNNetVolume.Create;
+    Alpha := TNNetVolume.Create;
+    Depth := TNNetVolume.Create;
+    try
+      MakePicture();
+      BlurByDepth(Color, Alpha, Depth, {MaxSigma=}2, {FocusDepth=}230, false);
+      WeakChange := Color.SumDiff(Original);
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, {MaxSigma=}9, {FocusDepth=}230, false);
+      Check((SubjectChange() = 0) and (RednessOutside() < 0.01) and
+        (WeakChange > 1000) and (Color.SumDiff(Original) > 1.2 * WeakChange),
+        Format('blur: a red subject in focus stays as it is and leaves no red' +
+        ' in the blurred grey (%g); a larger sigma changes more (%g, %g)',
+        [RednessOutside(), WeakChange, Color.SumDiff(Original)]));
+
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, {FocusDepth=}40, {IsNearerSharp=}true);
+      WeakChange := Color.SumDiff(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, {FocusDepth=}40, false);
+      Check((WeakChange = 0) and (Color.SumDiff(Original) < 1), Format('blur:' +
+        ' a focus on the background blurs the plain red subject into itself' +
+        ' only (%g, %g)', [WeakChange, Color.SumDiff(Original)]));
+
+      // The left half is transparent green: its colour must not show.
+      for Y := 0 to csSide - 1 do
+        for X := 0 to 31 do
+        begin
+          Alpha[X, Y, 0] := 0;
+          Color[X, Y, 0] := 0;
+          Color[X, Y, 1] := 255;
+          Color[X, Y, 2] := 0;
+        end;
+      BlurByDepth(Color, Alpha, Depth, 9, 230, false);
+      Check(Abs(Color[40, 10, 1] - Color[40, 10, 0]) < 0.01,
+        'blur: transparent pixels give no colour to the blur');
+
+      Depth.Fill(0);
+      Color.Copy(Original);
+      BlurByDepth(Color, Alpha, Depth, 9, AutomaticFocusDepth(Depth), true);
+      Check((AutomaticFocusDepth(Depth) = 0) and (Color.SumDiff(Original) = 0),
+        'blur: a flat depth leaves the picture as it is');
+      Depth.ReSize(10, 10, 1);
+      for X := 0 to 99 do Depth.FData[X] := X;
+      Check(AutomaticFocusDepth(Depth) = 89, Format('blur: the automatic' +
+        ' focus is the 90th percentile of the depth (%d)',
+        [AutomaticFocusDepth(Depth)]));
+
+      DepthInputSize(941, 518, 14, InputWidth, InputHeight);
+      Check((InputWidth = 504) and (InputHeight = 280), Format('blur: 941 x' +
+        ' 518 is estimated at %d x %d', [InputWidth, InputHeight]));
+      DepthInputSize(4096, 4096, 14, InputWidth, InputHeight);
+      Check((InputWidth = 364) and (InputHeight = 364), Format('blur: 4096 x' +
+        ' 4096 is estimated at %d x %d', [InputWidth, InputHeight]));
+      DepthInputSize(1, 4096, 14, InputWidth, InputHeight);
+      Check((InputWidth = 28) and (InputHeight = 518), Format('blur: 1 x 4096' +
+        ' is estimated at %d x %d', [InputWidth, InputHeight]));
+    finally
+      Depth.Free;
+      Alpha.Free;
+      Original.Free;
+      Color.Free;
+    end;
+  end;
+
+  // POST /api/blur with the pico Depth Anything V2 fixture: limits, refusals,
+  // records, the depth and the pixels, alpha, a blurred source, Stop, uploads.
+  procedure BlurChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csDepthEntry = '{"id": "%0:s", "name": "%1:s", "task": "blur", "family":' +
+      ' "depth_anything_v2", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "model.safetensors"]}]}';
+    // The pico net has patches of 2 pixels.
+    csPreprocessor = '{"do_normalize": true, "do_pad": false, "do_rescale":' +
+      ' true, "do_resize": true, "ensure_multiple_of": 2, "image_mean":' +
+      ' [0.485, 0.456, 0.406], "image_processor_type": "DPTImageProcessor",' +
+      ' "image_std": [0.229, 0.224, 0.225], "keep_aspect_ratio": true,' +
+      ' "resample": 3, "rescale_factor": 0.00392156862745098, "size":' +
+      ' {"height": 518, "width": 518}}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Entry: TWebUICheckpointEntry;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, BlurDir, Body,
+      ErrorText, UploadId, FirstId, Phases: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    WeakChange, StrongChange, FocusChange: double;
+    IsDone: boolean;
+
+    procedure PlaceModel(const Repo, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIDepthConfigFile, csRevision),
+        FileBytes(FixturesDir + 'tiny_depth_anything_v2_config.json'));
+      WriteTextFile(HubLocalPath(Repo, csWebUIDepthPreprocessorFile,
+        csRevision), csPreprocessor);
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIDepthWeightsFile, csRevision));
+    end;
+
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(Path, RequestBody, State, JobId, Output, Phases);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // Max |served - expected| of an item's depth: the library's own calls on a
+    // new net without shared outputs, scaled to 0..255; 999 when unreadable.
+    function DepthMaxDiff(Item: TJSONObject; Width, Height: integer): double;
+    var
+      NN: TNNet;
+      Config: TDPTConfig;
+      Processor: TDPTImageProcessorConfig;
+      Served, Color, Alpha, NetInput: TNNetVolume;
+      MinDepth, MaxDepth: TNeuralFloat;
+      ValuePos: integer;
+    begin
+      Result := 999;
+      NN := nil;
+      Served := TNNetVolume.Create;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      NetInput := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Served) then exit;
+        SplitColorAndAlpha(Served, Color, Alpha);
+        Processor := ReadDPTImageProcessorConfig(HubLocalPath(
+          'test/pico-depth', csWebUIDepthPreprocessorFile, csRevision));
+        Processor.KeepAspectRatio := false;
+        Processor.Clip.ResizeWidth := Width;
+        Processor.Clip.ResizeHeight := Height;
+        Config := ReadDPTConfigFromJSONFile(FixturesDir +
+          'tiny_depth_anything_v2_config.json');
+        Config.InputWidth := Width;
+        Config.InputHeight := Height;
+        NN := BuildDepthAnythingV2FromSafeTensorsEx(FixturesDir +
+          'tiny_depth_anything_v2.safetensors', Config, {pTrainable=}false);
+        DPTPreprocessImage(Color, NetInput, Processor);
+        NN.Compute(NetInput);
+        if not Server.LoadPicture(Item.Get('depth_url', ''), Served) or
+          (Served.SizeX <> Width) or (Served.SizeY <> Height) then exit;
+        MinDepth := NN.GetLastLayer().Output.GetMin();
+        MaxDepth := NN.GetLastLayer().Output.GetMax();
+        if MaxDepth <= MinDepth then exit;
+        Result := 0;
+        for ValuePos := 0 to Width * Height - 1 do
+          Result := Max(Result, Abs(Served.FData[ValuePos * 4] -
+            Round((NN.GetLastLayer().Output.FData[ValuePos] - MinDepth) /
+            (MaxDepth - MinDepth) * 255)));
+      finally
+        NN.Free;
+        NetInput.Free;
+        Alpha.Free;
+        Color.Free;
+        Served.Free;
+      end;
+    end;
+
+    // The sum of |result - input| over an item's colours; FocusChange: at the
+    // pixel of its "focus". AlphaDiff: the same sum over the alpha.
+    function PictureChange(Item: TJSONObject; out AlphaDiff: double): double;
+    var
+      Before, After: TNNetVolume;
+      ValuePos, FocusPos: integer;
+      Focus: TJSONObject;
+    begin
+      Result := -1;
+      AlphaDiff := 0;
+      FocusChange := 0;
+      Before := TNNetVolume.Create;
+      After := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Before) or
+          not Server.LoadPicture(Item.Get('url', ''), After) or
+          (Before.SizeX <> After.SizeX) or (Before.Size <> After.Size) then exit;
+        Result := 0;
+        for ValuePos := 0 to Before.Size - 1 do
+          if ValuePos mod 4 = 3 then
+            AlphaDiff := AlphaDiff + Abs(After.FData[ValuePos] -
+              Before.FData[ValuePos])
+          else Result := Result + Abs(After.FData[ValuePos] -
+            Before.FData[ValuePos]);
+        Focus := Item.Objects['settings'].Get('focus', TJSONObject(nil));
+        if Focus = nil then exit;
+        FocusPos := Before.GetRawPos(Trunc(Focus.Get('x', 0.0) * Before.SizeX),
+          Trunc(Focus.Get('y', 0.0) * Before.SizeY));
+        for ValuePos := FocusPos to FocusPos + 2 do
+          FocusChange := Max(FocusChange, Abs(After.FData[ValuePos] -
+            Before.FData[ValuePos]));
+      finally
+        After.Free;
+        Before.Free;
+      end;
+    end;
+
+    // Blurs a new W x H upload; checks its record, depth size and values, alpha.
+    procedure CheckPicture(W, H, DepthW, DepthH: integer; WithAlpha: boolean);
+    var
+      MaxDiff, AlphaDiff, Change: double;
+    begin
+      UploadId := Server.PostUpload(SamplePng(W, H, WithAlpha));
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + UploadId +
+        '", "name": "old.png"}', 'done');
+      MaxDiff := DepthMaxDiff(Output, DepthW, DepthH);
+      Change := PictureChange(Output, AlphaDiff);
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and
+        (Output.Objects['info'].Get('has_alpha', not WithAlpha) = WithAlpha) and
+        (MaxDiff <= 1) and (Change >= 0) and (AlphaDiff = 0) and
+        UploadGone(UploadId), Format('blur: a %d x %d picture (alpha: %s) is' +
+        ' blurred (%g), keeps its alpha, and its %d x %d depth equals the' +
+        ' library''s (max |diff| %g): %s', [W, H, BoolToStr(WithAlpha, 'yes',
+        'no'), Change, DepthW, DepthH, MaxDiff, Phases]));
+    end;
+
+    // The change of a larger picture of the same net size, blurred with Fields.
+    function ChangeWith(const Fields: string): double;
+    var
+      AlphaDiff: double;
+    begin
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + Server.PostUpload(
+        SamplePng(176, 144, true)) + '", ' + Fields + '}', 'done');
+      Result := PictureChange(Output, AlphaDiff);
+    end;
+
+    // POST /api/blur/adjust of a result blurred with strength 100 and a focus,
+    // after its model was deleted: pixels, settings, the slot, refusals, Stop.
+    procedure AdjustChecks();
+    var
+      OriginalId, OriginalPng, OriginalInput, OriginalDepth, AdjustedId: string;
+      AlphaDiff, AdjustedChange: double;
+    begin
+      OriginalId := Output.Get('id', '');
+      OriginalPng := FileBytes(BlurDir + OriginalId + '.png');
+      OriginalInput := FileBytes(BlurDir + OriginalId + '.input.png');
+      OriginalDepth := FileBytes(BlurDir + OriginalId + '.depth.png');
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "blur",' +
+        ' "id": "' + OriginalId + '"}}', 'done');
+      DeleteFile(HubLocalPath('test/pico-depth', csWebUIDepthWeightsFile,
+        csRevision));
+      IsDone := IsDone and RunJob(csWebUIBlurAdjustPath, '{"id": "' +
+        OriginalId + '", "strength": 100, "focus": {"x": 0.25, "y": 0.625}}',
+        'done');
+      if IsDone then AdjustedId := Output.Get('id', '') else AdjustedId := '';
+      Check(IsDone and (AdjustedId <> OriginalId) and
+        (FileBytes(BlurDir + AdjustedId + '.png') = OriginalPng) and
+        (FileBytes(BlurDir + AdjustedId + '.input.png') = OriginalInput) and
+        (FileBytes(BlurDir + AdjustedId + '.depth.png') = OriginalDepth) and
+        (Output.Objects['checkpoint'].Get('id', '') = 'pico-depth') and
+        (Output.Objects['settings'].Objects['source'].Get('kind', '') =
+        'upload') and (Pos('Loading', Phases) = 0) and
+        (Pos('Unloaded', Phases) = 0) and
+        (Pos('Blur Background · image', Phases) > 0), 'blur: adjust without' +
+        ' the model''s files and with the same settings gives the same picture' +
+        ' as a new result: ' + Phases);
+
+      IsDone := RunJob(csWebUIBlurAdjustPath, '{"id": "' + AdjustedId +
+        '", "strength": 30}', 'done');
+      AdjustedChange := PictureChange(Output, AlphaDiff);
+      Check(IsDone and (AdjustedChange > 0) and (AdjustedChange <>
+        StrongChange) and (AlphaDiff = 0) and
+        (Output.Objects['settings'].Get('strength', 0) = 30) and
+        (Output.Objects['settings'].Find('focus') = nil) and
+        (FileBytes(BlurDir + OriginalId + '.png') = OriginalPng),
+        Format('blur: adjust with other settings (%g, before %g), automatic' +
+        ' focus; the first result stays: %s', [AdjustedChange, StrongChange,
+        Phases]));
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIBlurAdjustPath, '{"id": "' + AdjustedId +
+        '", "strength": 30}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: Stop ends an adjust job cancelled, no temporary file');
+
+      Body := '{"id": "' + AdjustedId + '"';
+      ErrorText := Server.Refusal(csWebUIBlurAdjustPath, Body + '}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath, Body +
+        ', "strength": 9, "focus": 1}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath, '{"strength": 9}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath,
+        '{"id": "20200101-000000-000", "strength": 9}');
+      DeleteFile(BlurDir + AdjustedId + '.depth.png');
+      ErrorText := ErrorText + '|' + Server.Refusal(csWebUIBlurAdjustPath,
+        Body + ', "strength": 9}');
+      Check(ErrorText = '400 strength_invalid|400 focus_invalid|404' +
+        ' unknown_output|404 unknown_output|409 depth_missing',
+        'blur: the refusals of adjust: ' + ErrorText);
+      PlaceModel('test/pico-depth', 'tiny_depth_anything_v2.safetensors');
+    end;
+
+  begin
+    BlurByDepthChecks();
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('blur');
+      Check((Entry <> nil) and (Entry.Id = 'depth-anything-v2-small') and
+        (Entry.RamBytes > 0) and (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIDepthConfigFile + ' ' + csWebUIDepthPreprocessorFile + ' ' +
+        csWebUIDepthWeightsFile),
+        'blur: webui/catalogue recommends Depth Anything V2 Small (the three' +
+        ' files the loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-blur-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-depth', 'tiny_depth_anything_v2.safetensors');
+    // The weights of another model.
+    PlaceModel('test/wrong-depth', 'tiny_ddcolor.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'blur-test.json', TestCatalogueText(', ' +
+      Format('{"id": "upscale-main", "name": "Enlarge Test", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
+      ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
+      ', ' + Format(csDepthEntry, ['pico-depth', 'Pico Depth', 'true']) +
+      ', ' + Format(csDepthEntry, ['wrong-depth', 'Wrong Depth', 'false']) +
+      ', ' + Format(csDepthEntry, ['missing-depth', 'Missing Depth',
+      'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'blur-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIBlurAdjustFeature.Create(Server.Store));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      BlurDir := Server.Store.KindDir('blur');
+      Server.Start('blur');
+      Check(Server.Code = 200, 'blur: GET /api/outputs/blur answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-depth', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'blur: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      Body := '{"upload": "' + UploadId + '", ';
+      ErrorText := Server.Refusal(csWebUIBlurPath, '{}') + '|' +
+        Server.Refusal(csWebUIBlurPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 0}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 101}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": 1.5}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"strength": "50"}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"focus": [0, 0]}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"focus": {"x": 0.5}}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body +
+        '"focus": {"x": 0.5, "y": 1.01}}') + '|' +
+        Server.Refusal(csWebUIBlurPath, Body + '"model": "upscale-main"}') +
+        '|' + Server.Refusal(csWebUIBlurPath, Body +
+        '"model": "missing-depth"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' strength_invalid|400 strength_invalid|400 strength_invalid|400' +
+        ' strength_invalid|400 focus_invalid|400 focus_invalid|400' +
+        ' focus_invalid|400 wrong_model|409 model_not_downloaded') and
+        not UploadGone(UploadId), 'blur: the refusals; the upload stays: ' +
+        ErrorText);
+
+      CheckPicture(44, 36, 60, 48, true);
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Info.Get('focus_depth', 0.0) > 0) and
+        (Output.Objects['settings'].AsJSON = '{ "strength" : 50, "source" :' +
+        ' { "kind" : "upload", "name" : "old.png" } }') and
+        (Output.Get('url', '') = '/files/blur/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/blur/' + FirstId +
+        '.input.png') and (Output.Get('depth_url', '') = '/files/blur/' +
+        FirstId + '.depth.png') and (Pos('"Loaded Pico Depth"', Phases) > 0) and
+        (Pos('"Preparing the model for this size"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Blur Background · old.png', Phases) > 0) and
+        (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: an upload gives its record, input_url, depth_url, phases and' +
+        ' title: ' + Phases);
+      // The IHDR of the depth PNG: 8 bits, colour type 0 (grey).
+      Check(IsDone and (Copy(FileBytes(BlurDir + FirstId + '.depth.png'), 25,
+        2) = #8#0), 'blur: the depth is an 8-bit grey PNG');
+
+      WeakChange := ChangeWith('"strength": 20, "focus": {"x": 0.25, "y": 0.625}');
+      Check(IsDone and (Pos('"Preparing the model', Phases) = 0) and
+        (FocusChange = 0) and (WeakChange > 0) and
+        (Output.Objects['settings'].Get('strength', 0) = 20) and
+        (Output.Objects['settings'].Objects['focus'].Get('x', 0.0) = 0.25),
+        Format('blur: the net of the same size is used again, and the point in' +
+        ' focus stays as it is (%g; the rest %g): %s', [FocusChange, WeakChange,
+        Phases]));
+      StrongChange := ChangeWith(
+        '"strength": 100, "focus": {"x": 0.25, "y": 0.625}');
+      Check(IsDone and (StrongChange > WeakChange), Format('blur: strength 100' +
+        ' changes more than 20 (%g, %g)', [StrongChange, WeakChange]));
+      if IsDone then AdjustChecks();
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + Server.PostUpload(
+        SamplePng(1, 1, false)) + '", "focus": {"x": 1, "y": 1}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 1),
+        'blur: a 1 x 1 picture with the focus on its far corner: ' + Phases);
+      CheckPicture(300, 40, 74, 10, false);
+      CheckPicture(9, 1, 74, 8, false);
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "blur",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 88) and
+        (Pos('Enlarge · blurred image', Phases) > 0),
+        'blur: Image Enlarge takes a blurred result: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-depth"}', 'failed');
+      Check(IsDone and (Pos('Wrong Depth could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: the weights of another model fail the load with its sentence,' +
+        ' and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIBlurPath, '{"upload": "' + UploadId + '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: Stop ends the job cancelled, no temporary file, the upload gone');
+    finally
+      Server.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -16788,6 +18154,56 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Copy(Bytes, ChunkPos * ChunkBytes + 1, ChunkBytes));
     end;
 
+    // Uploads that name their own id: the reply repeated, the refusals and a
+    // cancel before the first chunk.
+    procedure UploadIdChecks();
+    const
+      csOwnId = '01234567-89ab-cdef-0123-456789abcdef';
+      csOtherId = 'fedcba98-7654-3210-fedc-ba9876543210';
+
+      function Start(const IdValue: string): string;
+      begin
+        Result := Server.Call('POST', csDatasets, '{"name":"Own id","kind":"text",' +
+          '"upload_id":' + IdValue + ',"files":[{"name":"a.txt","size":3}]}');
+      end;
+
+    begin
+      Answer := Summary(Start('"short"')) + ',' + Summary(Start('7')) + ',' +
+        Summary(Start('"..' + Copy(csOwnId, 3, 34) + '"'));
+      Check(Answer = '400 dataset_import_invalid,400 dataset_import_invalid,' +
+        '400 dataset_import_invalid', 'folder uploads: a malformed upload_id is' +
+        ' refused: ' + Answer);
+
+      Answer := Start('"' + csOwnId + '"');
+      Check((Server.Code = 200) and (Pos('"id":"' + csOwnId + '"',
+        StringReplace(Answer, ' ', '', [rfReplaceAll])) > 0),
+        'folder uploads: the upload gets the id of the request: ' + Answer);
+      Answer := Send(csDatasets, csOwnId, 0, 0, 'ab') + ',' +
+        Summary(Start('"' + csOwnId + '"')) + ',' + State(csDatasets, csOwnId);
+      Check(Answer = '200 received,200 ,200 receiving 0:2',
+        'folder uploads: the same upload_id again changes nothing: ' + Answer);
+
+      Answer := StringReplace(Start('"' + csOtherId + '"'), ' ', '', [rfReplaceAll]);
+      Check((Server.Code = 409) and (Pos('"code":"upload_in_progress"', Answer) > 0)
+        and (Pos('"upload":{"id":"' + csOwnId + '","name":"Ownid",' +
+        '"idle_seconds":',
+        Answer) > 0), 'folder uploads: another upload is refused with the active' +
+        ' one: ' + Answer);
+
+      Answer := Send(csDatasets, csOwnId, 0, 2, 'c') + ',' +
+        Summary(Start('"' + csOwnId + '"')) + ',' + Cancel(csDatasets, csOwnId, '') +
+        ',' + Summary(Start('"' + csOwnId + '"'));
+      Check(Answer = '200 dataset Own id,409 upload_id_taken,200 deleted,' +
+        '409 upload_id_taken', 'folder uploads: a finished upload_id is not used' +
+        ' again: ' + Answer);
+
+      Answer := Summary(Start('"' + csOtherId + '"')) + ',' +
+        Cancel(csDatasets, csOtherId, '?unfinished=1') + ',' +
+        State(csDatasets, csOtherId);
+      Check(Answer = '200 ,200 deleted,404 upload_unknown',
+        'folder uploads: a cancel before the first chunk ends the upload: ' + Answer);
+    end;
+
     // A .gguf model from the upload to its removal, and the refused files.
     procedure GGUFChecks();
     const
@@ -17010,6 +18426,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Answer = '200 deleted,404 upload_unknown,200 deleted,404 upload_unknown')
         and not DirectoryExists(FinishedFolder), 'folder uploads: a plain DELETE' +
         ' removes an active upload and a finished dataset: ' + Answer);
+      UploadIdChecks();
 
       Id := StartUpload(csModels, 'Model', ModelFiles(csConfig));
       Answer := Send(csModels, Id, 0, 0, csConfig) + ',' + State(csModels, Id) + ',' +
@@ -20508,6 +21925,7 @@ begin
     if (ClientDir <> '') and IsAsked('chat') then ChatLoopbackChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('coder') then CoderChecks(ClientDir);
     if IsAsked('outputs') then OutputStoreChecks();
+    if IsAsked('outputs') then CorrectedOutputChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
@@ -20526,6 +21944,8 @@ begin
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

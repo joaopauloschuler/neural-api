@@ -185,7 +185,7 @@ a browser that closes a connection mid-file cannot end the program.
 | Path | Holds |
 | --- | --- |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`; an image whose marked part changed also has `<id>.mask.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize` or `blur` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; an image whose marked part changed also has `<id>.mask.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound` and `synth_render`), time, size and the numbers the client shows |
 | `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
@@ -212,7 +212,8 @@ the server keeps up to 200 outputs per kind
 that kind beyond 200 (file and sidecar), but never the output it publishes
 (a clock that stepped back can sort it last) nor one the user marked Keep
 (`"kept_by_user": true` in the sidecar). Marked outputs count towards the 200;
-at most 100 per kind can be marked. The Speak screen says so under
+at most 100 per kind can be marked. The first correction of a transcript marks it
+Keep while fewer than 100 are marked. The Speak screen says so under
 its list. Deleting an output from this store bypasses the Library's Trash.
 
 **Write errors**: an `EStreamError` or `EInOutError` while the job writes its
