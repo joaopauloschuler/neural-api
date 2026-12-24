@@ -1821,11 +1821,15 @@ begin
     if (FPendingIds.IndexOf(Kind + '/' + Id) >= 0) or
       not FileExists(KindDir(Kind) + Id + csSidecarExtension) then
       Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    // Its sidecar may hold the only mark of the recording.
+    // Its sidecar may hold the only mark of the recording: without a copy the cap could delete the others.
     if Kind = 'transcript' then
     begin
       SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
-      if IsKept and (Length(SectionIds) > 1) then WriteKeepMark(Kind, SectionIds, true);
+      if IsKept and (Length(SectionIds) > 1) and not WriteKeepMark(Kind, SectionIds, true) then
+        Exit(WebUIRefuse(500, 'keep_not_saved', Format('Keep of the other sections of this recording' +
+          ' could not be saved in %s. Free some disk space or check the folder''s rights, then delete' +
+          ' the result again.', [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode,
+          ErrorText));
     end;
     Result := DeleteItemFiles(Kind, Id, ExpectedFiles);
     if not Result then

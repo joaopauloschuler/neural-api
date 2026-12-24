@@ -7633,6 +7633,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Publish('b c d e f g h', false);
       Facts := StoredNames() + Format(' in %d', [MarkCount()]);
       CheckFacts('h g f e d A3* A2* A1* 3 in 1', 'one mark in earlier data protects all');
+      CreateDir(SidecarName('A1') + '.tmp');
+      Store.Delete('transcript', IdOfName.Values['A2']);
+      RemoveDir(SidecarName('A1') + '.tmp');
+      Facts := StoredNames();
+      CheckFacts('h g f e d A3* A2* A1* 3', 'the section with the only mark stays while the mark' +
+        ' cannot be copied');
       Store.Delete('transcript', IdOfName.Values['A2']);
       Facts := StoredNames();
       CheckFacts('h g f e d A3* A1* 2', 'the others stay kept without the section that had' +

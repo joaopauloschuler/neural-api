@@ -986,7 +986,8 @@ sidecar last) and answers `{"now_ms", "kind", "id", "deleted": true}`. It
 refuses such an id with 404 `unknown_output`. When a file cannot be deleted, or
 a folder has such a name, it answers 500 `output_not_deleted` with the folder
 in the sentence, and the output stays listed; the same `DELETE` works once the
-cause is gone.
+cause is gone. So does 500 `keep_not_saved`: the section holds the only Keep mark
+of its recording, and the server could not copy it to the other sections.
 
 **Texts of the transcripts.** `GET /api/outputs/transcript?texts=1` (with
 `limit` and `offset` as above) adds `"text"`, the whole text file, to each item

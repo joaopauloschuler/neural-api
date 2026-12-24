@@ -364,7 +364,8 @@ the tools, with these differences:
 
 - The bar also has "Keep" (`data-action="keep-selected"`). It turns Keep on for
   the ticked results that do not have it, and never off; it is disabled when
-  there are none. The ticks stay. Announces "3 kept."; after a failure the bar
+  there are none. The ticks stay. Announces "3 kept.", with a section of a recording among them
+  also "All sections of a recording are kept together."; after a failure the bar
   shows "2 of 3 kept. 1 was not kept:" and the reason.
 - "Not shown" also counts the ticked results that "Show more" would add.
 - For several results the question is "Delete 3 results?".

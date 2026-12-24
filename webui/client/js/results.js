@@ -614,7 +614,9 @@
     if (run.firstError) {
       showPartialFailure(run, results.length, 'kept');
     } else {
-      webui.announce(results.length + ' kept.');
+      webui.announce(results.length + ' kept.' + (results.some(function (result) {
+        return webui.taskScreen.recordingOf(result.output);
+      }) ? ' All sections of a recording are kept together.' : ''));
       endSelectionOfHiddenScreen();
     }
     if (isFocusFree) {
