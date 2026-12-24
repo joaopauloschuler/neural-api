@@ -26,12 +26,15 @@ Coded by Claude (AI).
 //                  or {"output": {"kind": "image"|"upscale"|"cutout"|
 //                      "colorize"|"blur"|"detect"|"erase", "id"}, "model"?,
 //                      "min_confidence"?}
+//   POST /api/detect/hide  {"id", "objects": [0, 3], "style"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIDetectJob
 // (a TWebUIGenerateJob of kind "detect") loads the catalogue entry of task
 // "detect" (family "rt_detr") into a kept TWebUIRtDetrDetector when needed and
 // writes a PNG of the picture with a labelled box around each object found; the
 // objects are also "detections" of the output's "info". The input stays beside
 // it (<id>.input.png, "input_url"); the upload is deleted when the job ends.
+// A TWebUIDetectHideJob covers chosen objects of a result in its stored input,
+// into a new result: no model is loaded and the slot stays as it is.
 
 {$mode objfpc}{$H+}
 
@@ -43,6 +46,7 @@ uses
 
 const
   csWebUIDetectPath = '/api/detect';
+  csWebUIDetectHidePath = '/api/detect/hide';
   // The side of the square the net sees (RTDetrImageProcessor's size).
   csWebUIDetectNetSide = 640;
   // The files of a rt_detr entry (its one source).
@@ -54,6 +58,9 @@ const
   csWebUIDetectDefaultConfidence = 50;
   // The most objects of one picture, the surest first.
   csWebUIDetectMaxObjects = 100;
+  // "style" of a hide request: a black area (the default) or coarse pixels.
+  csWebUIDetectSolidStyle = 'solid';
+  csWebUIDetectPixelsStyle = 'pixels';
 
 type
   // An object found, as whole pixels of the picture, inside it.
@@ -110,10 +117,38 @@ type
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+  // Covers objects of an earlier result in its stored input, without drawn
+  // boxes; the new result is always opaque. Coded by Claude (AI).
+  TWebUIDetectHideJob = class(TWebUIStoredInputJob)
+  private
+    FHidden: TJSONArray;     // owned: the chosen items of "detections"
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    // Takes ASettings (its "style") and AHidden over.
+    constructor Create(AStore: TWebUIOutputStore; Marked, ASettings: TJSONObject;
+      AHidden: TJSONArray; AStepDelayMs: integer);
+    destructor Destroy; override;
+  end;
+
+  // POST /api/detect/hide. The store is not owned. Coded by Claude (AI).
+  TWebUIDetectHideFeature = class(TWebUIOutputFeature)
+  protected
+    function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
+      out Status: integer; out ErrorCode, ErrorText: string;
+      out Details: TJSONObject): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore);
+  end;
+
 implementation
 
 uses
   Math, neuralimageresize;
+
+const
+  csDetectTitlePrefix = 'Find Objects';
 
 { TWebUIRtDetrDetector }
 
@@ -214,6 +249,104 @@ begin
         'width', Width, 'height', Height]));
 end;
 
+// Color laid over white where Alpha (its scratch afterwards) is see-through:
+// a box or a cover on a see-through part would not be visible.
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+begin
+  if not HasAlpha then exit;
+  MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+  LayImageOverWhite(Alpha);
+  Color.Copy(Alpha);
+end;
+
+// Stored items of "detections" as boxes of a Width x Height picture; raises
+// EWebUIOutputError for a box outside it (the record can be edited by hand).
+function ReadStoredBoxes(Stored: TJSONArray; Width,
+  Height: integer): TWebUIFoundObjects;
+var
+  ObjectPos, MaxObjectPos: integer;
+  Item: TJSONObject;
+
+  function ReadNumber(const Name: string; Low, High: integer): integer;
+  begin
+    if (Item = nil) or not IsWebUINumberIn(Item.Find(Name), Low, High, true) then
+      raise EWebUIOutputError.Create('The record of this result is damaged.' +
+        ' Find the objects in the original image again.');
+    Result := Round(Item.Find(Name).AsFloat);
+  end;
+
+begin
+  Result := nil;
+  SetLength(Result, Stored.Count);
+  MaxObjectPos := High(Result);
+  for ObjectPos := 0 to MaxObjectPos do
+  begin
+    Item := nil;
+    if Stored[ObjectPos] is TJSONObject then Item := Stored.Objects[ObjectPos];
+    Result[ObjectPos].X := ReadNumber('x', 0, Width - 1);
+    Result[ObjectPos].Y := ReadNumber('y', 0, Height - 1);
+    Result[ObjectPos].Width := ReadNumber('width', 1, Width - Result[ObjectPos].X);
+    Result[ObjectPos].Height := ReadNumber('height', 1,
+      Height - Result[ObjectPos].Y);
+  end;
+end;
+
+// Covers each of Boxes, grown by 5% (at least 2 pixels) on every side, in Color
+// (W, H, 3): black, or with IsPixelated in coarse pixels.
+procedure HideObjects(Color: TNNetVolume; const Boxes: TWebUIFoundObjects;
+  IsPixelated: boolean);
+const
+  csMaxCells = 6;
+  // Smaller cells would leave a small object as it is.
+  csMinCellSide = 4;
+var
+  Area: TNNetVolume;
+  BoxPos, MaxBoxPos, Left, Top, AreaWidth, AreaHeight, CellSide, Row,
+    MaxRow: integer;
+
+  // A box side of the picture side Size, grown and clamped.
+  procedure GrowSpan(Start, Count, Size: integer; out First, Grown: integer);
+  var
+    Margin: integer;
+  begin
+    Margin := Max(2, (Count + 19) div 20);
+    First := Max(0, Start - Margin);
+    Grown := Min(Size, Start + Count + Margin) - First;
+  end;
+
+begin
+  Area := TNNetVolume.Create;
+  try
+    MaxBoxPos := High(Boxes);
+    for BoxPos := 0 to MaxBoxPos do
+    begin
+      GrowSpan(Boxes[BoxPos].X, Boxes[BoxPos].Width, Color.SizeX, Left, AreaWidth);
+      GrowSpan(Boxes[BoxPos].Y, Boxes[BoxPos].Height, Color.SizeY, Top, AreaHeight);
+      if IsPixelated then
+      begin
+        Area.CopyCropping(Color, Left, Top, AreaWidth, AreaHeight);
+        CellSide := Max(csMinCellSide,
+          Ceil(Max(AreaWidth, AreaHeight) / csMaxCells));
+        ResizeImagePIL(Area, Area, Max(1, AreaWidth div CellSide),
+          Max(1, AreaHeight div CellSide), irfBox, true);
+        ResizeImagePIL(Area, Area, AreaWidth, AreaHeight, irfNearest);
+      end
+      else
+      begin
+        Area.ReSize(AreaWidth, AreaHeight, Color.Depth);
+        Area.Fill(0);
+      end;
+      MaxRow := AreaHeight - 1;
+      for Row := 0 to MaxRow do
+        Move(Area.FData[Area.GetRawPos(0, Row)],
+          Color.FData[Color.GetRawPos(Left, Top + Row)],
+          AreaWidth * Color.Depth * SizeOf(TNeuralFloat));
+    end;
+  finally
+    Area.Free;
+  end;
+end;
+
 { TWebUIDetectJob }
 
 constructor TWebUIDetectJob.CreateForSource(const ATitle: string;
@@ -251,13 +384,7 @@ begin
   Alpha := TNNetVolume.Create;
   try
     ReadSplitImageSource(Color, Alpha, HasAlpha);
-    if HasAlpha then
-    begin
-      // A box on a see-through part would not be visible.
-      MergeColorAndResizedAlpha(Color, Alpha, Alpha);
-      LayImageOverWhite(Alpha);
-      Color.Copy(Alpha);
-    end;
+    LayColorOverWhite(Color, Alpha, HasAlpha);
     // One pass of the net: no parts to count, so no fraction until it ends.
     AddPhase('Finding objects');
     RestartGeneratingClock();
@@ -289,7 +416,7 @@ constructor TWebUIDetectFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
 begin
   inherited Create(ACatalogue, AStore, AUploads, TWebUIDetectJob,
     csWebUIDetectPath, 'detect', 'object detection model', 'search',
-    'Find objects', 'Find Objects');
+    'Find objects', csDetectTitlePrefix);
 end;
 
 function TWebUIDetectFeature.CheckOwnFields(RequestObject: TJSONObject;
@@ -316,6 +443,153 @@ begin
   end;
   Settings.Add('min_confidence', MinConfidence);
   Result := true;
+end;
+
+{ TWebUIDetectHideJob }
+
+constructor TWebUIDetectHideJob.Create(AStore: TWebUIOutputStore; Marked,
+  ASettings: TJSONObject; AHidden: TJSONArray; AStepDelayMs: integer);
+begin
+  FHidden := AHidden;
+  inherited Create('detect', csDetectTitlePrefix, AStore, Marked, ASettings,
+    AStepDelayMs);
+  FDoingText := 'hiding the objects';
+  FSmallerText := 'Choose a smaller image.';
+end;
+
+destructor TWebUIDetectHideJob.Destroy;
+begin
+  FHidden.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIDetectHideJob.WriteOutput(const FileName: string;
+  Info: TJSONObject);
+var
+  Color, Alpha: TNNetVolume;
+  HasAlpha: boolean;
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64();
+  AddPhase('Reading the image');
+  ReportStep(-1, 0, 0, 'Reading the image');
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  try
+    ReadStoredInput(Color, Alpha, HasAlpha);
+    LayColorOverWhite(Color, Alpha, HasAlpha);
+    AddPhase('Hiding the objects');
+    ReportStep(-1, 0, 1, 'Hiding the objects');
+    HideObjects(Color, ReadStoredBoxes(FHidden, Color.SizeX, Color.SizeY),
+      Settings.Get('style', '') = csWebUIDetectPixelsStyle);
+    AddPhase('Saving the image');
+    ReportProgress(1, 1, 1, 'Saving the image');
+    SaveSplitImage(Color, nil, {HasAlpha=}false, FileName, Info);
+    Info.Add('hidden', FHidden.Clone());
+    Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
+  finally
+    Alpha.Free;
+    Color.Free;
+  end;
+end;
+
+function TWebUIDetectHideJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The objects could not be hidden (' + Reason + '). Find the' +
+    ' objects in the original image again.';
+end;
+
+{ TWebUIDetectHideFeature }
+
+constructor TWebUIDetectHideFeature.Create(AStore: TWebUIOutputStore);
+begin
+  inherited Create(AStore, csWebUIDetectHidePath);
+end;
+
+// Copies of the items of Detections at the positions of Node (whole numbers,
+// 1 to csWebUIDetectMaxObjects of them, no repeats); nil when Node is not that.
+function ChosenDetections(Node: TJSONData; Detections: TJSONArray): TJSONArray;
+var
+  Positions: TJSONArray;
+  IsChosen: array of boolean;
+  ChosenPos, MaxChosenPos, DetectionPos: integer;
+begin
+  Result := nil;
+  if not (Node is TJSONArray) then exit;
+  Positions := TJSONArray(Node);
+  if (Positions.Count < 1) or (Positions.Count > csWebUIDetectMaxObjects) then
+    exit;
+  IsChosen := nil;
+  SetLength(IsChosen, Detections.Count);
+  Result := TJSONArray.Create;
+  MaxChosenPos := Positions.Count - 1;
+  for ChosenPos := 0 to MaxChosenPos do
+  begin
+    DetectionPos := -1;
+    if IsWebUINumberIn(Positions[ChosenPos], 0, Detections.Count - 1, true) then
+      DetectionPos := Round(Positions[ChosenPos].AsFloat);
+    if (DetectionPos < 0) or IsChosen[DetectionPos] then
+    begin
+      FreeAndNil(Result);
+      exit;
+    end;
+    IsChosen[DetectionPos] := true;
+    Result.Add(Detections[DetectionPos].Clone());
+  end;
+end;
+
+function TWebUIDetectHideFeature.AcceptRequest(RequestObject: TJSONObject;
+  out Job: TWebUIOutputJob; out Status: integer; out ErrorCode,
+  ErrorText: string; out Details: TJSONObject): boolean;
+var
+  IdNode, StyleNode: TJSONData;
+  Style: string;
+  Marked, Info: TJSONObject;
+  Detections, Hidden: TJSONArray;
+begin
+  Job := nil;
+  Details := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Style := csWebUIDetectSolidStyle;
+  StyleNode := FindRequestValue(RequestObject, 'style');
+  if StyleNode <> nil then
+  begin
+    Style := '';
+    if StyleNode is TJSONString then Style := StyleNode.AsString;
+    if (Style <> csWebUIDetectSolidStyle) and
+      (Style <> csWebUIDetectPixelsStyle) then
+      Exit(WebUIRefuse(400, 'style_invalid', '"style" must be "solid" or' +
+        ' "pixels".', Status, ErrorCode, ErrorText));
+  end;
+  Marked := nil;
+  IdNode := FindRequestValue(RequestObject, 'id');
+  if IdNode is TJSONString then
+    Marked := FStore.ItemJSON('detect', IdNode.AsString);
+  if Marked = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  try
+    Detections := nil;
+    Info := Marked.Get('info', TJSONObject(nil));
+    if Info <> nil then Detections := Info.Get('detections', TJSONArray(nil));
+    if (Marked.Find('input_url') = nil) or (Detections = nil) or
+      (Detections.Count = 0) then
+      Exit(WebUIRefuse(409, 'input_missing', 'This result has no original' +
+        ' image with objects to hide. Find the objects in the original image' +
+        ' again.', Status, ErrorCode, ErrorText));
+    Hidden := ChosenDetections(FindRequestValue(RequestObject, 'objects'),
+      Detections);
+    if Hidden = nil then
+      Exit(WebUIRefuse(400, 'objects_invalid', Format('"objects" must hold 1' +
+        ' to %d different positions in "detections" of this result.',
+        [csWebUIDetectMaxObjects]), Status, ErrorCode, ErrorText));
+    Job := TWebUIDetectHideJob.Create(FStore, Marked,
+      TJSONObject.Create(['style', Style]), Hidden,
+      Handler.Options.TestStepDelayMs);
+    Result := true;
+  finally
+    Marked.Free;
+  end;
 end;
 
 initialization

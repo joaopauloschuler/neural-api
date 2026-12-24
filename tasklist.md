@@ -2159,8 +2159,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
-- [ ] Proposal: Find Objects acts on the objects found: hide the chosen ones (solid or coarse pixels) in the
-      unmarked picture (`input_url`, `info.detections`), or open one in Enlarge, Cut Out or Erase.
+- [ ] Proposal: Find Objects opens Erase with the unmarked picture (`input_url`) and the ticked objects marked.
 - [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
 - [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
       Owner decision: it is next to the downloaded ViT that item C13 leaves out.

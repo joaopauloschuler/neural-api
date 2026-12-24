@@ -894,8 +894,10 @@ blurred levels, each made on a picture halved until its sigma is at most 2.5 pix
 A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
 subject do not bleed into the blur. An edge between a nearer and a farther part
 passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
-`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIOutputJob` and not a
-`TWebUIGenerateJob`, so it never touches the slot. Two limits: a part in front of the focus is blurred within its own outline, and what
+`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIStoredInputJob`
+(`uwebuiuploads`): a `TWebUIOutputJob`, not a `TWebUIGenerateJob`, so it never touches
+the slot. That base reads the stored `input` of an earlier result, copies it to the new
+one and keeps the earlier `checkpoint` and `settings.source`. Two limits: a part in front of the focus is blurred within its own outline, and what
 the depth map misses at its size (a small dark head before dark trees) is blurred
 with the background. The selftest compares the stored depth of the pico fixture with
 the library's own calls.
@@ -910,6 +912,10 @@ square, as the model was trained. `FindObjects` turns the boxes of
 (`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
+`POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
+`HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
+opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks
+the boxes, because the record can be edited by hand.
 
 **Erase (`server/uwebuierase.pas`)**: `TWebUIEraseFeature` serves `POST /api/erase` for
 the entries of task `erase` (family `lama`) on the same bases, with a `CheckRequest` of

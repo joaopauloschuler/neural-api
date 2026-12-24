@@ -262,6 +262,7 @@ begin
   Handler.AddFeature(TWebUIBlurAdjustFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIDetectHideFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIEraseFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));

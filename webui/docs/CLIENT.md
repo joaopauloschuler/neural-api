@@ -1159,7 +1159,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js` and `er
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect`; `erase`, `erase`, `erase`, `/api/erase` |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase` |
 | Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
 | Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
@@ -1177,7 +1177,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js` and `er
 | Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
 | Optional: `detailWords(output)` | The words the result was made with, quoted in the result line (Cut Out) |
 | Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
-| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
+| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area). `compare`, `file` and `alt` may be functions of the output (Find Objects) |
 
 Several files (`client/js/file-several.js`, `webui.createFileSeveral(config)`): the list
 `#<prefix>-several` and its run for any kind of file.
@@ -1460,9 +1460,20 @@ A saved file is named "photo-blurred.png".
 Find Objects (`client/js/detect.js`, [`DESIGN.md`](../DESIGN.md) "Find Objects")
 is a picture screen (above) that posts `min_confidence`, the percentage of its
 slider, to `POST /api/detect` and keeps that value in the browser. `renderAnswer`
-fills the counts and the list from `info.detections`, whose labels
-`webui.taskScreen.outputSearchText` adds to the words a search finds a result by. A saved
-file is named "photo-objects.png".
+fills the counts and the list from `info.detections`, whose labels (and those of
+`info.hidden`) `webui.taskScreen.outputSearchText` adds to the words a search finds a
+result by. A saved file is named "photo-objects.png".
+
+A marked result with `input_url` has a checkbox on each line. `renderAnswer` returns
+early for the result already shown, so the ticks and the focus stay; another result
+clears them. `showSelection` puts one `.detect-mark` per ticked object into
+`#detect-marks`, a layer over the compare view, in percent of `info.width` and
+`info.height`. "Hide selected" posts `{id, objects, style}` with
+`taskScreen.sendBody(body, true)`, as Blur Background's Apply.
+
+A result with `info.hidden` was made that way: it shows what is hidden and
+`#detect-check-note`, no list, and is named "photo-hidden.png". The other screens get
+its `output.url`, so never the uncovered input.
 
 ## Erase
 
@@ -2005,7 +2016,9 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `compare-ends`.
 
 `setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
-result's end (Image: "Edited" or "New").
+result's end (Image: "Edited" or "New"). `show(output, word)` sets both from `word`; the
+dialog "Actual size" gets it from `pictures.resultWord(output)`, when given (Find Objects:
+"Marked" or "Hidden").
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.

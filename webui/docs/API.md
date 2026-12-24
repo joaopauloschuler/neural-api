@@ -1792,7 +1792,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image", "Enlarge · blurred image", "Enlarge · image with marked objects" and "Enlarge · image with an erased part" for an output source). Refusals
+colorized image", "Enlarge · blurred image", "Enlarge · image from Find Objects" and "Enlarge · image with an erased part" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -2716,6 +2716,38 @@ it. A class without a name in the model's `config.json` is "class N". An empty l
 a successful result: nothing was sure enough. `settings` holds
 `min_confidence` (the default when none was sent) and `source` as Image
 Enlarge's. The result is a source for the other picture routes too.
+
+### `POST /api/detect/hide`
+
+Covers chosen objects of a result in its stored input, without drawn boxes and
+without a model: the model may be deleted, and the one in memory stays.
+
+```jsonc
+{"id": "<id of a detect output>",
+ "objects": [0, 3],                      // positions in info.detections, 1 to 100, no repeats
+ "style": "solid"}                       // optional: "solid" (black, the default) or "pixels"
+```
+
+The answer is that of `POST /api/detect`; the job's phases are `Reading the image`,
+`Hiding the objects` and `Saving the image`. The server reads the boxes from the
+stored record. It grows each by 5% of its width and height (rounded up, at least
+2 pixels) on every side, inside the picture, and fills it with black, or with at
+most 6 × 6 cells of one colour, each at least 4 pixels wide and high where the box
+allows it.
+
+The job makes a new result in `outputs/detect/`, always RGB (see-through parts are
+laid over white first), with its own copy of the input, and keeps the first one's
+`checkpoint` and `settings.source`. `settings` is `{"style", "source"}`. `info` is
+`{"width", "height", "has_alpha", "hidden", "elapsed_seconds"}`: `hidden` holds the
+chosen items of `detections`, unchanged. Such a result has no `detections`, which
+tells it from a marked one. A stored box outside the picture fails the job.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `style_invalid` | `style` is not `"solid"` or `"pixels"` |
+| 404 | `unknown_output` | No detect output has this `id` |
+| 409 | `input_missing` | The result has no input or no objects: "This result has no original image with objects to hide. Find the objects in the original image again." |
+| 400 | `objects_invalid` | `objects` is not a list of 1 to 100 different positions in `info.detections` |
 
 ## Erase
 

@@ -2342,6 +2342,7 @@
                   <img id="detect-result-image" alt="">
                   <img class="compare-before" id="detect-input-image" alt="" aria-hidden="true">
                   <span class="compare-line" aria-hidden="true"></span>
+                  <div class="detect-marks" id="detect-marks" aria-hidden="true"></div>
                 </div>
                 <div class="compare-control" id="detect-compare-control">
                   <label class="form-label" for="detect-compare-range">Compare with the original</label>
@@ -2354,8 +2355,22 @@
                 </figcaption>
                 <div class="detect-objects" id="detect-objects">
                   <p class="detect-counts" id="detect-counts"></p>
+                  <p class="form-text" id="detect-check-note" hidden>Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result until you delete the result.</p>
                   <p class="form-text" id="detect-most-note" hidden>Only the 100 surest objects are shown.</p>
+                  <div id="detect-choice-actions" hidden>
+                    <button type="button" class="text-button" id="detect-select-all">Select all</button>
+                    <button type="button" class="text-button" id="detect-select-none">Clear selection</button>
+                  </div>
                   <ul class="detect-list" id="detect-list" aria-label="Objects found, the surest first"></ul>
+                  <fieldset class="mb-3" id="detect-hide" aria-describedby="detect-hide-hint" hidden>
+                    <legend class="form-label">Hide</legend>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-solid" value="solid" checked autocomplete="off"><label class="form-check-label" for="detect-hide-solid">Solid</label></div>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-pixels" value="pixels" autocomplete="off"><label class="form-check-label" for="detect-hide-pixels">Coarse pixels</label></div>
+                    <p class="form-text mt-0 mb-2" id="detect-hide-hint">Solid is safer: coarse pixels can sometimes be recognised.</p>
+                    <button type="button" class="btn btn-primary" id="detect-hide-apply" aria-describedby="detect-hide-reason">Hide selected</button>
+                    <div class="disabled-reason" id="detect-hide-reason"></div>
+                    <p class="form-error mb-0" id="detect-hide-error" role="alert"></p>
+                  </fieldset>
                 </div>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="detect-download" href="#" download="objects.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
@@ -2378,7 +2393,7 @@
             </div>
 
             <section class="recent" id="detect-recent" aria-labelledby="detect-recent-heading" hidden>
-              <h2 class="recent-heading" id="detect-recent-heading">Recent images with marked objects</h2>
+              <h2 class="recent-heading" id="detect-recent-heading">Recent images from Find Objects</h2>
               <ul class="image-gallery" id="detect-gallery">
               </ul>
               <p class="recent-note" id="detect-recent-note"></p>

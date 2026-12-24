@@ -17820,7 +17820,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   end;
 
   // POST /api/detect with the pico RT-DETR fixture: limits, refusals, boxes and
-  // "detections", alpha, a high min_confidence, a marked source, Stop, uploads.
+  // "detections", alpha, a high min_confidence, a marked source, Stop,
+  // uploads, hiding objects.
   procedure DetectChecks(const ClientDir: string);
   const
     csRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -17958,6 +17959,208 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         BoolToStr(WithAlpha, 'yes', 'no'), ObjectCount, Difference, Phases]));
     end;
 
+    // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
+    // model was deleted, first with its own objects, then with made-up boxes.
+    procedure HideChecks(const MarkedId: string);
+    const
+      // Apart from each other: inside, one pixel wide at the edge, in a corner.
+      csApartBoxes = '{"label": "cat", "score": 0.9, "x": 40, "y": 60,' +
+        ' "width": 101, "height": 50}, {"label": "dog", "score": 0.8, "x":' +
+        ' 299, "y": 100, "width": 1, "height": 60}, {"label": "cat", "score":' +
+        ' 0.7, "x": 0, "y": 0, "width": 9, "height": 7}';
+      csWholeBox = '{"label": "sofa", "score": 0.6, "x": 0, "y": 0, "width":' +
+        ' 300, "height": 260}';
+      csOutsideBox = '{"label": "bed", "score": 0.5, "x": 290, "y": 0,' +
+        ' "width": 11, "height": 5}';
+    var
+      RecordFile, RecordText, MarkedPng, InputPng, HiddenId, Difference: string;
+      Stored: TJSONObject;
+
+      procedure StoreBoxes(const Boxes: string);
+      begin
+        Stored.Objects['info'].Arrays['detections'] :=
+          TJSONArray(GetJSON('[' + Boxes + ']'));
+        WriteTextFile(RecordFile, Stored.AsJSON);
+      end;
+
+      // '' when Output covers the grown Positions of the stored detections and
+      // no other pixel of the input laid over white, else the first difference.
+      function CoverDifference(const Positions: array of integer;
+        IsPixelated: boolean): string;
+      var
+        Input, Served: TNNetVolume;
+        Colours: TStringList;
+        CoverOf: array of integer;
+        Box: TJSONObject;
+        ChosenPos, MarginX, MarginY, X, Y, PixelPos, Channel: integer;
+        IsSame, IsBlack: boolean;
+      begin
+        if Output = nil then Exit('no result');
+        Input := TNNetVolume.Create;
+        Served := TNNetVolume.Create;
+        Colours := TStringList.Create;
+        try
+          Colours.Sorted := true;
+          if not Server.LoadPicture('/files/detect/' + MarkedId + '.input.png',
+            Input) or not Server.LoadPicture(Output.Get('url', ''), Served) then
+            Exit('no picture');
+          LayImageOverWhite(Input);
+          CoverOf := nil;
+          SetLength(CoverOf, Input.SizeX * Input.SizeY);
+          for ChosenPos := 0 to High(Positions) do
+          begin
+            Box := Stored.Objects['info'].Arrays['detections'].Objects[
+              Positions[ChosenPos]];
+            MarginX := Max(2, Ceil(Box.Integers['width'] / 20));
+            MarginY := Max(2, Ceil(Box.Integers['height'] / 20));
+            for Y := Max(0, Box.Integers['y'] - MarginY) to Min(Input.SizeY,
+              Box.Integers['y'] + Box.Integers['height'] + MarginY) - 1 do
+              for X := Max(0, Box.Integers['x'] - MarginX) to Min(Input.SizeX,
+                Box.Integers['x'] + Box.Integers['width'] + MarginX) - 1 do
+                CoverOf[Y * Input.SizeX + X] := ChosenPos + 1;
+          end;
+          for PixelPos := 0 to High(CoverOf) do
+          begin
+            IsSame := true;
+            IsBlack := true;
+            for Channel := 0 to 2 do
+            begin
+              IsSame := IsSame and (Abs(Input.FData[PixelPos * 3 + Channel] -
+                Served.FData[PixelPos * Served.Depth + Channel]) <= 1);
+              IsBlack := IsBlack and
+                (Served.FData[PixelPos * Served.Depth + Channel] = 0);
+            end;
+            if (Served.Depth = 4) and (Served.FData[PixelPos * 4 + 3] < 255) then
+              Exit('not opaque');
+            if (CoverOf[PixelPos] = 0) and not IsSame then
+              Exit(Format('pixel %d changed', [PixelPos]));
+            if (CoverOf[PixelPos] > 0) and not IsPixelated and not IsBlack then
+              Exit(Format('pixel %d shows', [PixelPos]));
+            if CoverOf[PixelPos] > 0 then
+            begin
+              Difference := Format('%d: %g %g %g', [CoverOf[PixelPos],
+                Served.FData[PixelPos * Served.Depth],
+                Served.FData[PixelPos * Served.Depth + 1],
+                Served.FData[PixelPos * Served.Depth + 2]]);
+              if Colours.IndexOf(Difference) < 0 then Colours.Add(Difference);
+            end;
+          end;
+          Result := '';
+          if IsPixelated then
+            for ChosenPos := 0 to High(Positions) do
+            begin
+              Channel := 0;
+              for X := 0 to Colours.Count - 1 do
+                if Pos(IntToStr(ChosenPos + 1) + ':', Colours[X]) = 1 then
+                  Inc(Channel);
+              if (Channel < 1) or (Channel > 36) then
+                Exit(Format('%d colours in area %d', [Channel, ChosenPos]));
+            end;
+        finally
+          Colours.Free;
+          Served.Free;
+          Input.Free;
+        end;
+      end;
+
+    begin
+      RecordFile := DetectDir + MarkedId + '.json';
+      RecordText := FileBytes(RecordFile);
+      MarkedPng := FileBytes(DetectDir + MarkedId + '.png');
+      InputPng := FileBytes(DetectDir + MarkedId + '.input.png');
+      Stored := ParseJSONObject(RecordText);
+      try
+        // Another model in the slot, and none of the objects' on disk.
+        IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
+          ' "id": "' + MarkedId + '"}}', 'done');
+        DeleteFile(HubLocalPath('test/pico-rtdetr', csWebUIRtDetrWeightsFile,
+          csRevision));
+        IsDone := IsDone and RunJob(csWebUIDetectHidePath, '{"id": "' +
+          MarkedId + '", "objects": [0]}', 'done');
+        if IsDone then HiddenId := Output.Get('id', '') else HiddenId := '';
+        Difference := 'not done';
+        if IsDone then Difference := CoverDifference([0], false);
+        Check(IsDone and (Difference = '') and (HiddenId <> MarkedId) and
+          (Output.Objects['info'].Find('detections') = nil) and
+          (Output.Objects['info'].Arrays['hidden'].AsJSON = '[' +
+          Stored.Objects['info'].Arrays['detections'][0].AsJSON + ']') and
+          (Output.Objects['info'].Get('width', 0) = 300) and
+          (Output.Objects['info'].Get('height', 0) = 260) and
+          not Output.Objects['info'].Get('has_alpha', true) and
+          (Output.Objects['info'].Find('elapsed_seconds') is TJSONNumber) and
+          (Output.Objects['settings'].AsJSON = '{ "style" : "solid", "source"' +
+          ' : { "kind" : "upload", "name" : "street.png" } }') and
+          (Output.Objects['checkpoint'].Get('id', '') = 'pico-rtdetr') and
+          (FileBytes(DetectDir + HiddenId + '.input.png') = InputPng) and
+          (FileBytes(DetectDir + MarkedId + '.png') = MarkedPng) and
+          (FileBytes(RecordFile) = RecordText) and
+          (Pos('Loading', Phases) = 0) and (Pos('Unloaded', Phases) = 0) and
+          (Pos('Find Objects · street.png', Phases) > 0),
+          'detect: hide without the model''s files covers the object in the' +
+          ' input laid over white; the first result stays: ' + Difference +
+          ' ' + Phases);
+        Phases := Server.Call('GET', '/api/system', '');
+        Check(Pos('"upscale-main"', Phases) > 0,
+          'detect: hide leaves the loaded model in the slot');
+
+        StoreBoxes(csApartBoxes);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [2, 0, 1], "style": "solid"}', 'done');
+        Difference := CoverDifference([2, 0, 1], false);
+        Check(IsDone and (Difference = '') and
+          (Output.Objects['info'].Arrays['hidden'].Count = 3),
+          'detect: hide, solid: exactly the grown boxes are black, also at the' +
+          ' edges and one pixel wide: ' + Difference + ' ' + Phases);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [0, 1, 2], "style": "pixels"}', 'done');
+        Difference := CoverDifference([0, 1, 2], true);
+        Check(IsDone and (Difference = '') and
+          (Output.Objects['settings'].Get('style', '') = 'pixels'),
+          'detect: hide, pixels: at most 36 colours in each area, the rest' +
+          ' unchanged: ' + Difference + ' ' + Phases);
+
+        StoreBoxes(csWholeBox + ', ' + csOutsideBox);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [0]}', 'done');
+        Difference := CoverDifference([0], false);
+        Check(IsDone and (Difference = ''), 'detect: hide covers the whole' +
+          ' picture: ' + Difference + ' ' + Phases);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [1]}', 'failed');
+        Check(IsDone and (Pos('The record of this result is damaged', Phases) >
+          0) and (FilesIn(DetectDir, '.tmp') = ''),
+          'detect: hide refuses a stored box outside the picture: ' + Phases);
+
+        Body := '{"id": "' + MarkedId + '", "objects": ';
+        ErrorText := Server.Refusal(csWebUIDetectHidePath, Body + '[]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0, 0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[2]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[-1]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0.5]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '0}');
+        Check(ErrorText = '400 objects_invalid|400 objects_invalid|400' +
+          ' objects_invalid|400 objects_invalid|400 objects_invalid|400' +
+          ' objects_invalid', 'detect: hide refuses wrong positions: ' +
+          ErrorText);
+        ErrorText := Server.Refusal(csWebUIDetectHidePath, Body +
+          '[0], "style": "blur"}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0], "style": 1}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, '{"objects": [0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath,
+          '{"id": "20200101-000000-000", "objects": [0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, '{"id": "' + HiddenId +
+          '", "objects": [0]}') + '|';
+        DeleteFile(DetectDir + MarkedId + '.input.png');
+        ErrorText := ErrorText + Server.Refusal(csWebUIDetectHidePath, Body +
+          '[0]}');
+        Check(ErrorText = '400 style_invalid|400 style_invalid|404' +
+          ' unknown_output|404 unknown_output|409 input_missing|409' +
+          ' input_missing', 'detect: the other refusals of hide: ' + ErrorText);
+      finally
+        Stored.Free;
+      end;
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -18008,6 +18211,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIDetectHideFeature.Create(Server.Store));
       DetectDir := Server.Store.KindDir('detect');
       Server.Start('detect');
       Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
@@ -18067,14 +18271,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "id": "' + FirstId + '"}, "min_confidence": 99}', 'done');
       Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count = 0) and
         (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
-        (Pos('Find Objects · image with marked objects', Phases) > 0),
+        (Pos('Find Objects · image from Find Objects', Phases) > 0),
         'detect: a picture without an object the model is 99% sure of is a' +
         ' result with no detections: ' + Phases);
 
       IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
         ' "id": "' + FirstId + '"}}', 'done');
       Check(IsDone and (Output.Objects['info'].Get('width', 0) = 600) and
-        (Pos('Enlarge · image with marked objects', Phases) > 0),
+        (Pos('Enlarge · image from Find Objects', Phases) > 0),
         'detect: Image Enlarge takes a picture with marked objects: ' + Phases);
 
       UploadId := Server.PostUpload(SamplePng(8, 8, false));
@@ -18096,6 +18300,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') =
         ''), 'detect: Stop ends the job cancelled, no temporary file, the' +
         ' upload gone');
+
+      HideChecks(FirstId);
     finally
       Server.Free;
       Uploads.Free;

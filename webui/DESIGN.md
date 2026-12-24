@@ -134,7 +134,7 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
 `#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
-`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, their Classify buttons
+`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, "Hide selected" `#detect-hide-reason`, their Classify buttons
 `#<prefix>-classify-reason`, the
 "Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
@@ -250,7 +250,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image with marked objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image from Find Objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -1122,7 +1122,7 @@ shows only in the modes it names (CSS).
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason`, `#detect-edit`, `#detect-edit-reason`, `#erase-edit`, `#erase-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's, Blur Background's and Find Objects' result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`, `"detect"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image", "Edited from an image with marked objects" |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason`, `#detect-edit`, `#detect-edit-reason`, `#erase-edit`, `#erase-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's, Blur Background's and Find Objects' result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`, `"detect"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image", "Edited from an image from Find Objects" |
 | Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
@@ -1142,7 +1142,7 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
 | `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
 | `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
-| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image", "… an image with marked objects", "… an image with an erased part"); the card shows the description alone |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image", "… an image from Find Objects", "… an image with an erased part"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
@@ -1442,16 +1442,21 @@ navigation link "Objects". It differs in:
 | `#detect-note` | "Finds 80 kinds of everyday things, for example people, cats and cars." above the drop area |
 | `#detect-confidence` | "Show objects at least this certain", 10% to 90% in steps of 5%, 50% at first; kept in the browser. Several pictures share it |
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
-| `#detect-error` | "The image was not searched for objects." and the server's sentence |
-| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked"; the slider starts at the left end, so every box shows |
-| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found." |
-| `#detect-list` | "cat · 95%", one line per object, the surest first |
+| `#detect-error` | "Find Objects did not make an image." and the server's sentence |
+| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows |
+| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found."; "Hidden: car × 2, person × 1." for a result of "Hide selected" |
+| `#detect-list` | "cat · 95%", one line per object, the surest first, each with a checkbox. A ticked object has a white and black outline in the picture (`#detect-marks`). A result without its input has no checkboxes and no "Hide" |
+| `#detect-select-all`, `#detect-select-none` | "Select all" and "Clear selection", above the list |
+| `#detect-hide` | "Hide": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised." |
+| `#detect-hide-apply` | "Hide selected" makes a new result with the ticked objects covered and no boxes drawn, and keeps this one; it needs no model. Disabled with "Select an object first." (`#detect-hide-reason`) |
+| `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result until you delete the result." |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
-| `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png" |
-| `#detect-gallery` | "Recent images with marked objects": cards as on Colorize. The search also finds the names of the objects |
+| `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
+| `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects |
 
 The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
-objects found.". No result has a Find Objects button, its own included: its boxes
+objects found."; after "Hide selected" it is "2 objects were hidden. Check the
+picture before you share it.". No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
 
 ## Erase (`#screen-erase`)

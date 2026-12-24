@@ -3441,6 +3441,44 @@ button.transcript-cue .transcript-cue-time {
   overflow-wrap: anywhere;
 }
 
+/* The text of "Select all" starts where the list does. */
+#detect-choice-actions {
+  margin-left: -0.5rem;
+}
+
+/* A line that can be ticked; the whole line is the target. */
+.detect-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+  cursor: pointer;
+}
+
+.detect-choice .form-check-input {
+  position: relative;
+  top: 0.15em;
+  flex: none;
+  margin: 0;
+}
+
+/* The outlines of the ticked objects, over the compare view. */
+.detect-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* White inside, black outside: shows on any picture, also at its edge, where the black is cut. */
+.detect-mark {
+  position: absolute;
+  min-width: 6px;
+  min-height: 6px;
+  border: 2px solid #fff;
+  outline: 2px solid #000;
+  forced-color-adjust: none;
+}
+
 /* Blur Background: the picture with the pad that takes the point in focus; on a result the pad lies in the
    compare view, which shows the whole original meanwhile. */
 .focus-frame {

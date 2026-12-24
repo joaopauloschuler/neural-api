@@ -253,6 +253,11 @@
     var sentFile = null;         // the chosen file of the last start; the choice may change before its job does
     var pendingTake = null;      // a result sent here before the list of models was read
 
+    // words.compare, .file and .alt: a text, or a function of the output (Find Objects: marked or hidden).
+    function outputWord(key, output) {
+      return typeof words[key] === 'function' ? words[key](output) : words[key];
+    }
+
     // The input limits in the words of the shared picture checks.
     function inputLimits() {
       return limits ? { side_max: limits.side_max, pixels_max: limits.pixels_max,
@@ -350,7 +355,8 @@
     function fileName(output) {
       var source = outputSource(output);
       var base = source.kind === 'upload' && source.name ? webui.taskScreen.baseName(source.name) : '';
-      return webui.taskScreen.savedBase(output, base ? base + '-' + words.file : words.file + '-' + output.id) + '.png';
+      var word = outputWord('file', output);
+      return webui.taskScreen.savedBase(output, base ? base + '-' + word : word + '-' + output.id) + '.png';
     }
 
     // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
@@ -444,18 +450,21 @@
     }
 
     function altText(output) {
-      return words.alt + ': ' + resultName(output);
+      return outputWord('alt', output) + ': ' + resultName(output);
     }
 
     // Without #<prefix>-compare (Classify) the result picture shows alone.
-    var compareView = byId(prefix + '-compare') ? webui.createCompareView(prefix, words.compare, {
+    var compareView = byId(prefix + '-compare') ? webui.createCompareView(prefix, '', {
       ids: function () {
         return taskScreen.shownIds();
       },
       find: function (id) {
         return taskScreen.findOutput(id);
       },
-      alt: altText
+      alt: altText,
+      resultWord: function (output) {
+        return outputWord('compare', output);
+      }
     }) : null;
 
     var jpegSave = ownPictureAction ? createJpegSave(prefix, fileName, config.background) : null;
@@ -464,7 +473,7 @@
     function renderResult(output) {
       var name = resultName(output);
       if (compareView) {
-        compareView.show(output);
+        compareView.show(output, outputWord('compare', output));
       } else if (resultImage.getAttribute('src') !== output.url) {
         resultImage.src = output.url;
       }

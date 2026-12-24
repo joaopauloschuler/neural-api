@@ -99,8 +99,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Find Objects**: draws a box and a name on each thing it knows in a picture,
   and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
   everyday things, for example people, animals, vehicles and furniture, and can
-  miss small ones. A slider sets how certain the model must be. Up to 20 pictures
-  chosen at once are searched one after another.
+  miss small ones. A slider sets how certain the model must be. **Hide selected**
+  covers the objects you tick, in black or coarse pixels, in a new picture without
+  boxes; check it before you share it. Up to 20 pictures chosen at once are searched
+  one after another.
 - **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
   what should go, and the model fills that part from what is around it; the rest of
   the photo stays as it is. Small things give the best result, a large gap can look

@@ -666,7 +666,7 @@
   // ------------------------------------------------------------ before / after
 
   // A result with its original over it, cut by <prefix>-compare-range; resultWord names the result's end.
-  // pictures, for #<prefix>-actual-size: the results its dialog steps through, {ids(), find(id), alt(output)}.
+  // pictures, for #<prefix>-actual-size: the results its dialog steps through, {ids(), find(id), alt(output), resultWord(output), optional}.
   function createCompareView(prefix, resultWord, pictures) {
     var compare = byId(prefix + '-compare');
     var range = byId(prefix + '-compare-range');
@@ -684,8 +684,12 @@
     }
 
     // The width and height attributes keep the page still while the files load.
-    function show(output) {
+    // word, optional: this output's name for the result's end ("marked", labelled "Marked").
+    function show(output, word) {
       var info = output.info || {};
+      if (word) {
+        setResultWords(word, word.charAt(0).toUpperCase() + word.slice(1));
+      }
       shownOutput = output;
       if (resultImage.getAttribute('src') !== output.url) {
         resultImage.width = info.width || 0;
@@ -794,7 +798,7 @@
       shownId = output.id;
       byId('picture-view-title').textContent = 'Image' +
         (info.width && info.height ? ' · ' + sizeText(info.width, info.height) : '');
-      compareView.show(output);
+      compareView.show(output, pictures.resultWord ? pictures.resultWord(output) : '');
       resultImage.alt = pictures.alt(output);
       renderSteps();
     }

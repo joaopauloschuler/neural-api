@@ -801,7 +801,7 @@
   }
 
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
-    blur: 'a blurred image', detect: 'an image with marked objects', erase: 'an image with an erased part' };
+    blur: 'a blurred image', detect: 'an image from Find Objects', erase: 'an image with an erased part' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {
