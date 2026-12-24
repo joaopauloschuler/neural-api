@@ -240,9 +240,8 @@
       });
     }
 
-    // A file on its way (Reuse settings reads it from the server): shown as being read;
-    // returns the serial to pass to choose, chooseOutput or fail, 0 while an upload runs.
-    // turned: optional, kept on the item and on the one that choose() puts in its place (image-choice.js).
+    // Shows a file on its way as being read; returns the serial for choose, chooseOutput or fail, 0 while an upload
+    // runs. turned: optional, kept on the item and on the one that choose() puts in its place (image-choice.js).
     function reserve(name, turned) {
       if (isUploading) {
         return 0;
