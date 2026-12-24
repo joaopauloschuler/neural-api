@@ -700,6 +700,9 @@ The rules for `json_schema`:
 - Limits: 16 KiB for the schema without white space, 100 properties, 10 levels,
   arrays of 100 items in `minItems` and `maxItems`, 100 values in an `enum` or
   schemas in an `anyOf`, and 254 bytes for a name.
+- The server follows at most 1024 ways to read the reply so far. A schema with
+  more, for example nested `anyOf` objects that start with the same member, still
+  gets a matching reply, but not every matching reply is possible.
 
 The rules for all formats:
 

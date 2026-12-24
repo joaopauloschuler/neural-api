@@ -6,7 +6,7 @@ unit TestNeuralDecode;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry,
+  Classes, SysUtils, StrUtils, fpcunit, testregistry,
   neuralvolume, neuralnetwork, neuraldecode
   {$IFDEF OpenCL}, cl, neuralopencl{$ENDIF};
 
@@ -385,6 +385,7 @@ type
     procedure TestSchemaGBNFOptionalMembersInEveryCombination;
     procedure TestSchemaGBNFNamesTypesAndStrings;
     procedure TestSchemaGBNFOtherMembers;
+    procedure TestSchemaGBNFAmbiguousSchemaStaysBounded;
     procedure TestJSONSchemaProblemNamesPathAndKeyword;
     // Seq2seq (encoder-decoder) generation on the committed T5/Marian pico
     // fixture pairs (BuildT5FromSafeTensors / BuildMarianFromSafeTensors).
@@ -10410,6 +10411,69 @@ begin
   for Name in Refused do
     AssertFalse('declared name ' + Name,
       SchemaAccepts(Schema, '{"' + Name + '":1}'));
+end;
+
+// Without a bound the stacks double with each level of these schemas.
+procedure TTestNeuralDecode.TestSchemaGBNFAmbiguousSchemaStaysBounded;
+const
+  Levels = 40;
+  // Both branches start with the recursive member "l".
+  Recursive = '{"$defs":{"e":{"anyOf":[{"type":"object","properties":{"l":' +
+    '{"$ref":"#/$defs/e"},"t":{"const":"a"}},"required":["l","t"]},' +
+    '{"type":"object","properties":{"l":{"$ref":"#/$defs/e"},"t":' +
+    '{"const":"b"}},"required":["l","t"]},{"type":"null"}]}},' +
+    '"type":"object","properties":{"v":{"$ref":"#/$defs/e"}},"required":["v"]}';
+  Tree = '{"$defs":{"n":{"type":"object","properties":{"name":{"type":' +
+    '"string"},"children":{"type":"array","items":{"$ref":"#/$defs/n"}}},' +
+    '"required":["name"]}},"type":"object","properties":{"v":' +
+    '{"$ref":"#/$defs/n"}},"required":["v"]}';
+
+  // Two ways lead from each definition to the next, all to the same text.
+  function ChainedDefinitions(): string;
+  var
+    DefPos: integer;
+  begin
+    Result := '{"$defs":{';
+    for DefPos := 1 to Levels do
+      Result := Result + Format('"d%d":{"anyOf":[{"$ref":"#/$defs/d%d"},' +
+        '{"anyOf":[{"$ref":"#/$defs/d%d"}]}]},', [DefPos, DefPos + 1, DefPos + 1]);
+    Result := Result + Format('"d%d":{"type":"boolean"}},"type":"object",' +
+      '"properties":{"v":{"$ref":"#/$defs/d1"}},"required":["v"]}', [Levels + 1]);
+  end;
+
+  // Feeds Text, each '?' as an "a" or "b" the machine allows. The text must end
+  // complete, with no more stacks than the bound on the way.
+  procedure CheckBounded(const Schema, Text: string);
+  var
+    Grammar: TNNetGrammar;
+    Machine: TNNetGrammarMachine;
+    C: char;
+  begin
+    AssertEquals('supported', '', JSONSchemaProblem(Schema));
+    Machine := nil;
+    Grammar := TNNetGrammar.Create(CompileJSONSchemaToGBNF(Schema));
+    try
+      Machine := TNNetGrammarMachine.Create(Grammar, csJSONSchemaMaxActiveCount);
+      for C in Text do
+      begin
+        if C <> '?' then AssertTrue('takes ' + C, Machine.FeedChar(C))
+        else if Machine.CharAllowed('a') then Machine.FeedChar('a')
+        else AssertTrue('takes a or b', Machine.FeedChar('b'));
+        AssertTrue('bounded', Machine.ActiveCount() <= csJSONSchemaMaxActiveCount);
+      end;
+      AssertTrue('complete', Machine.IsComplete());
+    finally
+      Machine.Free;
+      Grammar.Free;
+    end;
+  end;
+
+begin
+  CheckBounded(Recursive, '{"v":' + DupeString('{"l":', Levels) + 'null' +
+    DupeString(',"t":"?"}', Levels) + '}');
+  CheckBounded(ChainedDefinitions(), '{"v":true}');
+  CheckBounded(Tree, '{"v":' + DupeString('{"name":"x","children":[', Levels) +
+    '{"name":"y"},{"name":"z","children":[]}' + DupeString(']}', Levels) + '}');
 end;
 
 procedure TTestNeuralDecode.TestJSONSchemaProblemNamesPathAndKeyword;

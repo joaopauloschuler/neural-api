@@ -1960,10 +1960,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
       tokens or more. It decodes the whole vocabulary for each reply; the job
       log shows the time ("Prepared the answer format in N ms").
-- [ ] A recursive JSON Schema (`response_format`) whose `anyOf` branches start with
-      the same recursive member doubles the parse stacks of `TNNetGrammarMachine`
-      per level: 10 levels take seconds per token. A shared graph of stacks, or a
-      limit on `ActiveCount` that ends the reply, would prevent it.
 - [ ] No automated check covers the answer format controls of the Chat page
       (`webui/client/js/chat.js`): the self-test checks only the server side.
 - [ ] A request body with `\uXXXX` escapes above ASCII loses those characters

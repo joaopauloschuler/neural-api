@@ -639,6 +639,10 @@ type
   // way so the new tops are again terminals), and dedups. IsComplete() is true
   // when some active stack is empty (a full parse of 'root' stands). CharAllowed
   // is a non-destructive probe; CopyFrom supports copy-on-fork for beams.
+  // An ambiguous recursive grammar can double the stacks per nesting level. With
+  // a MaxActiveCount above 0 the machine keeps the first stacks and drops the
+  // rest: it then accepts fewer texts, never a wrong one, and since each kept
+  // stack can still reach the end of 'root', no reply gets stuck.
   // Coded by Claude (AI).
   TNNetGrammarMachine = class(TObject)
     private
@@ -651,6 +655,7 @@ type
       // Scratch for FeedChar/CharAllowed (avoids per-call allocation).
       FScratch: array of array of integer;
       FScratchLen: array of integer;
+      FScratchHash: array of cardinal; // StackHash of each scratch stack
       FScratchCount: integer;
       // Persistent per-recursion-depth work buffers (rule #17). Every entry
       // into AddStackExpanded / PushRuleAlternates takes FWorkPool[FWorkDepth]
@@ -666,6 +671,12 @@ type
       // observable active set, so callers can cache per-state work and rebuild
       // it exactly when the version moves.
       FVersion: int64;
+      FMaxActiveCount: integer;     // 0 = no bound
+      FAlternateCount: integer;     // alternates forked since BeginExpansion
+      // Empties the scratch set and starts a new count of alternates.
+      procedure BeginExpansion();
+      // True when the bound allows no further stack or alternate.
+      function IsExpansionFull(): boolean;
       function PackPos(Rule, Idx: integer): integer; {$IFDEF Release} inline; {$ENDIF}
       procedure UnpackPos(Pos: integer; out Rule, Idx: integer); {$IFDEF Release} inline; {$ENDIF}
       // Copies Src[0..Len-1] into a fresh pooled work frame holding room for
@@ -688,13 +699,15 @@ type
       procedure PushRuleAlternates(const Base: array of integer;
         BaseLen, RuleIdx: integer);
       procedure AddStackRaw(const Src: array of integer; Len: integer);
-      function ScratchHas(const Src: array of integer; Len: integer): boolean;
+      function StackHash(const Src: array of integer; Len: integer): cardinal;
+      function ScratchHas(const Src: array of integer; Len: integer;
+        Hash: cardinal): boolean;
       // Replaces the active set with the freshly built scratch set.
       procedure CommitScratchToActive();
       // Char matches the terminal element at Pos?
       function ElemMatches(Pos: integer; C: char): boolean;
     public
-      constructor Create(AGrammar: TNNetGrammar);
+      constructor Create(AGrammar: TNNetGrammar; AMaxActiveCount: integer = 0);
       procedure Reset();
       procedure CopyFrom(Source: TNNetGrammarMachine);
       // Advances by one character; False = no active stack accepts C (the
@@ -745,7 +758,9 @@ type
       // the caller must have refreshed FFirstOK for the machine's version.
       function TextTokenAllowed(TokenId: integer): boolean;
     public
-      constructor Create(const GBNFText: string; Dict: TStringListInt); overload;
+      // MaxActiveCount: see TNNetGrammarMachine.
+      constructor Create(const GBNFText: string; Dict: TStringListInt;
+        MaxActiveCount: integer = 0); overload;
       constructor CreateCharLevel(const GBNFText: string; VocabSize: integer);
       destructor Destroy(); override;
       procedure Reset(const PromptTokens: array of integer); override;
@@ -2536,6 +2551,9 @@ const
   csJSONSchemaMaxDepth = 10;
   csJSONSchemaMaxItems = 100;
   csJSONSchemaMaxChoices = 100;
+  // TNNetGrammarMachine bound for a schema from outside; JSONSchemaProblem lets
+  // schemas through whose stacks would double with each nested object.
+  csJSONSchemaMaxActiveCount = 1024;
 
   // GBNF rule "wide": one UTF-8 character above ASCII, C1 controls and
   // surrogates left out.
@@ -4308,11 +4326,28 @@ end;
 
 { TNNetGrammarMachine }
 
-constructor TNNetGrammarMachine.Create(AGrammar: TNNetGrammar);
+constructor TNNetGrammarMachine.Create(AGrammar: TNNetGrammar;
+  AMaxActiveCount: integer);
 begin
   inherited Create();
   FGrammar := AGrammar;
+  FMaxActiveCount := AMaxActiveCount;
   Reset();
+end;
+
+procedure TNNetGrammarMachine.BeginExpansion();
+begin
+  FScratchCount := 0;
+  FAlternateCount := 0;
+end;
+
+function TNNetGrammarMachine.IsExpansionFull(): boolean;
+const
+  // Alternates can meet in one stack, so the stacks alone do not bound the work.
+  csAlternatesPerStack = 16;
+begin
+  Result := (FMaxActiveCount > 0) and ((FScratchCount >= FMaxActiveCount) or
+    (FAlternateCount >= FMaxActiveCount * csAlternatesPerStack));
 end;
 
 function TNNetGrammarMachine.PackPos(Rule, Idx: integer): integer;
@@ -4326,8 +4361,20 @@ begin
   Idx := Pos and KGrammarIdxMask;
 end;
 
+{$PUSH}{$Q-}{$R-}
+function TNNetGrammarMachine.StackHash(const Src: array of integer;
+  Len: integer): cardinal;
+var
+  EntryPos: integer;
+begin
+  Result := cardinal(Len);
+  for EntryPos := 0 to Len - 1 do
+    Result := (Result xor cardinal(Src[EntryPos])) * 16777619;
+end;
+{$POP}
+
 function TNNetGrammarMachine.ScratchHas(const Src: array of integer;
-  Len: integer): boolean;
+  Len: integer; Hash: cardinal): boolean;
 var
   I, FScratchCountM1: integer;
 begin
@@ -4335,7 +4382,8 @@ begin
   FScratchCountM1 := FScratchCount - 1;
   for I := 0 to FScratchCountM1 do
   begin
-    if FScratchLen[I] <> Len then continue;
+    // Deep stacks of one length differ anywhere: the hash settles nearly all.
+    if (FScratchHash[I] <> Hash) or (FScratchLen[I] <> Len) then continue;
     // #13/App C: exact integer equality via CompareMem (mirrors PrefixEqual).
     if (Len = 0) or CompareMem(@FScratch[I][0], @Src[0], Len * csIntegerSize) then
       exit(true);
@@ -4344,19 +4392,27 @@ end;
 
 procedure TNNetGrammarMachine.AddStackRaw(const Src: array of integer;
   Len: integer);
+var
+  Hash: cardinal;
 begin
-  if ScratchHas(Src, Len) then exit;
+  if (FMaxActiveCount > 0) and (FScratchCount >= FMaxActiveCount) then exit;
+  Hash := StackHash(Src, Len);
+  if ScratchHas(Src, Len, Hash) then exit;
   if FScratchCount >= Length(FScratch) then
   begin
     SetLength(FScratch, FScratchCount * 2 + 8);
     SetLength(FScratchLen, FScratchCount * 2 + 8);
   end;
+  // Not swapped with the active set, so its length can differ from FScratch's.
+  if FScratchCount >= Length(FScratchHash) then
+    SetLength(FScratchHash, FScratchCount * 2 + 8);
   if Length(FScratch[FScratchCount]) < Len then
     SetLength(FScratch[FScratchCount], Len + 8);
   // Contiguous integer copy -> Move (rule #13 / App. C).
   if Len > 0 then
     Move(Src[0], FScratch[FScratchCount][0], Len * csIntegerSize);
   FScratchLen[FScratchCount] := Len;
+  FScratchHash[FScratchCount] := Hash;
   Inc(FScratchCount);
 end;
 
@@ -4472,6 +4528,9 @@ begin
   MaxAltPos := Length(FGrammar.FRuleAlts[RuleIdx]) - 1;
   for A := 0 to MaxAltPos do
   begin
+    // The first alternate always runs, so an expansion never ends without one.
+    if (A > 0) and IsExpansionFull() then break;
+    Inc(FAlternateCount);
     FWorkPool[D][BaseLen] := PackPos(RuleIdx, FGrammar.FRuleAlts[RuleIdx][A]);
     // Expansion pops and rewrites its frame's entries, so it must run on its
     // own copy - this frame still has to serve the remaining alternates.
@@ -4506,7 +4565,7 @@ var
 begin
   Inc(FVersion);
   FStackCount := 0;
-  FScratchCount := 0;
+  BeginExpansion();
   SetLength(Empty, 0);
   // Seed the active set with every alternate of the root rule.
   PushRuleAlternates(Empty, 0, FGrammar.RootRule);
@@ -4519,6 +4578,7 @@ var
 begin
   Inc(FVersion);
   FGrammar := Source.FGrammar;
+  FMaxActiveCount := Source.FMaxActiveCount;
   if Length(FStacks) < Source.FStackCount then
   begin
     SetLength(FStacks, Source.FStackCount);
@@ -4572,7 +4632,7 @@ var
   I, TopPos, FStackCountM1, StkLen: integer;
 begin
   Inc(FVersion);
-  FScratchCount := 0;
+  BeginExpansion();
   FStackCountM1 := FStackCount - 1;
   for I := 0 to FStackCountM1 do
   begin
@@ -4633,14 +4693,14 @@ end;
 { TNNetGrammarConstraint }
 
 constructor TNNetGrammarConstraint.Create(const GBNFText: string;
-  Dict: TStringListInt);
+  Dict: TStringListInt; MaxActiveCount: integer);
 var
   I, Hi: integer;
 begin
   inherited Create();
   FGrammar := TNNetGrammar.Create(GBNFText);
-  FMachine := TNNetGrammarMachine.Create(FGrammar);
-  FProbe := TNNetGrammarMachine.Create(FGrammar);
+  FMachine := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
+  FProbe := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
   FFirstOKVersion := -1; // no table yet; machine versions start above zero
   SetLength(FTokenStr, Dict.GetVocabCount());
   Hi := High(FTokenStr);
@@ -5716,7 +5776,7 @@ function CreateJSONSchemaConstraint(const SchemaJSON: string;
   Dict: TStringListInt): TNNetGrammarConstraint;
 begin
   Result := TNNetGrammarConstraint.Create(
-    CompileJSONSchemaToGBNF(SchemaJSON), Dict);
+    CompileJSONSchemaToGBNF(SchemaJSON), Dict, csJSONSchemaMaxActiveCount);
 end;
 
 { TNNetLogitsProcessor }
