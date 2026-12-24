@@ -6034,6 +6034,14 @@ function RunWebUISelfTest(): integer;
         (ReadTextFile(WorkFolder + '/a.txt') = 'one'#10'"two"'), 'coder: an approved' +
         ' change is written, and one that does not match is not asked for: ' +
         LastEvent('file').AsJSON);
+      IsSeen := RunScript(['<replaceinfile filename="a.txt">'#10'<old>'#10'one'#10'</old>'#10 +
+        '<new>'#10'1'#10'</new>'#10'</replaceinfile>'], 'waiting_for_approval') and
+        (LastEvent('approval').Get('content', '') = '-one'#10'+1'#10' "two"') and
+        (Answer(PendingId(), 'false') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('file').Get('result', '') = 'not_approved') and
+        (LastEvent('ended').Get('result', '') = 'not_approved') and
+        (ReadTextFile(WorkFolder + '/a.txt') = 'one'#10'"two"'), 'coder: a rejected' +
+        ' change of a file is not written and ends the task: ' + SnapshotText);
 
       IsSeen := RunScript(['<runcode>touch rejected</runcode>'],
         'waiting_for_approval') and (Answer(PendingId(), 'false') = '200') and

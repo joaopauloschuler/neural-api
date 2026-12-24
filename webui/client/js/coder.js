@@ -340,7 +340,7 @@
 
   // The two texts of a replaceinfile block as removed and added lines.
   function linesOfBlock(content) {
-    var texts = /^\s*<old>([\s\S]*?)<\/old>\s*<new>([\s\S]*?)<\/new>\s*$/.exec(withPlainLineEnds(content));
+    var texts = /^\s*<old>\n?([\s\S]*?)<\/old>\s*<new>\n?([\s\S]*?)<\/new>\s*$/.exec(withPlainLineEnds(content));
     return !texts ? content : [texts[1], texts[2]].map(function (text, index) {
       return text && text.replace(/\n$/, '').replace(/^/gm, '-+'[index]);
     }).filter(Boolean).join('\n');
