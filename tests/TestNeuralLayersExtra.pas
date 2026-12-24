@@ -123,6 +123,7 @@ type
     procedure TestTTAReportSmoke;
     procedure TestSaliencyReportSmoke;
     procedure TestGradCAMReportSmoke;
+    procedure TestGradCAMMatchesReport;
     procedure TestLRPReportSmoke;
     procedure TestDecisionBoundaryReportSmoke;
     procedure TestCalibrationReportSmoke;
@@ -7585,6 +7586,128 @@ begin
   finally
     if vInput <> nil then vInput.Free;
     NN.Free;
+  end;
+end;
+
+// Expected holds the maps of classes 0 and 1 of NN one after the other, before
+// the division by the largest value.
+procedure CheckGradCAMMaps(NN: TNNet; Probe: TNNetVolume; ConvIdx: integer;
+  const Expected: array of TNeuralFloat; const Caption: string);
+var
+  Map: TNNetVolume;
+  ForcedClass, CellPos, TargetLayerIdx, TargetClass: integer;
+  Largest: TNeuralFloat;
+  IsNormalized: boolean;
+begin
+  Map := TNNetVolume.Create();
+  try
+    for ForcedClass := 0 to 1 do
+      for IsNormalized := false to true do
+      begin
+        TAssert.AssertTrue(Caption + ' has a map', TNNet.GradCAM(NN, Probe, Map,
+          TargetLayerIdx, TargetClass, -1, ForcedClass, IsNormalized));
+        TAssert.AssertEquals(Caption + ' layer', ConvIdx, TargetLayerIdx);
+        TAssert.AssertEquals(Caption + ' class', ForcedClass, TargetClass);
+        TAssert.AssertTrue(Caption + ' map size', (Map.SizeX = Probe.SizeX) and
+          (Map.SizeY = Probe.SizeY) and (Map.Depth = 1));
+        Largest := 1;
+        if IsNormalized then
+          for CellPos := 0 to Map.Size - 1 do
+            Largest := Max(Largest, Expected[ForcedClass * Map.Size + CellPos]);
+        for CellPos := 0 to Map.Size - 1 do
+          TAssert.AssertEquals(Format('%s class %d cell %d', [Caption,
+            ForcedClass, CellPos]), Expected[ForcedClass * Map.Size + CellPos] /
+            Largest, Map.FData[CellPos], 1e-5);
+      end;
+  finally
+    Map.Free;
+  end;
+end;
+
+procedure TTestNeuralLayersExtra.TestGradCAMMatchesReport;
+const
+  // Class 0 sums filter 0 (the picture), class 1 twice filter 1 (its negative).
+  csProbe: array[0..5] of TNeuralFloat = (1, 2, -4, 0.5, -1, 3);
+  csReport = 
+    'GradCAMReport: probe (3,2,1). Target conv layer #1 "TNNetC' +
+    'onvolutionLinear" feature map (3,2,2). Predicted class c=0' +
+    ' (forced=no).' + LineEnding +
+    'Coarse Grad-CAM peak at conv cell (x=2,y=1) value=1.0000. ' +
+    'Map normalised to [0,1].' + LineEnding +
+    '----------------------------------------------------------' +
+    '--------------' + LineEnding +
+    'Coarse Grad-CAM map (3x2):' + LineEnding +
+    '    - *   ' + LineEnding +
+    '    :   @ ' + LineEnding +
+    'Nearest-upsampled to input plane (3x2):' + LineEnding +
+    '    - *   ' + LineEnding +
+    '    :   @ ' + LineEnding +
+    '----------------------------------------------------------' +
+    '--------------' + LineEnding +
+    'Heatmap legend " .:-=+*#%@" (blank=0 .. @=max). Grad-CAM i' +
+    's class-discriminative but COARSE (conv-map resolution); c' +
+    'ompare with SaliencyReport for fine input-pixel attributio' +
+    'n. Forward+backward only; NN weights untouched.' + LineEnding;
+var
+  NN: TNNet;
+  Probe, Map: TNNetVolume;
+  TargetLayerIdx, TargetClass: integer;
+
+  procedure SetWeights(ConvIdx, ClassIdx: integer);
+  var
+    WeightPos: integer;
+  begin
+    NN.Layers[ConvIdx].Neurons[0].Weights.Fill(1);
+    NN.Layers[ConvIdx].Neurons[1].Weights.Fill(-1);
+    for WeightPos := 0 to 11 do
+    begin
+      NN.Layers[ClassIdx].Neurons[0].Weights.FData[WeightPos] :=
+        1 - WeightPos mod 2;
+      NN.Layers[ClassIdx].Neurons[1].Weights.FData[WeightPos] :=
+        2 * (WeightPos mod 2);
+    end;
+    NN.Layers[ConvIdx].FlushWeightCache();
+    NN.Layers[ClassIdx].FlushWeightCache();
+    NN.SetLearningRate(0.01, 0);
+  end;
+
+begin
+  Probe := TNNetVolume.Create(3, 2, 1);
+  Map := TNNetVolume.Create();
+  NN := TNNet.Create();
+  try
+    Move(csProbe[0], Probe.FData[0], SizeOf(csProbe));
+    NN.AddLayer([TNNetInput.Create(3, 2, 1), TNNetConvolutionLinear.Create(2, 1,
+      0, 1, 1), TNNetFullConnectLinear.Create(2, 1), TNNetSoftMax.Create(1)]);
+    SetWeights(1, 2);
+    CheckGradCAMMaps(NN, Probe, 1, [1, 2, 0, 0.5, 0, 3, 0, 0, 8, 0, 2, 0],
+      'plain network');
+    AssertEquals('report text', csReport, TNNet.GradCAMReport(NN, Probe));
+
+    // The normalisation halves the gradient; disabled dropout changes nothing.
+    NN.Free;
+    NN := TNNet.Create();
+    NN.AddLayer([TNNetInput.Create(3, 2, 1), TNNetConvolutionLinear.Create(2, 1,
+      0, 1, 1), TNNetMovingStdNormalization.Create(), TNNetDropout.Create(0.5),
+      TNNetFullConnectLinear.Create(2, 1), TNNetSoftMax.Create(1)]);
+    SetWeights(1, 4);
+    NN.Layers[2].Neurons[0].Weights.FData[1] := 2;
+    NN.EnableDropouts(false);
+    CheckGradCAMMaps(NN, Probe, 1, [0.5, 1, 0, 0.25, 0, 1.5, 0, 0, 4, 0, 1, 0],
+      'normalisation and dropout');
+
+    NN.Free;
+    NN := TNNet.Create();
+    NN.AddLayer([TNNetInput.Create(3, 2, 1), TNNetFullConnectLinear.Create(2)]);
+    AssertFalse('no convolution, no map', TNNet.GradCAM(NN, Probe, Map,
+      TargetLayerIdx, TargetClass));
+    AssertEquals('no convolution in the report',
+      'GradCAMReport: no convolution layer found.' + LineEnding,
+      TNNet.GradCAMReport(NN, Probe));
+  finally
+    NN.Free;
+    Map.Free;
+    Probe.Free;
   end;
 end;
 

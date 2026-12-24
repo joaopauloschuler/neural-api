@@ -1,7 +1,7 @@
 # Web UI browser code
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
-the model store, the hash routes, the Models screen and its add dialog, Chat,
+the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
 Music, Synth Sound, Image Enlarge, Cut Out, Transcribe, Train and Datasets
@@ -21,6 +21,7 @@ folder.
 - [Models screen](#models-screen)
 - [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
+- [Coder](#coder)
 - [Speed and memory](#speed-and-memory)
 - [Task screens (`client/js/taskscreen.js`)](#task-screens-clientjstaskscreenjs)
 - [Agent prompts and replies](#agent-prompts-and-replies)
@@ -308,12 +309,13 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 
 | Part | Does |
 | --- | --- |
-| Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, hasDefaultInstructions, isPinned, createdMs, updatedMs, messages: [{id, role, text, attachments, state, error, tokenCount, tokensPerSecond, attachmentText, model, hasReasoning, isReasoningOpen, reasoningMarks, cutOff, cutOffLimit}]}`; a user message's `attachments` are `[{kind, upload, name, thumbnail, seconds, isGone}]` and its `attachmentsNote` the sentence after a change, an assistant's `isReasoningOpen` `reasoning_in_prompt` of the defaults (stored only when true), its `reasoningMarks` `{start, end}`, its `cutOff` `answer`, `context` or `unknown`, and with `answer` its `cutOffLimit` in tokens), `webui.chat.draft.v1.<id>` (the unsent text of that conversation's message box, as plain text) and `webui.chat.open.v1` (the conversation open last). A draft is saved on every input and removed when the box is emptied, the message is sent, or the conversation is deleted; the first text typed with no stored conversation stores one. `chat.js` also holds the drafts in memory, so they follow the conversations while the page is open even when the browser refuses the write, which shows no error. Loading drops drafts without a conversation, and conversations with no messages, instructions of their own, chosen title, pin or draft. Loading ignores the text of a message being edited (`editText`). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed; an attachment without a known kind or a usable upload id is dropped, a thumbnail that is not a `data:image/jpeg` or `data:image/png` URL of at most 30,000 characters is left out. A write the browser refuses for lack of room drops the thumbnails of that conversation, then of the others, and tries again (the ids stay). A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event; `takeStored` then reads the stored conversation and replaces the one here (row "Two tabs"); messages being edited here stay so, and text in the message box stays when its conversation was deleted there. The box follows a draft changed or sent there, unless it holds other text. `branchConversation` ("Continue in a new chat") saves an unpinned copy under a new id with a chosen title before it opens it, so a refused write leaves the open conversation as it is; from a question the text becomes the copy's draft and the attachments become `ready` cards, added after `selectConversation`, which drops the cards of the conversation it leaves. `isPinned` is stored only when true, and pinning leaves `updatedMs` alone. `conversationGroups` sorts the list into Pinned and the local calendar days of `updatedMs`; `renderListOfNewDay` draws it again on `webui:route` and when the page becomes visible, if the day changed. Each redraw replaces the rows and puts the focus back on the same button of the same conversation. Newest first in each group; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`: `noteSave` keeps the failed saves by storage key in `saveErrors` until that key is saved or deleted or the next reply starts; those of a reply show when it ends, after the error of a failed load (`screenError`); a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
+| Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, hasDefaultInstructions, isPinned, createdMs, updatedMs, messages: [{id, role, text, attachments, state, error, tokenCount, promptTokens, tokensPerSecond, attachmentText, model, hasReasoning, isReasoningOpen, reasoningMarks, cutOff, cutOffLimit}]}`; a user message's `attachments` are `[{kind, upload, name, thumbnail, seconds, isGone}]` and its `attachmentsNote` the sentence after a change, an assistant's `isReasoningOpen` `reasoning_in_prompt` of the defaults (stored only when true), its `reasoningMarks` `{start, end}`, its `cutOff` `answer`, `context` or `unknown`, and with `answer` its `cutOffLimit` in tokens), `webui.chat.draft.v1.<id>` (the unsent text of that conversation's message box, as plain text) and `webui.chat.open.v1` (the conversation open last). A draft is saved on every input and removed when the box is emptied, the message is sent, or the conversation is deleted; the first text typed with no stored conversation stores one. `chat.js` also holds the drafts in memory, so they follow the conversations while the page is open even when the browser refuses the write, which shows no error. Loading drops drafts without a conversation, and conversations with no messages, instructions of their own, chosen title, pin or draft. Loading ignores the text of a message being edited (`editText`). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed; an attachment without a known kind or a usable upload id is dropped, a thumbnail that is not a `data:image/jpeg` or `data:image/png` URL of at most 30,000 characters is left out. A write the browser refuses for lack of room drops the thumbnails of that conversation, then of the others, and tries again (the ids stay). A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event; `takeStored` then reads the stored conversation and replaces the one here (row "Two tabs"); messages being edited here stay so, and text in the message box stays when its conversation was deleted there. The box follows a draft changed or sent there, unless it holds other text. `branchConversation` ("Continue in a new chat") saves an unpinned copy under a new id with a chosen title before it opens it, so a refused write leaves the open conversation as it is; from a question the text becomes the copy's draft and the attachments become `ready` cards, added after `selectConversation`, which drops the cards of the conversation it leaves. `isPinned` is stored only when true, and pinning leaves `updatedMs` alone. `conversationGroups` sorts the list into Pinned and the local calendar days of `updatedMs`; `renderListOfNewDay` draws it again on `webui:route` and when the page becomes visible, if the day changed. Each redraw replaces the rows and puts the focus back on the same button of the same conversation. Newest first in each group; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`: `noteSave` keeps the failed saves by storage key in `saveErrors` until that key is saved or deleted or the next reply starts; those of a reply show when it ends, after the error of a failed load (`screenError`); a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
 | Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows, while the load waits behind another task, "Starts after <title> (about 40 s left)" in `#chat-loading-wait`, then at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., the time so far in `#chat-loading-elapsed`, and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. The reply's job carries the `request_id` in `result`, so `chat.js` finds it in `webui.jobs`: while it is queued the reply reads "Waiting for <title> to finish"; while it loads the model again (another task took it out of memory) the loading panel shows its phases. The load and reply jobs are `follow`ed, so Activity does not announce them again. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out an earlier question without a reply, or whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate; `renderBusy` marks these questions with the same test (`sentAnswer`). After a failed or stopped load the question stays without a reply, and "Send again" under it calls `startReply` for the same message. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." A user message with attachments is sent as parts: one `image_upload` / `audio_upload` per attachment, then the text; every reply goes back in the history as its answer, without thinking blocks |
 | Cut-off answers | A `finish_reason` of `length` sets `cutOff` on a `done` answer. The limit is `max_tokens` of the request, else of the model's defaults, as known when the reply started: fewer `completion_tokens` mean the context is full (`context`), a missing limit or count gives `unknown`. `cutOffText` makes the notice for the page and for Save. `canContinue` decides whether an answer can go on, and `renderBusy` shows the button only on the last message. For `<think>` models an answer without `</think>` cannot go on, because it may be all reasoning. The button sends its message through `askQuestion`, the part of `sendText` that leaves the draft and the cards alone |
+| Context use | `contextUse(conversation)` compares `promptTokens` (`usage.prompt_tokens`) plus `tokenCount` of the last answer with `context_tokens` of the defaults. Of an answer with reasoning only the answer's share of the characters counts, because reasoning is not sent back; after `cutOff` `context` everything counts. It is null when the answer has no `promptTokens` or another model gave it. `renderContextUse` draws the line; a running reply shows the value from its start (`request.contextUse`), and `finishRequest` announces the warning when that reply crossed 80% |
 | Text files | `#chat-attach`, a drop on `.chat-main` (`webui.fileChoice.isFileDrag`) and a paste into `#chat-input` call `addFiles(files)`, which empties `#chat-attach-error` once and adds the files one after the other (`addQueue`); Send waits while `waitingFileCount` is not 0, so a file's text cannot miss its message. `addFile` sends a picture to `addAttachment` (next row) while the model reads pictures or its details are on their way. Of any other file `readTextFile` reads at most the first 102,400 bytes and decides by content: text has no NUL and passes `TextDecoder('utf-8', {fatal: true})`, which drops a byte order mark. `insertTextFile` puts it in the message box as a code block ([`DESIGN.md`](../DESIGN.md) "Files in a message" has the words) and calls `onInputChange`, which saves the draft as typing does. A file that is not text goes to `addAttachment` when its type is a picture or sound, else it is refused. `conversationSwitchCount` tells that another conversation was opened during the read |
 | Pictures and sounds | Offered while `attachments` of `GET /api/chat/defaults/<id>` of the selected model is not empty, checked against its `attachment_limits` ([`DESIGN.md`](../DESIGN.md) "Pictures and sounds in a message" has the parts and words). `addAttachment(file, target)` adds one file: the kind comes from the file's type (`image/`, else `audio/` or `video/`); a picture goes through `webui.imageChoice.readPicture`, `tooManyBytesText` and `tooLargeText` against `attachment_limits.picture` (taker "this program"), `thumbnailUrl` and `fileToSend`; a sound through `webui.soundFile.decode`, `soundFields` with `sound_seconds_max` and `wavBlob`. Uploads run one after the other (`enqueueUpload`, `webui.api.postFile`). A card's state is `reading`, `sending`, `ready`; a card removed while it is read is never uploaded. Cards belong to the open conversation: `dropPendingAttachments` removes them (and deletes their uploads) when another conversation opens, on New chat and when it is deleted; `pagehide` deletes the uploads of cards never sent with `fetch(..., {keepalive: true})`. One function, `attachmentsBlockReason(isSend)`, gives Send's reason (`setDisabledReason(send, 'chat-attachments', ...)`) and, without the cards' part, that of Regenerate, Send again and "Continue the answer" (`refuseResend`); an empty box with cards gets "Type a question about the picture.". A refusal goes to `#chat-attach-error` with `webui.setAlertText`. Remove, deleting a conversation, and the end of an undo (row "Bring it back") call `DELETE /api/uploads/<id>` (errors ignored) through `deleteUpload`, which skips an id that a conversation, an undo or a card in this tab still names (`isUploadUsed`), so each caller drops its own reference first. On 404 `upload_unknown` the attachments named in `error.uploads` get `isGone`; "Add it again" (`target` = `{conversationId, messageId, attachment}`, the file input's `accept` set to that kind, another kind refused) looks the conversation and message up again by id when the upload has arrived (`findCurrent`; gone: the new upload is deleted), replaces `upload`, `name`, `thumbnail` / `seconds` in place, deletes the old id, writes `attachmentsNote` when an answer follows the message, and moves the focus to the message box. After a reply with attachments, `GET /api/jobs` (by `request_id`, asked again while the job still runs, at most 4 times) gives `attachments_encoded` and `attachment_ms` for `attachmentText` ("1 picture read in 10.8 s", the noun from the kinds of the question's attachments), saved into the message found again by id |
-| Two tabs | One tab at a time changes the messages of a conversation. `claimConversation(id)` resolves to a release function, or to null when another tab has the claim: a lock `webui.chat.<id>` of `navigator.locks`, or, where the browser has none (plain HTTP), a question on the `BroadcastChannel` `webui.chat.claims` that tabs holding the conversation answer within 250 ms (of two tabs asking at once the lower tab id wins). A closed tab loses its claims. `changeOpenConversation(change)` claims, calls `takeStored` and awaits `change`; Send, Regenerate, Send again, "Continue the answer", `swapUndo` and `dropFromMessage` go through it, and a reply keeps the claim until `finishRequest` has saved. `claimAndRemove` does the same for Delete, `changeLater` for the end of "Add it again" and `attachmentText`. While a claim is pending, `isBusy` holds back the other actions. `takeStored` keeps the messages here when they equal the stored ones, when this tab is writing them, or when their last save failed (`unsavedIds`), and then takes only the details: the pin, the instructions and a chosen title. Any tab may change details at any time: `saveDetails` writes only the changed fields into the stored conversation, and `saveConversation` takes the stored details before it writes the messages. Messages are never merged by id, which would bring back removed ones |
+| Two tabs | One tab at a time changes the messages of a conversation. `claimConversation(id)` resolves to a release function, or to null when another tab has the claim: a lock `webui.chat.<id>` of `navigator.locks`, or, where the browser has none (plain HTTP), a question on the `BroadcastChannel` `webui.chat.claims` that tabs holding the conversation answer within 250 ms (of two tabs asking at once the lower tab id wins). A closed tab loses its claims. `changeOpenConversation(change)` claims, calls `takeStored` and awaits `change`; Send, Regenerate, Send again, "Continue the answer", `swapUndo` and `dropFromMessage` go through it, and a reply keeps the claim until `finishRequest` has saved. `claimAndRemove` does the same for Delete, `changeLater` for the end of "Add it again" and `attachmentText`. `askAgain` and `sendMessage` ask the memory question (`confirmChatMemory`) before the claim. While the question or a claim is pending, `isBusy` holds back the other actions. `takeStored` keeps the messages here when they equal the stored ones, when this tab is writing them, or when their last save failed (`unsavedIds`), and then takes only the details: the pin, the instructions and a chosen title. Any tab may change details at any time: `saveDetails` writes only the changed fields into the stored conversation, and `saveConversation` takes the stored details before it writes the messages. Messages are never merged by id, which would bring back removed ones |
 | Bring it back | `undos` maps a conversation id to `{fromPos, messages, kind, isSwapped}`: what Regenerate (`fromPos` = the answer) or Send again (`fromPos` = the question; a copy of it gets the new text) replaced. It is only in memory, never on the conversation, which is stored whole. During the load the conversation is unchanged, in memory and in `localStorage`: `addReply` calls `cutMessages`, which records the undo, only when `ensureLoaded` says the model is ready, and stores the cut and the empty reply in one write. `swapUndo` exchanges the messages from `fromPos` with it, `renderUndo` draws `#chat-undo`, which is outside `#chat-messages` because the CSS of Regenerate looks for the last message there. `expireUndo` removes the entry first, then deletes the uploads nothing else names; it also keeps an upload that a conversation in `localStorage` names, as after a refused write. When another tab changed the conversation, the uploads of the version before that change are left to that tab, whose own undo may hold them. `pagehide` deletes the uploads only an undo names and empties `undos` |
 | Save | `downloadConversation` makes a `text/markdown` Blob from `conversationMarkdown` and saves it with `webui.taskScreen.saveBlob`, read at the click because `taskscreen.js` loads after `chat.js`. The texts are those of `answerText`, unchanged except that `withClosedFence` adds a closing fence the last code block lacks (found with `marked.lexer`), so the next heading is not code. The title, attachment names and errors are plain text: `escapeMarkdown` escapes them. `conversationFileName` replaces characters a file system refuses and direction marks with spaces, cuts to 80 code points, and gives `chat.md` for an empty or Windows reserved name. `renderBusy` sets the button's `hidden` and `disabled` |
 | Backup | `saveAllChats` writes `{format: "neural-api-webui-chats", version: 1, saved_ms, note, conversations, drafts: {id: text}}`; the conversations have the stored form without thumbnails, and those a reload would drop are left out. `planRestore` passes each entry of a file through `cleanConversation`, gives its messages new ids and cuts its title to 80 characters. An entry whose id is free and has the form `newId` makes is added unchanged, with its pin. Any other entry is skipped when a chat here has the same content (`contentKey`: instructions and messages without ids, thumbnails and `isGone`) and the entry's draft is empty or the same; else it is added with a new id, as a copy with "(copy)" in its title and no pin when its id is taken here. So a second restore adds nothing. The plan is made again after the dialog, because another tab may have changed the chats. `storeBackupChat` does not use `saveConversation`, which could drop thumbnails of other chats when the storage is full; it takes a chat back when its draft was refused |
@@ -328,6 +330,21 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 | Search | `renderConversationList` applies `#chat-search` with `webui.searchWords` and `webui.matchesWords` to the title and the `answerText` of every message, so each change to the list filters again, and the groups stay; a rename in progress holds the list still until it ends. `foundMessage` picks the message for a row's second line, and again at the press; `fillExcerpt` writes the line from the `answerText`, Markdown marks included, as text nodes and `<mark>`. `selectConversation(id, message)` opens the chat at a message with `showFoundMessage`; on a phone that waits for `hidden.bs.offcanvas`, when Bootstrap has given the focus back to `#chat-sidebar-open`. The search text is not stored. New chat, "Continue in a new chat", restoring chats, and deleting the last conversation, empty it |
 | Several conversations | `wireSelection` puts `tpl-recent-selection` above the list. `selectedIds` holds the ticks by id, not stored; each `renderConversationList` drops those of conversations that are gone or being answered (`dropLostTicks`), while a tick redraws only the bar (`renderSelectionBar`). The bar and a row's Delete share `askToDelete(conversations)`, whose open question `isAskingToDelete` marks, and `claimAndRemove(ids)`, which leaves out the conversations another tab has. Its `removeConversations(ids)` looks the ids up again, since another tab may have replaced a conversation meanwhile, and takes all of them out of the list and the storage before it deletes uploads, which they may share. A late event of another tab's write to a conversation deleted here changes nothing, since `takeStored` reads the storage. The count's words come from `webui.taskScreen.selectionCountText` |
 | Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was. `/` focuses the conversation search while it shows; Escape there empties it, and closes the list on a phone only when the box is already empty |
+
+## Coder
+
+`client/js/coder.js` (loaded after `chat.js`, whose `webui.renderMarkdown` it
+uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
+
+| Part | Does |
+| --- | --- |
+| Polling | `GET /api/coder?after=N` every 0.5 s during a turn, else every 3 s, only while the screen and the page are shown. Events are applied in the order of their numbers, each once. Another `session` (New task, a restarted program) and the `dropped` event empty the transcript, which is then built from the events kept; a reload and a second tab build it the same way. 409 `coder_off` sets the screen state `unusable`, which shows `#coder-off` |
+| Replies | `splitReply` leaves out the tagged blocks that a card or the answer shows, compared by their content; a block that nothing showed stays in the text. A leading `<think>` section goes into the Reasoning block of Chat |
+| Cards | One `tpl-coder-card` per command block and file, `data-state` `waiting`, `running`, `done`, `failed` or `rejected`. An output of more than 8 lines shows its last 4 below "Show all N lines". Below the output, one line of text names each picture of `pictures` with its original size and the size sent; the page never loads the picture |
+| Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. A waiting card taller than the screen is scrolled to its first line |
+| Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
+| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
+| Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
 
 ## Speed and memory
 
@@ -369,7 +386,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output` and no `strength`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -387,8 +404,9 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
+| Optional: `unsentText(unsentCount)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
@@ -733,7 +751,7 @@ open Advanced. The body sends `sampler` only when it is not the default and
 made for). The body sends the chosen
 preset as `width` and `height`. "Number of images" (`count` in the remembered
 form; Reuse settings leaves it alone) starts one job per image: a fixed seed
-goes up by one per image, a random one is left out, and an edit always starts
+goes up by one per image, a random one is left out, and a chosen picture always starts
 one job. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
 from `info` before its `src`, so the page does not jump while it loads, `alt`
@@ -756,7 +774,7 @@ the server; the other settings were left as they are."). A gallery card's image 
 view. The saved file's name is `image-<id>.png`.
 
 **High res fix**: for a model whose `limits.highres_fix` is there (Stable
-Diffusion), `#image-highres` shows below the sizes (hidden while editing):
+Diffusion), `#image-highres` shows below the sizes (hidden while a picture is chosen):
 the switch `#image-highres-switch` "High res fix", its hint, and while it is
 on `#image-highres-size` (`aria-live="polite"`): "Enlarges 1.5× to 768 × 768
 pixels", the enlarged size of the chosen preset in the server's rule (each
@@ -800,7 +818,7 @@ the model's name in the sentences), whose result size is the server's rule
 at least one multiple; `r` = width / height) and whose shape check refuses an
 edited side above `limits.edit.side_max` with the server's
 `image_shape_not_supported` sentence. With an image chosen `#image-form` gets
-`data-mode="edit"` (else `draw`); the Steps placeholder becomes
+`data-mode="edit"` (`formMode()`); the Steps placeholder becomes
 `defaults.edit_steps`, the body is the choice's source (`upload` and `name`
 after `POST /api/uploads`, or `output`) with `prompt`, `negative_prompt` and
 the typed Advanced values, without size and sampler, sent to
@@ -809,8 +827,9 @@ detail is "Preparing the model for this request", the progress text of an
 edit adds the part of the last part line: "(part 2 of 5)"; `phaseRules(job)`
 words the same lines "Reading the model (part 2 of 5)" (three parts for a new
 image), so both count alike. The result goes through
-`webui.createCompareView('image', 'edited')`; `settings.source` makes the
-caption start with "Edited from photo.jpg" and the card text with "Edited: ".
+`webui.createCompareView('image', 'edited')`; `settings.source` without
+`settings.strength` makes the caption start with "Edited from photo.jpg" and
+the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
 Image Enlarge and Cut Out) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
@@ -827,6 +846,20 @@ file (no `name` when the source had none), else fails with "The original
 image of this edit could not be loaded; choose it again."; of a new image it
 removes a chosen image. `#image-submit` carries `data-label="Edit"` only while
 editing.
+
+**Starting from a picture**: a model with `limits.start_image` (Stable
+Diffusion) shows the same picture choice, with those limits and no shape check;
+the result size is the chosen size. With an image chosen the form's mode is
+`start`: "Number of images" and the high res fix are hidden, and the slider
+`#image-strength` shows (percent; its default is
+`limits.start_image.strength_default`). The body is that of a new image with the
+choice's source and `strength`, sent to `POST /api/image`. While Steps times
+the strength leaves no step, Generate is disabled with the reason. A record
+with `settings.source` and `settings.strength` reads "Started from photo.jpg ·
+60% changed", never "Edited", and its compare view ends in "New". Reuse
+settings fills the form as for a new image, with the slider and the picture
+(as for an edit). Choosing the other model keeps the picture and changes the
+mode. The Edit buttons and Home's file choice always edit.
 
 ## Music
 
@@ -887,7 +920,7 @@ its project if the user has no pending score text.
 | `library-dialog.js` | Owns the shared modal form. Checks that a reply still belongs to this opening. Save captures the draft version, revision and render key. On `render_missing`, `ensureRender` requests the full score and Save retries. |
 | `library-player.js`, `player.js` | The Library player streams a take's master directly or requests a draft preview. Both views use `Player` with two audio elements for switching sources. It tracks time relative to the piece, including the offset of a section cut. |
 | `storage.js` | Combines `GET storage` and `GET previews` with optional project totals from `GET disk`. `reviewRemoval` requests a dry run, shows the selection and sends its plan only on confirmation. Permanent deletion from Trash also requires `confirm: true`. History cleanup applies the returned state in Studio. |
-| `download.js` | Captures a draft or take and its version. Fetches Saved WAV directly. For new audio, requests a matching render if needed and retries once on `render_missing`. Checks the export's version, format, mix, muted tracks and section before calling `webui.taskScreen.saveUrl`. Uses `mp3UnavailableText()` for MP3 availability. |
+| `download.js` | Captures a draft or take and its version. Fetches Saved WAV directly. For new audio, requests a matching render if needed and retries once on `render_missing`. Checks the export's version, format, mix, muted tracks and section before calling `webui.taskScreen.saveUrl`. Uses `mp3UnavailableText()` for MP3 availability. MIDI and Score JSON need no render and always use the draft or the take's score. The window disables MIDI with a reason when the score has no outline or cannot be read. |
 | `strip.js`, `timeline.js` | Song settings and chords, section selection and resizing, looping, seeking and the energy curve. `sizeSections` sets the shared column widths. `revealSection` scrolls the arrangement independently of the playhead. `copyName` names a copy of a section or track. `duplicateSectionOps` lists the edits that copy a section with every track's settings for it. `moveSection` deletes and inserts the section in one edit. |
 | `tracks.js`, `inspector.js`, `stepgrid.js` | Track rows and meters, selection by track and section, instrument settings, effects and step editing. The Inspector writes section changes under `tracks.<name>.sections.<section>`. `duplicateTrack` saves waiting edits, then copies the track in one edit. `mutedTracks()` combines mute and solo for the listening mix. |
 | `text-edit.js` | `editText` runs the text field of a track row's steps and of the chords: check while typing, save on Enter or on leaving, discard on Esc, keep text that was not saved, and leave text typed during a save in the field. The caller supplies the saved text, the kept text and the edit. |
@@ -902,9 +935,16 @@ its project if the user has no pending score text.
 flushes delayed controls and typed score text and waits for the queue
 before a check, save or download reads the draft. `commitWith` saves waiting
 score text before the edit. It refuses the edit, and keeps the typed text,
-when that text cannot be saved. `commit` also refuses an edit that addresses
-a section by index when the saved text changed the sections. After a refusal
-the control shows the score's value again. The Inspector
+when that text cannot be saved. Every edit of the section bar and the timeline
+goes to its section by name (`followSection`), wherever it is once the edits
+before it are saved. An arrow key on a section's edge counts from the length
+saved by then, so quick presses add up. After a refusal the control shows the
+score's value again. A reply updates `state` at once, but a redraw replaces the
+controls, so it goes through `whenReleased(key, draw)`: it waits while a
+pointer or Space is pressed, an edit is delayed or a commit is pending. Code
+that runs after a commit and needs the new controls
+uses `whenReleased` too. When the sections changed during the drag of a
+section's edge, the drag is not saved and a message says so. The Inspector
 keeps edited step text per project, track and section until its last save
 ends or the painting stops; after that the server's score wins. Steps still
 being typed stay in the field, with the caret, when a save that ends redraws
@@ -1246,9 +1286,10 @@ WAV writing and length text are the shared `webui.soundFile` (below). Pressing T
 ("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
 writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
 /api/uploads/audio`, then `POST /api/transcribe` with `upload`, `name`,
-`language` (only when one is chosen) and `model`. The language select is
+`language` (only when one is chosen), `task` (only when the model's
+`limits.can_translate` is true; all sections of a recording get the same) and `model`. The language select is
 "Detect" (value `''`) and the model's `limits.languages` sorted by `name`; the
-form remembers `language` (a remembered or reused code waits until the
+form remembers `task` and `language` (a remembered or reused code waits until the
 languages are here). The progress text is the job's `detail`. The result
 shows the file's name, the whole text (read from the output's `url`; a reply
 for an output no longer shown is dropped), the language with ", detected",
@@ -1257,27 +1298,48 @@ missing from this text." when `info.cut_part_count` is above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
 shown. The focus goes to the text after the job. Reuse
-settings writes the language and selects the model when it is on disk;
+settings writes the language and the task (a text without `settings.task` is in the
+spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
-(`tpl-transcript-row`) shows the name, `info.preview` and the length.
+(`tpl-transcript-row`) shows the name, `info.preview` and the length, with
+"in English" for a translation.
 
 `#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
-and the limits are known. `presetPart` chooses Whole, or for a sound over
-`limits.seconds_max` the part from 0:00 to that limit; limits that arrive later preset
+and the limits are known. `presetPart` chooses Whole, for a sound over
+`limits.seconds_max` too, with From and To at the longest part from the start; limits that arrive later preset
 again unless the user has changed the part (`isPartChosen` of the item). `chosenPart`
 reads the boxes (`parseClock`) and gives the samples to send and the reason
 Transcribe waits. `requestBody` takes the part once, at Transcribe: `fileToSend` writes only its
 samples, and the request gets `part_start_seconds` and a `name` with the range
 (`partName`: "interview (10m00s-20m00s).m4a", whole seconds, the base shortened to keep
-255 characters). A whole sound sends neither. The part belongs to one sound: it is not in the saved form and
+255 characters). A whole sound within the limit sends neither. The part belongs to one sound: it is not in the saved form and
 Reuse settings does not restore it.
+
+A whole sound over the limit goes as sections (`sectionsOf`), one job each, in a named run
+of the task screen (see "Several jobs from one submit"). Each section but the last ends in
+the last 60 seconds before the limit (a sixth of a limit under 6 minutes), at the centre
+of the quietest half second, tried every tenth of a second; of equally quiet ones the
+last counts. Two hours give at most 14 sections. `requestBody` sends the first section;
+the entries keep the samples, so another sound can be chosen meanwhile, and build each WAV
+at its turn. Each request has the fields of a part and `recording` with a new id. A failed
+or refused section does not stop the others, and the end names it; Stop keeps the
+finished texts.
+
+"Save whole recording" (`saveWhole`) reads the list of texts at the press, so it needs
+nothing from the run, and all files before it saves. `client/js/transcript-join.js`
+(`webui.transcriptJoin`, loaded before `transcribe.js`) joins them: `entriesOf` groups by
+`settings.recording.id` and orders by `part`; missing parts become one entry without an output, from
+the end of the section before to the start of the next one or to `recording.seconds`.
+`joinSubtitles` adds `part_start_seconds` to the times lines in whole milliseconds,
+ends each cue at the latest with its section, and numbers SRT cues anew. An empty
+`info.preview` means a section without speech, which adds nothing.
 
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
 never as HTML. `parseCues` adds the output's `settings.part_start_seconds`, so the lines show and
 play the place in the chosen sound. A reply for an output no longer shown is dropped. `requestBody`,
 `onStarted` and `onDone` note which chosen sound a finished text came from
-(`itemsByOutput`); the lines are buttons only while that same choice stands and the
+(`itemsByOutput`, for sections by `settings.recording.id`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
 Pressing a line calls `playFrom`, also when the player is paused; the slider only
 moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
@@ -1477,7 +1539,7 @@ rule through `classifiers.js`.
 `webui.js` knows the kind `training`: `jobScreenHash` gives
 `#classifiers/train/<result.dataset.id>/<id>` (the Activity title link) and
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
-It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
+It knows the kinds `classify` and `classify_explanation` too: `#classifiers/classify/<result.checkpoint.id>`
 (the server names the model from the submit on, so a waiting job links to it).
 
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
@@ -1507,6 +1569,7 @@ that ends while another model is open gets no comparison.
 | --- | --- |
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
+| Why this answer? | `client/js/classify-explanation.js` (loaded before `classifiers-classify.js`) gives `webui.classifyExplanation.show(output)`, which `renderAnswer` calls, and `.drop()`, which `open` with another model and `close` call. `explain(category)` posts `/api/classify-explanation` unless `maps` holds the finished map of this output and class or a job already makes it. `maps` keeps every finished map seen in `webui.jobs` until the page reloads. Choosing another class leaves the earlier job running. A reply that comes after another choice changes nothing shown; one that comes after Stop cancels its job. `drawMap` writes one pixel per map cell, the value as alpha; CSS scales the canvas over the picture box, whose shape is `--picture-ratio`. The canvas is `aria-hidden` and `webui.announce` reads the note. |
 | Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Training details, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
@@ -1582,6 +1645,8 @@ image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.
 `webui.fileChoice.wireFilePaste(isAccepting, pasteType, onFiles)` is the paste
 handler of file choices and Home.
+`webui.fileChoice.uploadBlob(uploadPath, blob)` posts a file for a named run and tries
+again up to 5 times, 1 s apart, while the server answers `busy`.
 `webui.fileChoice.displayName(fileName)`
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
@@ -1600,7 +1665,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | --- | --- |
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
-| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons` | One more refusal ('' when none); the others are passed on to the file choice |
@@ -1671,6 +1736,9 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `<prefix>-compare-control`. The three screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
+
+`setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
+result's end (Image: "Edited" or "New").
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.

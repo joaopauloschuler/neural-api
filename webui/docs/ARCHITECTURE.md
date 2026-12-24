@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -458,7 +458,8 @@ The store also keeps these project files.
   handles local Chat separately. Only **Review proposal** sends the
   pasted or local reply to `PasteReply`.
 - `POST export` writes new downloads to `exports/<name>` using
-  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+  `neural/neuralsynthexports.pas`, or `neural/neuralsynthmidi.pas` for MIDI,
+  which needs no render. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate
   scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
   The store writes `batch.json.part` and renames it to `batch.json` under
@@ -701,13 +702,22 @@ the request names none). It checks the entry's files can read images
 prompts and the advanced fields with the helpers it shares with
 `CheckImageRequest` (`CheckImagePrompts`, `CheckImageAdvanced`), then the
 source, last because it takes the upload. `TWebUIImageEditJob` is a
-`TWebUIImageJob`: the base job's `Generate` calls the virtual `RunPipeline`
+`TWebUIImageWithInputJob`, the `TWebUIImageJob` that owns a source image: the
+base job's `Generate` calls the virtual `RunPipeline`
 (text to image: `TWebUIImagePipeline.Generate`) and `DefaultStepCount`
 (`defaults.edit_steps` here); the edit job's `RunPipeline` reads the source
 into the `input` companion and calls the pipeline's virtual `GenerateEdit`
 (Qwen-Image: `EncodeConditionImages`, `EncodeEditPrompt`,
 `GenerateEditFromEmbeds`, as `examples/QwenImage --image`; the base class
-raises). `Finished` and the destructor delete the upload. The image source
+raises). `Finished` and the destructor of `TWebUIImageWithInputJob` delete the
+upload. Its other child, `TWebUIImageStartJob`, serves a `POST /api/image`
+that starts from a picture: `FitStartImage` crops before it resizes, so a
+strip cannot grow to a huge picture, and lays it over white
+(`LayImageOverWhite`, shared with Chat); the pipeline's virtual
+`GenerateFromImage` (Stable Diffusion; the base class raises) sets a
+`TStableDiffusionImg2Img` as the library pipeline's `Conditioner` for this
+image only. The pipeline gets the steps asked, the progress counts the steps
+that run (`PlannedStepCount`). The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
@@ -724,8 +734,9 @@ and Classify. `limits.edit` of the details reply is added by
 **Transcribe (`server/uwebuitranscribe.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
 task `transcribe` (family `whisper`). It checks the model
-(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
-the source with `CheckUploadSourceRequest`, last because it takes the upload.
+(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, the
+task (`CanWhisperEntryTranslate` reads the vocabulary size in the model's
+`config.json`), then the source with `CheckUploadSourceRequest`, last because it takes the upload.
 The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
 and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
 `/api/uploads/audio`), a body slot, an extension and the check that runs on
@@ -738,7 +749,8 @@ and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
 resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
 where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
-on the first part detects the language when asked (`DetectLanguage`), and
+on the first part detects the language when asked (`FindRecordingLanguage` for a later
+section of a recording, else `DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
 too), with `ReportStep` after each part. `PartWords` times the words right after
@@ -1019,6 +1031,13 @@ model, unknown model, not a classifier, unknown upload, no picture, three bad
 `top`, no record, no network), a red and a blue picture (top answer, order, sum 1,
 default top capped at the category count), no second load, the other
 classifier taking the slot, and the reload.
+
+**Classify explanation (`server/uwebuiclassify.pas`)**: the
+[explanation route](API.md#post-apiclassify-explanation) submits a
+`TWebUIClassifyExplanationJob`. `TNNet.GradCAM` needs a backward pass, which
+the inference-only network in the slot cannot run, so the job loads its own
+copy on the CPU, prepares the picture with `PrepareClassifierInput` as Classify
+does, and frees the copy when it ends.
 
 **Classifier check (`server/uwebuiclassifiercheck.pas`)**: the
 [check route](API.md#post-apiclassifier-check) submits a

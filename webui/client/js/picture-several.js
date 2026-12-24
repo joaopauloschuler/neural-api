@@ -11,25 +11,9 @@
   var pictures = webui.imageChoice;
 
   var MAX_PICTURES = 20;
-  // The program receives one image at a time; another tab's upload may hold the place for a moment.
-  var BUSY_RETRIES = 5;
-  var BUSY_RETRY_MS = 1000;
 
   function imagesText(count) {
     return count + (count === 1 ? ' image' : ' images');
-  }
-
-  function uploadBlob(blob, retriesLeft) {
-    return webui.api.postFile('/api/uploads', blob, { timeoutMs: 0 }).catch(function (error) {
-      if (error.code !== 'busy' || retriesLeft === 0) {
-        throw error;
-      }
-      return new Promise(function (resolve) {
-        window.setTimeout(resolve, BUSY_RETRY_MS);
-      }).then(function () {
-        return uploadBlob(blob, retriesLeft - 1);
-      });
-    });
   }
 
   // config: prefix, words (of the picture screen), limits(), resultSize(width, height), canMakeSmaller,
@@ -220,7 +204,7 @@
       } finally {
         picture.bitmap.close();
       }
-      var reply = await uploadBlob(blob, BUSY_RETRIES);
+      var reply = await webui.fileChoice.uploadBlob('/api/uploads', blob);
       return row.sentName ? { upload: reply.upload.id, name: row.sentName } : { upload: reply.upload.id };
     }
 

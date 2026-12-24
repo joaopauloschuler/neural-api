@@ -13,13 +13,13 @@
       "name": "Qwen3.5 0.8B",
       "description": "A small, newer chat model.",
       "recommended": false,
-      "size_bytes": 1759828853,
+      "size_bytes": 1759829243,
       "sources": [
         {
           "repo": "Qwen/Qwen3.5-0.8B",
           "model_repo": true,
           "files": ["tokenizer.json"],
-          "optional_files": ["tokenizer_config.json", "chat_template.jinja"]
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "preprocessor_config.json"]
         }
       ]
     },
@@ -29,13 +29,13 @@
       "name": "Qwen3.5 4B",
       "description": "A mid-size chat model with better answers; needs a computer with much memory.",
       "recommended": false,
-      "size_bytes": 9332739901,
+      "size_bytes": 9332740291,
       "sources": [
         {
           "repo": "Qwen/Qwen3.5-4B",
           "model_repo": true,
           "files": ["tokenizer.json"],
-          "optional_files": ["tokenizer_config.json", "chat_template.jinja"]
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "preprocessor_config.json"]
         }
       ]
     }

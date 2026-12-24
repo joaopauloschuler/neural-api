@@ -410,7 +410,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `examples/StableDiffusion/StableDiffusion.lpi`. Local subtasks run
       under the 3 GB cap and end with lazbuild -B and the default and
       -dAVX2 suites passing; XL5 and XL6 add the PoCL suite. Order: XL0,
-      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8, XL-VAE in any order,
+      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8 in any order,
       XL9, XL10, XL-MEM, XL11, XL12, XL13.
   - [x] XL0. Checkpoint facts read from the Hub files of the base and Turbo.
   - [x] XL1. Pico folder `tests/fixtures/tiny_sdxl`, oracle JSON, UNet parity.
@@ -421,13 +421,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
   - [x] XL6. Kept components, int8 and OpenCL on the pico folder.
   - [x] XL7. img2img parity (`TestStableDiffusionXLImg2ImgParity`).
   - [x] XL8. `AddLoRA` on two slots, PEFT and kohya files.
-  - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
-        (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
-        `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`
-        when the new name is absent. SDXL does not need it; it closes the
-        SD 1.5 VAE item of "Found with real models (Colab L4,
-        2026-12-14)". Test: the pico SD 1.5 VAE saved with old names
-        decodes equal to the original. Depends on nothing.
   - [x] XL9. examples/StableDiffusion drives an SDXL folder (README "## SDXL").
   - [x] XL10. Real checkpoint matches diffusers at 128x128 (opt-in test).
   - [x] XL-MEM. `--stats` prints `peak MB` per stage; VAE tile check with `--gpu`.
@@ -1965,6 +1958,15 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Classify with a network whose weights are NaN fails with "Invalid
+      floating point operation" and advises another image: `ClassifyImage`
+      raises before `RequireValidNumbers` can give its sentence
+      (`TWebUIClassifyJob.Generate`, `webui/server/uwebuiclassify.pas`).
+- [ ] Image, starting from a picture with OpenCL on: the VAE encoder net keeps
+      its graphics card memory during the steps and for later images, until the
+      size changes. The high res fix frees it after the encode
+      (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
+      (`webui/server/uwebuiimage.pas`) does not. Read in the code.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
@@ -2070,7 +2072,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the large view hides its button. "Save" for several results follows the card.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
-- [ ] Chat asks the memory question on Send only, not on regenerate or edit.
+- [ ] Chat shows no context use after a stopped answer: the page closes the
+      reply before the server sends its token counts.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
 - [ ] A queued job shows as "generating" with "Starts after ...", because
@@ -2079,10 +2082,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (developer-tools noise only; removing the references would change the
       sha256 values recorded in `webui/client/vendor/VENDORED.md`).
 
-- [ ] Synth Studio: a save reply redraws the tracks and the inspector under the
-      pointer (`show`, `webui/client/studio/app.js`), so a quick second action
-      is lost without a message: a click on "+ bar" right after typing steps, a
-      second track's volume, the next inspector slider.
+- [ ] Synth Studio: a save reply that redraws the controls closes an open
+      select list, and empties a text field being typed in (accent, a slider's
+      number), except the steps, chords, name, bars, tempo and seed fields.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
@@ -2090,6 +2092,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       a lost connection for the page, so it still ends the import and deletes
       the pictures sent (`postPicture` and `finishDataset`,
       `webui/client/js/classifiers.js`).
+- [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
+      `webui/client/js/webui.js`) has no retry: after one failed 8 MiB chunk or
+      a lost last reply, its `finally` sends DELETE, which removes everything
+      sent, and also a dataset that the server had already finished
+      (`TWebUIFolderImports.Handle`, `uwebuidatasetimports.pas`); a finished
+      model stays.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
@@ -2102,6 +2110,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
       full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
       short as 1 ms, and text without spaces can wrap before a closing quote.
+- [ ] Transcribe: a failed or stopped section cannot be sent again into its
+      recording; the user must transcribe that part by itself.
 - [ ] Transcribe, "Show times" on a phone: the player is above the text, so
       pausing after a press on a line needs a scroll back to it.
 - [ ] Results: leaving with the browser's Back and returning with Forward keeps
@@ -2109,6 +2119,19 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
       without a `catch`: an unhandled rejection when `GET /api/system` fails
       right after the contact returns.
+- [ ] A number too large for a double (`1e999`) in a JSON request body gives
+      500 (`EOverflow`) instead of 400, and the waiting upload can be lost.
+      `part_start_seconds` of Transcribe is guarded (`HasPendingMathError`,
+      `uwebuitranscribe.pas`); a guard in `ParseWebUIBody` (`uwebuihttp.pas`)
+      would cover every field.
+- [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
+      than 250 ms cannot answer a claim, so another tab can take the chat it is
+      answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: when the chosen model disappears while the memory question is open,
+      the model used instead is loaded without its own question
+      (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
+- [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
+      in another tab (`webui/client/js/chat.js`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2139,26 +2162,11 @@ Measured with `WebUIServer` built from this tree on a Google Colab VM: NVIDIA
 L4 (23 GB), 12 threads, 53 GB of RAM, OpenCL on "NVIDIA CUDA / NVIDIA L4".
 Chat runs used the page defaults (int4, graphics card on, prefill window 16,
 tail 0) unless an item says otherwise. Peak RSS is `VmHWM` of a fresh server
-per model; GPU memory is `nvidia-smi` sampled every 0.5 s. The two VM test
-patches named below were never applied to this tree.
+per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
 
-- [ ] Stable Diffusion 1.5 does not load: the VAE of
-      `stable-diffusion-v1-5/stable-diffusion-v1-5` uses diffusers' old
-      attention names (`decoder.mid_block.attentions.0.query`, `key`, `value`,
-      `proj_attn`; diffusers renames them when it loads), and
-      `LoadVaeAttention` (`neural/neuralpretrained.pas`, about 79553) reads
-      only `to_q`, `to_k`, `to_v` and `to_out.0`. Steps: download
-      `stable-diffusion-1.5` (the recommended image model), press Generate.
-      After 29.7 s the page says "The image was not made. Stable Diffusion 1.5
-      could not be loaded (Llama import: missing tensor
-      "decoder.mid_block.attentions.0.to_q.weight".). If its files are
-      damaged, delete it on the Models screen and download it again." The
-      sentence misleads twice: "Llama import:" for an image decoder, and the
-      advice to download again, which cannot help. Fix idea, tested on the VM
-      (patch 1): in `LoadVaeAttention`, before the reads, rename each old
-      tensor (`.weight` and `.bias`) to its new name with
-      `Reader.RenameTensor` when the old name exists and the new one does not;
-      the load then goes on.
+- [ ] `LoadLlamaLinearWeights` (`neural/neuralpretrained.pas`) starts every
+      error with "Llama import:", also when a VAE or UNet loader calls it, so
+      the web UI names Llama in the load error of an image model.
 - [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
       not measured unless said):
       - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image
@@ -2687,11 +2695,13 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
-      Nemotron-3.5-Lightning) store one tensor per expert
-      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
-      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
-      importer refuses as unexpected.
+- [ ] The full Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) have not been run; fit, speed and build time
+      are unmeasured. `BuildNemotronHFromSafeTensorsWithConfig` wires each
+      routed expert as its own layer chain, so every token computes all 128
+      routed experts. A sparse path needs a non-gated relu² mode in the
+      expert bank: `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
+      hard-code SwiGLU and have no int4 path.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
       `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
       `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that
@@ -5844,3 +5854,32 @@ Open points:
 
 Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
 the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).
+
+## neuralcoder: a terminal coding agent (owner's request of 2026-12-23)
+
+A terminal program in Free Pascal in the manner of bpsa
+(`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
+calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
+writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+`<final_answer></final_answer>`. A tool is an executable in the file system.
+neuralcoder does not depend on Python in any form (program, tools, tests,
+build): bpsa is a source of ideas only. All of the code lives in the folder
+`neuralcoder/` at the repository root: the units (loop, tag parsing,
+command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
+README. Tasks are done in this order, each by one coding agent and then one
+reviewer.
+
+- [ ] NC3 — https providers on Windows: OpenSSL does not read the certificate
+      store of Windows, so every server is refused unless `SSL_CERT_FILE` names
+      a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
+      root certificates of that store (`crypt32`) to the OpenSSL context. A stop
+      there also waits for the next bytes of the server: OpenSSL takes the short
+      read time limit of the other platforms for a broken connection.
+- [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
+      the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
+      handler there.
+- [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
+      shortened" also when steps were left out: `coder.js` ignores the text of
+      the `reduction` event. The screenshot note of the system prompt is
+      offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
+      (X11 programs) do not work.

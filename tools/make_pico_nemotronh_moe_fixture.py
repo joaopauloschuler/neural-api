@@ -33,13 +33,51 @@ Coded by Claude (AI).
 
 Usage (from the repo root):
   /home/bpsa/x/bin/python tools/make_pico_nemotronh_moe_fixture.py
-writes tests/fixtures/tiny_nemotronh_moe{.safetensors,_config.json,_logits.json}.
+writes tests/fixtures/tiny_nemotronh_moe{.safetensors,_config.json,_logits.json}
+and tests/fixtures/tiny_nemotronh_moe_perexpert.safetensors: the SAME weights in
+the layout of NVIDIA's published 30B-A3B checkpoints ("backbone." prefix, one
+experts.N.up_proj.weight / down_proj.weight per expert, plus one dummy mtp.*
+tensor), checked against the same config and logits files.
+  ... tools/make_pico_nemotronh_moe_fixture.py --per-expert-only
+writes only the per-expert copy, from the existing tiny_nemotronh_moe.safetensors
+(no transformers needed; the other three files stay untouched).
 """
 import copy
 import json
+import sys
 
 import torch
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
+
+PER_EXPERT_PATH = 'tests/fixtures/tiny_nemotronh_moe_perexpert.safetensors'
+
+
+def save_per_expert_copy(state_dict):
+    """Writes state_dict in the per-expert layout of the published checkpoints."""
+    out = {}
+    for name, tensor in state_dict.items():
+        if name.startswith('model.'):
+            name = 'backbone.' + name[len('model.'):]
+        if name.endswith('.experts.up_proj') or \
+                name.endswith('.experts.down_proj'):
+            stem, proj = name.rsplit('.', 1)
+            for e in range(tensor.shape[0]):
+                out[f'{stem}.{e}.{proj}.weight'] = \
+                    tensor[e].clone().contiguous()
+        else:
+            out[name] = tensor
+    # A multi-token-prediction tensor, as Nemotron 3.5 ships: the importer
+    # must skip it.
+    out['mtp.layers.0.eh_proj.weight'] = torch.ones(2, 3)
+    save_file(out, PER_EXPERT_PATH)
+    print(f'wrote {PER_EXPERT_PATH} ({len(out)} tensors)')
+
+
+if '--per-expert-only' in sys.argv[1:]:
+    save_per_expert_copy(
+        load_file('tests/fixtures/tiny_nemotronh_moe.safetensors'))
+    sys.exit(0)
+
 from transformers import NemotronHConfig
 from transformers.models.nemotron_h import modeling_nemotron_h
 from transformers.models.nemotron_h.modeling_nemotron_h import (
@@ -199,6 +237,7 @@ model = model.double().eval()
 sd = {k: v.to(torch.float32).clone().contiguous()
       for k, v in model.state_dict().items()}
 save_file(sd, 'tests/fixtures/tiny_nemotronh_moe.safetensors')
+save_per_expert_copy(sd)
 with open('tests/fixtures/tiny_nemotronh_moe_config.json', 'w') as f:
     json.dump(cfg_dict, f, indent=1)
 

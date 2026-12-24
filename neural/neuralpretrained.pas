@@ -3947,10 +3947,11 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   DecSeqLen: integer; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
-// The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
-// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it.
+// decoder_start_token_id, then <|LanguageCode|> ('' = none), <|transcribe|> and <|notimestamps|>, each if
+// Tokenizer has it. pTranslate (to English): <|translate|> for <|transcribe|>, raises when Tokenizer lacks it.
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean = false): TNeuralIntegerArray;
 
 // Greedy argmax decode of one window: EncoderStates into DecoderNet's second
 // input, then steps from Prologue to EOS or the decoder's width; no prologue, no EOS.
@@ -13829,8 +13830,11 @@ type
     // times HighResScale, rounded to a multiple of VaeScaleFactor.
     procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
       HighResHeight: integer);
-    // The steps (OnStep events) of a highres run's second pass for StepCount,
-    // at HighResStrength with the current sampler, whatever HighResScale is.
+    // The steps (OnStep events) an img2img run at Strength makes of StepCount
+    // with the current sampler; raises when the strength leaves none.
+    function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
+    // Img2ImgStepCount of a highres run's second pass: at HighResStrength,
+    // whatever HighResScale is.
     function HighResPassStepCount(StepCount: integer): integer;
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
@@ -47070,7 +47074,8 @@ begin
 end;
 
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean): TNeuralIntegerArray;
 
   procedure TryAppendSpecial(const Token: string);
   var
@@ -47083,10 +47088,14 @@ function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
   end;
 
 begin
+  if pTranslate and (Tokenizer.TokenToId('<|translate|>') < 0) then
+    ImportError('WhisperPrologue: the tokenizer has no <|translate|> token,' +
+      ' so this Whisper model cannot translate.');
   SetLength(Result, 1);
   Result[0] := Config.DecoderStartTokenId;
   if LanguageCode <> '' then TryAppendSpecial('<|' + LanguageCode + '|>');
-  TryAppendSpecial('<|transcribe|>');
+  if pTranslate then TryAppendSpecial('<|translate|>')
+  else TryAppendSpecial('<|transcribe|>');
   TryAppendSpecial('<|notimestamps|>');
 end;
 
@@ -63630,6 +63639,7 @@ var
   NumRoutedExpertsM1: integer;
   Tmp, BiasVec: TNNetVolume;
   MixPrefix, LayerP, AttP, TensorNameStr, InBias, OutBias, MoeP: string;
+  ExpertUpName, ExpertDownName: string;
   Consumed: TStringList;
 
   procedure MarkConsumed(const TName: string);
@@ -64013,18 +64023,37 @@ begin
               end;
               MarkConsumed(MoeP + 'gate.e_score_correction_bias');
             end;
-            // Routed experts: 3D slabs [E, *, *] of ordinary [out, in] expert
-            // matrices, split up/down (no fused gate|up half-swap).
-            LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertUp,
-              MoeP + 'experts.up_proj', Config.NumRoutedExperts,
-              {OutDim=}Config.MoEIntermediateSize, {InDim=}Config.HiddenSize,
-              {Scale=}1.0, 'Nemotron-H import: ');
-            LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertDown,
-              MoeP + 'experts.down_proj', Config.NumRoutedExperts,
-              {OutDim=}Config.HiddenSize, {InDim=}Config.MoEIntermediateSize,
-              {Scale=}1.0, 'Nemotron-H import: ');
-            MarkConsumed(MoeP + 'experts.up_proj');
-            MarkConsumed(MoeP + 'experts.down_proj');
+            // Routed experts: either 3D slabs [E, *, *] of ordinary [out, in]
+            // expert matrices (transformers 5 save format), or one 2-D
+            // tensor per expert (experts.N.up_proj.weight, NVIDIA's
+            // published 30B-A3B checkpoints). Split up/down, no gate proj.
+            if Reader.HasTensor(MoeP + 'experts.up_proj') then
+            begin
+              LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertUp,
+                MoeP + 'experts.up_proj', Config.NumRoutedExperts,
+                {OutDim=}Config.MoEIntermediateSize, {InDim=}Config.HiddenSize,
+                {Scale=}1.0, 'Nemotron-H import: ');
+              LoadMoEExpertSlab(Reader, Blocks[BlockCnt].ExpertDown,
+                MoeP + 'experts.down_proj', Config.NumRoutedExperts,
+                {OutDim=}Config.HiddenSize, {InDim=}Config.MoEIntermediateSize,
+                {Scale=}1.0, 'Nemotron-H import: ');
+              MarkConsumed(MoeP + 'experts.up_proj');
+              MarkConsumed(MoeP + 'experts.down_proj');
+            end
+            else
+              for e := 0 to NumRoutedExpertsM1 do
+              begin
+                ExpertUpName := MoeP + 'experts.' + IntToStr(e) +
+                  '.up_proj.weight';
+                ExpertDownName := MoeP + 'experts.' + IntToStr(e) +
+                  '.down_proj.weight';
+                LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].ExpertUp[e],
+                  ExpertUpName, Config.HiddenSize, Config.MoEIntermediateSize);
+                LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].ExpertDown[e],
+                  ExpertDownName, Config.MoEIntermediateSize, Config.HiddenSize);
+                MarkConsumed(ExpertUpName);
+                MarkConsumed(ExpertDownName);
+              end;
             // Shared expert (a plain non-gated relu2 MLP).
             if Config.NumSharedExperts > 0 then
             begin
@@ -64051,6 +64080,9 @@ begin
       begin
         TensorNameStr := Reader.TensorName(i);
         if Consumed.IndexOf(TensorNameStr) >= 0 then continue;
+        // The multi-token-prediction head (mtp.*, Nemotron 3.5) is out of
+        // scope for the decoder; transformers ignores it on load too.
+        if Pos('mtp.', TensorNameStr) = 1 then continue;
         ImportError('Nemotron-H import: unexpected tensor "' + TensorNameStr +
           '" (shape ' + Reader.ShapeAsString(TensorNameStr) +
           ') in ' + FileName + ' - refusing a partial import.');
@@ -80148,10 +80180,28 @@ end;
 procedure LoadVaeAttention(Reader: TNNetSafeTensorsReader;
   const Refs: TVaeAttnLayers; const Prefix: string;
   Channels: integer; const Config: TVaeDecoderConfig);
+
+  // Checkpoints saved by older diffusers versions, SD 1.5 among them, use OldName.
+  procedure RenameOldTensors(const OldName, NewName: string);
+  const
+    csSuffixes: array[0..1] of string = ('.weight', '.bias');
+  var
+    Suffix: string;
+  begin
+    for Suffix in csSuffixes do
+      if Reader.HasTensor(Prefix + OldName + Suffix) and
+        not Reader.HasTensor(Prefix + NewName + Suffix) then
+        Reader.RenameTensor(Prefix + OldName + Suffix, Prefix + NewName + Suffix);
+  end;
+
 var
   d: integer;
 begin
   d := Channels;
+  RenameOldTensors('query', 'to_q');
+  RenameOldTensors('key', 'to_k');
+  RenameOldTensors('value', 'to_v');
+  RenameOldTensors('proj_attn', 'to_out.0');
   LoadVaeGroupNorm(Reader, Refs.Norm, Prefix + 'group_norm', d, Config.NormEps);
   // q/k/v are biased nn.Linear over channels -> fused Q|K|V slab.
   LoadLlamaLinearWeights(Reader, Refs.QKV, Prefix + 'to_q.weight',
@@ -115176,22 +115226,28 @@ begin
   HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
 end;
 
-function TStableDiffusionPipeline.HighResPassStepCount(
-  StepCount: integer): integer;
+function TStableDiffusionPipeline.Img2ImgStepCount(StepCount: integer;
+  Strength: double): integer;
 var
-  PassImg2Img: TStableDiffusionImg2Img;
+  Img2Img: TStableDiffusionImg2Img;
   UseSigmaSchedule: boolean;
   Schedule: TNeuralIntegerArray;
   SigmaSchedule: TNNetSigmaSchedule;
 begin
-  PassImg2Img := TStableDiffusionImg2Img.Create();
+  Img2Img := TStableDiffusionImg2Img.Create();
   try
-    PassImg2Img.Strength := FHighResStrength;
-    Result := PlanSteps(StepCount, false, PassImg2Img, UseSigmaSchedule,
-      Schedule, SigmaSchedule);
+    Img2Img.Strength := Strength;
+    Result := PlanSteps(StepCount, false, Img2Img, UseSigmaSchedule, Schedule,
+      SigmaSchedule);
   finally
-    PassImg2Img.Free;
+    Img2Img.Free;
   end;
+end;
+
+function TStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+begin
+  Result := Img2ImgStepCount(StepCount, FHighResStrength);
 end;
 
 procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;

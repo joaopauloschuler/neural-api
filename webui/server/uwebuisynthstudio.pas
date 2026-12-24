@@ -437,7 +437,7 @@ type
     function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
     // GET spectrogram: the kept check's spectrogram as levels 0-255.
     function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
-    // POST export: a version as its score file or its audio in the session's exports (app.export).
+    // POST export: a version as its score file, its MIDI file or its audio in the session's exports (app.export).
     function ExportFile(RequestObject: TJSONObject): TJSONObject;
     // GET download: a file of the session's exports, saved by the browser.
     procedure SendExport(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
@@ -502,7 +502,7 @@ implementation
 
 uses
   Math, jsonparser, sha1, base64, LazUTF8, neuralchathttp, neuralaudio, neuralsynththeory,
-  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralthread,
+  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralsynthmidi, neuralthread,
   uwebuisettings;
 
 const
@@ -4939,7 +4939,13 @@ end;
 
 { exports }
 
-// exports.EXPORT_NAME: a name the studio writes (json in place of yaml).
+// True for the formats made from the score alone: no render, length or level.
+function IsScoreFormat(const FormatName: string): boolean;
+begin
+  Result := (FormatName = 'json') or (FormatName = 'mid');
+end;
+
+// exports.EXPORT_NAME: a name the studio writes (json in place of yaml, and mid).
 function IsExportName(const Name: string): boolean;
 var
   CharPos: integer;
@@ -4947,7 +4953,7 @@ var
 begin
   Extension := LowerCase(ExtractFileExt(Name));
   Result := (Length(Name) >= 2) and (Length(Name) - Length(Extension) <= 96) and
-    IsStringInList(Extension, ['.json', '.wav', '.mp3']) and (Name[1] in ['a'..'z', '0'..'9']);
+    IsStringInList(Extension, ['.json', '.mid', '.wav', '.mp3']) and (Name[1] in ['a'..'z', '0'..'9']);
   for CharPos := 2 to Length(Name) - Length(Extension) do
     Result := Result and (Name[CharPos] in ['a'..'z', '0'..'9', '_', '.', '-']);
   Result := Result and (Extension = Copy(Name, Length(Name) - Length(Extension) + 1, MaxInt));
@@ -5002,8 +5008,8 @@ begin
   StartTick := GetTickCount64;
   SessionId := RequiredTextOf(RequestObject, 'session');
   FormatName := RequiredTextOf(RequestObject, 'format');
-  if not IsStringInList(FormatName, ['json', 'wav', 'mp3']) then
-    raise Refused(400, 'format_invalid', Format('"format" is one of json, wav, mp3; got' +
+  if not IsStringInList(FormatName, ['json', 'mid', 'wav', 'mp3']) then
+    raise Refused(400, 'format_invalid', Format('"format" is one of json, mid, wav, mp3; got' +
       ' "%s".', [WebUIOneLineStart(FormatName, csSynthStudioQuotedBytes)]));
   Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
   Name := TextOf(RequestObject, 'mix', IsGiven);
@@ -5012,7 +5018,7 @@ begin
   IsListening := Name = 'listening';
   if IsListening then
   begin
-    if FormatName = 'json' then
+    if IsScoreFormat(FormatName) then
       raise Refused(400, 'mix_invalid', 'Choose WAV or MP3 to download a listening mix.');
     if FindRequestValue(RequestObject, 'variation') <> nil then
       raise Refused(400, 'variation_invalid', 'Keep the variation before downloading its listening mix.');
@@ -5026,7 +5032,7 @@ begin
   begin
     if FormatName <> 'json' then
       raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
-        ' them before saving its sound.', [Number]), Problems);
+        ' them before saving its %s.', [Number, BoolToStr(FormatName = 'mid', 'MIDI file', 'sound')]), Problems);
     Problems.Free;
     Score := Default(TSynthScore);
   end
@@ -5034,9 +5040,11 @@ begin
   // app.export: the score's title, else the session's, else "piece".
   Title := Score.Title;
   if Title = '' then Title := SessionTitle;
-  if FormatName = 'json' then
+  if IsScoreFormat(FormatName) then
   begin
-    Name := SynthExportFileName(Title, Number, 'json', true, sxlOnce, 0, sxvVideo);
+    // Before the lock: a dense score takes seconds.
+    if FormatName = 'mid' then Text := SynthScoreMidi(Score);
+    Name := SynthExportFileName(Title, Number, FormatName, true, sxlOnce, 0, sxvVideo);
     Target := FSessions.ExportFileName(SessionId, Name);
     FExportLock.Enter;
     try
@@ -5053,7 +5061,7 @@ begin
       FExportLock.Leave;
     end;
     Exit(TJSONObject.Create(['url', csWebUISynthStudioPrefix + 'download?session=' +
-      SessionId + '&name=' + Name, 'name', Name, 'format', 'json', 'version', Number]));
+      SessionId + '&name=' + Name, 'name', Name, 'format', FormatName, 'version', Number]));
   end;
   LengthKind := sxlOnce;
   Name := TextOf(RequestObject, 'length', IsGiven);
@@ -5490,7 +5498,7 @@ begin
   Level := sxvVideo;
   LengthKind := sxlOnce;
   Count := 0;
-  if Extension <> 'json' then
+  if not IsScoreFormat(Extension) then
   begin
     Part := PopPart();
     if (Copy(Part, 1, 3) = 'mix') and IsLowerHex(Copy(Part, 4, MaxInt), 10) then
@@ -5515,7 +5523,7 @@ begin
   end;
   Version := StrToIntDef(Copy(PopPart(), 2, MaxInt), 0);
   Result := (Version > 0) and
-    (BaseName = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
+    (BaseName = SynthExportFileName(Stem, Version, Extension, IsScoreFormat(Extension), LengthKind, Count, Level));
 end;
 
 // The same inventory supplies storage totals, the removal preview and the confirmed file names.

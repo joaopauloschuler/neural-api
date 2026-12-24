@@ -153,6 +153,8 @@ type
     // A request may ask for the high res fix ("highres_fix"); the enlarged
     // size obeys the side limit only.
     HasHighResFix: boolean;
+    // POST /api/image may start from a picture ("strength").
+    HasStartImage: boolean;
     // The pipeline changes a picture by an instruction (POST /api/image-edit).
     CanEdit: boolean;
   end;
@@ -598,6 +600,8 @@ const
   csWebUIImageMaxHighResScale = 4.0;
   csWebUIImageDefaultHighResScale = 1.5;
   csWebUIImageDefaultHighResStrength = 0.5;
+  // How much an image changes the picture it starts from, 0 to 1.
+  csWebUIImageDefaultStartStrength = 0.6;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -749,8 +753,12 @@ function OpenSSLLoadError(const Detail: string): string;
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
-// Every catalogue load, on the compute lane: reserves Id (DELETE gets 409), then
-// Slot.EnsureLoaded with Loader, Settings and Kinds; a sentence when not on disk.
+// Reserves Id (DELETE gets 409) until the caller's Catalogue.Unreserve and gives
+// its folders; raises with a sentence, not reserved, when it is not on disk.
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+// Every load into the slot, on the compute lane: ReserveLocalCheckpoint, then
+// Slot.EnsureLoaded with Loader, Settings and Kinds.
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -1101,13 +1109,13 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true; HasHighResFix: true;
+     HasSamplers: true; HasHighResFix: true; HasStartImage: true;
      CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false; HasHighResFix: false;
+     HasSamplers: false; HasHighResFix: false; HasStartImage: false;
      CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
@@ -1338,6 +1346,12 @@ begin
     Result.Add('highres_fix', TJSONObject.Create(['scales', Scales,
       'scale_max', WebUISettingNumber(csWebUIImageMaxHighResScale)]));
   end;
+  if Info.HasStartImage then
+    Result.Add('start_image', TJSONObject.Create(['strength_default',
+      WebUISettingNumber(csWebUIImageDefaultStartStrength),
+      'input_pixels_max', csWebUIMaxUploadPixels,
+      'input_side_max', csWebUIMaxUploadSide,
+      'upload_bytes_max', csWebUIMaxUploadBytes]));
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;
@@ -1455,8 +1469,13 @@ end;
 
 function CheckpointLoadFailureText(const Name, Reason: string): string;
 begin
-  Result := Format('%s could not be loaded (%s). If its files are damaged,' +
-    ' delete it on the Models screen and download it again.', [Name, Reason]);
+  Result := Format('%s could not be loaded (%s). ', [Name, Reason]);
+  if Pos('missing tensor', Reason) > 0 then
+    Result := Result + 'This program cannot read this kind of model file, so' +
+      ' downloading it again is unlikely to help.'
+  else
+    Result := Result + 'If its files are damaged, delete it on the Models' +
+      ' screen and download it again.';
 end;
 
 function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
@@ -4361,6 +4380,24 @@ begin
   Result := Loader(Job, Local);
 end;
 
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+var
+  ErrorText: string;
+  IsResolved: boolean;
+begin
+  Catalogue.FilesLock.Enter;
+  try
+    Catalogue.Reserve(Id);
+    IsResolved := Catalogue.ResolveLocal(Id, Local, ErrorText);
+  finally
+    Catalogue.FilesLock.Leave;
+  end;
+  if IsResolved then exit;
+  Catalogue.Unreserve(Id);
+  raise Exception.Create(ErrorText);
+end;
+
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -4368,21 +4405,12 @@ function BeginCheckpointLoad(Job: TWebUIJob;
   Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 var
   Adapter: TWebUILoaderAdapter;
-  ErrorText: string;
-  IsResolved: boolean;
 begin
   Adapter := TWebUILoaderAdapter.Create;
   try
     Adapter.Loader := Loader;
-    Catalogue.FilesLock.Enter;
+    ReserveLocalCheckpoint(Catalogue, Id, Adapter.Local);
     try
-      Catalogue.Reserve(Id);
-      IsResolved := Catalogue.ResolveLocal(Id, Adapter.Local, ErrorText);
-    finally
-      Catalogue.FilesLock.Leave;
-    end;
-    try
-      if not IsResolved then raise Exception.Create(ErrorText);
       Result := Slot.EnsureLoaded(Job, Id, @Adapter.Build, Settings, Kinds);
     finally
       Catalogue.Unreserve(Id);

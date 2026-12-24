@@ -25800,6 +25800,16 @@ type
         IntgSteps: integer = 20;
         Seed: longword = 1234567
       ): string;
+      // Grad-CAM (Selvaraju et al. 2017) of layer ConvLayerIdx for class ForcedClass (-1: the deepest
+      // convolution, the answered class): Map (SizeX, SizeY, 1) after ReLU; false without a convolution.
+      class function GradCAM(
+        NN: TNNet;
+        Probe, Map: TNNetVolume;
+        out TargetLayerIdx, TargetClass: integer;
+        ConvLayerIdx: integer = -1;
+        ForcedClass: integer = -1;
+        IsNormalized: boolean = true
+      ): boolean;
       // Forward+backward CNN class-localisation diagnostic: Grad-CAM
       // (Selvaraju et al. 2017). Unlike SaliencyReport (INPUT-pixel gradient
       // attribution), Grad-CAM localises at a chosen CONVOLUTION layer's
@@ -145475,6 +145485,99 @@ begin
   end;
 end;
 
+class function TNNet.GradCAM(
+  NN: TNNet;
+  Probe, Map: TNNetVolume;
+  out TargetLayerIdx, TargetClass: integer;
+  ConvLayerIdx: integer = -1;
+  ForcedClass: integer = -1;
+  IsNormalized: boolean = true
+): boolean;
+const
+  cEps = 1e-12;
+var
+  LastLayerIdx, LayerIdx, ChannelPos, CellPos, MaxCellPos, RawPos: integer;
+  LastLayer, ConvLayer: TNNetLayer;
+  GradientSum, ChannelWeight, MapMax: TNeuralFloat;
+begin
+  TargetLayerIdx := -1;
+  TargetClass := -1;
+  LastLayerIdx := NN.GetLastLayerIdx();
+  if (ConvLayerIdx >= 0) and (ConvLayerIdx <= LastLayerIdx) then
+    TargetLayerIdx := ConvLayerIdx
+  else
+  begin
+    // The deepest convolution with spatial extent, else the deepest one.
+    for LayerIdx := LastLayerIdx downto 0 do
+      if (NN.Layers[LayerIdx] is TNNetConvolutionBase) and
+         (NN.Layers[LayerIdx].Output.SizeX > 1) then
+      begin
+        TargetLayerIdx := LayerIdx;
+        Break;
+      end;
+    if TargetLayerIdx < 0 then
+      for LayerIdx := LastLayerIdx downto 0 do
+        if NN.Layers[LayerIdx] is TNNetConvolutionBase then
+        begin
+          TargetLayerIdx := LayerIdx;
+          Break;
+        end;
+  end;
+  if TargetLayerIdx < 0 then Exit(false);
+
+  NN.SetBatchUpdate(true);   // weights are never stepped
+  NN.ClearDeltas();
+  NN.Compute(Probe);
+  LastLayer := NN.GetLastLayer();
+  if (ForcedClass >= 0) and (ForcedClass < LastLayer.Output.Size) then
+    TargetClass := ForcedClass
+  else
+    TargetClass := LastLayer.Output.GetClass();
+
+  // Backpropagate the one-hot vector of the class.
+  NN.ResetBackpropCallCurrCnt();
+  if LastLayer.FDepartingBranchesCnt = 0 then LastLayer.IncDepartingBranchesCnt();
+  LastLayer.OutputError.Fill(0);
+  if TargetClass < LastLayer.OutputError.Size then
+    LastLayer.OutputError.Raw[TargetClass] := 1.0;
+  LastLayer.ComputeErrorDeriv();
+  LastLayer.Backpropagate();
+
+  // L_xy = ReLU( sum_k alpha_k * A^k_xy ),  alpha_k = mean_xy dlogit/dA^k.
+  ConvLayer := NN.Layers[TargetLayerIdx];
+  Map.ReSize(ConvLayer.Output.SizeX, ConvLayer.Output.SizeY, 1);
+  Map.Fill(0);
+  MaxCellPos := Map.Size - 1;
+  for ChannelPos := 0 to ConvLayer.Output.Depth - 1 do
+  begin
+    GradientSum := 0;
+    RawPos := ChannelPos;
+    for CellPos := 0 to MaxCellPos do
+    begin
+      GradientSum := GradientSum + ConvLayer.OutputError.FData[RawPos];
+      Inc(RawPos, ConvLayer.Output.Depth);
+    end;
+    ChannelWeight := GradientSum / Map.Size;
+    RawPos := ChannelPos;
+    for CellPos := 0 to MaxCellPos do
+    begin
+      Map.FData[CellPos] := Map.FData[CellPos] +
+        ChannelWeight * ConvLayer.Output.FData[RawPos];
+      Inc(RawPos, ConvLayer.Output.Depth);
+    end;
+  end;
+  MapMax := 0;
+  for CellPos := 0 to MaxCellPos do
+  begin
+    if Map.FData[CellPos] < 0 then Map.FData[CellPos] := 0;
+    if Map.FData[CellPos] > MapMax then MapMax := Map.FData[CellPos];
+  end;
+  if IsNormalized and (MapMax > cEps) then
+    for CellPos := 0 to MaxCellPos do
+      Map.FData[CellPos] := Map.FData[CellPos] / MapMax;
+  Result := true;
+end;
+
 class function TNNet.GradCAMReport(
   NN: TNNet;
   Probe: TNNetVolume;
@@ -145482,49 +145585,25 @@ class function TNNet.GradCAMReport(
   ForcedClass: integer = -1
 ): string;
 const
-  cEps = 1e-12;
   cBuckets = ' .:-=+*#%@';   // 10 intensity buckets (index 0 = blank/zero)
 var
   Lines: TStringList;
-  TargetIdx, LastIdx, PredClass, OutSize: integer;
+  TargetIdx, PredClass: integer;
   ConvLayer: TNNetLayer;
   CSizeX, CSizeY, CDepth: integer;
   ISizeX, ISizeY: integer;
-  CamSizeM1, CDepthM1, CSizeXM1, CSizeYM1, ISizeXM1, ISizeYM1: integer;
-  Cam: array of TNeuralFloat;           // coarse map, size CSizeX*CSizeY
-  Alpha: TNeuralFloat;
-  k, x, y, fi, BucketIdx: integer;
-  CamMax, v, gsum: TNeuralFloat;
+  CSizeXM1, CSizeYM1, ISizeXM1, ISizeYM1: integer;
+  Cam: TNNetVolume;           // coarse map, (CSizeX, CSizeY, 1)
+  x, y, BucketIdx: integer;
+  v: TNeuralFloat;
   PeakX, PeakY: integer;
   PeakVal: TNeuralFloat;
   RowStr: string;
   ux, uy, sx, sy: integer;
-  OErr, OOut: TNNetVolume;
-  posE, posO, camRow: integer;
-
-  // mirror SaliencyReport's forward+inject-one-hot+backward splice; afterwards
-  // we only READ the target conv layer's Output / OutputError.
-  procedure ForwardBackwardOneHot(c: integer);
-  var
-    Li: integer;
-    LL: TNNetLayer;
-  begin
-    NN.ClearDeltas();
-    NN.Compute(Probe);
-    Li := NN.GetLastLayerIdx();
-    LL := NN.Layers[Li];
-    NN.ResetBackpropCallCurrCnt();
-    if LL.FDepartingBranchesCnt = 0 then LL.IncDepartingBranchesCnt();
-    LL.OutputError.Fill(0);
-    if (c >= 0) and (c < LL.OutputError.Size) then
-      LL.OutputError.Raw[c] := 1.0;
-    LL.ComputeErrorDeriv();
-    LL.Backpropagate();
-  end;
-
 begin
   Result := '';
   Lines := TStringList.Create();
+  Cam := TNNetVolume.Create();
   try
     if NN = nil then
     begin
@@ -145542,48 +145621,12 @@ begin
       Exit;
     end;
 
-    LastIdx := NN.GetLastLayerIdx();
-
-    // Resolve the target convolution layer.
-    TargetIdx := -1;
-    if (ConvLayerIdx >= 0) and (ConvLayerIdx <= LastIdx) then
-      TargetIdx := ConvLayerIdx
-    else
-    begin
-      // deepest TNNetConvolutionBase with spatial extent.
-      for k := LastIdx downto 0 do
-        if (NN.Layers[k] is TNNetConvolutionBase) and
-           (NN.Layers[k].Output.SizeX > 1) then
-        begin
-          TargetIdx := k;
-          Break;
-        end;
-      if TargetIdx < 0 then
-        for k := LastIdx downto 0 do
-          if NN.Layers[k] is TNNetConvolutionBase then
-          begin
-            TargetIdx := k;
-            Break;
-          end;
-    end;
-    if TargetIdx < 0 then
+    if not TNNet.GradCAM(NN, Probe, Cam, TargetIdx, PredClass, ConvLayerIdx,
+      ForcedClass) then
     begin
       Result := 'GradCAMReport: no convolution layer found.' + sLineBreak;
       Exit;
     end;
-
-    NN.SetBatchUpdate(true);   // weights are never stepped
-
-    // Predicted class from a clean forward pass.
-    NN.Compute(Probe);
-    OutSize := NN.GetLastLayer.Output.Size;
-    if (ForcedClass >= 0) and (ForcedClass < OutSize) then
-      PredClass := ForcedClass
-    else
-      PredClass := NN.GetLastLayer.Output.GetClass();
-
-    // Forward + inject one-hot e_c + backward to populate OutputError tensors.
-    ForwardBackwardOneHot(PredClass);
 
     ConvLayer := NN.Layers[TargetIdx];
     CSizeX := ConvLayer.Output.SizeX;
@@ -145591,61 +145634,18 @@ begin
     CDepth := ConvLayer.Output.Depth;
     ISizeX := Probe.SizeX;
     ISizeY := Probe.SizeY;
-    CamSizeM1 := CSizeX * CSizeY - 1;
-    CDepthM1 := CDepth - 1;
     CSizeXM1 := CSizeX - 1;
     CSizeYM1 := CSizeY - 1;
     ISizeXM1 := ISizeX - 1;
     ISizeYM1 := ISizeY - 1;
 
-    SetLength(Cam, CSizeX * CSizeY);
-    for fi := 0 to CamSizeM1 do Cam[fi] := 0;
-
-    // L_xy = ReLU( sum_k alpha_k * A^k_xy ),  alpha_k = mean_xy dlogit/dA^k.
-    OErr := ConvLayer.OutputError;
-    OOut := ConvLayer.Output;
-    for k := 0 to CDepthM1 do
-    begin
-      gsum := 0;
-      for y := 0 to CSizeYM1 do
-      begin
-        // inner x advances the flat offset by one row stride (= CDepth) each step
-        posE := OErr.GetRawPos(0, y, k);
-        for x := 0 to CSizeXM1 do
-        begin
-          gsum := gsum + OErr.FData[posE];
-          Inc(posE, CDepth);
-        end;
-      end;
-      Alpha := gsum / (CSizeX * CSizeY);
-      for y := 0 to CSizeYM1 do
-      begin
-        camRow := y * CSizeX;
-        posO := OOut.GetRawPos(0, y, k);
-        for x := 0 to CSizeXM1 do
-        begin
-          Cam[camRow + x] := Cam[camRow + x] + Alpha * OOut.FData[posO];
-          Inc(posO, CDepth);
-        end;
-      end;
-    end;
-    // ReLU + normalise to [0,1].
-    CamMax := 0;
-    for fi := 0 to CamSizeM1 do
-    begin
-      if Cam[fi] < 0 then Cam[fi] := 0;
-      if Cam[fi] > CamMax then CamMax := Cam[fi];
-    end;
-    if CamMax > cEps then
-      for fi := 0 to CamSizeM1 do Cam[fi] := Cam[fi] / CamMax;
-
     // Peak coarse cell.
     PeakX := 0; PeakY := 0; PeakVal := -1;
     for y := 0 to CSizeYM1 do
       for x := 0 to CSizeXM1 do
-        if Cam[y * CSizeX + x] > PeakVal then
+        if Cam.FData[y * CSizeX + x] > PeakVal then
         begin
-          PeakVal := Cam[y * CSizeX + x];
+          PeakVal := Cam.FData[y * CSizeX + x];
           PeakX := x; PeakY := y;
         end;
 
@@ -145667,7 +145667,7 @@ begin
       RowStr := '    ';
       for x := 0 to CSizeXM1 do
       begin
-        v := Cam[y * CSizeX + x];
+        v := Cam.FData[y * CSizeX + x];
         BucketIdx := Trunc(v * (Length(cBuckets) - 1) + 0.5);
         if BucketIdx < 0 then BucketIdx := 0;
         if BucketIdx > Length(cBuckets) - 1 then BucketIdx := Length(cBuckets) - 1;
@@ -145688,7 +145688,7 @@ begin
       begin
         sx := (ux * CSizeX) div ISizeX;
         if sx > CSizeX - 1 then sx := CSizeX - 1;
-        v := Cam[sy * CSizeX + sx];
+        v := Cam.FData[sy * CSizeX + sx];
         BucketIdx := Trunc(v * (Length(cBuckets) - 1) + 0.5);
         if BucketIdx < 0 then BucketIdx := 0;
         if BucketIdx > Length(cBuckets) - 1 then BucketIdx := Length(cBuckets) - 1;
@@ -145706,6 +145706,7 @@ begin
 
     Result := Lines.Text;
   finally
+    Cam.Free;
     Lines.Free;
   end;
 end;

@@ -1090,10 +1090,10 @@
 
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
-    download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
+    download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat', coder: '#coder',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
-    cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
-    video_cutout: '#cutout/video', synth: '#synth-music', synth_sound: '#synth-sound',
+    cutout: '#cutout', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
+    video_upscale: '#enlarge/video', video_cutout: '#cutout/video', synth: '#synth-music', synth_sound: '#synth-sound',
     synth_render: '#synth-music'
   };
 
@@ -1118,7 +1118,7 @@
     if (job.kind === 'training' && job.result && job.result.dataset) {
       return '#classifiers/train/' + encodeURIComponent(job.result.dataset.id) + '/' + job.id;
     }
-    if (job.kind === 'classify' && job.result && job.result.checkpoint) {
+    if ((job.kind === 'classify' || job.kind === 'classify_explanation') && job.result && job.result.checkpoint) {
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {

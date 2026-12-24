@@ -2,9 +2,10 @@
  * classifiers-classify.js -- the Classify view of the Classifiers screen
  * (#classifiers/classify[/<model id>]): one picture classified by a trained
  * model with POST /api/classify on the shared picture screen (picture-screen.js),
- * or several with classify-batch.js; and the Trained models list of the lists view
- * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
- * through /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
+ * or several with classify-batch.js, a single answer explained with
+ * classify-explanation.js; and the Trained models list of the lists view (catalogue
+ * entries of task "classify" with trained_by_user; Rename and Delete through
+ * /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
  * dataset GET /api/classifier-training?start_from=<id> offers). classifiers.js picks
  * the view and calls open / close. See docs/CLIENT.md "Classifiers".
  */
@@ -198,6 +199,7 @@
     byId('classify-weak-note').hidden = !close;
     renderAnswerModel(output);
     renderComparison(output);
+    webui.classifyExplanation.show(output);
   }
 
   // A card's line: "cat, 87% · Shapes C6".
@@ -375,6 +377,7 @@
     routeModelId = modelId;
     byId('screen-classify').hidden = false;
     if (isNewModel) {
+      webui.classifyExplanation.drop();
       modelCheck = null;
       modelCheckError = '';
       if (modelId ? !store.find(modelId) : !store.onDisk(TASK).length) {
@@ -397,6 +400,7 @@
     if (routeModelId !== null) {
       routeModelId = null;
       modelCheck = null;
+      webui.classifyExplanation.drop();
       store.pin(TASK, null);
     }
     byId('screen-classify').hidden = true;

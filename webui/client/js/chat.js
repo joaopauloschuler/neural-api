@@ -40,7 +40,7 @@
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
   var ATTACHMENTS_DISABLED_KEY = 'chat-attachments';
-  var CLAIM_DISABLED_KEY = 'chat-claim';
+  var CHANGE_DISABLED_KEY = 'chat-change';
   // The lock of a conversation, and the channel that replaces locks where the browser has none (plain HTTP).
   var CLAIM_NAME_PREFIX = 'webui.chat.';
   var CLAIM_CHANNEL = 'webui.chat.claims';
@@ -96,6 +96,9 @@
     { key: 'frequency_penalty', inputId: 'chat-frequency-penalty', isInteger: false },
     { key: 'presence_penalty', inputId: 'chat-presence-penalty', isInteger: false }
   ];
+  // From this share of the model's context on, the line under the message box warns.
+  var CONTEXT_WARNING_SHARE = 0.8;
+  var CONTEXT_WARNING_TEXT = 'The next answer may be cut off. Start a new chat, or edit an earlier message.';
   // The engine uses one sampler, top-k before top-p before min-p: setting one turns the others off.
   var SAMPLER_KEYS = ['top_k', 'top_p', 'min_p'];
   // Fields whose value means "off" when it equals this.
@@ -172,7 +175,7 @@
   // One tab at a time changes the messages of a conversation: it claims the conversation first.
   var tabId = newId('t');
   var ownClaims = new window.Map();         // conversation id -> {isHeld, isLost, ended (a promise)}
-  var isClaimPending = false;               // a change the user asked for waits for its claim
+  var isChangePending = false;              // a change the user asked for waits for the memory question or its claim
   var claimChannel = null;                  // only without navigator.locks
 
   // ---------------------------------------------------------------- storage
@@ -431,6 +434,9 @@
     }
     if (isFiniteNumber(raw.tokenCount) && raw.tokenCount >= 0) {
       message.tokenCount = raw.tokenCount;
+    }
+    if (isFiniteNumber(raw.promptTokens) && raw.promptTokens > 0) {
+      message.promptTokens = raw.promptTokens;
     }
     if (isFiniteNumber(raw.tokensPerSecond) && raw.tokensPerSecond >= 0) {
       message.tokensPerSecond = raw.tokensPerSecond;
@@ -717,24 +723,24 @@
     showScreenError(CHANGED_TITLE, 'Nothing was sent or changed here. Look at the chat, then try again.');
   }
 
-  // Whether a change of messages has to wait: for a reply of this tab, or for the claim of another change.
+  // Whether a change of messages has to wait: for a reply of this tab, or for another change's question or claim.
   function isBusy() {
-    return activeRequest !== null || isClaimPending;
+    return activeRequest !== null || isChangePending;
   }
 
   // While it is pending, Send is off and the other actions do nothing (isBusy).
-  function setClaimPending(isPending) {
-    isClaimPending = isPending;
-    webui.setDisabledReason(sendButton, CLAIM_DISABLED_KEY, isPending);
+  function setChangePending(isPending) {
+    isChangePending = isPending;
+    webui.setDisabledReason(sendButton, CHANGE_DISABLED_KEY, isPending);
   }
 
   // Claims the open conversation, takes its stored version and awaits change(conversation): false when what
   // it needs is gone, null when it changed nothing and said why. Resolves false when nothing was changed.
   async function changeOpenConversation(change) {
     var id = data.openId;
-    setClaimPending(true);
+    setChangePending(true);
     var release = await claimConversation(id);
-    setClaimPending(false);
+    setChangePending(false);
     if (!release) {
       showTaken();
       return false;
@@ -1451,13 +1457,13 @@
 
   // Deletes these conversations except those another tab has: {deletedCount, takenCount}.
   async function claimAndRemove(ids) {
-    setClaimPending(true);
+    setChangePending(true);
     var claims = await Promise.all(ids.filter(function (id) {
       return !isBeingAnswered(id);
     }).map(async function (id) {
       return { id: id, release: await claimConversation(id) };
     }));
-    setClaimPending(false);
+    setChangePending(false);
     var held = claims.filter(function (claim) {
       return claim.release !== null;
     });
@@ -1481,7 +1487,7 @@
   }
 
   async function deleteConversation(conversation) {
-    if (isAskingToDelete || isClaimPending) {
+    if (isAskingToDelete || isChangePending) {
       return;
     }
     if (isBeingAnswered(conversation.id)) {
@@ -1554,7 +1560,7 @@
   }
 
   async function deleteSelected() {
-    if (isAskingToDelete || isClaimPending) {
+    if (isAskingToDelete || isChangePending) {
       return;
     }
     var selected = selectedConversations();
@@ -2262,6 +2268,45 @@
     return text;
   }
 
+  // {used, limit, isNearlyFull}: the tokens of the chosen model's context that the conversation takes
+  // after its last answer; null when unknown. Reasoning is not sent back, so its share does not count.
+  function contextUse(conversation) {
+    var limit = (selectedDefaults() || {}).context_tokens;
+    var answer = (conversation ? conversation.messages : []).filter(function (message) {
+      return message.role === 'assistant';
+    }).pop();
+    if (!limit || !answer || !answer.promptTokens || answer.model !== selectedEntry().id) {
+      return null;
+    }
+    var keptShare = answer.cutOff === 'context' || !answer.text ? 1 : answerText(answer).length / answer.text.length;
+    var used = Math.min(limit, Math.round(answer.promptTokens + (answer.tokenCount || 0) * keptShare));
+    return { used: used, limit: limit, isNearlyFull: used >= CONTEXT_WARNING_SHARE * limit };
+  }
+
+  // The used tokens to two digits: only a full context reads as the limit.
+  function shownContextUse(use) {
+    var rounded = use.used === use.limit ? use.limit : Number(use.used.toPrecision(2));
+    if (rounded < use.limit || use.used === use.limit) {
+      return rounded;
+    }
+    var step = Math.pow(10, Math.max(0, String(use.used).length - 2));
+    return Math.floor(use.used / step) * step;
+  }
+
+  // The line under the message box; during a reply it keeps what it said before.
+  function renderContextUse() {
+    var line = byId('chat-context-use');
+    var conversation = openConversation();
+    var use = activeRequest && activeRequest.conversation === conversation
+      ? activeRequest.contextUse : contextUse(conversation);
+    line.hidden = !use;
+    if (use) {
+      webui.setTextIfChanged(line, 'About ' + shownContextUse(use).toLocaleString('en-US') + ' of ' +
+        use.limit.toLocaleString('en-US') + ' tokens used' + (use.isNearlyFull ? '. ' + CONTEXT_WARNING_TEXT : ''));
+      line.classList.toggle('is-nearly-full', use.isNearlyFull);
+    }
+  }
+
   function updateMessageElement(element, message) {
     if (message.role === 'user') {
       renderMessageAttachments(element, message);
@@ -2454,6 +2499,7 @@
     saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
     renderUndo();
+    renderContextUse();
     updateJumpRow();
   }
 
@@ -2686,6 +2732,7 @@
     defaultsReply = reply;
     renderSettings();
     renderAttachControls();
+    renderContextUse();
   }
 
   // GET /api/chat/defaults/<id> once per selected model.
@@ -3060,6 +3107,9 @@
       });
     }).then(function () {
       fillStats();
+      if (usage && isFiniteNumber(usage.prompt_tokens)) {
+        message.promptTokens = usage.prompt_tokens;
+      }
       message.state = request.isStopped ? 'stopped' : 'done';
       if (message.state === 'done') {
         fillCutOff();
@@ -3102,6 +3152,10 @@
     renderBusy();
     if (isKept && message.state === 'failed') {
       webui.announce(message.error);
+    }
+    var use = isKept && request.conversation.id === data.openId ? contextUse(request.conversation) : null;
+    if (use && use.isNearlyFull && !(request.contextUse && request.contextUse.isNearlyFull)) {
+      webui.announce(CONTEXT_WARNING_TEXT);
     }
     if (isKept && message.state === 'done' && request.attachmentKinds.length > 0) {
       noteAttachmentTime(request);
@@ -3205,6 +3259,8 @@
   }
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
+  // renderMarkdown(container, markdownText): the sanitized rendering, for the Coder's answer too.
+  webui.renderMarkdown = renderMarkdown;
 
   // False, with the reason shown, when no chat model is chosen or the list is unread.
   function hasChatModel() {
@@ -3263,6 +3319,7 @@
       // The longest answer in tokens, or null when it is not known.
       maxTokens: samplingFields.max_tokens || (entryDefaults ? modelDefault('max_tokens') : null),
       attachmentKinds: [],
+      contextUse: contextUse(conversation),
       controller: new window.AbortController(),
       loadJobId: null,
       isStopped: false,
@@ -3342,17 +3399,22 @@
     (unsentEditBox(request) || input).focus();
   }
 
-  // Asks first when the chat model may not fit in memory (once per model).
+  // Asks when the chat model may not fit in memory (once per model). Resolves false when the user
+  // refused, or a reply began meanwhile. While the question is open isBusy() is true.
+  async function confirmChatMemory() {
+    setChangePending(true);
+    var isAccepted = await webui.checkpoints.confirmMemory(selectedEntry());
+    setChangePending(false);
+    return isAccepted && !isBusy();
+  }
+
   function sendMessage() {
     var text = input.value.trim();
     if (!text || isBusy() || sendButton.disabled) {
       return;
     }
-    webui.setDisabledReason(sendButton, 'memory-question', true);
-    webui.checkpoints.confirmMemory(webui.checkpoints.selected('chat')).then(function (isAccepted) {
-      webui.setDisabledReason(sendButton, 'memory-question', null);
-      // Another action may have begun while the question was on its way.
-      if (!isAccepted || isBusy()) {
+    confirmChatMemory().then(function (isAccepted) {
+      if (!isAccepted) {
         return false;
       }
       keepUnownedText();
@@ -3396,9 +3458,9 @@
     return ended;
   }
 
-  // Claims the open conversation and awaits ask(conversation, message) for one of its messages, found again
-  // by id; refused when another tab removed it or added messages the user has not seen.
-  function askAgain(messageId, ask) {
+  // Asks the memory question, claims the open conversation and awaits ask(conversation, message) for one of its
+  // messages, found again by id; refused when another tab removed it or added messages the user has not seen.
+  async function askAgain(messageId, ask) {
     function lastId(conversation) {
       return conversation.messages[conversation.messages.length - 1].id;
     }
@@ -3406,6 +3468,9 @@
       return;
     }
     var seenLastId = lastId(openConversation());
+    if (!await confirmChatMemory()) {
+      return;
+    }
     changeOpenConversation(function (conversation) {
       var message = findMessage(conversation, messageId);
       if (!message || lastId(conversation) !== seenLastId) {

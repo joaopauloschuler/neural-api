@@ -227,7 +227,7 @@ begin
         Format('Picture %d of %d', [PicturePos + 1, Pictures.Count]));
       ReadDatasetPictureFile(Pictures[PicturePos], Picture);
       Classifier.Classify(Picture, Probabilities);
-      Classifier.RequireValidNumbers(Probabilities, FEntry);
+      RequireValidNumbers(Probabilities, FEntry);
       Inc(Result[Pictures.Integers[PicturePos],
         Classifier.BestCategoryPos(Probabilities)]);
       if FStepDelayMs > 0 then Sleep(FStepDelayMs);

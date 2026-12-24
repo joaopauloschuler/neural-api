@@ -373,10 +373,16 @@ function ImageSourceTitleText(Source: TJSONObject): string;
 function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
 // Deletes the file of an upload source; an output source stays.
 procedure DeleteSourceUpload(const Source: TWebUISourceFile);
-// Reads the source into Image (0..255, alpha kept) and leaves it at InputName
+// Reads the source into Image (0..255, alpha kept); the file stays. Raises
+// EWebUIOutputError with the sentence for the user.
+procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
+// LoadImageSource that leaves the source at InputName
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
+// Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
+// model whose pictures have no transparency.
+procedure LayImageOverWhite(Image: TNNetVolume);
 
 type
   // A job whose input is one file of CheckImageSourceRequest (Image Enlarge,
@@ -2315,14 +2321,11 @@ begin
   end;
 end;
 
-procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
-  const InputName: string);
+procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
 var
   IsRead: boolean;
 begin
   if not FileExists(Source.FileName) then RaiseImageSourceGone(Source);
-  // A server-written PNG (the upload store's or an output's), read before
-  // it moves to a .tmp name the readers do not know.
   try
     IsRead := LoadImageFromFileIntoVolume(Source.FileName, Image, true);
   except
@@ -2335,6 +2338,14 @@ begin
     raise EWebUIOutputError.Create('This image could not be read. Choose' +
       ' another image, or save this one again as PNG or JPEG.');
   end;
+end;
+
+procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
+  const InputName: string);
+begin
+  // A server-written PNG (the upload store's or an output's), read before
+  // it moves to a .tmp name the readers do not know.
+  LoadImageSource(Source, Image);
   // The input stays beside the output: the upload moves, an output is copied.
   if not (Source.IsUpload and RenameFile(Source.FileName, InputName)) then
     try
@@ -2347,6 +2358,31 @@ begin
       csWebUIMaxUploadPixels);
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
+  end;
+end;
+
+procedure LayImageOverWhite(Image: TNNetVolume);
+var
+  Color, Alpha: TNNetVolume;
+  PixelPos, ChannelPos: integer;
+  Opacity: TNeuralFloat;
+begin
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  try
+    SplitColorAndAlpha(Image, Color, Alpha);
+    for PixelPos := 0 to Alpha.Size - 1 do
+    begin
+      Opacity := Alpha.FData[PixelPos] / 255;
+      for ChannelPos := 0 to Color.Depth - 1 do
+        Color.FData[PixelPos * Color.Depth + ChannelPos] := Opacity *
+          Color.FData[PixelPos * Color.Depth + ChannelPos] +
+          (1 - Opacity) * 255;
+    end;
+    Image.Copy(Color);
+  finally
+    Color.Free;
+    Alpha.Free;
   end;
 end;
 

@@ -717,7 +717,7 @@
     function noteUnsentEntries(unsentCount) {
       var noun = config.batchPartName.toLowerCase();
       if (unsentCount > 0) {
-        noteBatchError('The page was reloaded before the other ' + (unsentCount === 1
+        noteBatchError(config.unsentText ? config.unsentText(unsentCount) : 'The page was reloaded before the other ' + (unsentCount === 1
           ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
       }
     }
