@@ -127661,8 +127661,8 @@ var
   // nn.LeakyReLU(Slope); Slope 0 is a plain ReLU.
   function AddAct(Slope: TNeuralFloat): TNNetLayer;
   begin
-    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create() )
-    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope) );
+    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) )
+    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope).SetTrainable(pTrainable) );
   end;
 
   procedure LoadFusedHead(Layer: TNNetLayer; Level: integer);
@@ -127728,8 +127728,11 @@ begin
     ImportError(csRetinaFaceImporter + ': unknown backbone "' + Config.Backbone + '".');
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    if not pTrainable then NN.ShareHostOutputsByLiveness := true;
     // ---------------- Architecture ----------------
-    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight, 3) );
+    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight,
+      3).SetTrainable(pTrainable) );
     if Config.Backbone = 'mobilenet0.25' then
     begin
       // conv_bn / conv_dw: every activation is LeakyReLU(0.1).
@@ -127741,7 +127744,8 @@ begin
       begin
         MobileDw[BlockPos] := NN.AddLayer( TNNetDepthwiseConvLinear.Create(1, 3, 1,
           csRetinaFaceMobileNetStrides[BlockPos]).SetTrainable(pTrainable) );
-        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create() );
+        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create().
+          SetTrainable(pTrainable) );
         AddAct(0.1);
         MobileConv[BlockPos] := AddConv(Config.MobileNetWidths[BlockPos], 1, 1);
         AddAct(0.1);
@@ -127767,8 +127771,10 @@ begin
     for Level := 1 downto 0 do
     begin
       NN.AddLayerAfter( TNNetResize2D.Create(LateralActs[Level].Output.SizeX,
-        LateralActs[Level].Output.SizeY, {nearest=}0), Pyramid[Level + 1] );
-      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]) );
+        LateralActs[Level].Output.SizeY, {nearest=}0).SetTrainable(pTrainable),
+        Pyramid[Level + 1] );
+      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]).
+        SetTrainable(pTrainable) );
       Merges[Level] := AddConv(Config.OutChannels, 3, 1);
       Pyramid[Level] := AddAct(Config.LeakySlope);
     end;
@@ -127785,19 +127791,22 @@ begin
       AddAct(Config.LeakySlope);
       SSH[Level].Conv7B := AddConv(Quarter, 3, 1);
       NN.AddLayer( TNNetDeepConcat.Create([SSH[Level].Conv3, SSH[Level].Conv5B,
-        SSH[Level].Conv7B]) );
-      NN.AddLayer( TNNetReLU.Create() );
+        SSH[Level].Conv7B]).SetTrainable(pTrainable) );
+      NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) );
       Heads[Level] := AddConv(csRetinaFaceAnchorCount * csRetinaFaceRowWidth, 1, 1);
       LevelRows[Level] := NN.AddLayer( TNNetReshape.Create(Heads[Level].Output.SizeX *
-        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth) );
+        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth).
+        SetTrainable(pTrainable) );
       PriorCount := PriorCount + LevelRows[Level].Output.SizeX;
     end;
     if PriorCount <> RetinaFacePriorCount(Config) then
       ImportError(csRetinaFaceImporter + ': internal error - ' +
         IntToStr(PriorCount) + ' head rows, expected ' +
         IntToStr(RetinaFacePriorCount(Config)) + ' priors.');
-    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]) );
-    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth) );
+    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]).
+      SetTrainable(pTrainable) );
+    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth).
+      SetTrainable(pTrainable) );
 
     // ---------------- Weights ----------------
     if Config.Backbone = 'mobilenet0.25' then

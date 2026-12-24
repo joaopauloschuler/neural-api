@@ -18224,7 +18224,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ClassIds: array of integer;
       Kept: TNeuralIntegerArray;
       Got: TJSONArray;
-      SidePos, FacePos, FittedWidth, FittedHeight, X, Y, Left, Top: integer;
+      SidePos, FacePos, EarlierPos, EarlierCount, FittedWidth, FittedHeight, X,
+        Y, Left, Top: integer;
+      IsLarge, IsPart: boolean;
       Scale: TNeuralFloat;
     begin
       FaceCount := 0;
@@ -18275,15 +18277,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           finally
             NN.Free;
           end;
+          EarlierCount := Length(Wanted);
           for FacePos := 0 to High(Found) do
             with Found[FacePos] do
             begin
-              // The larger net counts only faces of up to 256 of its pixels.
-              if (SidePos > 0) and (Max(X2 - X1, Y2 - Y1) > 256) then continue;
+              IsLarge := (SidePos > 0) and (Max(X2 - X1, Y2 - Y1) > 256);
               X1 := X1 * Color.SizeX / FittedWidth;
               X2 := X2 * Color.SizeX / FittedWidth;
               Y1 := Y1 * Color.SizeY / FittedHeight;
               Y2 := Y2 * Color.SizeY / FittedHeight;
+              // A large box of the larger net, half in a face of the 640 net.
+              IsPart := false;
+              for EarlierPos := 0 to EarlierCount - 1 do
+                IsPart := IsPart or (IsLarge and (2 * Max(0, Min(X2,
+                  Wanted[EarlierPos].X2) - Max(X1, Wanted[EarlierPos].X1)) *
+                  Max(0, Min(Y2, Wanted[EarlierPos].Y2) - Max(Y1,
+                  Wanted[EarlierPos].Y1)) > (X2 - X1) * (Y2 - Y1)));
+              if IsPart then continue;
               if (X1 + X2 >= 0) and (X1 + X2 <= 2 * Color.SizeX) and
                 (Y1 + Y2 >= 0) and (Y1 + Y2 <= 2 * Color.SizeY) then
               begin

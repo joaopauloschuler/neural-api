@@ -63,9 +63,9 @@ const
   // the second small ones in a picture that is larger than the first.
   csWebUIRetinaFaceSmallSide = 640;
   csWebUIRetinaFaceLargeSide = 1280;
-  // The longest box side, in net pixels, that counts in the large square: of a
-  // larger face it finds parts, and the small square finds that face whole.
-  csWebUIRetinaFaceLargeBoxLimit = 256;
+  // The large square can find only a part of a face with a side over this many of
+  // its pixels, so the small square's box of the same face replaces that box.
+  csWebUIRetinaFaceWholeFaceLimit = 256;
   // Of two face boxes that overlap more (IoU), the surer stays (facexlib's value).
   csWebUIRetinaFaceOverlapLimit = 0.4;
   csWebUIFaceLabel = 'face';
@@ -159,7 +159,7 @@ type
     procedure BuildNet(Side: integer; out Net: TNNet;
       out Config: TRetinaFaceConfig);
     // Adds the faces Net finds in Color, fitted into its square, to Faces.
-    // FLargeNet never enlarges Color and leaves out large boxes.
+    // FLargeNet never enlarges Color, nor adds a large box mostly in one of Faces.
     procedure AddFaces(Color: TNNetVolume; Net: TNNet;
       const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
       var Faces: TDetrDetectionArray);
@@ -556,6 +556,27 @@ begin
   Net.ShareHostOutputsByLiveness := true;
 end;
 
+// True when more than half of Part lies in one of the first Count of Faces.
+function LiesMostlyInFace(const Part: TDetrDetection;
+  const Faces: TDetrDetectionArray; Count: integer): boolean;
+var
+  FacePos, MaxFacePos: integer;
+  SharedWidth, SharedHeight: TNeuralFloat;
+begin
+  Result := false;
+  MaxFacePos := Count - 1;
+  for FacePos := 0 to MaxFacePos do
+    with Faces[FacePos] do
+    begin
+      SharedWidth := Min(Cx + 0.5 * W, Part.Cx + 0.5 * Part.W) -
+        Max(Cx - 0.5 * W, Part.Cx - 0.5 * Part.W);
+      SharedHeight := Min(Cy + 0.5 * H, Part.Cy + 0.5 * Part.H) -
+        Max(Cy - 0.5 * H, Part.Cy - 0.5 * Part.H);
+      if (SharedWidth > 0) and (SharedHeight > 0) and
+        (SharedWidth * SharedHeight > 0.5 * Part.W * Part.H) then Exit(true);
+    end;
+end;
+
 procedure TWebUIRetinaFaceDetector.AddFaces(Color: TNNetVolume; Net: TNNet;
   const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
   var Faces: TDetrDetectionArray);
@@ -568,7 +589,7 @@ var
   Face: TDetrDetection;
   Scale: TNeuralFloat;
   FittedWidth, FittedHeight, ValuePos, MaxValuePos, Row, MaxRow, FacePos,
-    MaxFacePos, FaceCount: integer;
+    MaxFacePos, EarlierFaceCount, FaceCount: integer;
 begin
   Fitted := TNNetVolume.Create;
   Square := TNNetVolume.Create;
@@ -601,7 +622,8 @@ begin
     Square.Free;
     Fitted.Free;
   end;
-  FaceCount := Length(Faces);
+  EarlierFaceCount := Length(Faces);
+  FaceCount := EarlierFaceCount;
   SetLength(Faces, FaceCount + Length(Found));
   MaxFacePos := High(Found);
   Face.ClassId := 0;
@@ -616,7 +638,8 @@ begin
       // A centre in the padding is no face of the picture.
       if not InRange(Face.Cx, 0, 1) or not InRange(Face.Cy, 0, 1) then continue;
       if (Net = FLargeNet) and (Max(Face.W * FittedWidth, Face.H *
-        FittedHeight) > csWebUIRetinaFaceLargeBoxLimit) then continue;
+        FittedHeight) > csWebUIRetinaFaceWholeFaceLimit) and LiesMostlyInFace(Face,
+        Faces, EarlierFaceCount) then continue;
       Faces[FaceCount] := Face;
       Inc(FaceCount);
     end;

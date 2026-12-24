@@ -921,8 +921,9 @@ tensor names differ, and it pads a picture instead of stretching it.
 `TWebUIRetinaFaceDetector` fits a picture, without stretching it, into the top left of a
 fixed square, so no net is rebuilt per picture. The 640 × 640 net sees every picture and
 finds large faces. The 1280 × 1280 net, built when first needed, sees a picture with a
-longer side than 640 and finds small faces. It never enlarges, and its boxes over 256 net
-pixels are left out: of a close-up it finds only parts, which would replace the whole face.
+longer side than 640 and finds small faces. It never enlarges. Of a close-up it can find
+only a part, so a box of it over 256 net pixels is left out when more than half of it lies in
+a face of the 640 × 640 net. Any other box stays, as that net can miss a turned or covered face.
 `ObjectsWithoutOverlaps`, shared with OWL-ViT, merges the faces of both (limit 0.4).
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
