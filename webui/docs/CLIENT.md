@@ -932,7 +932,7 @@ mode. The Edit buttons and Home's file choice always edit.
 `limits.start_image.mask` a chosen picture can have a marking, made in the
 [marking dialog](#marking-dialog-clientjsmask-dialogjs). It is a PNG `File` of
 the picture's size in the field `marking` of the picture choice's chosen item.
-Another, cropped or smaller picture is a new item and so has none; it is not in
+Another, cropped, turned or smaller picture is a new item and so has none; it is not in
 the remembered form. `chosenMarking()` gives it while the model takes one.
 `secondUpload` sends it as `mask_upload` at each Generate. The Karras switch is
 off meanwhile and `karras_sigmas` is not sent; the user's choice comes back when
@@ -1853,12 +1853,12 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRestored(item, restoredItem)` | Called when `restore` has put `item` back as the new `restoredItem`, to copy what a screen keeps on the item (Image: the marking) |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
-| `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
+| `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button (gets the chosen item) |
 
-It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
+It returns `{choose(file), chooseOutput(kind, output, name), reserve(name, turned),
 fail(serial, text), clear(), takeShown(file), render(), reason(), sourceBody(), chosen(),
 restore(item, serial), isUploading()}`. The chosen item is `{file, output, result, name,
-isReading, problem}` plus the fields `take` adds. `restore(item)` puts back an
+isReading, problem, turned}` plus the fields `take` adds. `restore(item)` puts back an
 item of `chosen()` (null: none) and returns the new item; it reads a file again. `takeShown(file)` takes a file
 from [Home](#home) as if the visible Choose button had chosen it. `reason()` is "Wait until … has been
 read." while it is read, then the item's `problem` (a failed read or `fail`),
@@ -1904,7 +1904,7 @@ the preview `<prefix>-choice-image` and the line `<prefix>-choice-notice` beside
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Find Objects, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Image edit); called when the user crops or undoes a crop |
+| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Image edit); called when the user crops, undoes a crop, turns or mirrors |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
@@ -1946,6 +1946,14 @@ chooses it again. When the browser cannot write the PNG, `replaceFile` restores 
 which `#<prefix>-choice-notice` shows until another item is chosen; the records by `File` still hold.
 The size line adds "cropped from 4000 × 3000". After both
 actions the focus moves on as after "Choose another image".
+
+`#<prefix>-choice-turn-left`, `-turn-right` and `-mirror` show and hide with Crop. The picture
+choice adds them to the page from its list `TURNS`, so a screen with `canCrop` needs no markup
+for them. A press chooses the turned PNG through `replaceFile` too, but as a new original:
+no Undo crop, no earlier size. Meanwhile the preview stays and the buttons stay in place,
+disabled, so a second press hits nothing else; then the focus returns to the pressed button.
+`reserve(name, turned)` carries the button and the spoken words ("Turned right.") on the
+item's field `turned`.
 
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (the actions on a result). The choice's own steps are shared

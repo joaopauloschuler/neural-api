@@ -2,7 +2,7 @@
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
  * Cut Out, Colorize, Blur Background, Find Objects, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
- * needed, made smaller when the user asks, cropped with crop-dialog.js, sent with POST /api/uploads); and the before / after view of a
+ * needed, made smaller, turned or mirrored when the user asks, cropped with crop-dialog.js, sent with POST /api/uploads); and the before / after view of a
  * result with its original, also at its actual size in a dialog; the picture
  * reading, checks, thumbnail and conversion are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
  */
@@ -23,6 +23,23 @@
   var PNG_FAILURE_TEXT = 'This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.';
 
   var CHANGE_FAILURE_TEXT = 'The browser could not write the changed picture, so the picture stays as it was.';
+
+  // The buttons "Turn left", "Turn right" and "Mirror": idPart is the end of the button's id, transform(width, height)
+  // the canvas transform of a picture of that size, isSideways whether width and height swap.
+  var TURNS = [
+    { idPart: 'turn-left', label: 'Turn left', doneText: 'Turned left.', isSideways: true,
+      transform: function (width) {
+        return [0, -1, 1, 0, 0, width];
+      } },
+    { idPart: 'turn-right', label: 'Turn right', doneText: 'Turned right.', isSideways: true,
+      transform: function (width, height) {
+        return [0, 1, -1, 0, height, 0];
+      } },
+    { idPart: 'mirror', label: 'Mirror', doneText: 'Mirrored.', isSideways: false,
+      transform: function (width) {
+        return [-1, 0, 0, 1, width, 0];
+      } }
+  ];
 
   // ------------------------------------------------------------ words
 
@@ -263,6 +280,19 @@
     });
   }
 
+  // A promise of the whole bitmap as a PNG, turned as an item of TURNS says.
+  function bitmapToTurnedPng(bitmap, turn) {
+    return Promise.resolve().then(function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = turn.isSideways ? bitmap.height : bitmap.width;
+      canvas.height = turn.isSideways ? bitmap.width : bitmap.height;
+      var context = canvas.getContext('2d');
+      context.setTransform.apply(context, turn.transform(bitmap.width, bitmap.height));
+      context.drawImage(bitmap, 0, 0);
+      return canvasToBlob(canvas, 'image/png', PNG_FAILURE_TEXT);
+    });
+  }
+
   // As bitmapToPng, a JPEG: what is still see-through, also in a background picture, becomes white.
   function bitmapToJpeg(bitmap, width, height, background) {
     return Promise.resolve().then(function () {
@@ -303,7 +333,7 @@
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
   // and <prefix>-choice-image, the preview, and <prefix>-choice-notice; with canMakeSmaller also <prefix>-choice-shrink,
-  // with canCrop also <prefix>-choice-crop and <prefix>-choice-uncrop.
+  // with canCrop also <prefix>-choice-crop and <prefix>-choice-uncrop, after which the buttons of TURNS are added.
   function createImageChoice(config) {
     var choiceImage = byId(config.prefix + '-choice-image');
     var shrinkButton = config.canMakeSmaller ? byId(config.prefix + '-choice-shrink') : null;
@@ -313,6 +343,8 @@
     var uncropButton = config.canCrop ? byId(config.prefix + '-choice-uncrop') : null;
     // {original: {file, width, height, previewUrl}, area: {left, top, width, height}} by the File cropped from it.
     var cropOfFile = new window.WeakMap();
+    var turnButtons = config.canCrop ? addTurnButtons() : [];
+    var changeButtons = [].concat(shrinkButton || [], cropButton || [], uncropButton || [], turnButtons);
     var croppingItem = null;      // the item shown in the crop dialog
     var noticeLine = byId(config.prefix + '-choice-notice');
     var shownNotice = '';
@@ -361,12 +393,18 @@
       }
     }
 
-    // Decodes sourceFile again and chooses the PNG of makePng(bitmap), a promise, in place of item;
-    // onMade(file) gets the new file first. When the PNG cannot be made, item comes back with a notice.
-    function replaceFile(item, sourceFile, makePng, onMade) {
-      // The pressed button hides; choose() moves the focus on from here.
+    // Moves the focus off a button that hides; choose() moves it on from here.
+    function focusChooseOther() {
       byId(config.prefix + '-choose-other').focus();
-      var serial = fileChoice.reserve(item.name);
+    }
+
+    // Decodes sourceFile again and chooses the PNG of makePng(bitmap), a promise, in place of item; onMade(file) gets
+    // the new file first. A PNG that cannot be made brings item back with a notice. turned: optional, see turnTo.
+    function replaceFile(item, sourceFile, makePng, onMade, turned) {
+      if (!turned) {
+        focusChooseOther();
+      }
+      var serial = fileChoice.reserve(item.name, turned);
       if (!serial) {
         return;
       }
@@ -378,7 +416,10 @@
           onMade(newFile);
           fileChoice.choose(newFile, serial);
         }).catch(function (error) {
-          window.console.error('Picture choice: the picture could not be made smaller or cropped', error);
+          window.console.error('Picture choice: the picture could not be changed', error);
+          if (turned) {
+            turned.doneText = '';
+          }
           var restoredItem = fileChoice.restore(item, serial);
           if (restoredItem) {
             restoredItem.notice = CHANGE_FAILURE_TEXT;
@@ -386,6 +427,9 @@
         });
       }, function () {
         fileChoice.fail(serial, unreadableText(item.name));
+        if (document.activeElement === document.body) {
+          focusChooseOther();
+        }
       });
     }
 
@@ -411,6 +455,36 @@
       });
     }
 
+    function addTurnButtons() {
+      return TURNS.map(function (turn) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'text-button';
+        button.id = config.prefix + '-choice-' + turn.idPart;
+        button.setAttribute('aria-describedby', config.prefix + '-choose-reason');
+        button.textContent = turn.label;
+        button.addEventListener('click', function () {
+          turnTo(button, turn);
+        });
+        uncropButton.parentNode.insertBefore(button, byId(config.prefix + '-choose-other'));
+        return button;
+      });
+    }
+
+    // The turned picture is a new original: no crop to undo and no earlier size.
+    function turnTo(button, turn) {
+      var item = fileChoice.chosen();
+      notifyPictureChanged();
+      replaceFile(item, item.file, function (bitmap) {
+        return bitmapToTurnedPng(bitmap, turn);
+      }, function () {}, { button: button, doneText: turn.doneText });
+    }
+
+    // While the turned picture is made its buttons stay in place, disabled: a second press must not hit another one.
+    function isBeingTurned(item) {
+      return Boolean(item && item.isReading && item.turned);
+    }
+
     // The crop of the chosen file; undefined for a picture that was not cropped.
     function chosenCrop(item) {
       return item && item.file ? cropOfFile.get(item.file) : undefined;
@@ -421,10 +495,9 @@
       var isCroppable = Boolean(item && item.file) && !item.isReading && !item.problem;
       cropButton.hidden = !isCroppable;
       uncropButton.hidden = !isCroppable || !chosenCrop(item);
-      // An image pasted over the open dialog.
-      if (croppingItem && item !== croppingItem) {
-        webui.cropDialog.close();
-      }
+      turnButtons.forEach(function (button) {
+        button.hidden = !isCroppable;
+      });
     }
 
     // Opens the dialog; a cropped picture opens uncropped with its area, so crops never add up.
@@ -443,7 +516,7 @@
     }
 
     function cropTo(item, original, area) {
-      notifyCropped();
+      notifyPictureChanged();
       replaceFile(item, original.file, function (bitmap) {
         return window.createImageBitmap(bitmap, area.left, area.top, area.width, area.height).then(function (part) {
           return bitmapToPng(part, area.width, area.height).finally(function () {
@@ -457,15 +530,14 @@
 
     function undoCrop() {
       var crop = chosenCrop(fileChoice.chosen());
-      notifyCropped();
-      // The pressed button hides; choose() moves the focus on from here.
-      byId(config.prefix + '-choose-other').focus();
+      notifyPictureChanged();
+      focusChooseOther();
       fileChoice.choose(crop.original.file);
     }
 
-    function notifyCropped() {
-      if (config.onCropped) {
-        config.onCropped();
+    function notifyPictureChanged() {
+      if (config.onPictureChanged) {
+        config.onPictureChanged();
       }
     }
 
@@ -482,9 +554,16 @@
       screen: config.screen,
       isAccepting: config.isAccepting,
       takeFiles: config.takeFiles,
-      waitingButtons: (config.waitingButtons || []).concat(shrinkButton || [], cropButton || [], uncropButton || []),
+      waitingButtons: (config.waitingButtons || []).concat(changeButtons),
       onChange: config.onChange,
-      focusAfterChoice: config.focusAfterChoice,
+      onSettled: function (item) {
+        if (item.turned && item.turned.doneText && !config.screen.hidden) {
+          webui.announce(item.turned.doneText);
+        }
+      },
+      focusAfterChoice: function (item) {
+        return item.turned && !item.turned.button.hidden ? item.turned.button : config.focusAfterChoice();
+      },
       uploadPath: '/api/uploads',
       secondUpload: config.secondUpload,
       onRestored: config.onRestored,
@@ -541,13 +620,24 @@
           (result ? ', ' + resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
       },
       renderChosen: function (item) {
-        if (!item || item.isReading || item.problem) {
+        var isTurning = isBeingTurned(item);
+        if (!item || item.isReading && !isTurning || item.problem) {
           choiceImage.removeAttribute('src');
         }
         if (item) {
           choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
         }
         renderNotice(item);
+        // An image pasted over the open dialog.
+        if (croppingItem && item !== croppingItem) {
+          webui.cropDialog.close();
+        }
+        changeButtons.forEach(function (button) {
+          webui.setDisabledReason(button, 'turning', isTurning);
+        });
+        if (isTurning) {
+          return;
+        }
         if (shrinkButton) {
           renderShrinkButton(item);
         }

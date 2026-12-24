@@ -1155,7 +1155,7 @@ The Home tile and the navigation link say "Enlarge".
 | `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one. Choose up to 20 to enlarge them one after another." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`, `multiple`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
 | `#enlarge-several`, `#enlarge-several-heading`, `#enlarge-several-clear`, `#enlarge-several-list` | 2 to 20 images chosen at once; the drop area then shows its empty state. "11 images", "Clear list" and one row per file: its name ("Image 3" without a usable one) and "Reading the image…", then "640 × 480 → 1280 × 960", or the refusal sentence in the danger colour. "11 images chosen. 2 cannot be used." is announced. One image clears the list. A result sent here leaves it: the job of the result starts beside it, or without the model `#enlarge-several-refusal` says why the result was not added |
 | `#enlarge-several-refusal` | `role="alert"`: "Choose up to 20 images at once. You chose 34." (the earlier choice stays); "Wait until the images have been sent, or press Stop."; "Wait until the image has been sent."; "This image was not added, because 5 images are already chosen. Clear the list first." |
-| `#enlarge-choice-notice` | `role="alert"`, under the size line, on every screen with a picture choice (`#<prefix>-choice-notice`): "The browser could not write the changed picture, so the picture stays as it was." after a crop or "Use it at…" that failed; the picture is chosen as before. It goes at the next choice or change of the picture |
+| `#enlarge-choice-notice` | `role="alert"`, under the size line, on every screen with a picture choice (`#<prefix>-choice-notice`): "The browser could not write the changed picture, so the picture stays as it was." after a crop, a turn or "Use it at…" that failed; the picture is chosen as before. It goes at the next choice or change of the picture |
 | `#enlarge-send-status` | `role="status"`: "Preparing the image…" while the page converts it to PNG, "Sending the image…" during `POST /api/uploads`; empty otherwise |
 | `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop"; with a list "Enlarge 9 images", the ones that can be used. Reasons: "Choose an image first."; with a list "Wait until the images have been read." or "None of these images can be used. Choose other images."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
 | `#enlarge-progress`, `#enlarge-loading-name`, `#enlarge-phase-log`, `#enlarge-phase-details` | Loading, as the other task screens |
@@ -1396,7 +1396,7 @@ one part of a photo sharp and blur the rest." It differs in:
 | `#blur-note` | "Blurs what is nearer or farther than the point in focus." above the drop area |
 | `#blur-focus-pad` | Over the chosen picture. A click or tap puts the mark (`#blur-focus-marker`, a white ring with a dot) there; with the keyboard the first arrow key puts it in the middle and the next ones move it by 5%, with Shift by 1% |
 | `#blur-focus-help`, `#blur-focus-text` | "Click the picture to choose what stays sharp."; "The nearest part stays sharp." without a mark, else "The marked part stays sharp." |
-| `#blur-focus-reset` | "Focus automatically", while there is a mark: removes it. Crop, Undo crop and another picture remove it too |
+| `#blur-focus-reset` | "Focus automatically", while there is a mark: removes it. Crop, Undo crop, a turn, Mirror and another picture remove it too |
 | `#blur-strength` | "Blur strength", 1 to 100, 50 at first |
 | `#blur-submit` | "Blur background"; "Blur background of 3 images" with several, which share the strength and keep the nearest part of each sharp |
 | `#blur-error` | "The background was not blurred." and the server's sentence |
@@ -1518,7 +1518,12 @@ smaller area." for the whole picture, or with the first box's problem: "Left mus
 a whole number from 0 to 3999.", "Width can be at most 3000 with this Left.". After
 Crop the size line reads "800 × 600 → 1600 × 1200 · cropped from 4000 × 3000" and
 "Undo crop" stands beside "Crop"; "Crop" then opens the uncropped picture with the last area.
-A result of an earlier job and a list of pictures have no Crop.
+
+"Turn left", "Turn right" and "Mirror" stand after Crop and "Undo crop" (`#<prefix>-choice-turn-left`,
+`-turn-right`, `-mirror`). Each changes the chosen picture at once by a quarter turn, or left to right. The turned
+picture counts as the user's own: "Undo crop", "cropped from" and "made smaller from" go. The focus stays on the
+pressed button and "Turned right." is spoken before the new size.
+A result of an earlier job and a list of pictures have neither Crop nor these buttons.
 
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a

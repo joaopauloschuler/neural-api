@@ -130,8 +130,8 @@
     var sendStatus = byId(prefix + '-send-status');
     var waitingButtons = [chooseButton, chooseOtherButton].concat(config.waitingButtons || []);
     // {file, output ({kind, id} of an earlier result, no file) and result (that result as the
-    // server listed it), name, isReading, problem}
-    // plus the fields the kind's read() gives (take()).
+    // server listed it), name, isReading, problem,
+    // turned (what reserve() was given)} plus the fields the kind's read() gives (take()).
     var chosen = null;
     var chooseSerial = 0;
     var isUploading = false;
@@ -192,7 +192,7 @@
       }
       webui.announce(reason() || config.chosenText(item));
       if (wasChooseFocused || document.activeElement === document.body) {
-        config.focusAfterChoice().focus();
+        config.focusAfterChoice(item).focus();
       }
     }
 
@@ -207,7 +207,9 @@
       }
       var serial = chooseSerial + 1;
       chooseSerial = serial;
+      var turned = reservedSerial !== undefined && chosen ? chosen.turned : null;
       setChosen(newItem(file, displayName(file.name), true));
+      chosen.turned = turned;
       var wasChooseFocused = document.activeElement === chooseButton || document.activeElement === chooseOtherButton;
       render();
       config.onChange();
@@ -240,12 +242,14 @@
 
     // A file on its way (Reuse settings reads it from the server): shown as being read;
     // returns the serial to pass to choose, chooseOutput or fail, 0 while an upload runs.
-    function reserve(name) {
+    // turned: optional, kept on the item and on the one that choose() puts in its place (image-choice.js).
+    function reserve(name, turned) {
       if (isUploading) {
         return 0;
       }
       chooseSerial += 1;
       setChosen(newItem(null, name, true));
+      chosen.turned = turned || null;
       render();
       config.onChange();
       return chooseSerial;

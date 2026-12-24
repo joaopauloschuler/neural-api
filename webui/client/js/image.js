@@ -581,10 +581,10 @@
     },
     canMakeSmaller: true,
     canCrop: true,
-    onCropped: function () {
+    onPictureChanged: function () {
       taskScreen.forgetReuse();
     },
-    // Undo of Reuse settings, or a crop that failed: the same picture is a new item.
+    // Undo of Reuse settings, or a crop or turn that failed: the same picture is a new item.
     onRestored: function (item, restoredItem) {
       if (item.marking) {
         restoredItem.marking = item.marking;
@@ -610,7 +610,7 @@
   // ------------------------------------------------------------ change only a part
 
   // The marking is a PNG File of the picture's size kept on the chosen item ("marking"), so another,
-  // cropped or smaller picture, which is another item, has none.
+  // cropped, turned or smaller picture, which is another item, has none.
   var markingItem = null;       // the item shown in the marking dialog
 
   function isMarkingOffered() {
