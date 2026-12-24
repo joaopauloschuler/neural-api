@@ -4130,6 +4130,7 @@ begin
   Root := nil;
   try
     JsonText.LoadFromFile(FileName);
+    RaiseIfJSONNestsTooDeep(JsonText.Text, FileName, Exception);
     try
       Root := GetJSON(JsonText.Text);
     except

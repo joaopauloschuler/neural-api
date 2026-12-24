@@ -1806,6 +1806,21 @@ type
   // Raises ErrorClass naming FileName when FileName is a Git LFS pointer file.
   procedure RaiseIfGitLfsPointer(const FileName: string; ErrorClass: ExceptClass);
 
+  const
+    // fpjson parses recursively without a limit, so deeper text could overflow the stack.
+    csMaxJSONDepth = 64;
+    // Format arguments: the file name and the deepest nesting allowed.
+    csJSONNestsTooDeepText = '%s nests lists and objects deeper than %d levels,' +
+      ' so it cannot be read';
+
+  // True when the lists and objects of Text nest at most MaxDepth deep, read
+  // like fpjson reads them: a string may open with " or with '.
+  function IsJSONNestingWithin(const Text: string;
+    MaxDepth: integer = csMaxJSONDepth): boolean;
+  // Raises ErrorClass naming FileName when Text nests deeper than csMaxJSONDepth.
+  procedure RaiseIfJSONNestsTooDeep(const Text, FileName: string;
+    ErrorClass: ExceptClass);
+
   { RowSoftMax replaces Row in place with the numerically-stable softmax over
     all Row.Size elements (subtract the row max, exponentiate, divide by the
     sum). This is post-network host math over a flat logits/score row; it is
@@ -5435,6 +5450,47 @@ begin
   if IsGitLfsPointerFile(FileName) then
     raise ErrorClass.Create(FileName + ' is a Git LFS pointer file, not the' +
       ' real file; run "git lfs install" and "git lfs pull" in the repository');
+end;
+
+function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
+var
+  CharPtr, TextEnd: PChar;
+  Depth: integer;
+  OpeningQuote: char;
+begin
+  Depth := 0;
+  CharPtr := PChar(Text);
+  TextEnd := CharPtr + Length(Text);
+  while CharPtr < TextEnd do
+  begin
+    case CharPtr^ of
+      '"', '''':
+        begin
+          OpeningQuote := CharPtr^;
+          Inc(CharPtr);
+          while (CharPtr < TextEnd) and (CharPtr^ <> OpeningQuote) do
+          begin
+            if CharPtr^ = '\' then Inc(CharPtr);
+            Inc(CharPtr);
+          end;
+        end;
+      '[', '{':
+        begin
+          Inc(Depth);
+          if Depth > MaxDepth then exit(false);
+        end;
+      ']', '}': if Depth > 0 then Dec(Depth);
+    end;
+    Inc(CharPtr);
+  end;
+  Result := true;
+end;
+
+procedure RaiseIfJSONNestsTooDeep(const Text, FileName: string;
+  ErrorClass: ExceptClass);
+begin
+  if not IsJSONNestingWithin(Text) then
+    raise ErrorClass.CreateFmt(csJSONNestsTooDeepText, [FileName, csMaxJSONDepth]);
 end;
 
 procedure RowSoftMax(Row: TNNetVolume);

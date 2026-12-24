@@ -19577,12 +19577,21 @@ begin
 end;
 {$ENDIF}
 
-// Loads the text file FileName into JsonText; a Git LFS pointer file raises
-// EPretrainedImportError instead.
+// Loads the JSON file FileName into JsonText; a Git LFS pointer file and one
+// that nests deeper than csMaxJSONDepth raise EPretrainedImportError instead.
 procedure LoadImportJSONText(JsonText: TStrings; const FileName: string);
 begin
   RaiseIfGitLfsPointer(FileName, EPretrainedImportError);
   JsonText.LoadFromFile(FileName);
+  RaiseIfJSONNestsTooDeep(JsonText.Text, FileName, EPretrainedImportError);
+end;
+
+// Shadows fpjson.GetJSON in this unit: refuses text that nests deeper than
+// csMaxJSONDepth before the recursive parser sees it.
+function GetJSON(const JsonText: string): TJSONData;
+begin
+  RaiseIfJSONNestsTooDeep(JsonText, csJSONTextName, EPretrainedImportError);
+  Result := fpjson.GetJSON(JsonText);
 end;
 
 function QuoteNonFiniteJSONNumbers(const JsonText: string): string;

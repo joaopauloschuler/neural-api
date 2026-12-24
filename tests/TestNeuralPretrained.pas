@@ -540,6 +540,8 @@ type
     procedure WriteGitLfsPointer(const FileName: string);
     // Asserts that Msg is the Git LFS pointer error naming FileName.
     procedure AssertGitLfsPointerMessage(const What, Msg, FileName: string);
+    // The ESafeTensorsError of opening FileName, '' when it opens.
+    function SafeTensorsOpenError(const FileName: string): string;
     // Shared body for the EnCodec round-trip parity tests, parameterized by
     // fixture base name. MUST stay PRIVATE: a published parameterized method
     // is auto-run by FPCUnit with an empty BaseName and fails on the missing
@@ -669,6 +671,8 @@ type
     procedure TestGitLfsPointerDetection;
     procedure TestGitLfsPointerCheckpointReaders;
     procedure TestGitLfsPointerTokenizerAndConfigs;
+    procedure TestDeeplyNestedJSONNamesTheFile;
+    procedure TestSafeTensorsHeaderLimits;
     procedure TestGPT2LogitParityFromTorchBin;
     procedure TestShardedTorchBinMatchesSingleFile;
     procedure TestShardedTorchBinIndexErrors;
@@ -2518,6 +2522,97 @@ begin
     if ValidFile <> '' then DeleteFile(ValidFile);
     RemoveDir(Dir);
   end;
+end;
+
+function TTestNeuralPretrained.SafeTensorsOpenError(const FileName: string): string;
+begin
+  Result := '';
+  try
+    TNNetSafeTensorsReader.Create(FileName).Free;
+  except
+    on E: ESafeTensorsError do Result := E.Message;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestDeeplyNestedJSONNamesTheFile;
+const
+  csTooDeep = ' nests lists and objects deeper than 64 levels, so it cannot be read';
+var
+  Dir, GoodShard, BadShard, IndexFile, ConfigFile, NestedText, Msg: string;
+begin
+  Dir := GetTempDir(false) + 'cai_nested_' + IntToStr(Random(1000000)) +
+    DirectorySeparator;
+  ForceDirectories(Dir);
+  GoodShard := Dir + 'good.safetensors';
+  BadShard := Dir + 'bad.safetensors';
+  IndexFile := Dir + 'model.safetensors.index.json';
+  ConfigFile := Dir + 'config.json';
+  NestedText := '{"a":[''"'',' + StringOfChar('[', 200000);
+  try
+    AssertTrue(RenameFile(WriteTempSafeTensors(
+      '{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}', [0, 0, 128, 63]),
+      GoodShard));
+    AssertTrue(RenameFile(WriteTempSafeTensors(NestedText, []), BadShard));
+    AssertEquals('header', BadShard + csTooDeep, SafeTensorsOpenError(BadShard));
+
+    WriteTextFile(IndexFile,
+      '{"weight_map": {"w": "good.safetensors", "v": "bad.safetensors"}}');
+    AssertEquals('header of the second shard', BadShard + csTooDeep,
+      SafeTensorsOpenError(IndexFile));
+    WriteTextFile(IndexFile, NestedText);
+    AssertEquals('index', IndexFile + csTooDeep, SafeTensorsOpenError(IndexFile));
+
+    WriteTextFile(ConfigFile, NestedText);
+    Msg := '';
+    try
+      ReadLlamaConfigFromJSONFile(ConfigFile);
+    except
+      on E: EPretrainedImportError do Msg := E.Message;
+    end;
+    AssertEquals('config', ConfigFile + csTooDeep, Msg);
+  finally
+    DeleteFile(GoodShard);
+    DeleteFile(BadShard);
+    DeleteFile(IndexFile);
+    DeleteFile(ConfigFile);
+    RemoveDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestSafeTensorsHeaderLimits;
+const
+  // 2^32 * 2^32 wraps to 0 in Int64, 2^40 is far beyond the 4 data bytes.
+  csBadShapes: array[0..2] of string = ('4294967296,4294967296', '1099511627776',
+    '4294967296,4294967296,2');
+var
+  Path: string;
+  FS: TFileStream;
+  HeaderBytes: Int64;
+  ShapePos: integer;
+begin
+  for ShapePos := 0 to High(csBadShapes) do
+  begin
+    Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[' +
+      csBadShapes[ShapePos] + '],"data_offsets":[0,0]}}', [0, 0, 128, 63]);
+    AssertTrue('shape ' + csBadShapes[ShapePos],
+      Pos('more elements than the data section', SafeTensorsOpenError(Path)) > 0);
+    DeleteFile(Path);
+  end;
+  Path := WriteTempSafeTensors('{"t":{"dtype":"F32","shape":[4294967296,' +
+    '4294967296,0],"data_offsets":[0,0]},"s":{"dtype":"F32","shape":[],' +
+    '"data_offsets":[0,4]}}', [0, 0, 128, 63]);
+  AssertEquals('a zero dimension and a scalar', '', SafeTensorsOpenError(Path));
+  DeleteFile(Path);
+
+  Path := GetTempDir(false) + 'cai_st_header_limit.safetensors';
+  HeaderBytes := 100000001;
+  FS := TFileStream.Create(Path, fmCreate);
+  FS.WriteBuffer(HeaderBytes, 8);
+  FS.Size := HeaderBytes + 8;
+  FS.Free;
+  AssertTrue('a header above the limit',
+    Pos('more than the limit of 100000000', SafeTensorsOpenError(Path)) > 0);
+  DeleteFile(Path);
 end;
 
 procedure TTestNeuralPretrained.TestGitLfsPointerTokenizerAndConfigs;

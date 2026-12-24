@@ -381,6 +381,7 @@ begin
   Root := nil;
   try
     IndexText.LoadFromFile(pIndexFileName);
+    RaiseIfJSONNestsTooDeep(IndexText.Text, pIndexFileName, ETorchBinError);
     try
       Root := GetJSON(IndexText.Text);
     except

@@ -302,6 +302,7 @@ begin
   Lines := TStringList.Create;
   try
     Lines.LoadFromFile(FileName);
+    RaiseIfJSONNestsTooDeep(Lines.Text, FileName, EPretrainedImportError);
     Root := GetJSON(Lines.Text);
   finally
     Lines.Free;

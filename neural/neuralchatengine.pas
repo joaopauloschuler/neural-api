@@ -2171,134 +2171,124 @@ begin
   SetLength(Result, WholeLen - HoldLen);
 end;
 
+// FileName parsed; the caller frees it. fpjson gotcha: options [], because
+// GetJSON mangles non-ASCII.
+function ParseModelJSONFile(const FileName: string): TJSONData;
+var
+  JsonLines: TStringList;
+  JsonText: string;
+  Parser: TJSONParser;
+begin
+  JsonLines := TStringList.Create();
+  try
+    JsonLines.LoadFromFile(FileName);
+    JsonText := QuoteNonFiniteJSONNumbers(JsonLines.Text);
+  finally
+    JsonLines.Free;
+  end;
+  RaiseIfJSONNestsTooDeep(JsonText, FileName, EPretrainedImportError);
+  Parser := TJSONParser.Create(JsonText, []);
+  try
+    Result := Parser.Parse();
+  finally
+    Parser.Free;
+  end;
+end;
+
 // Reads config.json's model_type for the one-line summary ('' on trouble).
-// fpjson gotcha: TJSONParser with options [] (GetJSON mangles non-ASCII).
 function ReadModelType(const ConfigFile: string): string;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   Result := '';
   if not FileExists(ConfigFile) then exit;
-  SL := TStringList.Create();
   try
-    SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
+    Root := ParseModelJSONFile(ConfigFile);
     try
-      Root := Parser.Parse();
-      try
-        Node := Root.FindPath('model_type');
-        if Assigned(Node) then Result := Node.AsString;
-      finally
-        Root.Free;
-      end;
+      Node := Root.FindPath('model_type');
+      if Assigned(Node) then Result := Node.AsString;
     finally
-      Parser.Free;
+      Root.Free;
     end;
   except
     Result := '';
   end;
-  SL.Free;
 end;
 
 // Reads an integer field from config.json (e.g. max_position_embeddings),
-// returning Default on any trouble. Same fpjson stance as ReadModelType.
+// returning Default on any trouble.
 function ReadConfigInt(const ConfigFile, Field: string;
   Default: integer): integer;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   Result := Default;
   if not FileExists(ConfigFile) then exit;
-  SL := TStringList.Create();
   try
-    SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
+    Root := ParseModelJSONFile(ConfigFile);
     try
-      Root := Parser.Parse();
-      try
-        Node := Root.FindPath(Field);
-        if Assigned(Node) and (Node.JSONType = jtNumber) then
-          Result := Node.AsInteger;
-      finally
-        Root.Free;
-      end;
+      Node := Root.FindPath(Field);
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+        Result := Node.AsInteger;
     finally
-      Parser.Free;
+      Root.Free;
     end;
   except
     Result := Default;
   end;
-  SL.Free;
 end;
 
 // Reads the sampling-relevant fields of the model's generation_config.json
 // (the checkpoint author's recommended decode settings). Absent file/fields
-// leave the presence flags false. Same fpjson stance as ReadModelType.
+// leave the presence flags false.
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 var
-  SL: TStringList;
-  Parser: TJSONParser;
   Root: TJSONData;
   Node: TJSONData;
 begin
   FillChar(Result, SizeOf(Result), 0);
   if not FileExists(FileName) then exit;
-  SL := TStringList.Create();
   try
+    Root := ParseModelJSONFile(FileName);
     try
-      SL.LoadFromFile(FileName);
-      Parser := TJSONParser.Create(SL.Text, []);
-      try
-        Root := Parser.Parse();
-        try
-          Result.Found := true;
-          Node := Root.FindPath('do_sample');
-          if Assigned(Node) and (Node.JSONType = jtBoolean) then
-          begin
-            Result.HasDoSample := true;
-            Result.DoSample := Node.AsBoolean;
-          end;
-          Node := Root.FindPath('temperature');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTemperature := true;
-            Result.Temperature := Node.AsFloat;
-          end;
-          Node := Root.FindPath('top_p');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTopP := true;
-            Result.TopP := Node.AsFloat;
-          end;
-          Node := Root.FindPath('top_k');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasTopK := true;
-            Result.TopK := Node.AsInteger;
-          end;
-          Node := Root.FindPath('repetition_penalty');
-          if Assigned(Node) and (Node.JSONType = jtNumber) then
-          begin
-            Result.HasRepetitionPenalty := true;
-            Result.RepetitionPenalty := Node.AsFloat;
-          end;
-        finally
-          Root.Free;
-        end;
-      finally
-        Parser.Free;
+      Result.Found := true;
+      Node := Root.FindPath('do_sample');
+      if Assigned(Node) and (Node.JSONType = jtBoolean) then
+      begin
+        Result.HasDoSample := true;
+        Result.DoSample := Node.AsBoolean;
       end;
-    except
-      FillChar(Result, SizeOf(Result), 0); // unreadable/bad JSON = no config
+      Node := Root.FindPath('temperature');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTemperature := true;
+        Result.Temperature := Node.AsFloat;
+      end;
+      Node := Root.FindPath('top_p');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTopP := true;
+        Result.TopP := Node.AsFloat;
+      end;
+      Node := Root.FindPath('top_k');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasTopK := true;
+        Result.TopK := Node.AsInteger;
+      end;
+      Node := Root.FindPath('repetition_penalty');
+      if Assigned(Node) and (Node.JSONType = jtNumber) then
+      begin
+        Result.HasRepetitionPenalty := true;
+        Result.RepetitionPenalty := Node.AsFloat;
+      end;
+    finally
+      Root.Free;
     end;
-  finally
-    SL.Free;
+  except
+    FillChar(Result, SizeOf(Result), 0); // unreadable/bad JSON = no config
   end;
 end;
 
