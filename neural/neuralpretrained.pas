@@ -109119,13 +109119,14 @@ var
   Root: TJSONData;
   Obj: TJSONObject;
 
-  // Reads a size-like field: an int (square) or an object with shortest_edge
-  // / height / width. IsHeightWidth: both height and width, no shortest_edge.
+  // Reads a size-like field: an int (square), a [height, width] list or an object
+  // with shortest_edge / height / width. IsHeightWidth: a list, or height and width only.
   procedure ReadSize(const FieldName: string; DefaultEdge: integer;
     out OutEdge, OutH, OutW: integer; out IsHeightWidth: boolean);
   var
     Data: TJSONData;
     O: TJSONObject;
+    HeightWidthList: TJSONArray;
   begin
     OutEdge := DefaultEdge;
     OutH := DefaultEdge;
@@ -109148,6 +109149,19 @@ var
       if O.IndexOfName('width') >= 0 then OutW := O.Get('width', OutW);
       if O.IndexOfName('shortest_edge') < 0 then
         OutEdge := OutH;
+    end
+    else if Data is TJSONArray then
+    begin
+      HeightWidthList := TJSONArray(Data);
+      if (HeightWidthList.Count <> 2) or
+        (HeightWidthList.Types[0] <> jtNumber) or
+        (HeightWidthList.Types[1] <> jtNumber) then
+        ImportError('CLIP image preprocessing: "' + FieldName + '" in config "' +
+          SourceName + '" must be a [height, width] list of two numbers.');
+      IsHeightWidth := true;
+      OutH := HeightWidthList.Integers[0];
+      OutW := HeightWidthList.Integers[1];
+      OutEdge := OutH;
     end
     else if Data.JSONType = jtNumber then
     begin
