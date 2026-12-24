@@ -1951,9 +1951,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Coder: approving a file for a named pipe that no program reads makes
-      `WriteTextFile` (`neuralcoder/ncfiles.pas`) wait in the open. Stop does
-      not end the turn, and the server cannot take another task.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -5888,6 +5885,12 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
+- [ ] NC18 — `ncedit` has its own `ReplaceFile` (`ncedit.lpr`) beside
+      `ReplaceByRename` (`ncfiles.pas`). One of the two should go; they differ
+      for hard links, for files of another owner and in the flush to disk.
+- [ ] NC19 — On Windows a save replaces a hard link by a new file, so the other
+      names of the file keep the old bytes: `ReplaceByRename` (`ncfiles.pas`)
+      does not read the number of links there.
 - [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
       shortened" also when steps were left out: `coder.js` ignores the text of
       the `reduction` event. The screenshot note of the system prompt is

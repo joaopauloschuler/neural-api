@@ -230,19 +230,6 @@ begin
   Result := FpOpen(Path, O_RDWR or O_CREAT or O_NOFOLLOW or O_NONBLOCK, &666);
 end;
 
-function CreateNewFile(const Path: string): THandle;
-begin
-  Result := FpOpen(Path, O_WRONLY or O_CREAT or O_EXCL, &666);
-end;
-
-// Waits for the exclusive lock, which ends when the file is closed.
-function LockFile(Handle: THandle): boolean;
-begin
-  repeat
-    Result := FpFlock(Handle, LOCK_EX) = 0;
-  until Result or (FpGetErrno() <> ESysEINTR);
-end;
-
 function MakeHardLink(const ExistingPath, NewPath: string): boolean;
 begin
   Result := FpLink(ExistingPath, NewPath) = 0;
@@ -321,17 +308,6 @@ begin
   else Result := FileCreate(Path, fmShareDenyNone, 0);
 end;
 
-function CreateNewFile(const Path: string): THandle;
-begin
-  Result := FileCreate(Path);
-end;
-
-// bpsa has no lock on Windows either: one process per agent name is safe.
-function LockFile(Handle: THandle): boolean;
-begin
-  Result := true;
-end;
-
 function MakeHardLink(const ExistingPath, NewPath: string): boolean;
 begin
   Result := CreateHardLinkW(PWideChar(UnicodeString(NewPath)),
@@ -366,18 +342,6 @@ end;
 {$ENDIF}
 
 { Files }
-
-procedure WriteAll(Handle: THandle; const Text: string);
-var
-  Target: THandleStream;
-begin
-  Target := THandleStream.Create(Handle);
-  try
-    if Text <> '' then Target.WriteBuffer(Text[1], Length(Text));
-  finally
-    Target.Free;
-  end;
-end;
 
 // Reads up to ByteCount bytes from where the file stands.
 function ReadUpTo(Handle: THandle; ByteCount: integer): string;
@@ -441,115 +405,12 @@ begin
   end;
 end;
 
-{$IFDEF UNIX}
-const
-  // The name bpsa gives the new file; both programs lock it.
-  csNewFileSuffix = '.bpsa-save.tmp';
-
-// Whether a rename to Target, a resolved path, has the effect of writing to it.
-function IsReplaceableByRename(const Target: string): boolean;
-var
-  Info: TStat;
-begin
-  if FpLstat(Target, Info) <> 0 then exit(FpGetErrno() = ESysENOENT);
-  Result := FpS_ISREG(Info.st_mode) and (Info.st_nlink = 1) and
-    (Info.st_uid = FpGetEUid()) and (Info.st_mode and &6000 = 0) and
-    (FpAccess(Target, W_OK) = 0);
-end;
-
-function IsPathOfOpenFile(const Path: string; Handle: THandle): boolean;
-var
-  PathInfo, HandleInfo: TStat;
-begin
-  Result := (FpLstat(Path, PathInfo) = 0) and (FpFStat(Handle, HandleInfo) = 0) and
-    (PathInfo.st_dev = HandleInfo.st_dev) and (PathInfo.st_ino = HandleInfo.st_ino);
-end;
-
-// Checks the locked file and gives it the mode and the group of Target.
-function PrepareNewFile(const NewPath, Target: string; Handle: THandle;
-  IsCreated: boolean): boolean;
-var
-  NewInfo, TargetInfo: TStat;
-  Mask: TMode;
-begin
-  if (FpFStat(Handle, NewInfo) <> 0) or not FpS_ISREG(NewInfo.st_mode) or
-    (NewInfo.st_nlink <> 1) or (NewInfo.st_uid <> FpGetEUid()) then exit(false);
-  if FpStat(Target, TargetInfo) = 0 then
-  begin
-    if (NewInfo.st_gid <> TargetInfo.st_gid) and
-      (FpChown(NewPath, TUid(-1), TargetInfo.st_gid) <> 0) then exit(false);
-    exit(FpChmod(NewPath, TargetInfo.st_mode and &7777) = 0);
-  end;
-  if IsCreated then exit(true);
-  Mask := FpUmask(&077);
-  FpUmask(Mask);
-  Result := FpChmod(NewPath, &666 and not Mask) = 0;
-end;
-
-// The locked file at NewPath, also one that a killed program left there;
-// feInvalidHandle when there can be none.
-function OpenNewFile(const NewPath, Target: string; out IsCreated: boolean): THandle;
-begin
-  repeat
-    Result := CreateNewFile(NewPath);
-    IsCreated := Result <> feInvalidHandle;
-    if not IsCreated then
-    begin
-      if FpGetErrno() <> ESysEEXIST then exit;
-      Result := FpOpen(NewPath, O_WRONLY or O_NOFOLLOW or O_NONBLOCK);
-      if Result = feInvalidHandle then
-        if FpGetErrno() = ESysENOENT then continue else exit;
-    end;
-    if LockFile(Result) then
-    begin
-      // The program that held the lock may have renamed the file: open it again.
-      if not IsPathOfOpenFile(NewPath, Result) then
-      begin
-        FpClose(Result);
-        continue;
-      end;
-      if PrepareNewFile(NewPath, Target, Result, IsCreated) then exit;
-    end;
-    if IsCreated then FpUnlink(NewPath);
-    FpClose(Result);
-    exit(feInvalidHandle);
-  until false;
-end;
-
-// False when Target has to be written in place.
-function ReplaceByRename(const Target, Text: string): boolean;
-var
-  Handle: THandle;
-  IsCreated: boolean;
-begin
-  if not IsReplaceableByRename(Target) then exit(false);
-  Handle := OpenNewFile(Target + csNewFileSuffix, Target, IsCreated);
-  if Handle = feInvalidHandle then exit(false);
-  try
-    try
-      FpFtruncate(Handle, 0);
-      WriteAll(Handle, Text);
-      if FpRename(Target + csNewFileSuffix, Target) <> 0 then
-        RaiseFileError(GetLastOSError(), Target);
-    except
-      if IsCreated then FpUnlink(Target + csNewFileSuffix);
-      raise;
-    end;
-  finally
-    FpClose(Handle);
-  end;
-  Result := true;
-end;
-{$ENDIF}
-
 procedure ReplaceHiddenFile(const Path, Text: string);
 begin
   if (KindOfPath(Path) = fkOther) and not SysUtils.DeleteFile(Path) then
     RaiseFileError(GetLastOSError(), Path);
-  {$IFDEF UNIX}
-  if ReplaceByRename(ResolveWriteTarget(Path, GetCurrentDir()), Text) then exit;
-  {$ENDIF}
-  WriteTextFile(Path, Text, false);
+  if not ReplaceByRename(ResolveWriteTarget(Path, GetCurrentDir()), Text,
+    {FlushesToDisk=}false) then WriteTextFile(Path, Text, false);
 end;
 
 function ParseJson(const Content: string): TJSONData;

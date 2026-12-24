@@ -1230,6 +1230,101 @@ begin
   DeleteFile(Folder + 'old.txt');
 end;
 
+{$IFDEF UNIX}
+// The reason why a write failed, '' when it did not.
+function WriteFailure(const FileName, Content: string; IsAppend: boolean): string;
+begin
+  Result := '';
+  try
+    WriteTextFile(FileName, Content, IsAppend);
+  except
+    on E: EInOutError do Result := E.Message;
+  end;
+end;
+
+procedure TestWriteRoutes(const Folder: string);
+var
+  LongName: string;
+  Info: TStat;
+  IsAppend: boolean;
+
+  procedure CheckLinkedSave(const Content, Name: string);
+  begin
+    Check((WriteTextFile(Folder + 'linked', Content, false) = Length(Content)) and
+      (FileText(Folder + 'linked') = Content) and (FileText(Folder + 'other') = Content),
+      'a hard link is kept: ' + Name);
+  end;
+
+begin
+  WriteTextFile(Folder + 'old', 'old', false);
+  FpChmod(Folder + 'old', &751);
+  FpSymlink('old', PChar(Folder + 'link'));
+  WriteTextFile(Folder + 'link', 'new', false);
+  Check((FpStat(Folder + 'old', Info) = 0) and (Info.st_mode and &7777 = &751) and
+    (FileText(Folder + 'old') = 'new') and (FpReadLink(Folder + 'link') = 'old'),
+    'a save keeps the mode and a symbolic link');
+  WriteTextFile(Folder + 'linked', 'four', false);
+  FpLink(Folder + 'linked', Folder + 'other');
+  CheckLinkedSave('longer', 'a longer text');
+  CheckLinkedSave('abc', 'a shorter text');
+  CheckLinkedSave('', 'an empty text');
+  // The name of the new file would be too long.
+  LongName := Folder + StringOfChar('n', 250);
+  WriteTextFile(LongName, 'first', false);
+  WriteTextFile(LongName, 'next', false);
+  Check(FileText(LongName) = 'next', 'a save without a new file beside the old one');
+  FpMkfifo(PChar(Folder + 'pipe'), &600);
+  for IsAppend in boolean do
+    Check(Pos('not a regular file', WriteFailure(Folder + 'pipe', 'x', IsAppend)) > 0,
+      'a pipe that nobody reads is refused');
+  if FpGetEUid() = 0 then exit; // root writes everywhere
+  FpChmod(Folder, &555);
+  try
+    Check((WriteFailure(Folder + 'old', 'x', false) = '') and
+      (FileText(Folder + 'old') = 'x'), 'a file in a read-only folder is saved');
+  finally
+    FpChmod(Folder, &755);
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF LINUX}
+// A limit for the size of files takes the place of a full disk.
+procedure TestFailedWrites(const Folder: string);
+const
+  csLimitBytes = 4096;
+var
+  OldLimit, LowLimit: TRLimit;
+  OldHandler: SignalHandler;
+  OldText, Name: string;
+  IsAppend, IsRefused: boolean;
+begin
+  OldText := StringOfChar('o', 1000);
+  WriteTextFile(Folder + 'old', OldText, false);
+  WriteTextFile(Folder + 'linked', OldText, false);
+  FpLink(Folder + 'linked', Folder + 'other');
+  for Name in TStringArray.Create('old', 'linked', 'new') do
+    for IsAppend in boolean do
+    begin
+      FpGetRLimit(RLIMIT_FSIZE, @OldLimit);
+      LowLimit := OldLimit;
+      LowLimit.rlim_cur := csLimitBytes;
+      OldHandler := FpSignal(SIGXFSZ, SignalHandler(SIG_IGN));
+      FpSetRLimit(RLIMIT_FSIZE, @LowLimit);
+      try
+        IsRefused := Pos(SysErrorMessage(ESysEFBIG), WriteFailure(Folder + Name,
+          StringOfChar('n', 2 * csLimitBytes), IsAppend)) > 0;
+      finally
+        FpSetRLimit(RLIMIT_FSIZE, @OldLimit);
+        FpSignal(SIGXFSZ, OldHandler);
+      end;
+      Check(IsRefused and (FileText(Folder + Name) = IfThen(Name = 'new', '(no file)',
+        OldText)) and not FileExists(Folder + Name + '.bpsa-save.tmp'),
+        'a failed write keeps the old bytes: ' + Name + IfThen(IsAppend, ', append'));
+    end;
+end;
+{$ENDIF}
+
 // The chat engine has no model: only what surrounds its reply is checked.
 procedure TestBorrowedEngine();
 var
@@ -4186,6 +4281,12 @@ begin
   TestInTemporaryFolder(@TestStopDuringTargetCheck);
   TestInTemporaryFolder(@TestChangedTarget);
   TestInTemporaryFolder(@TestInspectWriteTarget);
+  {$IFDEF UNIX}
+  TestInTemporaryFolder(@TestWriteRoutes);
+  {$ENDIF}
+  {$IFDEF LINUX}
+  TestInTemporaryFolder(@TestFailedWrites);
+  {$ENDIF}
   TestSlashCommandParser();
   TestReplInput();
   TestInTemporaryFolder(@TestReplCommands);
