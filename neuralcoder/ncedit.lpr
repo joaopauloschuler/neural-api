@@ -43,21 +43,6 @@ type
   EEditError = class(Exception);
   TIntegers = array of integer;
 
-function LineBreakCount(const S: string): integer;
-var
-  CharPos: integer;
-begin
-  Result := 0;
-  for CharPos := 1 to Length(S) do
-    if S[CharPos] = #10 then Inc(Result);
-end;
-
-function LineCount(const S: string): integer;
-begin
-  Result := LineBreakCount(S);
-  if (S <> '') and (S[Length(S)] <> #10) then Inc(Result);
-end;
-
 // Where OldText starts in Content; matches may overlap when AllowsOverlap.
 function FindMatches(const OldText, Content: string; AllowsOverlap: boolean): TIntegers;
 var

@@ -64,7 +64,8 @@ type
     // OnText receives the question. UseStyles allows colors and reverse video.
     constructor Create(OnText: TNCTextEvent; UseStyles: boolean);
     // TagType is the tag name without brackets ('runcode'). WriteTarget is the
-    // resolved path of a tag that writes a file; '' shows no target line.
+    // resolved path of a tag that writes a file, whose old and new line counts are
+    // shown too; '' shows neither.
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; virtual;
     // Why a write cannot be shown as it is, '' when it can. It then fails with
@@ -123,7 +124,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, termio,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, StrUtils, neuralhftokenizer, nctext;
+  SysUtils, StrUtils, neuralhftokenizer, nctext, nctags, ncfiles;
 
 const
   csHeaderStyle = '1;33';
@@ -556,7 +557,7 @@ end;
 function TNCApproval.Approved(const TagType, Content: string;
   const WriteTarget: string): boolean;
 var
-  Preview, HiddenNotice, ControlNotice, Question, KeyAdvice, Key: string;
+  Preview, HiddenNotice, ControlNotice, Change, Question, KeyAdvice, Key: string;
 
   procedure PrintControlNotice();
   begin
@@ -565,8 +566,9 @@ var
 
   procedure PrintWriteTarget();
   begin
-    if WriteTarget <> '' then
-      PrintLine(Styled('Write target: ', csQuestionStyle) + OneLinePath(WriteTarget));
+    if WriteTarget = '' then exit;
+    PrintLine(Styled('Write target: ', csQuestionStyle) + OneLinePath(WriteTarget));
+    PrintLine(Change);
   end;
 
 begin
@@ -584,6 +586,9 @@ begin
   if HiddenNotice <> '' then PrintLine(Styled(HiddenNotice, csDimStyle));
   ControlNotice := ControlCharacterNotice(Content, FUseStyles);
   PrintControlNotice();
+  Change := '';
+  if WriteTarget <> '' then Change := WriteQuestionText(ChangeOfWrite(WriteTarget,
+    Content, TagType = csTagNames[ntkAppendToFile]));
   PrintLine(Styled(DupeString('─', csFrameWidth), csHeaderStyle));
   PrintWriteTarget();
   Question := 'Approve? (y)es / (n)o: ';

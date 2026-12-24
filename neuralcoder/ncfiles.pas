@@ -26,6 +26,31 @@ Coded by Claude (AI).
 
 interface
 
+type
+  TNCFileKind = (fkText, fkBinary, fkUnreadable);
+
+  // What a write does to the lines of its target.
+  TNCWriteChange = record
+    IsAppend, IsNewFile: boolean;
+    HasOldLines: boolean; // false for a file that is not text or cannot be read
+    OldLines: Int64;
+    NewLines: Int64;      // of the content alone without HasOldLines
+  end;
+
+// A last line without its line break counts too.
+function LineCount(const S: string): Int64;
+// '1 line' or '2 lines'.
+function LineCountText(Count: Int64): string;
+// A file with a NUL byte in its first bytes is binary. HasOpenEnd: the last line has
+// no line break.
+function CountFileLines(const FileName: string; out LineCount: Int64;
+  out HasOpenEnd: boolean): TNCFileKind;
+// To be asked before the write.
+function ChangeOfWrite(const WriteTarget, Content: string;
+  IsAppend: boolean): TNCWriteChange;
+// The line that asks for the write, and the one that reports it.
+function WriteQuestionText(const Change: TNCWriteChange): string;
+function WriteOutcomeText(const Change: TNCWriteChange; const FileName: string): string;
 // The absolute path that a write to FileName reaches, symbolic links resolved.
 // A relative FileName starts at WorkingDirectory, which is absolute.
 function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
@@ -48,6 +73,109 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   Classes, SysUtils;
+
+function LineCount(const S: string): Int64;
+var
+  CharPos: integer;
+begin
+  Result := 0;
+  for CharPos := 1 to Length(S) do
+    if S[CharPos] = #10 then Inc(Result);
+  if (S <> '') and (S[Length(S)] <> #10) then Inc(Result);
+end;
+
+function LineCountText(Count: Int64): string;
+begin
+  Result := IntToStr(Count) + ' line';
+  if Count <> 1 then Result := Result + 's';
+end;
+
+function CountFileLines(const FileName: string; out LineCount: Int64;
+  out HasOpenEnd: boolean): TNCFileKind;
+var
+  Buffer: array[0..65535] of char;
+  Handle: THandle;
+  ByteCount, BytePos: integer;
+  LastByte: char;
+begin
+  LineCount := 0;
+  HasOpenEnd := false;
+  Handle := FileOpen(FileName, fmOpenRead or fmShareDenyNone);
+  if Handle = feInvalidHandle then exit(fkUnreadable);
+  try
+    ByteCount := FileRead(Handle, Buffer, SizeOf(Buffer));
+    if ByteCount < 0 then exit(fkUnreadable);
+    if IndexByte(Buffer, ByteCount, 0) >= 0 then exit(fkBinary);
+    LastByte := #10;
+    while ByteCount > 0 do
+    begin
+      for BytePos := 0 to ByteCount - 1 do
+        if Buffer[BytePos] = #10 then Inc(LineCount);
+      LastByte := Buffer[ByteCount - 1];
+      ByteCount := FileRead(Handle, Buffer, SizeOf(Buffer));
+    end;
+    HasOpenEnd := LastByte <> #10;
+    if HasOpenEnd then Inc(LineCount);
+    Result := fkText;
+  finally
+    FileClose(Handle);
+  end;
+end;
+
+// Not a pipe or a device: reading it could wait or never end.
+function IsRegularFile(const FileName: string): boolean;
+{$IFDEF UNIX}
+var
+  Info: TStat;
+begin
+  Result := (FpStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(FileName);
+end;
+{$ENDIF}
+
+function ChangeOfWrite(const WriteTarget, Content: string;
+  IsAppend: boolean): TNCWriteChange;
+var
+  HasOpenEnd: boolean;
+begin
+  Result := Default(TNCWriteChange);
+  Result.IsAppend := IsAppend;
+  Result.NewLines := LineCount(Content);
+  Result.IsNewFile := not FileExists(WriteTarget);
+  if Result.IsNewFile then exit;
+  Result.HasOldLines := IsRegularFile(WriteTarget) and
+    (CountFileLines(WriteTarget, Result.OldLines, HasOpenEnd) = fkText);
+  if not Result.HasOldLines or not IsAppend then exit;
+  Inc(Result.NewLines, Result.OldLines);
+  // The content goes on with the last line of the file.
+  if HasOpenEnd and (Content <> '') then Dec(Result.NewLines);
+end;
+
+function WriteQuestionText(const Change: TNCWriteChange): string;
+begin
+  if Change.IsNewFile then exit('Creates the file (' + LineCountText(Change.NewLines) + ')');
+  if Change.IsAppend then Result := 'Appends to the file'
+  else Result := 'Replaces the file';
+  if Change.HasOldLines then
+    Result := Result + Format(': it has %s and will have %d',
+      [LineCountText(Change.OldLines), Change.NewLines])
+  else Result := Result + ' (' + LineCountText(Change.NewLines) + ')';
+end;
+
+function WriteOutcomeText(const Change: TNCWriteChange; const FileName: string): string;
+begin
+  if Change.IsNewFile then Result := 'Created'
+  else if Change.IsAppend then Result := 'Appended to'
+  else Result := 'Replaced';
+  Result := Result + ' ''' + FileName + '''';
+  if Change.HasOldLines then
+    Result := Result + Format(': it had %s and has %d now.',
+      [LineCountText(Change.OldLines), Change.NewLines])
+  else Result := Result + ' (' + LineCountText(Change.NewLines) + ').';
+end;
 
 function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 {$IFDEF UNIX}

@@ -193,7 +193,7 @@ const
     '</runcode>' + LineEnding +
     '</example>' + LineEnding +
     'You then receive:' + LineEnding +
-    'Saved ''hello.sh'' with 13 bytes.' + LineEnding +
+    'Created ''hello.sh'' (1 line).' + LineEnding +
     'Execution logs:' + LineEnding +
     'hello' + LineEnding +
     'Exit code: 0' + LineEnding +

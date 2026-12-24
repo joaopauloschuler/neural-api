@@ -308,39 +308,6 @@ begin
   end;
 end;
 
-type
-  TFileKind = (fkText, fkBinary, fkUnreadable);
-
-// A file with a NUL byte in its first bytes is binary.
-function CountFileLines(const FileName: string; out LineCount: Int64): TFileKind;
-var
-  Buffer: array[0..65535] of char;
-  Handle: THandle;
-  ByteCount, BytePos: integer;
-  LastByte: char;
-begin
-  LineCount := 0;
-  Handle := FileOpen(FileName, fmOpenRead or fmShareDenyNone);
-  if Handle = feInvalidHandle then exit(fkUnreadable);
-  try
-    ByteCount := FileRead(Handle, Buffer, SizeOf(Buffer));
-    if ByteCount < 0 then exit(fkUnreadable);
-    if IndexByte(Buffer, ByteCount, 0) >= 0 then exit(fkBinary);
-    LastByte := #10;
-    while ByteCount > 0 do
-    begin
-      for BytePos := 0 to ByteCount - 1 do
-        if Buffer[BytePos] = #10 then Inc(LineCount);
-      LastByte := Buffer[ByteCount - 1];
-      ByteCount := FileRead(Handle, Buffer, SizeOf(Buffer));
-    end;
-    if LastByte <> #10 then Inc(LineCount);
-    Result := fkText;
-  finally
-    FileClose(Handle);
-  end;
-end;
-
 function WithoutControlCharacters(const S: string): string;
 var
   CharPos: integer;
@@ -402,7 +369,8 @@ end;
 procedure TTreeView.AddFile(const FileName, Prefix, Connector: string; Size: Int64);
 var
   LineCount: Int64;
-  FileKind: TFileKind;
+  HasOpenEnd: boolean;
+  FileKind: TNCFileKind;
   Note: string;
 begin
   // Files behind the limit are only counted, not read.
@@ -414,7 +382,7 @@ begin
   FileKind := fkBinary;
   Note := '';
   if Size > csMaxReadFileBytes then Note := ' (large file, lines not counted)'
-  else FileKind := CountFileLines(FileName, LineCount);
+  else FileKind := CountFileLines(FileName, LineCount, HasOpenEnd);
   if FileKind = fkUnreadable then Note := ' (not readable)'
   else if FileKind = fkText then
   begin

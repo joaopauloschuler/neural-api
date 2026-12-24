@@ -1295,14 +1295,14 @@ begin
   Check((FileText(Folder + 'b.txt') = 'b') and (FileText(Folder + 'c.txt') = ''),
     'append creates the file; empty file');
   Check((TurnResult = ntrAnswered) and (Length(AgentLoop.Messages) = 7) and
-    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'new/a.txt'' with 2' +
-    ' bytes.' + LineEnding + 'Appended to ''' + Folder + 'new/a.txt''. Total' +
-    ' size: 4 bytes.' + LineEnding + 'Execution logs:' + LineEnding + 'ran' +
+    (AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'new/a.txt'' (1 line).' +
+    LineEnding + 'Appended to ''' + Folder + 'new/a.txt'': it had 1 line and has 2' +
+    ' now.' + LineEnding + 'Execution logs:' + LineEnding + 'ran' +
     LineEnding + 'Exit code: 0'), 'outcomes and command output in one message');
-  Check(AgentLoop.Messages[5].Content = 'Appended to ''' + Folder +
-    'b.txt''. Total size: 1 bytes.', 'file tags only: outcomes, no reminder');
+  Check(AgentLoop.Messages[5].Content = 'Created ''' + Folder +
+    'b.txt'' (1 line).', 'file tags only: outcomes, no reminder');
   Check((Pos('Auto-approved: savetofile', Printed) > 0) and
-    (Pos('Saved ''' + Folder + 'c.txt'' with 0 bytes.', Printed) > 0),
+    (Pos('Created ''' + Folder + 'c.txt'' (0 lines).', Printed) > 0),
     'writes are announced');
   AgentLoop.Free;
 
@@ -1341,14 +1341,36 @@ begin
     '<runcode>echo ran</runcode>', '<final_answer>ok</final_answer>'], false,
     TurnResult, Printed, nsrEndOfReply, 'yn', 'next');
   Check((FileText(Folder + 'h.txt') = 'é'#13#10) and
-    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'h.txt'' with 4 bytes.' +
+    (AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'h.txt'' (1 line).' +
     LineEnding + LineEnding + 'next'), 'outcome of a write before a rejection');
   AgentLoop.Free;
   AgentLoop := RunScriptedTurn([SaveTag('i.txt', 'i') +
     '<final_answer>ok</final_answer>'], true, TurnResult, Printed,
     nsrEndOfReply, '', 'next');
-  Check(AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'i.txt'' with 1' +
-    ' bytes.' + LineEnding + LineEnding + 'next', 'outcome of a write before the answer');
+  Check(AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'i.txt'' (1' +
+    ' line).' + LineEnding + LineEnding + 'next', 'outcome of a write before the answer');
+  AgentLoop.Free;
+
+  // a.txt has three lines. The appended text goes on with the open last line.
+  AgentLoop := RunScriptedTurn([SaveTag('new/a.txt', '1'#10'2') +
+    AppendTag('new/a.txt', '2'#10'3'#10'4'), SaveTag('nul.txt', #0#10) +
+    AppendTag('nul.txt', 'a'), SaveTag('nul.txt', 'a'),
+    '<final_answer>ok</final_answer>'], false, TurnResult, Printed, nsrEndOfReply,
+    'yyyyy');
+  Check(AgentLoop.Messages[3].Content = 'Replaced ''' + Folder + 'new/a.txt'': it had' +
+    ' 3 lines and has 2 now.' + LineEnding + 'Appended to ''' + Folder +
+    'new/a.txt'': it had 2 lines and has 4 now.', 'line counts of a replaced file: ' +
+    AgentLoop.Messages[3].Content);
+  Check((LineCount(FileText(Folder + 'new/a.txt')) = 4) and
+    (Pos('new/a.txt' + LineEnding + 'Replaces the file: it has 3 lines and will have 2' +
+    LineEnding, Printed) > 0) and (Pos('new/a.txt' + LineEnding +
+    'Appends to the file: it has 2 lines and will have 4' + LineEnding, Printed) > 0) and
+    (Pos('nul.txt' + LineEnding + 'Creates the file (1 line)' + LineEnding,
+    Printed) > 0), 'the approval shows the line counts');
+  Check((AgentLoop.Messages[5].Content = 'Created ''' + Folder + 'nul.txt'' (1 line).' +
+    LineEnding + 'Appended to ''' + Folder + 'nul.txt'' (1 line).') and
+    (AgentLoop.Messages[7].Content = 'Replaced ''' + Folder + 'nul.txt'' (1 line).'),
+    'a file that is not text has no old line count');
   AgentLoop.Free;
 
   AgentLoop := RunScriptedTurn([SaveTag('new', 'x'), AppendTag('new', 'x'),
@@ -1366,7 +1388,7 @@ begin
   Check((TurnResult = ntrAnswered) and (FileText(Folder + 'ran') = '(no file)') and
     (Pos('RUNCODE', Printed) = 0), 'commands with a NUL byte neither ask nor run');
   Check((Pos(CommandsProblem(#0), Printed) > 0) and (AgentLoop.Messages[3].Content =
-    'Saved ''' + Folder + 'nul.bin'' with 4 bytes.' + LineEnding +
+    'Created ''' + Folder + 'nul.bin'' (1 line).' + LineEnding +
     'Execution logs:' + LineEnding + CommandsProblem(#0) + LineEnding +
     'Exit code: 127'), 'the user and the model learn why: ' +
     AgentLoop.Messages[3].Content);
@@ -2912,7 +2934,7 @@ begin
       (Loaded.FRepl.Stats.Turns = 1), 'a loaded session is the saved one');
     Loaded.Take('next');
     Check((Length(Loaded.FLoop.Messages) = 7) and
-      (Loaded.Content(5) = 'Saved ''f'' with 1 bytes.'#10#10'next'),
+      (Loaded.Content(5) = 'Created ''f'' (1 line).'#10#10'next'),
       'a loaded session goes on');
     Expected := ConversationText(Loaded.FLoop);
     CheckRefused('{"role":"assistant","content":"x"}', '', 'the messages of');

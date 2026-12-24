@@ -718,6 +718,7 @@ function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
   var Event: TNCAgentEvent): string;
 var
   TagName, ShownName, Problem: string;
+  Change: TNCWriteChange;
 
   function Failure(const Reason: string): string;
   begin
@@ -749,15 +750,15 @@ begin
     exit('');
   end;
   try
+    // Not the change that was asked for: the file may be another one by now.
+    Change := ChangeOfWrite(Event.WriteTarget, FileTag.Content,
+      FileTag.Kind = ntkAppendToFile);
     Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
   except
     on E: Exception do exit(Failure(E.Message));
   end;
-  if FileTag.Kind = ntkSaveToFile then
-    Result := Format('Saved ''%s'' with %d bytes.', [ShownName, Event.FileSize])
-  else Result := Format('Appended to ''%s''. Total size: %d bytes.',
-    [ShownName, Event.FileSize]);
+  Result := WriteOutcomeText(Change, ShownName);
   Event.WriteResult := nwrDone;
 end;
 

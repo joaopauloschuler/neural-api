@@ -51,7 +51,7 @@ without a tag three times in a row.
 ## Approval
 
 NeuralCoder shows each command block and each file write and asks before it
-acts. `--auto-approve on` or `/auto-approve on` stops the questions.
+acts. For a file it says whether it is created or replaced, with the line counts. `--auto-approve on` or `/auto-approve on` stops the questions.
 
 ## Interactive session
 
