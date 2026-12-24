@@ -4639,7 +4639,7 @@ function RunWebUISelfTest(): integer;
     JobSystem: TWebUIJobSystem;
     Handler: TWebUIHTTPHandler;
     Uploads: TWebUIUploadStore;
-    PictureId, SoundId: string;
+    PictureId, SoundId, ProcessorFile, OtherProcessorFile: string;
     ServerThread: TServerThread;
     CallThread: THttpCallThread;
     Socket: TInetSocket;
@@ -5139,6 +5139,22 @@ function RunWebUISelfTest(): integer;
       Check((Pos('"attachments" : ["image"]', Body) > 0) and
         (Pos('"attachment_limits" : {', Body) > 0),
         'chat: a Qwen3.5 checkpoint with a vision tower takes pictures: ' + Body);
+      // processor_config.json serves too; with neither file, no pictures.
+      ProcessorFile := HubLocalPath('test/tiny-qwen-vision',
+        'preprocessor_config.json');
+      OtherProcessorFile := HubLocalPath('test/tiny-qwen-vision',
+        'processor_config.json');
+      IsSeen := RenameFile(ProcessorFile, OtherProcessorFile);
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-qwen-vision',
+        '', Code, Headers);
+      IsSeen := IsSeen and (Pos('"attachments" : ["image"]', Body) > 0) and
+        RenameFile(OtherProcessorFile, ProcessorFile + '.off');
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-qwen-vision',
+        '', Code, Headers);
+      Check(IsSeen and (Pos('"attachments" : []', Body) > 0) and
+        RenameFile(ProcessorFile + '.off', ProcessorFile),
+        'chat: a Qwen3.5 checkpoint takes pictures with either processor' +
+        ' config, and none without: ' + Body);
       Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-chat', '',
         Code, Headers);
       Check(Pos('"attachments" : []', Body) > 0,
