@@ -50,7 +50,7 @@ change the trained network. The number of threads does not.
 FallingCat [SEED [GENERATIONS]]
 ```
 
-About 40 seconds on 4 CPU cores, 2 minutes on one.
+About a minute on 4 CPU cores, 2 minutes on one.
 
 ## Files
 
