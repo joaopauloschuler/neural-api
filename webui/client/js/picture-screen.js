@@ -332,11 +332,15 @@
       return (source.kind === config.kind && words.again) || FROM_TEXT[source.kind] || words.again || 'Image';
     }
 
-    // "photo.jpg" -> "photo-enlarged.png"; without a name "enlarged-<id>.png".
+    function resultName(output) {
+      return webui.taskScreen.shownName(output, sourceName(output));
+    }
+
+    // "photo.jpg" -> "photo-enlarged.png"; without a name "enlarged-<id>.png". A user's name stands alone.
     function fileName(output) {
       var source = outputSource(output);
       var base = source.kind === 'upload' && source.name ? webui.taskScreen.baseName(source.name) : '';
-      return (base ? base + '-' + words.file : words.file + '-' + output.id) + '.png';
+      return webui.taskScreen.savedBase(output, base ? base + '-' + words.file : words.file + '-' + output.id) + '.png';
     }
 
     // "640 × 480 → 1280 × 960 · took 2 s"; "640 × 480 · took 2 s" without input_width;
@@ -355,7 +359,7 @@
       if (typeof info.elapsed_seconds === 'number') {
         parts.push(webui.taskScreen.tookText(info.elapsed_seconds));
       }
-      return parts.join(' · ');
+      return webui.taskScreen.namedDetail(output, outputSource(output).name, parts.join(' · '));
     }
 
     // The refusal when a result is above the input limits, else ''.
@@ -415,7 +419,7 @@
     }
 
     function altText(output) {
-      return words.alt + ': ' + sourceName(output);
+      return words.alt + ': ' + resultName(output);
     }
 
     // Without #<prefix>-compare (Classify) the result picture shows alone.
@@ -433,7 +437,7 @@
 
     // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
     function renderResult(output) {
-      var name = sourceName(output);
+      var name = resultName(output);
       if (compareView) {
         compareView.show(output);
       } else if (resultImage.getAttribute('src') !== output.url) {
@@ -463,7 +467,7 @@
     function renderItem(output) {
       var card = webui.cloneTemplate('tpl-picture-card');
       var info = output.info || {};
-      var name = sourceName(output);
+      var name = resultName(output);
       card.setAttribute('data-image-id', output.id);
       webui.field(card, 'thumbnail').src = thumbnailUrl(output);
       webui.fillFields(card, { name: name, size: config.cardText ? config.cardText(output)
@@ -565,7 +569,7 @@
       focusAfterDoneId: config.focusAfterDoneId || prefix + '-download',
       renderResult: renderResult,
       renderItem: renderItem,
-      resultName: sourceName,
+      resultName: resultName,
       thumbnailUrl: thumbnailUrl
     });
 

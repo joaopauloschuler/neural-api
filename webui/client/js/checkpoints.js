@@ -1024,82 +1024,17 @@
     });
   }
 
-  // The inline name box of a model the user added or trained (the Models screen's pane, a row of the
-  // Trained models list). el: box (data-state idle / renaming), form, input, error, save, cancel, renameButton.
+  // The name box of a model the user added or trained (the Models screen's pane, a row of the
+  // Trained models list). el: see webui.wireNameBox.
   function wireAddedRename(el) {
-    var renamingId = null;
-
-    function showError(text) {
-      el.input.classList.toggle('is-invalid', text !== '');
-      el.input.setAttribute('aria-invalid', String(text !== ''));
-      webui.setAlertText(el.error, text);
-    }
-
-    function start(entry) {
-      renamingId = entry.id;
-      el.input.value = entry.name;
-      showError('');
-      el.box.setAttribute('data-state', 'renaming');
-      el.input.focus();
-      el.input.select();
-    }
-
-    // isFocusBack: the user ended it, so the focus goes to Rename.
-    function stop(isFocusBack) {
-      renamingId = null;
-      el.box.setAttribute('data-state', 'idle');
-      if (isFocusBack) {
-        el.renameButton.focus();
-      }
-    }
-
-    function save() {
-      var id = renamingId;
-      var problem = addedNameProblem(el.input.value);
-      if (id === null || el.save.disabled) {
-        return;
-      }
-      showError(problem);
-      if (problem) {
-        el.input.focus();
-        return;
-      }
-      webui.setDisabledReason(el.save, 'running', 'Saving the name…');
-      store.renameAdded(id, trimAddedName(el.input.value)).then(function (reply) {
-        if (renamingId === id) {
-          stop(true);
-        }
-        webui.announce('Renamed to ' + reply.checkpoint.name + '.');
-      }, function (error) {
-        if (renamingId === id) {
-          showError(error.message);
-        }
-      }).then(function () {
-        webui.setDisabledReason(el.save, 'running', null);
-      });
-    }
-
-    el.form.addEventListener('submit', function (event) {
-      event.preventDefault();
-      save();
-    });
-    el.cancel.addEventListener('click', function () {
-      stop(true);
-    });
-    // Escape ends the renaming, not what holds the box.
-    el.input.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        stop(true);
+    return webui.wireNameBox(el, {
+      problem: addedNameProblem,
+      save: function (id, name) {
+        return store.renameAdded(id, trimAddedName(name)).then(function (reply) {
+          return 'Renamed to ' + reply.checkpoint.name + '.';
+        });
       }
     });
-    return {
-      start: start,
-      stop: stop,
-      renamingId: function () {
-        return renamingId;
-      }
-    };
   }
 
   // The parts the Models screen (checkpoints-screen.js) shares with the panels.

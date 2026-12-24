@@ -818,6 +818,10 @@
     return webui.taskScreen.excerpt(output.settings && output.settings.prompt, 60) || 'Earlier image';
   }
 
+  function resultName(output) {
+    return webui.taskScreen.shownName(output, imageName(output));
+  }
+
   // settings.source of an image made from a picture: {kind: 'upload', name} or
   // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; null otherwise.
   function pictureSource(output) {
@@ -1204,7 +1208,7 @@
   });
 
   function fileName(output) {
-    return 'image-' + output.id + '.png';
+    return webui.taskScreen.savedBase(output, 'image-' + output.id) + '.png';
   }
 
   var jpegSave = webui.pictureScreens.createJpegSave('image', fileName);
@@ -1229,10 +1233,12 @@
     card.setAttribute('data-image-id', output.id);
     var thumbnail = webui.field(card, 'thumbnail');
     thumbnail.src = output.url;
-    webui.setTextIfChanged(webui.field(card, 'prompt'), altText(output));
+    webui.fillFields(card, { name: webui.taskScreen.shownName(output, ''), prompt: altText(output) });
+    webui.field(card, 'name-line').hidden = !output.name_by_user;
+    webui.field(card, 'prompt').classList.toggle('picture-card-size', Boolean(output.name_by_user));
     var openButton = card.querySelector('[data-action="open"]');
     openButton.setAttribute('aria-label', 'Show this ' + (isEdited(output) ? 'edited ' : '') + 'image large: ' +
-      webui.taskScreen.excerpt(prompt, 60));
+      webui.taskScreen.excerpt(webui.taskScreen.shownName(output, prompt), 60));
     webui.pictureScreens.wireCardActions(card, 'image', output, imageName(output));
     var editButton = card.querySelector('[data-action="edit"]');
     editButton.addEventListener('click', function () {
@@ -1332,11 +1338,12 @@
     phaseRules: phaseRules,
     resultActionIds: { reuse: 'image-reuse-settings', remove: 'image-delete' },
     focusAfterDoneId: 'image-download',
+    nameLineId: 'image-result-name',
     seedLineId: 'image-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,
     renderItem: renderItem,
-    resultName: imageName,
+    resultName: resultName,
     thumbnailUrl: function (output) {
       return output.url;
     }

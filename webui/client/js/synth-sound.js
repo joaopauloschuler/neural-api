@@ -233,13 +233,17 @@
     return soundName((output.settings || {}).sound || 'sound');
   }
 
+  function resultName(output) {
+    return webui.taskScreen.shownName(output, outputName(output));
+  }
+
   function outputDetail(output) {
     var settings = output.settings || {};
-    return [
+    return webui.taskScreen.namedDetail(output, outputName(output), [
       Number.isFinite(settings.pitch) && valueText('pitch', settings.pitch),
       Number.isFinite(settings.intensity) && 'intensity ' + settings.intensity,
       Number.isInteger(settings.seed) && 'seed ' + settings.seed
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean).join(' · '));
   }
 
   function outputDuration(output) {
@@ -248,13 +252,13 @@
   }
 
   function renderResult(output) {
-    var parts = [outputName(output), outputDuration(output), outputDetail(output)];
+    var parts = [resultName(output), outputDuration(output), outputDetail(output)];
     webui.setTextIfChanged(byId('synth-sound-result-text'), parts.filter(Boolean).join(' · '));
   }
 
   function renderItem(output) {
     return webui.taskScreen.audioClipRow(output, {
-      excerpt: webui.taskScreen.excerpt(outputName(output)),
+      excerpt: webui.taskScreen.excerpt(resultName(output)),
       detail: outputDetail(output),
       duration: outputDuration(output)
     });
@@ -367,7 +371,7 @@
     stoppingText: 'Stopping…',
     keptNoun: 'sounds',
     fileName: function (output) {
-      return 'sound-' + output.id + '.wav';
+      return webui.taskScreen.savedBase(output, 'sound-' + output.id) + '.wav';
     },
     phaseRules: [],
     progressText: webui.taskScreen.jobDetailText,
@@ -384,7 +388,7 @@
     resultActionIds: { reuse: 'synth-sound-reuse', remove: 'synth-sound-delete' },
     renderResult: renderResult,
     renderItem: renderItem,
-    resultName: outputName
+    resultName: resultName
   });
 
   soundSelect.addEventListener('change', function () {

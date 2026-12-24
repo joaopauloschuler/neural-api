@@ -192,9 +192,10 @@
   }
 
   function renderItem(output) {
+    var prompt = webui.taskScreen.excerpt(output.settings && output.settings.prompt);
     return webui.taskScreen.audioClipRow(output, {
-      excerpt: webui.taskScreen.excerpt(output.settings && output.settings.prompt),
-      detail: (output.checkpoint && output.checkpoint.name) || '',
+      excerpt: webui.taskScreen.shownName(output, prompt),
+      detail: webui.taskScreen.namedDetail(output, prompt, (output.checkpoint && output.checkpoint.name) || ''),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
@@ -216,7 +217,7 @@
     stoppingText: 'Stopping…',
     keptNoun: 'music clips',
     fileName: function (output) {
-      return 'music-' + output.id + '.wav';
+      return webui.taskScreen.savedBase(output, 'music-' + output.id) + '.wav';
     },
     phaseRules: PHASE_RULES,
     // The server's words: each step ("6 of 10 seconds of music made"), a rebuild
@@ -234,6 +235,7 @@
     playerId: 'music-player',
     compareClips: true,
     resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
+    nameLineId: 'music-result-name',
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,

@@ -76,6 +76,7 @@ scripts loaded after it.
 | `webui.openScreen(screenName, onShown)` | Opens a screen by its hash and calls `onShown` once `webui-shell.js` has focused the heading, so that `onShown` can put the focus elsewhere; at once when the screen is open already |
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll); while the tab is hidden they wait until it shows |
 | `webui.askBeforeUnload(isNeeded)` | The browser asks before the page closes or reloads while any registered `isNeeded()` is true; a route change never asks |
+| `webui.wireNameBox(el, options)` | An inline name form: Enter or Save calls `options.save(id, text)`, a promise of the sentence to announce; its failure shows in the form, or goes to `options.onLateError(id, error)` when the form closed meanwhile. Escape and Cancel return the focus to `el.renameButton`; a second submit waits for the first. `options.problem(text)` refuses a text before the request. Returns `{start({id, name}), stop(isFocusBack), renamingId()}`. Used by Rename of a result and by `webui.checkpointParts.wireAddedRename` (added and trained models) |
 | `webui.guardUpload(dialogElement)` | Asks above the dialog's footer before an upload is thrown away. The upload code calls `.setSending(isSending)`; while true, closing the dialog shows “Keep sending” and “Stop and close”, and `askBeforeUnload` asks too. `.ask(stopLabel, onStop)` asks for another way out, or calls `onStop` at once when nothing is being sent. `.hide()` closes without asking (route changes) |
 | `webui.uploadFileProblem(file, extension, noun)`, `webui.nameSuggestion(field)`, `webui.cancelUpload(operation)` | For the upload dialogs: the sentence that refuses a missing, wrongly named or empty file, else `''`; `.suggest(name)` fills a name field the user has not typed in, `.forget()` starts anew; stops an upload of `webui.uploadFolder` |
 | `webui.copyText(button, text, manualCopy, feedbackSignal)` | On success, announces “Copied” and changes the button label for 1.5 s. Aborting the optional `feedbackSignal` suppresses late success and restores the label. On clipboard refusal, calls the optional `manualCopy` callback or tries `execCommand('copy')` with a hidden text box. |
@@ -410,14 +411,15 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `playerId` | The `<audio>` element on Speak, Music or Synth Sound. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
 | Optional: `compareClips` | Music and Synth Sound use `tpl-clip-comparison` and the row's `data-action="compare"` with the result player. Both pause playback on leaving the screen and only autoplay a new result on the visible screen. |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
-| `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
+| `fileName(output)` | The name of a saved file (`speech-<id>.wav`), its base through `webui.taskScreen.savedBase` |
+| Optional: `nameLineId` | The line that shows the user's name above the text or description (Speak, Music, Image); the component fills or hides it |
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `hideReuseNote()`, `pictureChoice` | With `hideReuseNote` (Speak, Music, Image) the component offers Undo after Reuse settings; Undo calls it to drop the note of the reuse. `pictureChoice`: the picture choice Undo also puts back (Image) |
-| Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
+| Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Rename (`#<screen>-rename`) and Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25", or a function that gives it when a run starts (Transcribe: "Text" for a list of files, "Section" for one recording); true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped(), followers(), onUnsent()}` instead (a named run; the last two are optional) |
@@ -425,7 +427,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `unsentText(unsentCount, unsentNames, partName)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
-| Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
+| Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). The title goes through `webui.taskScreen.shownName`. Without them: the user's name, else the clip's text or description, and no picture |
 | Optional: `keptNote` | The last sentences of the note under the list (Transcribe: "Each section of a long recording counts as one text. The sound files are not kept.") |
 | Optional: `fullTexts` | `webui.transcriptTexts` (Transcribe): its `load(outputs)` runs at each change of the search and each drawing of the list while the search has words, its `hintText(outputs)` is the line under the search box |
 | Optional: `renderSearchedRow(row, output, words)` | Called for each row that shows after a change of the search or the list, with `words` empty without a search (Transcribe puts the excerpt in place of the preview) |
@@ -444,7 +446,7 @@ forgetOutputs(deleted), replaceOutputs(changed)}`
 to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
 request of the list, also a failed one. The two requests change no list:
 `forgetOutputs` takes deleted outputs out of the screen's list, player and
-result area, `replaceOutputs` puts in the outputs that `requestKeep` gave, and
+result area, `replaceOutputs` puts in changed outputs (those `requestKeep` gave), and
 both read the list again. `webui:outputs` fires on `document`
 (`detail`: `{kind}`) each time a screen has drawn its recent list.
 
@@ -557,7 +559,7 @@ label from that heading ("Search recent clips"). `applySearch`, which ends every
 `renderRecent`, sets `hidden` on the rows that do not match and keeps them in
 the list, since the clip comparison reads its labels from them. A row matches
 when every word (`webui.searchWords`, `webui.matchesWords`) is in its
-`data-field` texts or in `outputSearchText(output)`: text, description, title,
+`data-field` texts or in `outputSearchText(output)`: the user's name, text, description, title,
 sound, file name, text of a transcript, model and "Seed <info.seed>".
 The first word sends one request with `limit=200`, which replaces a pending
 Show more; further typing only filters, and every refresh during the search
@@ -577,6 +579,21 @@ the other sections of a recording show it too.
 `errorLine`, not to `showError`, which would set the screen to `failed` during
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
+
+**Rename.** `wireRename` clones `tpl-result-rename` and `tpl-result-rename-form` and
+runs them with `webui.wireNameBox`. `saveName(outputId, name)` posts
+`/api/outputs/<kind>/<id>/name` for the id the form was opened with, then does as
+`setKept` does, so the other sections of a recording follow. The server checks the
+name; the box sets no `maxlength`, which would count an emoji as two. `showResult` of
+another result closes the form (`endRenaming`) and puts the focus on
+`#<screen>-result`, not on a button that the next key would press.
+Every title and file name takes the name from two helpers of `webui.taskScreen`:
+`.shownName(output, automaticName)` ("Interview Ana, section 2 of 3") and
+`.savedBase(output, automaticBase, isWhole)`, the same as a file name without
+extension: `\ / : * ? " < > |` and control characters become "-", dots and spaces at the
+end go, `isWhole` leaves the section out. Never use `baseName` on a user's name: "v1.2"
+would become "v1". `.namedDetail(output, replacedText, detail)` puts the prompt or file
+name that the user's name replaced in front of the details.
 
 **Select several results.** `wireSelection` puts `tpl-recent-selection` above
 the list. `selectedIds` holds the ticks, which are not stored; `renderSelection`,
@@ -605,7 +622,7 @@ Finishing a job keeps A and selects the new clip as B. During comparison,
 `refreshRecent` requests up to 200 rows and displays enough to include
 both clips. It ignores superseded responses and combines overlapping
 refresh and Show more requests. It draws the shown result again when its `url`
-changed, as a correction of a transcript does. If one clip disappears, the player
+changed, as a correction of a transcript does, or its `name_by_user`. If one clip disappears, the player
 keeps the other and exits comparison.
 
 `webui.taskScreen.audioClipRow(output, {excerpt, detail, duration})`,
@@ -639,7 +656,7 @@ var musicScreen = webui.createTaskScreen({
   submitLabel: 'Generate', failureTitle: 'The music was not made.',
   deleteTitle: 'Delete this clip?', deleteText: function (output) { ... },
   keptNoun: 'music clips',
-  fileName: function (output) { return 'music-' + output.id + '.wav'; },
+  fileName: function (output) { return webui.taskScreen.savedBase(output, 'music-' + output.id) + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
   progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },
   batchBodies: clipCount.bodies, batchPartName: 'Clip',
@@ -647,8 +664,9 @@ var musicScreen = webui.createTaskScreen({
   resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
   renderResult: function (output) { /* the caption; the component fills the player */ },
   renderItem: function (output) {
-    return webui.taskScreen.audioClipRow(output, {excerpt: webui.taskScreen.excerpt(output.settings.prompt),
-      detail: output.checkpoint.name, duration: webui.taskScreen.clipDuration(output.info.duration_seconds)});
+    var prompt = webui.taskScreen.excerpt(output.settings.prompt);
+    return webui.taskScreen.audioClipRow(output, {excerpt: webui.taskScreen.shownName(output, prompt),
+      detail: webui.taskScreen.namedDetail(output, prompt, output.checkpoint.name), duration: webui.taskScreen.clipDuration(output.info.duration_seconds)});
   }
 });
 

@@ -115,7 +115,8 @@
     var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
     var maxKeptByUser = 0;
     var currentId = null;         // the output in the result area
-    var currentUrl = null;        // its url as shown
+    var currentUrl = null;        // its url and its name_by_user as shown
+    var currentUserName;
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
     var pair = null;              // {A, B}: the earlier clip and the result to compare it with
     var pendingTime = 0;          // seconds to seek once the new WAV has metadata
@@ -128,6 +129,7 @@
     var resultKeepError = alertLine(prefix + '-keep-error');
     var recentKeepError = alertLine(prefix + '-recent-keep-error');
     var keepSendingIds = {};      // outputs whose Keep request is on its way
+    var nameBox = null;           // the form of Rename in the result panel, see wireRename
     var linkedId = null;          // the output the page's address names on this screen, see openAddress
     var isLinkedMissing = false;  // the server no longer has it
     var linkNotice = alertLine(prefix + '-link-notice');
@@ -996,9 +998,11 @@
       }
       if ((output ? output.id : null) !== currentId) {
         webui.setAlertText(resultKeepError, '');
+        endRenaming();
       }
       currentId = output ? output.id : null;
       currentUrl = output ? output.url : null;
+      currentUserName = output ? output.name_by_user : undefined;
       renderKeepButton(keepButton, findOutput(currentId));
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
@@ -1012,6 +1016,7 @@
         setDownloadLink(byId(prefix + '-download'), output);
         renderMp3Button(mp3Button, output, false);
         config.renderResult(output, isNew);
+        renderNameLine(output);
         renderSeedLine(output);
         if (player && player.getAttribute('src') !== output.url) {
           if (comparison) {
@@ -1023,6 +1028,22 @@
         if (player && isNew && (!comparison || !screen.hidden)) {
           playQuietly(player);
         }
+      }
+    }
+
+    // Draws the shown result again after a change elsewhere: a corrected transcript has new files, or it has another name.
+    function showChangedResult() {
+      var shown = findOutput(currentId);
+      if (shown && (shown.url !== currentUrl || shown.name_by_user !== currentUserName)) {
+        showResult(shown, false);
+      }
+    }
+
+    // The user's name above the text or description, which it does not replace in the result panel.
+    function renderNameLine(output) {
+      if (config.nameLineId) {
+        byId(config.nameLineId).hidden = !output.name_by_user;
+        webui.setTextIfChanged(byId(config.nameLineId), shownName(output, ''));
       }
     }
 
@@ -1402,7 +1423,7 @@
         }
         if (!label) {
           label = webui.cloneTemplate('tpl-row-select');
-          label.firstElementChild.setAttribute('aria-label', 'Select ' + (config.resultName || clipName)(output));
+          label.firstElementChild.setAttribute('aria-label', 'Select ' + resultName(output));
           row.prepend(label);
         }
         label.firstElementChild.checked = selectedIds[output.id] === true;
@@ -1709,8 +1730,8 @@
           showLinkedResult();
         } else if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
-        } else if (findOutput(currentId).url !== currentUrl) {
-          showResult(findOutput(currentId), false); // a corrected transcript has new files
+        } else {
+          showChangedResult();
         }
         if (isLinkedMissing && !wasLinkedMissing) {
           scrollToLinked();
@@ -1825,10 +1846,16 @@
         formFocusTarget() || submitButton).focus();
     }
 
+    // The name of a result in the lists.
+    function resultName(output) {
+      return config.resultName ? config.resultName(output) : shownName(output, clipName(output));
+    }
+
     function deletionQuestion(output) {
       return {
         title: word('deleteTitle', output),
-        text: config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
+        text: (output.name_by_user ? 'You named it "' + shownName(output, '') + '". ' : '') +
+          config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
         acceptLabel: 'Delete',
         cancelLabel: 'Cancel'
       };
@@ -1944,7 +1971,7 @@
       });
     }
 
-    // Puts outputs whose Keep mark changed in place of the listed ones.
+    // Puts outputs whose Keep mark or name changed in place of the listed ones.
     function replaceOutputs(changed) {
       changed.forEach(function (output) {
         var listed = findOutput(output.id);
@@ -1999,6 +2026,90 @@
       });
     }
 
+    // ------------------------------------------------------------ Rename
+
+    // The promise gives the sentence to announce, or fails with a sentence for the form.
+    function saveName(outputId, name) {
+      clearKeepErrors();
+      return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/name',
+        { name: name }).then(function (reply) {
+        var isNamed = Boolean(reply.output.name_by_user);
+        replaceOutputs([reply.output]);
+        showChangedResult();
+        // The other sections of a recording, and in place of a list request sent before the change.
+        refreshRecent();
+        return (isNamed ? 'Renamed to ' + reply.output.name_by_user + '.' : 'The automatic name is back.') +
+          (recordingOf(reply.output) ? ' This applies to all sections of this recording.' : '');
+      }, function (error) {
+        // The result is gone, or only some sections of a recording took the name.
+        return Promise.resolve(error.status >= 404 ? refreshRecent() : null).then(function () {
+          throw error.status === 404 ? new Error('This result is no longer on the server.') : error;
+        });
+      });
+    }
+
+    // The box is empty without a user's name; the automatic one shows as its placeholder.
+    function startRenaming() {
+      var output = findOutput(currentId);
+      if (!output) {
+        return;
+      }
+      if (nameBox.renamingId() === currentId) {
+        byId(prefix + '-rename-input').focus();
+        return;
+      }
+      byId(prefix + '-rename-input').placeholder =
+        excerpt(resultName(Object.assign({}, output, { name_by_user: undefined })), 60);
+      webui.setTextIfChanged(byId(prefix + '-rename-hint'),
+        (recordingOf(output) ? 'Names all sections of this recording. ' : '') + 'Empty restores the automatic name.');
+      nameBox.start({ id: currentId, name: output.name_by_user || '' });
+    }
+
+    // Another result takes the place of the one being renamed. The focus goes to no button: the next
+    // key of a user who still types would press it.
+    function endRenaming() {
+      if (nameBox && nameBox.renamingId() !== null) {
+        var hadFocus = byId(prefix + '-rename-form').contains(document.activeElement);
+        nameBox.stop(false);
+        if (hadFocus) {
+          byId(prefix + '-result').tabIndex = -1;
+          byId(prefix + '-result').focus({ preventScroll: true });
+          webui.announce('The renaming ended because another result is shown.');
+        }
+      }
+    }
+
+    // Rename stands before Keep in the result panel, its form under the buttons.
+    function wireRename() {
+      var renameButton = webui.cloneTemplate('tpl-result-rename');
+      var box = webui.cloneTemplate('tpl-result-rename-form');
+      renameButton.id = prefix + '-rename';
+      box.querySelectorAll('[data-part]').forEach(function (part) {
+        part.id = prefix + '-rename-' + part.dataset.part;
+      });
+      keepButton.before(renameButton);
+      keepButton.closest('.result-actions').after(box);
+      box.querySelector('label').htmlFor = prefix + '-rename-input';
+      byId(prefix + '-rename-input').setAttribute('aria-describedby', prefix + '-rename-hint ' + prefix + '-rename-error');
+      byId(prefix + '-rename-save').setAttribute('aria-describedby', prefix + '-rename-reason');
+      nameBox = webui.wireNameBox({
+        box: box,
+        form: byId(prefix + '-rename-form'),
+        input: byId(prefix + '-rename-input'),
+        error: byId(prefix + '-rename-error'),
+        save: byId(prefix + '-rename-save'),
+        cancel: byId(prefix + '-rename-cancel'),
+        renameButton: renameButton
+      }, {
+        save: saveName,
+        onLateError: function (outputId, error) {
+          showKeepError(outputId === currentId ? resultKeepError : recentKeepError,
+            'The name was not saved. ' + error.message, error.code);
+        }
+      });
+      renameButton.addEventListener('click', startRenaming);
+    }
+
     // ------------------------------------------------------------ MP3 (config.hasMp3)
 
     function renderMp3Button(button, output, isRow) {
@@ -2038,7 +2149,7 @@
       saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
         return null;
       }, function (error) {
-        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output, 40) + '": ' + error.message, error.code);
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + shownName(output, clipName(output, 40)) + '": ' + error.message, error.code);
       }).finally(function () {
         delete mp3MakingIds[output.id];
         renderMp3Buttons();
@@ -2087,6 +2198,7 @@
       }
       if (ids.remove) {
         wireKeep(byId(ids.remove));
+        wireRename();
         byId(ids.remove).addEventListener('click', function (event) {
           var output = findOutput(currentId);
           if (output) {
@@ -2176,7 +2288,7 @@
         return outputs;
       },
       firstRead: refreshRecent(),
-      resultName: config.resultName || clipName,
+      resultName: resultName,
       thumbnailUrl: config.thumbnailUrl || function () {
         return '';
       },
@@ -2406,13 +2518,36 @@
     return (output.settings || {}).recording;
   }
 
+  // ", section 2 of 3" for a text made from a section of a recording, else ''.
+  function sectionText(output) {
+    var recording = recordingOf(output);
+    return recording ? ', section ' + recording.part + ' of ' + recording.part_count : '';
+  }
+
+  // "Interview Ana" or "Interview Ana, section 2 of 3" when the user named the output, else automaticName.
+  function shownName(output, automaticName) {
+    return output.name_by_user ? output.name_by_user + sectionText(output) : automaticName;
+  }
+
+  // shownName as a file name without extension: "Ana 1/2" -> "Ana 1-2", nothing left -> automaticBase.
+  // isWhole: the file holds the whole recording, so the name has no section.
+  function savedBase(output, automaticBase, isWhole) {
+    var name = (output.name_by_user || '').replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '-').replace(/[. ]+$/, '');
+    return name ? name + (isWhole ? '' : sectionText(output)) : automaticBase;
+  }
+
+  // detail with what the user's name replaced (a prompt, a file name) in front; as it is without a user's name.
+  function namedDetail(output, replacedText, detail) {
+    return [output.name_by_user && replacedText, detail].filter(Boolean).join(' · ');
+  }
+
   // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
     var labels = ((output.info || {}).detections || []).map(function (detection) {
       return detection.label;
     });
-    return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
+    return [output.name_by_user, settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
       labels.join('\n'), (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
@@ -2526,6 +2661,9 @@
     tookText: tookText,
     outputSource: outputSource,
     recordingOf: recordingOf,
+    shownName: shownName,
+    savedBase: savedBase,
+    namedDetail: namedDetail,
     outputSearchText: outputSearchText,
     baseName: baseName,
     mp3UnavailableText: mp3UnavailableText,

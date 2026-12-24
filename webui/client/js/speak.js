@@ -262,7 +262,7 @@
   }
 
   function fileName(output) {
-    return 'speech-' + output.id + '.wav';
+    return webui.taskScreen.savedBase(output, 'speech-' + output.id) + '.wav';
   }
 
   function voiceName(output) {
@@ -458,9 +458,11 @@
 
   function renderItem(output) {
     var speed = (output.settings || {}).speed;
+    var text = webui.taskScreen.excerpt(output.settings && output.settings.text);
     return webui.taskScreen.audioClipRow(output, {
-      excerpt: webui.taskScreen.excerpt(output.settings && output.settings.text),
-      detail: [joinedText(output), voiceName(output), speed === 1 ? '' : speedText(speed)].filter(Boolean).join(' · '),
+      excerpt: webui.taskScreen.shownName(output, text),
+      detail: webui.taskScreen.namedDetail(output, text,
+        [joinedText(output), voiceName(output), speed === 1 ? '' : speedText(speed)].filter(Boolean).join(' · ')),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
@@ -553,6 +555,7 @@
     hasMp3: true,
     playerId: 'speak-player',
     resultActionIds: { reuse: 'speak-reuse', remove: 'speak-delete' },
+    nameLineId: 'speak-result-name',
     renderResult: renderResult,
     renderItem: renderItem
   });

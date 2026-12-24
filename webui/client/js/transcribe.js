@@ -990,6 +990,10 @@
     return outputSource(output).name || 'Sound file';
   }
 
+  function resultName(output) {
+    return webui.taskScreen.shownName(output, sourceName(output));
+  }
+
   // Whether the text is an English translation; a text without a task is in the spoken language.
   function isTranslated(output) {
     return (output.settings || {}).task === 'translate';
@@ -1001,9 +1005,9 @@
     return (source.name && webui.taskScreen.baseName(source.name)) || 'transcript-' + output.id;
   }
 
-  // "interview.m4a" -> "interview.txt", translated "interview (English).txt".
+  // "interview.m4a" -> "interview.txt", translated "interview (English).txt"; "Interview Ana, section 2 of 3.txt".
   function fileName(output) {
-    return sourceBase(output) + (isTranslated(output) ? ' (English)' : '') + '.txt';
+    return webui.taskScreen.savedBase(output, sourceBase(output)) + (isTranslated(output) ? ' (English)' : '') + '.txt';
   }
 
   // "Portuguese, detected, translated to English · 3:12 · Whisper Base · took 1 min 2 s".
@@ -1023,7 +1027,7 @@
     if (typeof info.elapsed_seconds === 'number') {
       parts.push(webui.taskScreen.tookText(info.elapsed_seconds));
     }
-    return parts.join(' · ');
+    return webui.taskScreen.namedDetail(output, outputSource(output).name, parts.join(' · '));
   }
 
   // Why the shown text cannot be copied or sent to another screen; null when it can.
@@ -1063,7 +1067,7 @@
     shownOutput = output;
     renderKeepNote();
     byId('transcribe-whole').hidden = !recordingOf(output);
-    webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
+    webui.setTextIfChanged(byId('transcribe-result-name'), resultName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
     byId('transcribe-result-note').hidden = !((output.info || {}).cut_part_count > 0);
     renderSubtitleControls(output);
@@ -1269,7 +1273,7 @@
   async function saveWhole(output, format) {
     var join = webui.transcriptJoin;
     // "interview (10m00s-20m00s)" -> "interview (whole).txt", translated "interview (whole, English).txt"; see partName.
-    var name = sourceBase(output).replace(/ \([\dhms]+-[\dhms]+\)$/, '') +
+    var name = webui.taskScreen.savedBase(output, sourceBase(output).replace(/ \([\dhms]+-[\dhms]+\)$/, ''), true) +
       (isTranslated(output) ? ' (whole, English).' : ' (whole).') + format;
 
     function refuse(reason) {
@@ -1344,10 +1348,11 @@
     var info = output.info || {};
     row.setAttribute('data-transcript-id', output.id);
     webui.fillFields(row, {
-      name: sourceName(output),
+      name: resultName(output),
       preview: previewText(output),
-      duration: [typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '',
-        isTranslated(output) ? 'in English' : ''].filter(Boolean).join(' · ')
+      duration: webui.taskScreen.namedDetail(output, outputSource(output).name,
+        [typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '',
+          isTranslated(output) ? 'in English' : ''].filter(Boolean).join(' · '))
     });
     return row;
   }
@@ -1432,7 +1437,7 @@
     focusAfterDoneId: 'transcribe-result-text',
     renderResult: renderResult,
     renderItem: renderItem,
-    resultName: sourceName
+    resultName: resultName
   });
 
   screen.addEventListener('webui:checkpoint', function (event) {

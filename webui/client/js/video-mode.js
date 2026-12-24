@@ -346,11 +346,16 @@
       return outputSource(output).name || 'Video';
     }
 
-    // "clip.mp4" -> "clip-enlarged.mp4"; Extension: '.mp4' or '.webm'.
+    function resultName(output) {
+      return webui.taskScreen.shownName(output, sourceName(output));
+    }
+
+    // "clip.mp4" -> "clip-enlarged.mp4", a user's name alone; Extension: '.mp4' or '.webm'.
     function fileName(output, extension) {
       var source = outputSource(output);
       var base = source.name ? webui.taskScreen.baseName(source.name) : '';
-      return (base ? base + '-' + words.fileSuffix : words.fileSuffix + '-video-' + output.id) + (extension || '.mp4');
+      return webui.taskScreen.savedBase(output, base ? base + '-' + words.fileSuffix : words.fileSuffix + '-video-' + output.id) +
+        (extension || '.mp4');
     }
 
     // "640 × 480 from 320 × 240 · 0:03 · part 0:02.5 to 0:05.5 · 72 frames at 24 frames a second · over green · sound kept · took 2 min (1.7 s a frame)".
@@ -380,7 +385,7 @@
         parts.push(webui.taskScreen.tookText(info.elapsed_seconds) +
           (info.seconds_per_frame ? ' (' + (Math.round(info.seconds_per_frame * 10) / 10) + ' s a frame)' : ''));
       }
-      return parts.join(' · ');
+      return webui.taskScreen.namedDetail(output, outputSource(output).name, parts.join(' · '));
     }
 
     // The MP4 always plays: no browser says whether it shows VP9's alpha (Safari does not, from
@@ -423,7 +428,7 @@
         player.poster = output.poster_url || '';
         player.src = output.url;
       }
-      webui.setTextIfChanged(byId(prefix + '-result-name'), sourceName(output));
+      webui.setTextIfChanged(byId(prefix + '-result-name'), resultName(output));
       webui.setTextIfChanged(byId(prefix + '-result-detail'), resultDetailText(output));
     }
 
@@ -437,7 +442,7 @@
       card.setAttribute('data-video-id', output.id);
       webui.field(card, 'thumbnail').src = thumbnailUrl(output);
       webui.fillFields(card, {
-        name: sourceName(output),
+        name: resultName(output),
         size: [info.width ? sizeText(info.width, info.height) : '',
           typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '']
           .filter(Boolean).join(' · ')
@@ -544,7 +549,7 @@
       focusAfterDoneId: prefix + '-player',
       renderResult: renderResult,
       renderItem: renderItem,
-      resultName: sourceName,
+      resultName: resultName,
       thumbnailUrl: thumbnailUrl
     });
 

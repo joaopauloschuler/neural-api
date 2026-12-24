@@ -691,6 +691,7 @@
             <div class="result-panel" id="speak-result" data-show-in="ready failed missing downloading unusable">
               <p class="empty-hint" id="speak-result-empty" data-show-in="ready failed">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
+                <p class="result-caption result-user-name" id="speak-result-name" hidden></p>
                 <p class="result-caption" id="speak-result-text" tabindex="0" role="region" aria-label="Text of the clip"></p>
                 <p class="result-detail mb-2" id="speak-result-detail"></p>
                 <p class="result-note" id="speak-result-note" hidden>Some words could not be spoken and were skipped.</p>
@@ -816,6 +817,7 @@
             <div class="result-panel" id="music-result" data-show-in="ready failed missing downloading unusable">
               <p class="empty-hint" id="music-result-empty" data-show-in="ready failed">Your music appears here.</p>
               <div id="music-result-clip" hidden>
+                <p class="result-caption result-user-name" id="music-result-name" hidden></p>
                 <p class="result-caption" id="music-result-text"></p>
                 <p class="result-detail mb-2" id="music-result-detail"></p>
                 <p class="result-seed" id="music-result-seed" hidden><span id="music-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="music-result-seed-text">Use this seed</button></p>
@@ -1442,6 +1444,7 @@
                   <input type="range" class="form-range" id="image-compare-range" min="0" max="100" step="1" value="50">
                 </div>
                 <figcaption>
+                  <span class="result-caption result-user-name" id="image-result-name" hidden></span>
                   <span class="result-caption" id="image-result-prompt"></span>
                   <span class="result-detail" id="image-result-detail"></span>
                 </figcaption>
@@ -4182,6 +4185,26 @@
   <button type="button" class="btn btn-outline-secondary keep-toggle" aria-pressed="false" title="Never delete this automatically"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Keep</button>
 </template>
 
+<template id="tpl-result-rename">
+  <button type="button" class="btn btn-outline-secondary"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename</button>
+</template>
+
+<template id="tpl-result-rename-form">
+  <div data-state="idle">
+    <form class="result-rename" data-part="form" data-show-when="renaming" novalidate>
+      <label class="form-label">Name of this result</label>
+      <input type="text" class="form-control" data-part="input" autocomplete="off">
+      <div class="form-text" data-part="hint"></div>
+      <div class="form-error" data-part="error" role="alert"></div>
+      <div class="result-actions">
+        <button type="submit" class="btn btn-sm btn-primary" data-part="save">Save</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-part="cancel">Cancel</button>
+      </div>
+      <div class="disabled-reason text-start" data-part="reason"></div>
+    </form>
+  </div>
+</template>
+
 <template id="tpl-clip-row">
   <li class="clip-row" data-clip-id="">
     <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
@@ -4202,7 +4225,7 @@
 <template id="tpl-image-card">
   <li class="image-card" data-image-id="">
     <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" alt="" loading="lazy"></button>
-    <p class="image-card-prompt" data-field="prompt"></p>
+    <p class="image-card-prompt"><span data-field="name-line" hidden><span data-field="name"></span><br></span><span data-field="prompt"></span></p>
     <div class="image-card-actions">
       <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
       <button type="button" class="icon-button" data-action="enlarge" aria-label="Enlarge image" title="Enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></button>

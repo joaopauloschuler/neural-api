@@ -2079,6 +2079,17 @@ h4[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* Above the text or description, which keeps its look below it. */
+.result-user-name {
+  margin-bottom: 0.25rem;
+  font-weight: 700;
+}
+
+.result-rename {
+  max-width: 30rem;
+  margin-top: 0.75rem;
+}
+
 /* The text of several clips in one file must not push the player far down. */
 #speak-result-text {
   max-height: 16rem;
@@ -2257,7 +2268,7 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.75rem;
 }
 
-/* Up to ten actions: narrower buttons fit two rows on a wide screen. */
+/* Up to twelve actions: narrower buttons need fewer rows. */
 .image-result .result-actions .btn,
 .picture-result .result-actions .btn {
   --bs-btn-padding-x: 0.5rem;

@@ -188,6 +188,7 @@ Ctrl+C ends it at once.
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice
    and **Kept only**. Synth Music has its own Library.
+   **Rename** gives the shown result a name, under which it is listed, found and saved.
 
 ## Train an image classifier
 

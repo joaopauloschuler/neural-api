@@ -535,6 +535,90 @@
     }
   }
 
+  // An inline name box. el: box (data-state idle / renaming), form, input, error, save, cancel, renameButton.
+  // options: save(id, text) promises the sentence to announce; optional problem(text), onLateError(id, error).
+  function wireNameBox(el, options) {
+    var renaming = null;          // {id} from start to stop, a new object each time
+
+    function showError(text) {
+      el.input.classList.toggle('is-invalid', text !== '');
+      el.input.setAttribute('aria-invalid', String(text !== ''));
+      setAlertText(el.error, text);
+    }
+
+    function start(entry) {
+      renaming = { id: entry.id };
+      el.input.value = entry.name;
+      showError('');
+      el.box.setAttribute('data-state', 'renaming');
+      el.input.focus();
+      el.input.select();
+    }
+
+    // isFocusBack: the user ended it, so the focus goes to Rename.
+    function stop(isFocusBack) {
+      renaming = null;
+      el.box.setAttribute('data-state', 'idle');
+      if (isFocusBack) {
+        el.renameButton.focus();
+      }
+    }
+
+    function save() {
+      var saved = renaming;
+      if (saved === null || el.save.disabled) {
+        return;
+      }
+      var problem = options.problem ? options.problem(el.input.value) : '';
+      showError(problem);
+      if (problem) {
+        el.input.focus();
+        return;
+      }
+      setDisabledReason(el.save, 'running', 'Saving the name…');
+      options.save(saved.id, el.input.value).then(function (doneText) {
+        if (renaming === saved) {
+          stop(true);
+        }
+        webui.announce(doneText);
+      }, function (error) {
+        if (renaming === saved) {
+          showError(error.message);
+          // Save lost the focus while it was disabled.
+          if (document.activeElement === document.body || document.activeElement === el.save) {
+            el.input.focus();
+          }
+        } else if (options.onLateError) {
+          options.onLateError(saved.id, error);
+        }
+      }).then(function () {
+        setDisabledReason(el.save, 'running', null);
+      });
+    }
+
+    el.form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      save();
+    });
+    el.cancel.addEventListener('click', function () {
+      stop(true);
+    });
+    // Escape ends the renaming, not what holds the box.
+    el.form.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        stop(true);
+      }
+    });
+    return {
+      start: start,
+      stop: stop,
+      renamingId: function () {
+        return renaming && renaming.id;
+      }
+    };
+  }
+
   // The shared confirm dialog: resolves true when the user presses the accept button,
   // 'other' for the button options.otherLabel adds. Focus goes back unless the caller moved it.
   function confirmAction(options) {
@@ -720,6 +804,7 @@
   webui.guardUpload = guardUpload;
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
+  webui.wireNameBox = wireNameBox;
   webui.confirm = confirmAction;
   webui.openScreen = openScreen;
 

@@ -101,6 +101,7 @@ The item id goes in the attribute named in the table.
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
 | `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen | none |
+| `tpl-result-rename`, `tpl-result-rename-form` | Before Keep of each result panel of a task screen, and under its buttons | none |
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
@@ -327,7 +328,7 @@ link that opens the result on its screen without playing it:
 | Part | Shows |
 | --- | --- |
 | Picture | The image, the original of an enlarged image or the poster of a video; otherwise, or when the picture cannot be read, the tool's icon |
-| `data-field="title"` | The result's text, description, sound or file name on one line, cut with "…" |
+| `data-field="title"` | The name the user gave the result, else its text, description, sound or file name, on one line, cut with "…" |
 | `data-field="tool"` | "Speak", "Enlarge · Video" |
 | `data-field="when"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
 
@@ -343,7 +344,7 @@ here on selected results. Synth Music (its Library) and Classify are not listed.
 
 | Part | Shows |
 | --- | --- |
-| `#results-search` | "Search all results". The list keeps the results that contain every word in their text (of a transcript the whole text), description, sound, file name, model or seed. "/" focuses it, Esc empties it |
+| `#results-search` | "Search all results". The list keeps the results that contain every word in their name, text (of a transcript the whole text), description, sound, file name, model or seed. "/" focuses it, Esc empties it |
 | `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts could not be searched completely; only their start was searched." ("1 transcript could … only its start was searched.") for texts too large or not readable; "The transcripts could not be read; only the start of each was searched." when no text is known. After a failed reading the next typed character tries again. Otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
@@ -382,7 +383,7 @@ while it holds text or the focus; "Kept only" does not depend on that number.
 
 | Part | Shows |
 | --- | --- |
-| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, the file name, the model or the seed ("Seed 123456"). Esc empties the box |
+| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the name, the full text or description, the file name, the model or the seed ("Seed 123456"). Esc empties the box |
 | `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty while nothing hides rows |
 | `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
 | `data-action="kept-only"` | "Kept only" (`aria-pressed`): the list keeps only the results marked Keep, together with the words of the box. Shows while a result is marked Keep or the button is on |
@@ -410,7 +411,34 @@ turned off, the focus goes to Keep of the next row, else of the previous one,
 else to "Kept only".
 
 The delete question has the buttons "Delete" and "Cancel"; for a result marked
-Keep it adds "It is marked Keep; deleting removes it anyway."
+Keep it adds "It is marked Keep; deleting removes it anyway."; for a named one
+it starts with 'You named it "Interview Ana".'
+
+## Rename
+
+Every result panel of those screens has "Rename" before Keep. It opens a form under
+the buttons; rows have no Rename.
+
+| Part | Shows |
+| --- | --- |
+| `#<screen>-rename` | Text button "Rename" |
+| `#<screen>-rename-input` | "Name of this result", focused, with the user's name selected; without one it is empty and the automatic name is the placeholder |
+| `#<screen>-rename-hint` | "Empty restores the automatic name."; for a section of a recording first "Names all sections of this recording." |
+| `#<screen>-rename-save`, `-cancel` | "Save" (also Enter) and "Cancel" (also Esc); the focus returns to Rename |
+| `#<screen>-rename-error` | `role="alert"`: the server's sentence, for a name above 80 characters for example; the form stays open. When the form is gone, `#<screen>-keep-error` or `#<screen>-recent-keep-error` shows "The name was not saved." and the reason |
+
+Announced: "Renamed to Interview Ana." or "The automatic name is back.", with "This
+applies to all sections of this recording." The form closes when another result is
+shown.
+
+The name replaces the title in the result panel, the rows, Home and Results, and the
+whole file name: "Interview Ana.png", also for JPEG, MP3, subtitles and WebM; a
+background chosen in Cut Out still follows ("Interview Ana-white.png"). A section
+is "Interview Ana, section 2 of 3", the whole recording "Interview Ana (whole).txt".
+Characters that file names cannot have become "-". The replaced text, description or
+file name moves to the details; Speak, Music and Image keep it whole under
+`#<screen>-result-name`. File names given elsewhere in this document are those of
+results without a name.
 
 ## Select several results
 
