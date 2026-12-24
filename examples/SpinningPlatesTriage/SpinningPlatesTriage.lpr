@@ -37,7 +37,7 @@ type
     Spin, Lean: array[0..PLATES - 1] of double;            // a plate that leans by FALL or more has fallen
     Touched: array[0..PLATES - 1] of boolean;
     Hand, LastWay: double;                                 // m along the row; the direction of the last trip, -1 or 1
-    Target, Busy, First: integer;                          // the plate they go to or spin (-1: none); steps that this takes; see plFive
+    Target, Busy, First: integer;                          // the plate they go to or spin (-1: none); steps left to spin it; where plFive starts
     Dice: longword;                                        // every game has its own, so all players meet the same luck
   end;
   TPlayer = (plRandom, plWobbly, plSoonestAndNear, plFive, plNetwork);

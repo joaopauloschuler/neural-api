@@ -188,15 +188,17 @@ begin
   for c := 0 to CARDS - 1 do begin Chances(Listener, c, 0, CARDS, P); Inc(Result, Ord(P[c] = MaxValue(P))); end;
 end;
 
-// One arm says who, the other one says what, for all sixteen cards
+// One arm says who, the other one says what: signs agree in one arm exactly when the animal is the same, in the other when the action is
 function HasRule(const T: TLanguage): boolean;
-var Arm, c, Follow: integer;
+var Arm, c, d: integer; Follows: boolean;
 begin
   Result := false;
   for Arm := 0 to 1 do
   begin
-    Follow := 0; for c := 0 to CARDS - 1 do Inc(Follow, Ord((T[c][Arm] = T[c - c mod 4][Arm]) and (T[c][1 - Arm] = T[c mod 4][1 - Arm])));
-    Result := Result or (Follow = CARDS);
+    Follows := true;
+    for c := 0 to CARDS - 1 do for d := 0 to CARDS - 1 do
+      Follows := Follows and ((T[c][Arm] = T[d][Arm]) = (c div 4 = d div 4)) and ((T[c][1 - Arm] = T[d][1 - Arm]) = (c mod 4 = d mod 4));
+    Result := Result or Follows;
   end;
 end;
 

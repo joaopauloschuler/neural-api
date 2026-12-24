@@ -181,7 +181,7 @@ var s, v, x: integer; Wrong: TNNetVolume;
 begin
   Wrong := TNNetVolume.Create(SIDE, SIDE, 2 * NOTES); Wrong.Fill(0);
   for v := 0 to VOICES - 1 do for x := 0 to 1 do for s := 0 to SHAKERS - 1 do
-    Wrong[s mod SIDE, s div SIDE, 2 * Chord[v] + x] := 1000 * Slope[v, x, s];   // large beside Adam's epsilon; else Adam ignores a factor
+    Wrong[s mod SIDE, s div SIDE, 2 * Chord[v] + x] := 1000 * Slope[v, x, s];   // Adam ignores a factor, but its epsilon must stay small beside them
   Net.BackpropagateFromOutputError(Wrong); Wrong.Free;
 end;
 
@@ -259,7 +259,8 @@ begin
   Result := Trunc(Y * GRID) * GRID + Trunc(X * GRID);
 end;
 
-// Strews grains evenly and lets them hop: in any direction, and further where the plate shakes more. Then the part on the picture, in %
+// Strews grains evenly and lets them hop: in any direction, and further where the plate shakes more; the edges throw them back.
+// Then the part on the picture, in %
 function Gather(const Chord: TChord; const Drive: TDrive; const Picture: TPicture; out Sand: TPicture): double;
 var W: TWaves; Power: TPicture; X, Y: array[1..GRAINS] of double; k, n, p: integer; Way, Far: double;
 begin
@@ -270,7 +271,7 @@ begin
     p := PlaceOf(X[k], Y[k]);
     if (Power[p] < STILL) and (Sand[p] <= FULL) then continue;
     Way := 2 * Pi * Random; Far := HOP * EnsureRange(Sqrt(Power[p]), 0.15, 1.5) * (0.4 + 1.2 * Random);
-    X[k] := Min(0.9999, Abs(X[k] + Far * Cos(Way))); Y[k] := Min(0.9999, Abs(Y[k] + Far * Sin(Way)));
+    X[k] := 0.9999 - Abs(0.9999 - Abs(X[k] + Far * Cos(Way))); Y[k] := 0.9999 - Abs(0.9999 - Abs(Y[k] + Far * Sin(Way)));
     Sand[p] := Sand[p] - 1; p := PlaceOf(X[k], Y[k]); Sand[p] := Sand[p] + 1;
   end;
   for p := 0 to PLACES - 1 do Result := Result + 100 / GRAINS * Sand[p] * Picture[p];
@@ -323,12 +324,12 @@ end;
 procedure Test(const Name: string; Net: TNNet; Swap: boolean);
 var k, n: integer; Picture, Sand: TPicture; Chord: TChord; Drive: TDrive; Share: array[0..1] of double;
 begin
-  RandSeed := 20260001;
   for k := 0 to 1 do
   begin
     Share[k] := 0;
     for n := 1 to CASES do
     begin
+      RandSeed := 20260000 + CASES * k + n;            // for each case, because Gather needs more or fewer random numbers
       if k = 0 then Picture := CatPicture() else Scribble(Picture);
       Chord := RandomChord();
       if Net = nil then begin Share[k] := Share[k] + 100 * Mean(Picture) / CASES; continue; end;

@@ -16,42 +16,42 @@ by hand.
 
 ```
 Slopes by hand against nudged ones, 100 shakers: at most 4.6E-007 apart, the largest is 1.8E-002
-188608 weights practised on 12800 scribbles in 33 s
+188608 weights practised on 12800 scribbles in 34 s
 
 The picture                                       The sand
-                                                             ...                   . .:.         .
-                                                           :                          : .
-        ####                        ####                  oo##:                    . .###:
-        ######                    ######                .:######.                   ###o##o .
-        ########                ########                 o######.o: .       . .:::.o######...
-        ####  #####          #####  ####                 .#####:oo####:   . oo#####::####..
-         ###    ################    ###                  .####.. .o######::#######:::o###o..
-         ###                        ###               .  :####::   :o:: :  .o#o.o. . o###o
-         ###                        ###                  :#o##:                .      ###o .
-        ####                        ####              .  .###o.. .          .      ...:##o:
-       ###     ####          ####     ###               .##o: . :o##:         .:oo.:.. .###:.
-      ###      ####          ####      ###              ###o::. o#o:#:.:      #o:o#:   .:###..
-      ###      ####          ####      ###              ###o   : ####:       :oo#o:.    o###.
-      ###                              ###              ##::            .  :.           .###
-      ###             ####             ###             .##o.:           ..::            :###.   .
-      ###              ##              ###             .###.          ..o###:          .:##oo
-       ###            ####            ###         .     o###o .      :o#o####o.        o###:     .
-        ####     ######  ######     ####                 .####.. . .: ooo.:o##oo: . ..o###o
-         #####                    #####                  .o#####:o:o::          .ooo#####:       .
-           ######              ######                       o#######oo: .:o  o:#######o..
-              ####################                        .   :o######o####o#####o###.  .
-                    ########                                       .::oo:oo###. :
-                                                                        .    .
-                                                            .       ...   . ...  .         .     .
+                                                      .  .:  . .              .       :.
+                                                       .  ....        .                 ..
+        ####                        ####               . ::o##:..  .                .o###.
+        ######                    ######                 o#oo##o:         .       ..o##o##o.
+        ########                ########                  ######oo:: .          ..:o######:
+        ####  #####          #####  ####                  o####oo####:# .  .:o####ooo####:.:
+         ###    ################    ###                  .####o.. o#o###o::######o.:o####:.
+         ###                        ###                   #### .  .oo:::.  .o:ooo.   o###o
+         ###                        ###                  .####:.  .                 ..###:
+        ####                        ####                  ###o .. .               .  .o##o. .
+       ###     ####          ####     ###               .###: : :o#oo    .     o#o:   .oo##:
+      ###      ####          ####      ###         .   .###o.   :##oo:        #:::#o   .o###
+      ###      ####          ####      ###            . o##:.  ..o###:    .  .###o#.:   :###.
+      ###                              ###              ###..           .    .   .     ..###.
+      ###             ####             ###              ###.           ..:.:  .   .     :o##o .
+      ###              ##              ###             .###o           o####o         . .###.
+       ###            ####            ###               o###o       ::oo####oo.     . ::###:
+        ####     ######  ######     ####                .o####o    :o##oo:oo#o##. .: :####:
+         #####                    #####                .   #####o .:... :. .  . .ooo####o.
+           ######              ######                     . ########ooo:  ..: ::#######:..
+              ####################                            .:#########ooo#########. .
+                    ########                                        :::o#oo#:oo.        .
+                                                   .  .                   ..    .                .
+                                                                        .   .   .    .
 
 Sand on the picture, in %          the cat   new scribbles
-                   strewn evenly      21.0            12.9
-               untrained network      15.5             7.6
-    trained, the shakers swapped      18.9            13.0
-                 trained network      75.7            57.5
+                   strewn evenly      21.0            11.4
+               untrained network      16.6             8.0
+    trained, the shakers swapped      19.6            10.6
+                 trained network      75.7            57.4
 ```
 
-In four seeds the trained network brings 75.6 to 75.8 % of the sand onto the cat and 57.5 to 59.2 % onto the scribbles. With its own settings
+In four seeds the trained network brings 75.7 to 76.4 % of the sand onto the cat and 57.0 to 57.8 % onto the scribbles. With its own settings
 given to other shakers it is no better than evenly strewn sand: the picture is in which shaker plays how, not in the notes.
 
 The plate blurs whatever is finer than half a wave, about 4 cm or four characters. Everything is simulated, and the waves run out over the edges;
