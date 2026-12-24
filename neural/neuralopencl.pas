@@ -175,6 +175,7 @@ type
     FCompilerOptions: ShortString;
     {$ENDIF}
 
+    procedure PrintError(const S: string);
     procedure LoadPlatforms();
     procedure FreeContext();
     procedure CompileProgram(); overload;
@@ -598,6 +599,7 @@ type
       /// Retains Owner's codes/scales/block-scales as this instance's and sets
       /// FCodesBorrowed; the caller releases any handles it replaces.
       procedure RetainCodesOf(Owner: TDotProductSharedKernel);
+      procedure PrintError(const S: string);
       /// Sets the tiled kernels' codes, scales and int4 block scales arguments
       /// from the current handles (split-K twin and merge included).
       function BindTiledCodesArgs(): integer;
@@ -1089,6 +1091,9 @@ function OpenCLProcessTransferTotals(): TOpenCLTransferCounts;
 /// clFinish): still only printed; compare two reads to see a failure between.
 function OpenCLFailureCount(): integer;
 
+/// Where the running program finds neural.cl; '' when it does not.
+function FindNeuralKernelSource(): string;
+
 /// clBuildProgram calls made by TEasyOpenCL.CompileProgram in this process, and
 /// the compiles it served from the process program cache instead.
 function OpenCLProgramBuildCount(): integer;
@@ -1189,6 +1194,7 @@ constructor TDotProductSharedKernel.Create(DotProductKernel: TNeuralKernel;
   pInt8Kernel: TNeuralKernel = nil; pFP16Kernel: TNeuralKernel = nil);
 begin
   inherited Create();
+  ErrorProc := {$IFDEF FPC}@{$ENDIF}Self.PrintError;
   FDotProductKernel := DotProductKernel;
   FInt8Kernel := pInt8Kernel;
   FFP16Kernel := pFP16Kernel;
@@ -2415,9 +2421,49 @@ var
   // The TEasyOpenCL instances that hold a ring of stored events.
   vOpenCLProfiledQueueOwners: TList = nil;
 
+const
+  // Error lines printed until csOpenCLErrorPause passes without an error: each
+  // layer of a net prints its own once OpenCL memory runs out.
+  csOpenCLErrorLines = 10;
+  csOpenCLErrorPause = 2 / SecsPerDay;
+
 var
   // Failed calls counted by CountOpenCLFailure (OpenCLFailureCount).
   vOpenCLFailureCount: longint = 0;
+  // PrintOpenCLError's error lines since the last pause, and the last one's time.
+  vOpenCLErrorLines: integer = 0;
+  vOpenCLErrorTime: TDateTime = 0;
+  vOpenCLErrorLock: TRTLCriticalSection;
+
+// The default ErrorProc of the classes of this unit.
+procedure PrintOpenCLError(const S: string);
+var
+  ErrorTime: TDateTime;
+begin
+  ErrorTime := Now();
+  EnterCriticalSection(vOpenCLErrorLock);
+  try
+    if ErrorTime > vOpenCLErrorTime + csOpenCLErrorPause then
+      vOpenCLErrorLines := 0;
+    vOpenCLErrorTime := ErrorTime;
+    Inc(vOpenCLErrorLines);
+    if vOpenCLErrorLines <= csOpenCLErrorLines then WriteLn(S)
+    else if vOpenCLErrorLines = csOpenCLErrorLines + 1 then
+      WriteLn('More OpenCL errors follow; they are not printed.');
+  finally
+    LeaveCriticalSection(vOpenCLErrorLock);
+  end;
+end;
+
+procedure TEasyOpenCL.PrintError(const S: string);
+begin
+  PrintOpenCLError(S);
+end;
+
+procedure TDotProductSharedKernel.PrintError(const S: string);
+begin
+  PrintOpenCLError(S);
+end;
 
 function OpenCLFailureCount(): integer;
 begin
@@ -5552,10 +5598,10 @@ begin
   FOpenCLProgramSource := TStringList.Create();
   {$IFDEF FPC}
   MessageProc := @Self.DefaultMessageProc;
-  ErrorProc := @Self.DefaultErrorProc;
+  ErrorProc := @Self.PrintError;
   {$ELSE}
   MessageProc := Self.DefaultMessageProc;
-  ErrorProc := Self.DefaultErrorProc;
+  ErrorProc := Self.PrintError;
   {$ENDIF}
   LoadPlatforms();
   SetLength(FDeviceNames, 0);
@@ -5595,6 +5641,7 @@ end;
 initialization
 NeuralInitCriticalSection(vOpenCLProgramCacheLock);
 NeuralInitCriticalSection(vOpenCLKernelProfileLock);
+NeuralInitCriticalSection(vOpenCLErrorLock);
 vOpenCLProfiledQueueOwners := TList.Create;
 ReadPositiveIntOverride('NEURAL_OPENCL_LOCAL_SIZE_CAP', OpenCLLocalSizeCap);
 {$IFNDEF FPC}
@@ -5606,5 +5653,6 @@ ClearOpenCLProgramCache();
 NeuralDoneCriticalSection(vOpenCLProgramCacheLock);
 FreeAndNil(vOpenCLProfiledQueueOwners);
 NeuralDoneCriticalSection(vOpenCLKernelProfileLock);
+NeuralDoneCriticalSection(vOpenCLErrorLock);
 
 end.
