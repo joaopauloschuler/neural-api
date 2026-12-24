@@ -126,6 +126,7 @@ type
     FSteps: TNCStepMarks;
     FPendingReport: string; // what goes in front of the next task
     FTurnInputTokens, FTurnOutputTokens: Int64;
+    FTurnCachedTokens, FTurnCacheWriteTokens: Int64;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
     FOutputFiles: TNCOutputFiles;
@@ -139,6 +140,7 @@ type
     procedure SetTools(const Tools: TNCTools);
     procedure SetMessageSettings(const Settings: TNCMessageSettings);
     procedure MarkStep();
+    procedure ClearTurnTokens();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
     procedure AddMessage(Role: TNCRole; const Content: string;
@@ -265,7 +267,11 @@ type
     // Of the last turn: its replies, and their tokens when the backend reports them.
     // The tokens include those of summaries; after Compress they are only those.
     property TurnSteps: integer read FStep;
+    // TurnInputTokens is the whole input: with the tokens that the provider read from
+    // its prompt cache and those that it wrote there.
     property TurnInputTokens: Int64 read FTurnInputTokens;
+    property TurnCachedTokens: Int64 read FTurnCachedTokens;
+    property TurnCacheWriteTokens: Int64 read FTurnCacheWriteTokens;
     property TurnOutputTokens: Int64 read FTurnOutputTokens;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
     // The system prompt names it. Set it between turns.
@@ -378,6 +384,14 @@ end;
 function TNCAgentLoop.StopRequested(): boolean;
 begin
   Result := FStopFlag <> 0;
+end;
+
+procedure TNCAgentLoop.ClearTurnTokens();
+begin
+  FTurnInputTokens := 0;
+  FTurnCachedTokens := 0;
+  FTurnCacheWriteTokens := 0;
+  FTurnOutputTokens := 0;
 end;
 
 procedure TNCAgentLoop.MarkStep();
@@ -494,6 +508,8 @@ begin
   finally
     FBackend.StopCheck := PreviousStopCheck;
     Inc(FTurnInputTokens, FBackend.InputTokens);
+    Inc(FTurnCachedTokens, FBackend.CachedTokens);
+    Inc(FTurnCacheWriteTokens, FBackend.CacheWriteTokens);
     Inc(FTurnOutputTokens, FBackend.OutputTokens);
   end;
 end;
@@ -615,6 +631,7 @@ begin
   Summary := '';
   Failure := 'the reply holds none';
   FBackend.AvoidsReasoning := true;
+  FBackend.IsSingleRequest := true;
   FBackend.MaxReplyTokens := Trunc(ContextLength() * csSummaryFraction);
   try
     try
@@ -630,6 +647,7 @@ begin
     end;
   finally
     FBackend.AvoidsReasoning := false;
+    FBackend.IsSingleRequest := false;
     FBackend.MaxReplyTokens := 0;
   end;
   if StopRequested() then
@@ -755,8 +773,7 @@ end;
 
 function TNCAgentLoop.Compress(): boolean;
 begin
-  FTurnInputTokens := 0;
-  FTurnOutputTokens := 0;
+  ClearTurnTokens();
   try
     Result := SummarizeOldSteps(FirstKeptStep(Conversation(),
       KeptBytes(ContextTokens())));
@@ -970,8 +987,7 @@ begin
   FFinalAnswer := '';
   FEndedOnSameReply := false;
   FStep := 0;
-  FTurnInputTokens := 0;
-  FTurnOutputTokens := 0;
+  ClearTurnTokens();
   try
     Result := TakeSteps(Task, Pictures);
   finally

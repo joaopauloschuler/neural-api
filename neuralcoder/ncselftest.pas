@@ -92,6 +92,7 @@ type
     FAnswers: array of string;
     FChunkLength: integer;
     FURL, FHeaders, FBody, FWaits: string;
+    FBodies: TStringArray; // of all requests; FBody is the last one
     FPostCount: integer;
     FHasEndedEarly: boolean; // the backend ended the last transfer
   public
@@ -107,6 +108,7 @@ type
     Streamed, Error: string;
     URL, Headers, Body, Waits: string;
     PostCount, InputTokens, OutputTokens: integer;
+    CachedTokens, CacheWriteTokens: integer;
     HasEndedEarly: boolean;
   end;
 
@@ -252,7 +254,7 @@ var
 begin
   SetLength(FRequests, Length(FRequests) + 1);
   FRequests[High(FRequests)] := Copy(Messages);
-  if AvoidsReasoning then FSummaryLimit := MaxReplyTokens;
+  if AvoidsReasoning and IsSingleRequest then FSummaryLimit := MaxReplyTokens;
   if (FContextLength > 0) and (CountTokens(Messages) >= FContextLength) then
   begin
     Result.Text := '';
@@ -2211,6 +2213,7 @@ begin
   FURL := URL;
   FHeaders := Headers.Text;
   FBody := Body;
+  Insert(Body, FBodies, Length(FBodies));
   if FPostCount < Length(FAnswers) then Answer := FAnswers[FPostCount]
   else Answer := FAnswers[High(FAnswers)];
   Inc(FPostCount);
@@ -2259,6 +2262,7 @@ begin
   Streamed := TNCTextCollector.Create();
   Backend.MaxReplyTokens := MaxReplyTokens;
   Backend.AvoidsReasoning := MaxReplyTokens > 0;
+  Backend.IsSingleRequest := MaxReplyTokens > 0;
   try
     try
       Result.Reply := Backend.Generate(Messages, [csRunCodeClose,
@@ -2274,6 +2278,8 @@ begin
     Result.PostCount := Transport.FPostCount;
     Result.HasEndedEarly := Transport.FHasEndedEarly;
     Result.InputTokens := Backend.InputTokens;
+    Result.CachedTokens := Backend.CachedTokens;
+    Result.CacheWriteTokens := Backend.CacheWriteTokens;
     Result.OutputTokens := Backend.OutputTokens;
   finally
     Streamed.Free;
@@ -2375,8 +2381,8 @@ begin
       (ProviderRun.Reply.StopReason = nsrEndOfReply) and
       (ProviderRun.Streamed = ProviderRun.Reply.Text), 'openai: recorded stream');
   end;
-  Check((ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5),
-    'openai: token counts');
+  Check((ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5) and
+    (ProviderRun.CachedTokens = 0), 'openai: token counts');
   Check((ProviderRun.URL = 'https://api.openai.com/v1/chat/completions') and
     (Pos('Authorization: Bearer ' + csTestKey, ProviderRun.Headers) > 0) and
     (Pos(csTestKey, ProviderRun.Body) = 0), 'openai: address and key');
@@ -2391,6 +2397,11 @@ begin
     'openai: the token counts are the only field nobody asked for');
   Request.Free;
 
+  ProviderRun := RunProvider(Options, Messages, [csStart + 'data: {"choices":[],' +
+    '"usage":{"prompt_tokens":2000,"completion_tokens":5,"prompt_tokens_details":' +
+    '{"cached_tokens":1920}}}'#10#10'data: [DONE]'#10#10]);
+  Check((ProviderRun.InputTokens = 2000) and (ProviderRun.CachedTokens = 1920) and
+    (ProviderRun.CacheWriteTokens = 0), 'openai: cached tokens');
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIEnd('stop')], 7, 40);
   Check((Pos('"max_completion_tokens" : 40', ProviderRun.Body) > 0) and
     (Pos('reasoning_effort', ProviderRun.Body) = 0),
@@ -2499,9 +2510,9 @@ begin
   Request := GetJSON(ProviderRun.Body);
   Check((JSONText(Request, 'model') = 'claude-opus-5-6') and
     (JSONText(Request, 'output_config.effort') = 'medium') and
-    (JSONCount(Request, 'max_tokens', 0) = 128000) and (Request.Count = 6),
+    (JSONCount(Request, 'max_tokens', 0) = 128000) and (Request.Count = 7),
     'anthropic: default model, effort and token limit');
-  Check((JSONText(Request, 'system') = 'sys') and
+  Check((JSONText(Request, 'system[0].text') = 'sys') and
     (Request.FindPath('messages').Count = 3) and
     (JSONText(Request, 'messages[0].role') = 'user') and
     (JSONText(Request, 'messages[0].content') = 'one' + LineEnding + LineEnding +
@@ -2514,6 +2525,8 @@ begin
   Request := GetJSON(ProviderRun.Body);
   Check((JSONText(Request, 'output_config.effort') = 'low') and
     (JSONCount(Request, 'max_tokens', 0) = 40), 'anthropic: a short reply with low effort');
+  Check((Pos('cache_control', ProviderRun.Body) = 0) and
+    (JSONText(Request, 'system') = 'sys'), 'anthropic: a single request is not cached');
   Request.Free;
 
   Options.Effort := 'low';
@@ -2541,6 +2554,19 @@ begin
     'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}')]);
   Check((ProviderRun.Error = 'anthropic: error during the reply: Overloaded') and
     (ProviderRun.PostCount = 1), 'anthropic: error during the reply');
+  ProviderRun := RunProvider(Options, Messages, ['200||' + AnthropicEvent(
+    'message_start', ', "message": {"usage": {"input_tokens": 9,' +
+    ' "cache_read_input_tokens": 100, "cache_creation_input_tokens": null}}') +
+    AnthropicEvent('error', ', "error": {"type": "overloaded_error"}'),
+    StreamStart + StreamEnd('end_turn')]);
+  Check((ProviderRun.InputTokens = 25) and (ProviderRun.CachedTokens = 0),
+    'anthropic: a retry does not add the counts of the failed request');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + AnthropicEvent(
+    'message_delta', ', "usage": {"input_tokens": 30, "cache_read_input_tokens": 400,' +
+    ' "cache_creation_input_tokens": 50, "output_tokens": 6}') +
+    AnthropicEvent('message_stop', '')]);
+  Check((ProviderRun.InputTokens = 480) and (ProviderRun.CachedTokens = 400) and
+    (ProviderRun.CacheWriteTokens = 50), 'anthropic: counts at the end of the stream');
   ProviderRun := RunProvider(Options, Messages, ['200||' + AnthropicEvent(
     'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}'),
     StreamStart + StreamEnd('end_turn')]);
@@ -2637,6 +2663,16 @@ begin
   Options.ContextLength := 1;
   Check(Pos('--context-length needs', CompleteProviderOptions(Options)) = 1,
     'local: --context-length is refused');
+  Options := TestOptions(npAnthropic);
+  Check(Options.PromptCache = csPromptCacheOn, 'anthropic: the prompt cache is on');
+  Options.PromptCache := '5m';
+  Check(Pos('--prompt-cache takes', CompleteProviderOptions(Options)) = 1,
+    'unknown --prompt-cache');
+  Options := TestOptions(npOpenAI);
+  Check(Options.PromptCache = '', 'openai: no prompt cache option');
+  Options.PromptCache := csPromptCacheOff;
+  Check(Pos('--prompt-cache needs', CompleteProviderOptions(Options)) = 1,
+    'openai: --prompt-cache is refused');
   Options := TestOptions(npAnthropic);
   Options.HasTemperature := true;
   Check(Pos('--temperature', CompleteProviderOptions(Options)) > 0,
@@ -3397,7 +3433,8 @@ begin
       (Pos('0007', Session.Content(High(Session.FLoop.Messages) - 1)) > 0),
       'a note stands for the steps, and the last output is there');
     Check((Backend.FSummaryLimit = Trunc(Backend.FContextLength * csSummaryFraction)) and
-      not Backend.AvoidsReasoning and (Backend.MaxReplyTokens = 0),
+      not Backend.AvoidsReasoning and not Backend.IsSingleRequest and
+      (Backend.MaxReplyTokens = 0),
       'limits of a summary request');
 
     // Not even the last step fits.
@@ -3973,9 +4010,11 @@ const
     ' "sys" }, { "role" : "user", "content" : "one" }, { "role" : "user", "content" :' +
     ' "two" }, { "role" : "assistant", "content" : "three" }] }';
   csAnthropicBody = '{ "model" : "test-model", "stream" : true, "max_tokens" : 128000,' +
-    ' "output_config" : { "effort" : "medium" }, "messages" : [{ "role" : "user",' +
-    ' "content" : "one\n\ntwo" }, { "role" : "assistant", "content" : "three" }],' +
-    ' "system" : "sys" }';
+    ' "output_config" : { "effort" : "medium" }, %s"messages" : [{ "role" : "user",' +
+    ' "content" : "one\n\ntwo" }, { "role" : "assistant", "content" : "three" }] }';
+  csCachedFields = '"cache_control" : { "type" : "ephemeral"%0:s }, "system" :' +
+    ' [{ "type" : "text", "text" : "sys", "cache_control" : { "type" : "ephemeral"%0:s' +
+    ' } }], ';
 var
   Messages: TNCMessages;
   Options: TNCProviderOptions;
@@ -3990,8 +4029,79 @@ begin
     'openai: the body without pictures');
   Options := TestOptions(npAnthropic);
   Options.Model := 'test-model';
-  Check(RunProvider(Options, Messages, ['400||{}']).Body = csAnthropicBody,
-    'anthropic: the body without pictures');
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    [Format(csCachedFields, [''])]), 'anthropic: the body without pictures');
+  Options.PromptCache := csPromptCacheHour;
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    [Format(csCachedFields, [', "ttl" : "1h"'])]), 'anthropic: --prompt-cache 1h');
+  Options.PromptCache := csPromptCacheOff;
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    ['"system" : "sys", ']), 'anthropic: --prompt-cache off');
+end;
+
+// Each request of a conversation starts with the one before it, up to the end of its
+// last message: that is where the cache of the provider ends.
+procedure TestPromptCache();
+const
+  csCommand = '<runcode>echo step</runcode>';
+var
+  Session: TNCScriptedSession;
+  Transport: TNCRecordedTransport;
+  Shown: string;
+
+  function Answer(const Text: string; InputTokens, CachedTokens,
+    CacheWriteTokens: integer): string;
+  begin
+    Result := '200||' + AnthropicEvent('message_start', Format(', "message": {"usage":' +
+      ' {"input_tokens": %d, "cache_read_input_tokens": %d,' +
+      ' "cache_creation_input_tokens": %d, "output_tokens": 1}}', [InputTokens,
+      CachedTokens, CacheWriteTokens])) +
+      AnthropicDelta('"type": "text_delta", "text": "' + Text + '"') +
+      AnthropicEvent('message_delta', ', "delta": {"stop_reason": "end_turn"},' +
+      ' "usage": {"output_tokens": 10}') + AnthropicEvent('message_stop', '');
+  end;
+
+  // Whether the request Later goes on where the request Earlier ended.
+  function GoesOn(Earlier, Later: integer): boolean;
+  var
+    Prefix: string;
+  begin
+    Prefix := TrimRightSet(Transport.FBodies[Earlier], [' ', ']', '}']);
+    Result := (Length(Transport.FBodies[Later]) > Length(Transport.FBodies[Earlier])) and
+      AnsiStartsStr(Prefix, Transport.FBodies[Later]) and
+      (Pos('"cache_control"', Prefix) > 0);
+  end;
+
+begin
+  // The third reply gets a reminder, and the fourth confirms it.
+  Transport := TNCRecordedTransport.Create([Answer(csCommand, 3, 0, 2000),
+    Answer(csCommand, 4, 2000, 100), Answer('All done.', 5, 2100, 100),
+    Answer(csPreviousAnswerTag, 6, 2200, 100),
+    Answer('<final_answer>ok</final_answer>', 7, 2100, 200)], 50);
+  Session := TNCScriptedSession.Create([], CreateProviderBackend(
+    TestOptions(npAnthropic), Transport));
+  try
+    Shown := Session.Take('one');
+    Check(Pos('| Steps: 4 | In: 18 | Cached: 6,300 | Cache write: 2,300 | Out: 40 |' +
+      ' Total: 8,658 |', Shown) > 0, 'cached tokens of a turn: ' + Shown);
+    Check(Session.FLoop.FinalAnswer = 'All done.', 'cache: the turn is confirmed');
+    Session.Take('two');
+    Check((Length(Transport.FBodies) = 5) and GoesOn(0, 1) and GoesOn(1, 2) and
+      GoesOn(2, 3), 'each step starts with the request before it');
+    // The reminder and the confirmation are gone, and the reply before them changed.
+    Check(GoesOn(2, 4) and not GoesOn(3, 4),
+      'the next turn starts with the last request before a reminder');
+    Check(Session.FLoop.ContextTokens() > 2307,
+      'the context counts the cached tokens');
+    Shown := Session.Take('/show-stats');
+    Check((Pos('Cached tokens       8,400', Shown) > 0) and
+      (Pos('Cache write tokens  2,500', Shown) > 0) and
+      (Pos('Input tokens        25', Shown) > 0), 'cached tokens of a session: ' + Shown);
+    Check(Pos('Prompt cache        on', Session.Take('/show-config')) > 0,
+      '/show-config: prompt cache');
+  finally
+    Session.Free;
+  end;
 end;
 
 procedure TestPictureRequests(const Folder: string);
@@ -4864,6 +4974,7 @@ begin
   TestInTemporaryFolder(@TestInstructions);
   TestPicturesOfOldSteps();
   TestPlainRequests();
+  TestPromptCache();
   TestInTemporaryFolder(@TestLocalPictures);
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);

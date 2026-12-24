@@ -101,6 +101,7 @@ type
     Model: string;
     Key: string;        // '' sends none
     Effort: string;     // '' sends none
+    PromptCache: string; // one of csPromptCacheNames; '' for a provider without it
     MaxTokens: integer; // 0 = not set by the user
     HasTemperature: boolean;
     Temperature: double;
@@ -815,6 +816,8 @@ var
   ErrorMessage: string;
 begin
   FInputTokens := 0;
+  FCachedTokens := 0;
+  FCacheWriteTokens := 0;
   FOutputTokens := 0;
   Request := BuildRequest(Messages);
   try

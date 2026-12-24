@@ -207,6 +207,9 @@ begin
   WriteLn('                        openai: sent only when given), or ', csOmittedEffort,
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
+  WriteLn('  --prompt-cache on|1h|off  anthropic: the server keeps the conversation for');
+  WriteLn('                        5 minutes (on, the default) or an hour after each');
+  WriteLn('                        request, so that the next one costs less');
   WriteLn('  --pictures on|off     send the pictures that ', csShowToolName, ' shows to the model');
   WriteLn('                        (default: anthropic and local vision checkpoints on,');
   WriteLn('                        openai off)');
@@ -298,6 +301,8 @@ begin
       Options.Provider.ContextLength := TakePositiveInteger()
     else if Flag = '--effort' then
       Options.Provider.Effort := LowerCase(TakeValue())
+    else if Flag = '--prompt-cache' then
+      Options.Provider.PromptCache := LowerCase(TakeValue())
     else if Flag = '--max-new-tokens' then
     begin
       Options.HasMaxNewTokens := true; // ParseArgs reads the value

@@ -695,7 +695,7 @@ end;
 procedure TNCListener.RunTask(const Task: string);
 var
   TurnResult: TNCTurnResult;
-  Failure, RunName: string;
+  Failure, RunName, CachedText: string;
   StartTime: QWord;
 begin
   RunName := 'Run ' + IntToStr(FRunNumber);
@@ -748,9 +748,12 @@ begin
     '; ' + csNotDeliveredAgain + ' Waiting for messages.');
   end;
   FStatus.AddRun(FAgentLoop.TurnInputTokens, FAgentLoop.TurnOutputTokens);
-  PrintLine(Format('%s: %d steps, %.1f s, %d input tokens, %d output tokens', [RunName,
+  CachedText := '';
+  if FAgentLoop.TurnCachedTokens > 0 then
+    CachedText := Format(' (%d of them cached)', [FAgentLoop.TurnCachedTokens]);
+  PrintLine(Format('%s: %d steps, %.1f s, %d input tokens%s, %d output tokens', [RunName,
     FAgentLoop.TurnSteps, (GetTickCount64() - StartTime) / 1000,
-    FAgentLoop.TurnInputTokens, FAgentLoop.TurnOutputTokens]));
+    FAgentLoop.TurnInputTokens, CachedText, FAgentLoop.TurnOutputTokens]));
 end;
 
 function TNCListener.HasSpentBudget(): boolean;

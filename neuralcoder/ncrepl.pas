@@ -77,6 +77,8 @@ type
     procedure PrintStats();
     procedure PrintConfig();
     procedure PrintTurnSummary(Seconds: double);
+    // Adds the tokens of the last turn to FStats.
+    procedure CountTokens();
     function ProviderName(): string;
     function ModelName(): string;
     // '45%' of the context length, or the tokens when it is unknown.
@@ -123,8 +125,9 @@ function LoadInstructions(const Directory: string; out Notice: string): string;
 // The percentage, with UseStyles green, yellow from csContextWarnPercent on and red
 // from csContextAlertPercent on.
 function ContextPercentText(Percent: integer; UseStyles: boolean): string;
-// 'Steps: 3 | In: 1,200 | Out: 80 | Total: 1,280' for the last turn of AgentLoop,
-// without the tokens when the backend reported none.
+// 'Steps: 3 | In: 200 | Cached: 900 | Cache write: 100 | Out: 80 | Total: 1,280' for
+// the last turn of AgentLoop, without the tokens when the backend reported none. In is
+// the input outside of the prompt cache; a cache count of 0 is left out.
 function TurnUsage(AgentLoop: TNCAgentLoop): string;
 // Why a turn ended without an answer, '' for ntrAnswered.
 function TurnProblem(AgentLoop: TNCAgentLoop; TurnResult: TNCTurnResult): string;
@@ -311,10 +314,18 @@ end;
 function TurnUsage(AgentLoop: TNCAgentLoop): string;
 begin
   Result := 'Steps: ' + IntToStr(AgentLoop.TurnSteps);
-  if AgentLoop.TurnInputTokens + AgentLoop.TurnOutputTokens > 0 then
-    Result := Result + ' | In: ' + WithThousands(AgentLoop.TurnInputTokens) +
-      ' | Out: ' + WithThousands(AgentLoop.TurnOutputTokens) + ' | Total: ' +
-      WithThousands(AgentLoop.TurnInputTokens + AgentLoop.TurnOutputTokens);
+  with AgentLoop do
+  begin
+    if TurnInputTokens + TurnOutputTokens = 0 then exit;
+    Result := Result + ' | In: ' + WithThousands(TurnInputTokens - TurnCachedTokens -
+      TurnCacheWriteTokens);
+    if TurnCachedTokens > 0 then
+      Result := Result + ' | Cached: ' + WithThousands(TurnCachedTokens);
+    if TurnCacheWriteTokens > 0 then
+      Result := Result + ' | Cache write: ' + WithThousands(TurnCacheWriteTokens);
+    Result := Result + ' | Out: ' + WithThousands(TurnOutputTokens) + ' | Total: ' +
+      WithThousands(TurnInputTokens + TurnOutputTokens);
+  end;
 end;
 
 function OnOff(Value: boolean): string;
@@ -449,7 +460,12 @@ begin
   PrintSetting('Total time', Format('%.1fs', [FStats.Seconds]));
   if TotalTokens > 0 then
   begin
-    PrintSetting('Input tokens', WithThousands(FStats.InputTokens));
+    PrintSetting('Input tokens', WithThousands(FStats.InputTokens -
+      FStats.CachedTokens - FStats.CacheWriteTokens));
+    if FStats.CachedTokens > 0 then
+      PrintSetting('Cached tokens', WithThousands(FStats.CachedTokens));
+    if FStats.CacheWriteTokens > 0 then
+      PrintSetting('Cache write tokens', WithThousands(FStats.CacheWriteTokens));
     PrintSetting('Output tokens', WithThousands(FStats.OutputTokens));
     PrintSetting('Total tokens', WithThousands(TotalTokens));
   end;
@@ -480,6 +496,8 @@ begin
     PrintSetting('Endpoint', Options.Endpoint);
     PrintSetting('API key', MaskSecret(Options.Key));
     PrintSetting('Effort', IfThen(Options.Effort = '', '(not sent)', Options.Effort));
+    if Options.PromptCache <> '' then
+      PrintSetting('Prompt cache', Options.PromptCache);
     if (Options.MaxTokens = 0) and (Options.Provider = npAnthropic) then
       Options.MaxTokens := csAnthropicMaxTokens;
     PrintSetting('Max new tokens', IfThen(Options.MaxTokens = 0, '(not sent)',
@@ -502,6 +520,14 @@ begin
   for Folder in FAgentLoop.MessageSettings.Folders do
     PrintSetting('Message folder', Folder.Path);
   PrintSetting('Instructions', IfThen(FInstructions = '', 'none', 'loaded'));
+end;
+
+procedure TNCRepl.CountTokens();
+begin
+  Inc(FStats.InputTokens, FAgentLoop.TurnInputTokens);
+  Inc(FStats.CachedTokens, FAgentLoop.TurnCachedTokens);
+  Inc(FStats.CacheWriteTokens, FAgentLoop.TurnCacheWriteTokens);
+  Inc(FStats.OutputTokens, FAgentLoop.TurnOutputTokens);
 end;
 
 procedure TNCRepl.PrintTurnSummary(Seconds: double);
@@ -586,8 +612,7 @@ begin
   Seconds := (GetTickCount64() - StartTime) / 1000;
   Inc(FStats.Turns);
   FStats.Seconds := FStats.Seconds + Seconds;
-  Inc(FStats.InputTokens, FAgentLoop.TurnInputTokens);
-  Inc(FStats.OutputTokens, FAgentLoop.TurnOutputTokens);
+  CountTokens();
   FTerminal.PrintText(LineEnding);
   if Failure <> '' then PrintLine(Failure)
   else
@@ -671,8 +696,7 @@ begin
   finally
     EndInterruptible();
   end;
-  Inc(FStats.InputTokens, FAgentLoop.TurnInputTokens);
-  Inc(FStats.OutputTokens, FAgentLoop.TurnOutputTokens);
+  CountTokens();
   if not IsWorthIt then
     PrintLine('Nothing to summarise: the first task and the recent steps stay as' +
       ' they are, and there is too little between them.');

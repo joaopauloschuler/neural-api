@@ -32,6 +32,29 @@ NeuralCoder --provider anthropic
 stderr about its steps and its input and output tokens; otherwise an interactive session
 starts. `--help` lists all options.
 
+## Prompt cache and token counts
+
+Each step sends the whole conversation again. For `--provider anthropic`, NeuralCoder asks
+the server to cache it, so that a step pays the full price only for what is new.
+
+- `--prompt-cache on` (default): the cache lasts 5 minutes from the last request. Writing
+  to it costs 1.25 times the input price, reading a tenth or less.
+- `--prompt-cache 1h`: it lasts an hour, and writing costs twice the input price. For
+  sessions with long pauses between the tasks.
+- `--prompt-cache off`: for a server that refuses the `cache_control` fields.
+
+A short conversation is not cached: the shortest one is 512 to 4096 tokens, by model. After
+`/cd`, `/model`, a reduction of the context or a change of the pictures, the next
+request writes at least a part of the conversation to the cache again.
+
+```
+Steps: 4 | In: 2,100 | Cached: 18,300 | Cache write: 1,900 | Out: 810 | Total: 23,110
+```
+
+`In` is the input outside of the cache, `Cached` was read from it and `Cache write` written
+to it. `Total` is the sum of all four: the tokens processed, not their price. A cache
+count of 0 is left out. `Cached` also appears for an OpenAI-style server that reports it.
+
 ## Tags of the model
 
 | Tag | Effect |
@@ -237,7 +260,7 @@ folder only.
 | `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
 | `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
 | `NEURALCODER_MESSAGE_POLL_SECONDS` | how often a listener looks for messages, default 60 |
-| `NEURALCODER_MAX_SESSION_TOKENS` | input and output tokens after which a listener ends; unset or 0 for no limit |
+| `NEURALCODER_MAX_SESSION_TOKENS` | input (also cached) and output tokens after which a listener ends; unset or 0 for no limit |
 | `NEURALCODER_MAX_GROUP_MEMBERS` | agents that this one may have running at one time, default 9; 0 for none |
 | `NEURALCODER_MEMBER_ARGUMENTS` | arguments of NeuralCoder for the agents of `ncmsg start`, one per line; NeuralCoder sets it for its commands |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |

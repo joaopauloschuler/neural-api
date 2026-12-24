@@ -75,9 +75,10 @@ type
   private
     FStopCheck: TNCStopCheck;
     FMaxReplyTokens: integer;
-    FAvoidsReasoning: boolean;
+    FAvoidsReasoning, FIsSingleRequest: boolean;
   protected
     FInputTokens, FOutputTokens: integer;
+    FCachedTokens, FCacheWriteTokens: integer;
   public
     // For Generate, which asks it often and ends the reply early once true.
     function StopRequested(): boolean;
@@ -99,8 +100,15 @@ type
     property MaxReplyTokens: integer read FMaxReplyTokens write FMaxReplyTokens;
     // Asks for no reasoning, or for little of it where it cannot be turned off.
     property AvoidsReasoning: boolean read FAvoidsReasoning write FAvoidsReasoning;
+    // The agent loop sets it for a request that no later one continues, so that
+    // nobody pays for a place in the prompt cache of the provider.
+    property IsSingleRequest: boolean read FIsSingleRequest write FIsSingleRequest;
     // Tokens of the last reply, 0 when the backend does not report them.
+    // InputTokens is the whole input, with the two parts below.
     property InputTokens: integer read FInputTokens;
+    // Read from the prompt cache of the provider, and written to it.
+    property CachedTokens: integer read FCachedTokens;
+    property CacheWriteTokens: integer read FCacheWriteTokens;
     property OutputTokens: integer read FOutputTokens;
   end;
 
