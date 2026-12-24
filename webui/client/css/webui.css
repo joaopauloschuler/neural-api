@@ -1853,6 +1853,7 @@ h4[tabindex="-1"]:focus {
 /* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
 .coder-card-path,
 .coder-card-pictures,
+.coder-diff-text,
 .coder-card [data-field="content"] {
   direction: ltr;
   unicode-bidi: bidi-override;
@@ -1882,6 +1883,60 @@ h4[tabindex="-1"]:focus {
 .coder-card-failure,
 .coder-note.coder-card-failure {
   color: var(--bs-danger-text-emphasis);
+}
+
+.coder-card-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.875rem;
+}
+
+.coder-diff {
+  padding: 0.5rem 0;
+  font-family: var(--bs-font-monospace);
+  font-size: 0.875rem;
+}
+
+.coder-diff-row {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  padding: 0 1rem;
+}
+
+.coder-diff-row[data-change="removed"] {
+  background: var(--bs-danger-bg-subtle);
+}
+
+.coder-diff-row[data-change="added"] {
+  background: var(--bs-success-bg-subtle);
+}
+
+.coder-diff-sign {
+  white-space: pre;
+}
+
+/* Blanks at the end of a wrapped line go on in the next one instead of past the edge. */
+.coder-diff-text {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+
+.coder-diff-note {
+  grid-column: 2;
+  color: var(--bs-secondary-color);
+  font-family: var(--bs-body-font-family);
+  font-style: italic;
+}
+
+.coder-diff-show {
+  margin: 0.25rem 0.5rem;
+  color: var(--bs-link-color);
+  font-family: var(--bs-body-font-family);
 }
 
 /* A control or invisible character, written as its code. */
@@ -4991,9 +5046,38 @@ button.transcript-cue .transcript-cue-time {
 }
 
 .classify-picture {
+  position: relative;
   width: 8rem;
   height: 8rem;
+  overflow: hidden;
   border-radius: 0.5rem;
+}
+
+.classify-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* With a map (classify-explanation.js) the box has the picture's shape, so the canvas covers exactly the picture. */
+.classify-picture.is-mapped {
+  width: min(100%, 20rem, 20rem * var(--picture-ratio));
+  height: auto;
+  aspect-ratio: var(--picture-ratio);
+}
+
+#classify-map {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.6;
+}
+
+.classify-explanation {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
 }
 
 .classify-answer-text {
@@ -5053,7 +5137,7 @@ button.transcript-cue .transcript-cue-time {
   margin-top: 0.4rem;
 }
 
-.classify-picture,
+.classify-picture img,
 .classify-gallery .image-card-open img {
   object-fit: contain;
 }

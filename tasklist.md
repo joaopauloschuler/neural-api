@@ -1958,6 +1958,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Coder: approving a file for a named pipe that no program reads makes
+      `WriteTextFile` (`neuralcoder/ncfiles.pas`) wait in the open. Stop does
+      not end the turn, and the server cannot take another task.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -1969,6 +1972,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
+- [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
+      draws all rows at once, so replacing a file of about 100,000 lines
+      freezes the page for several seconds. A line whose only change is a
+      look-alike letter (Latin and Cyrillic "a") or a differently composed
+      accent is shown as removed and added, without a mark on the letter.
+- [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
+      at 400 px width the picture is above the button, so the map can appear
+      outside the visible part of the page.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.

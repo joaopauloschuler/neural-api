@@ -48,7 +48,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
-  uwebuinetworks, uwebuicoder, ncbackend, neuralthread, md5,
+  uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -5888,6 +5888,151 @@ function RunWebUISelfTest(): integer;
       Server.Start('speech');
     end;
 
+    {$IFDEF UNIX}
+    // What a file request says about its target, and what it does when that changed.
+    procedure TargetChecks();
+    const
+      csChangedText = 'the file changed while this waited for approval. Read it' +
+        ' again, then save.';
+
+      // Asks for 'new' in FileName; the four target fields, or the state on failure.
+      function Propose(const Tag, FileName: string): string;
+      var
+        Approval: TJSONObject;
+      begin
+        if not RunScript(['<' + Tag + ' filename="' + FileName + '">new</' + Tag +
+          '>', csAnswerReply], 'waiting_for_approval') then
+          exit('no request');
+        Approval := Snapshot.Objects['approval'];
+        Result := Approval.Find('target_state').AsJSON + ' ' +
+          Approval.Find('target_size').AsJSON + ' ' +
+          Approval.Find('old_text').AsJSON + ' ' +
+          Approval.Find('old_text_problem').AsJSON;
+      end;
+
+      // Answers the request; the result of the file event and its error.
+      function Finish(const Approve: string): string;
+      begin
+        if (Answer(PendingId(), Approve) <> '200') or not WaitForCoder('idle') then
+          exit('no end');
+        Result := LastEvent('file').Get('result', '');
+        if Result = 'failed' then
+          Result := LastEvent('file').Get('error', '') + '|' +
+            LastEvent('ended').Get('result', '');
+      end;
+
+      procedure CheckTarget(const Tag, FileName, Expected, Name: string);
+      var
+        Fields: string;
+      begin
+        Fields := Propose(Tag, FileName);
+        Check((Fields = Expected) and (Finish('false') = 'not_approved'),
+          'coder: a request for ' + Name + ' says so: ' + Copy(Fields, 1, 200));
+      end;
+
+    var
+      Fields, OldText: string;
+    begin
+      CheckTarget('savetofile', 'none/new.txt', '"new" null null null',
+        'a file in a folder that does not exist');
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      Fields := Propose('savetofile', 'old.txt');
+      Check((Fields = '"exists" 3 "old" null') and
+        (LastEvent('approval').Find('content') <> nil) and
+        (LastEvent('approval').Find('old_text') = nil) and
+        (LastEvent('approval').Find('target_state') = nil) and
+        (Finish('true') = 'done') and (FileBytes(WorkFolder + '/old.txt') = 'new'),
+        'coder: a save shows the old text, but not in the event log, and is' +
+        ' written: ' + Fields);
+      CheckTarget('appendtofile', 'old.txt', '"exists" 3 null null',
+        'adding to a file');
+      SaveBytes(WorkFolder + '/old.txt', '');
+      CheckTarget('savetofile', 'old.txt', '"exists" 0 "" null', 'an empty file');
+      OldText := StringOfChar('x', csMaxOldTextBytes);
+      SaveBytes(WorkFolder + '/old.txt', OldText);
+      CheckTarget('savetofile', 'old.txt', Format('"exists" %d "%s" null',
+        [csMaxOldTextBytes, OldText]), 'the largest file it shows');
+      SaveBytes(WorkFolder + '/old.txt', OldText + 'x');
+      CheckTarget('savetofile', 'old.txt', Format('"exists" %d null "too_large"',
+        [csMaxOldTextBytes + 1]), 'a file above that size');
+      SaveBytes(WorkFolder + '/old.txt', #$EF#$BB#$BF'"\'#13#10#1#$C3#$A9);
+      Propose('savetofile', 'old.txt');
+      OldText := Snapshot.Objects['approval'].Get('old_text', '');
+      Check((OldText = FileBytes(WorkFolder + '/old.txt')) and
+        (Finish('false') = 'not_approved'), 'coder: the old text keeps its byte' +
+        ' order mark, line ends, control characters and accents');
+      SaveBytes(WorkFolder + '/old.txt', 'a'#$FF);
+      CheckTarget('savetofile', 'old.txt', '"exists" 2 null "not_text"',
+        'a file that is not UTF-8');
+      SaveBytes(WorkFolder + '/old.txt', 'a'#0);
+      CheckTarget('savetofile', 'old.txt', '"exists" 2 null "not_text"',
+        'a file with a NUL byte');
+      ForceDirectories(WorkFolder + '/folder');
+      CheckTarget('savetofile', 'folder', '"unreadable" null null "unreadable"',
+        'a folder');
+      CheckTarget('savetofile', '/dev/zero', '"unreadable" null null "unreadable"',
+        'a device');
+      Check(FpMkfifo(WorkFolder + '/pipe', &600) = 0, 'coder: makes a pipe');
+      CheckTarget('savetofile', 'pipe', '"unreadable" null null "unreadable"',
+        'a pipe without a writer');
+      CheckTarget('appendtofile', 'pipe', '"unreadable" null null null',
+        'adding to a pipe');
+
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      fpSymlink('old.txt', PChar(WorkFolder + '/link'));
+      Fields := Propose('savetofile', 'link');
+      Check((Fields = '"exists" 3 "old" null') and
+        (Snapshot.Objects['approval'].Get('write_target', '') =
+        ExpandFileName(WorkFolder + '/old.txt')) and (Finish('true') = 'done') and
+        (FileBytes(WorkFolder + '/old.txt') = 'new'),
+        'coder: behind a symbolic link the request is about the file it leads to: ' +
+        Fields);
+
+      Propose('savetofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'two');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        (FileBytes(WorkFolder + '/old.txt') = 'two'), 'coder: a file that changed' +
+        ' is not replaced, and the turn goes on: ' + Fields);
+      Propose('savetofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        not FileExists(WorkFolder + '/old.txt'),
+        'coder: a file that was deleted is not written: ' + Fields);
+      Propose('savetofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'one');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        (FileBytes(WorkFolder + '/old.txt') = 'one'),
+        'coder: a file that appeared is not replaced: ' + Fields);
+
+      Propose('appendtofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'one two ');
+      Fields := Finish('true');
+      Check((Fields = 'done') and
+        (FileBytes(WorkFolder + '/old.txt') = 'one two new'),
+        'coder: a file that grew is still added to: ' + Fields);
+      Propose('appendtofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        not FileExists(WorkFolder + '/old.txt'),
+        'coder: a deleted file is not added to: ' + Fields);
+
+      // The link leads to the same bytes: only the path tells.
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      SaveBytes(WorkFolder + '/other.txt', 'old');
+      Propose('savetofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      fpSymlink('other.txt', PChar(WorkFolder + '/old.txt'));
+      Fields := Finish('true');
+      Check((Pos('the path leads to another place', Fields) = 1) and
+        (FileBytes(WorkFolder + '/other.txt') = 'old'), 'coder: a symbolic link in' +
+        ' the place of the file is not followed: ' + Fields);
+    end;
+    {$ENDIF}
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -6089,6 +6234,8 @@ function RunWebUISelfTest(): integer;
       Check(IsSeen and (LastEvent('file').Get('result', '') = 'done') and
         (LastEvent('file').Get('file_size', 0) = 3), 'coder: a file with a NUL' +
         ' byte is asked for and written');
+
+      TargetChecks();
 
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
@@ -16534,8 +16681,7 @@ function RunWebUISelfTest(): integer;
           (JobResult() <> nil);
       end;
 
-      // The map of the class NamePos in this process, 0..1, before any
-      // reduction in size.
+      // The map of the class NamePos in this process, reduced in size, 0..1.
       procedure ExpectMap(const Model, Png: string; IsAveraged: boolean);
       var
         NN: TNNet;
@@ -16569,6 +16715,9 @@ function RunWebUISelfTest(): integer;
             ViewMap.FlipX();
             Expected.Add(ViewMap);
           end;
+          ResizeImagePIL(Expected, Expected, Min(Expected.SizeX,
+            csWebUIExplanationMaxMapSide), Min(Expected.SizeY,
+            csWebUIExplanationMaxMapSide), irfBox);
           if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
         finally
           Input.Free;
@@ -16639,7 +16788,7 @@ function RunWebUISelfTest(): integer;
           ExpectMap(LateId, SidesPng(false), true);
           if not Explain(OutputId, CategoryNames[NamePos], 'done') then
             Problem := 'not done';
-          Problem := Problem + MapProblem(Expected, 64, 64, 2);
+          Problem := Problem + MapProblem(Expected, 32, 32, 2);
           Check((Problem = '') and (Server.JobObject.Get('kind', '') =
             csWebUIClassifyExplanationJobKind) and (JobResult().Get('output_id',
             '') = OutputId) and (JobResult().Get('category', '') =
@@ -16653,7 +16802,7 @@ function RunWebUISelfTest(): integer;
           Problem := '';
           if not Explain(MirroredId, CategoryNames[NamePos], 'done') then
             Problem := 'not done';
-          Problem := Problem + MapProblem(Mirrored, 64, 64, 2);
+          Problem := Problem + MapProblem(Mirrored, 32, 32, 2);
           Check(Problem = '', 'explanation: a mirrored picture gives the' +
             ' mirrored map of ' + CategoryNames[NamePos] + ': ' + Problem);
         end;
@@ -16664,8 +16813,8 @@ function RunWebUISelfTest(): integer;
           FirstAnswer) and (Pos('Loading', Phases) = 0), 'explanation: the' +
           ' model in the slot stays loaded and answers as before: ' + Phases);
 
-        // Not averaged, not square, and a map wider than the limit.
-        WideId := SmallDataset('Wide', ['red', 'blue'], 100, 40);
+        // Not averaged, not square, and only the width is above the limit.
+        WideId := SmallDataset('Wide', ['red', 'blue'], 100, 24);
         WideModelId := TrainedOn(WideId, ', "batch_size": 2, "flip": false,' +
           ' "layers": [{"kind": "convolution", "filters": 2},' +
           ' {"kind": "max_pool", "size": 4}]');
@@ -16674,12 +16823,9 @@ function RunWebUISelfTest(): integer;
         if not Explain(WideOutputId, 'blue', 'done') then Problem := 'not done';
         NamePos := 1;
         ExpectMap(WideModelId, SidesPng(false), false);
-        ResizeImagePIL(Expected, Expected, csWebUIExplanationMaxMapSide, 40, irfBox);
-        if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
-        Problem := Problem + MapProblem(Expected, csWebUIExplanationMaxMapSide,
-          40, 1);
-        Check(Problem = '', 'explanation: a map of 100 x 40 is averaged down to' +
-          ' 64 x 40, from one view: ' + Problem);
+        Problem := Problem + MapProblem(Expected, 32, 24, 1);
+        Check(Problem = '', 'explanation: a map of 100 x 24 is averaged down to' +
+          ' 32 x 24, from one view: ' + Problem);
 
         // The training holds the compute lane while the image is deleted.
         DeletedId := Classified(WideModelId, SidesPng(false));

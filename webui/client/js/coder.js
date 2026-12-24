@@ -23,9 +23,23 @@
   // In what is approved also the blanks and marks that look like a space or like
   // nothing (no-break space, variation selectors); prose may use them.
   var UNCLEAR_CHARS = new RegExp(HIDDEN_CHARS.source + '|(?! )\\p{Zs}|\\p{Default_Ignorable_Code_Point}|\\u{2800}', 'gu');
+  // In a changed line also tabs, which look like spaces.
+  var CHANGED_LINE_CHARS = new RegExp(UNCLEAR_CHARS.source + '|\\t', 'gu');
+  var EVERY_CHAR = /[^]/gu;
+  // Old lines times new lines, without the common start and end: up to here the
+  // page aligns them.
+  var DIFF_CELLS_MAX = 4000000;
+  var CONTEXT_LINES = 3;       // unchanged lines shown beside a change
   var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile)(\s[^>\n]*)?>/gi;
   var BACKTICK = '\x60';
   var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file' };
+  var APPROVE_LABELS = { runcode: 'Run', savetofile: 'Save file', appendtofile: 'Append' };
+  // Why a save shows no comparison (old_text_problem).
+  var NO_COMPARISON_TEXTS = {
+    too_large: 'No comparison: the existing file is larger than 128 KB.',
+    not_text: 'No comparison: the existing file is not UTF-8 text.',
+    unreadable: 'No comparison: the program could not read the existing file.'
+  };
   var ENDED_TEXTS = {
     step_limit: 'The task ended at the step limit. Send a message to go on.',
     context_full: 'This conversation is longer than the model can read. Press New task to start again.',
@@ -69,18 +83,18 @@
   }
 
   // Puts text into element as text nodes, each character of markedChars
-  // (HIDDEN_CHARS when left out) as a marked escape.
+  // (HIDDEN_CHARS when left out) as a marked escape, a tab as an arrow and the tab.
   function setMarkedText(element, text, markedChars) {
     var content = document.createDocumentFragment();
     var textStart = 0;
     text.replace(markedChars || HIDDEN_CHARS, function (character, position) {
       var mark = document.createElement('span');
       mark.className = 'coder-mark';
-      mark.textContent = escapeOf(character);
+      mark.textContent = character === '\t' ? '\u2192\t' : escapeOf(character);
       content.append(text.slice(textStart, position), mark);
       textStart = position + character.length;
       // A lone carriage return would draw over its line in a terminal: a new line here.
-      if (character === '\r' && text[textStart] !== '\n') {
+      if (character === '\r' && textStart < text.length && text[textStart] !== '\n') {
         content.append('\n');
       }
       return '';
@@ -92,6 +106,161 @@
   // Windows line ends are plain line breaks outside of what is approved.
   function withPlainLineEnds(text) {
     return text.replace(/\r\n/g, '\n');
+  }
+
+  function countText(count, singular) {
+    return count.toLocaleString('en-US') + ' ' + singular + (count === 1 ? '' : 's');
+  }
+
+  // ---------------------------------------------------------------- comparison
+
+  // {rows: [{change, line}], isAligned}: every line of both texts with its line
+  // feed, change "same", "removed" or "added". Not aligned: too many to compare.
+  function compareLines(oldText, newText) {
+    var oldLines = oldText.match(/[^\n]*\n|[^\n]+/g) || [];
+    var newLines = newText.match(/[^\n]*\n|[^\n]+/g) || [];
+    var start = 0;
+    var oldEnd = oldLines.length;
+    var newEnd = newLines.length;
+    while (start < oldEnd && start < newEnd && oldLines[start] === newLines[start]) {
+      start++;
+    }
+    while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+    var rows = [];
+    var added = [];
+
+    function addRow(change, line) {
+      rows.push({ change: change, line: line });
+    }
+
+    // Removed lines go to rows at once, so each change shows them first.
+    function endChange() {
+      added.forEach(addRow.bind(null, 'added'));
+      added = [];
+    }
+
+    var oldPos = start;
+    var newPos = start;
+    var rowSize = newEnd - start + 1;
+    var isAligned = (oldEnd - start) * (newEnd - start) <= DIFF_CELLS_MAX;
+    // Per pair of positions the longest common subsequence of the lines from there
+    // on. 16 bits hold it: the shorter side has at most 2,000 lines.
+    var commonCounts = new Uint16Array(isAligned ? (oldEnd - start + 1) * rowSize : 0);
+
+    function cellOf(oldIndex, newIndex) {
+      return (oldIndex - start) * rowSize + newIndex - start;
+    }
+
+    if (isAligned) {
+      for (var i = oldEnd - 1; i >= start; i--) {
+        for (var j = newEnd - 1; j >= start; j--) {
+          commonCounts[cellOf(i, j)] = oldLines[i] === newLines[j] ? commonCounts[cellOf(i + 1, j + 1)] + 1
+            : Math.max(commonCounts[cellOf(i + 1, j)], commonCounts[cellOf(i, j + 1)]);
+        }
+      }
+    }
+    oldLines.slice(0, start).forEach(addRow.bind(null, 'same'));
+    while (oldPos < oldEnd || newPos < newEnd) {
+      if (isAligned && oldPos < oldEnd && newPos < newEnd && oldLines[oldPos] === newLines[newPos]) {
+        endChange();
+        addRow('same', oldLines[oldPos]);
+        oldPos++;
+        newPos++;
+      } else if (oldPos < oldEnd && (!isAligned || newPos === newEnd ||
+          commonCounts[cellOf(oldPos + 1, newPos)] >= commonCounts[cellOf(oldPos, newPos + 1)])) {
+        addRow('removed', oldLines[oldPos++]);
+      } else {
+        added.push(newLines[newPos++]);
+      }
+    }
+    endChange();
+    oldLines.slice(oldEnd).forEach(addRow.bind(null, 'same'));
+    return { rows: rows, isAligned: isAligned };
+  }
+
+  function addSpan(parent, className, text, markedChars) {
+    var span = document.createElement('span');
+    span.className = className;
+    setMarkedText(span, text, markedChars);
+    parent.appendChild(span);
+    return span;
+  }
+
+  // One line of the comparison. In a changed line each blank at the end is marked too.
+  function comparisonRow(row) {
+    var element = document.createElement('div');
+    var hasLineEnd = row.line.endsWith('\n');
+    var text = hasLineEnd ? row.line.slice(0, -1) : row.line;
+    element.className = 'coder-diff-row';
+    element.setAttribute('data-change', row.change);
+    // Screen readers may leave out the signs.
+    if (row.change !== 'same') {
+      element.setAttribute('role', row.change === 'added' ? 'insertion' : 'deletion');
+    }
+    addSpan(element, 'coder-diff-sign', { same: ' ', removed: '-', added: '+' }[row.change]);
+    var shownText = addSpan(element, 'coder-diff-text', '');
+    if (row.change === 'same') {
+      setMarkedText(shownText, text, UNCLEAR_CHARS);
+      return element;
+    }
+    var blanksStart = text.length;
+    while (blanksStart > 0 && ' \t\r'.indexOf(text[blanksStart - 1]) >= 0) {
+      blanksStart--;
+    }
+    addSpan(shownText, '', text.slice(0, blanksStart), CHANGED_LINE_CHARS);
+    addSpan(shownText, '', text.slice(blanksStart), EVERY_CHAR);
+    if (!hasLineEnd) {
+      addSpan(element, 'coder-diff-note', 'No line end at the end of the file');
+    }
+    return element;
+  }
+
+  // Fills container; a button takes the place of unchanged lines away from a change.
+  function showComparison(container, rows) {
+    var content = document.createDocumentFragment();
+    var runStart = 0;
+
+    function rowsBetween(start, end) {
+      var part = document.createDocumentFragment();
+      rows.slice(start, end).forEach(function (row) {
+        part.appendChild(comparisonRow(row));
+      });
+      return part;
+    }
+
+    function addShowButton(start, end) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'text-button coder-diff-show';
+      button.textContent = 'Show ' + countText(end - start, 'unchanged line');
+      button.addEventListener('click', function () {
+        button.replaceWith(rowsBetween(start, end));
+        container.focus({ preventScroll: true });
+      });
+      content.appendChild(button);
+    }
+
+    while (runStart < rows.length) {
+      var runEnd = runStart + 1;
+      while (runEnd < rows.length && rows[runEnd].change === rows[runStart].change) {
+        runEnd++;
+      }
+      var hiddenStart = runStart === 0 ? 0 : runStart + CONTEXT_LINES;
+      var hiddenEnd = runEnd === rows.length ? runEnd : runEnd - CONTEXT_LINES;
+      // The button takes a line itself.
+      if (rows[runStart].change === 'same' && hiddenEnd - hiddenStart > 1) {
+        content.append(rowsBetween(runStart, hiddenStart));
+        addShowButton(hiddenStart, hiddenEnd);
+        content.append(rowsBetween(hiddenEnd, runEnd));
+      } else {
+        content.append(rowsBetween(runStart, runEnd));
+      }
+      runStart = runEnd;
+    }
+    container.replaceChildren(content);
   }
 
   // ---------------------------------------------------------------- replies
@@ -205,6 +374,68 @@
     setMarkedText(webui.field(target.element, 'content'), content || '', UNCLEAR_CHARS);
   }
 
+  // What is at the path of a waiting file now, from the approval of GET /api/coder.
+  function targetText(pending) {
+    if (pending.target_state === 'new') {
+      return 'New file.';
+    }
+    if (pending.target_state === 'unreadable') {
+      return 'Could not check what is there now.';
+    }
+    var sizeText = countText(pending.target_size, 'byte') + '.';
+    return pending.tag === 'appendtofile' ? 'Adds to the end of the existing file, ' + sizeText
+      : 'Replaces existing file, ' + sizeText;
+  }
+
+  // The sentence above the comparison, '' when the lines alone tell.
+  function comparisonText(oldText, newText, isAligned) {
+    if (oldText === newText) {
+      return 'This save changes nothing.';
+    }
+    if (oldText + '\n' === newText || oldText === newText + '\n') {
+      return 'Only the line end at the end of the file is ' + (newText.length > oldText.length ? 'added.' : 'removed.');
+    }
+    return isAligned ? '' : 'Too many lines to match: all old lines come first, then the new ones.';
+  }
+
+  // Says what the write replaces and shows the changes of a save first.
+  function showTarget(target, pending) {
+    var sentences = [targetText(pending)];
+    if (typeof pending.old_text === 'string') {
+      var comparison = compareLines(pending.old_text, pending.content);
+      showComparison(webui.field(target.element, 'changes'), comparison.rows);
+      sentences.push(comparisonText(pending.old_text, pending.content, comparison.isAligned));
+      bindViews(target);
+    } else if (pending.target_state === 'exists' && pending.old_text_problem) {
+      sentences.push(NO_COMPARISON_TEXTS[pending.old_text_problem]);
+    }
+    webui.field(target.element, 'target').hidden = false;
+    webui.fillFields(target.element, { 'target-text': sentences.filter(Boolean).join(' ') });
+  }
+
+  function bindViews(target) {
+    var views = webui.field(target.element, 'views');
+
+    function showView(view) {
+      webui.field(target.element, 'changes').hidden = view !== 'changes';
+      webui.field(target.element, 'content-block').hidden = view !== 'whole';
+      views.querySelectorAll('button').forEach(function (button) {
+        var isShown = button.getAttribute('data-view') === view;
+        button.setAttribute('aria-pressed', String(isShown));
+        button.classList.toggle('active', isShown);
+      });
+    }
+
+    views.hidden = false;
+    views.addEventListener('click', function (event) {
+      var button = event.target.closest('button');
+      if (button) {
+        showView(button.getAttribute('data-view'));
+      }
+    });
+    showView('changes');
+  }
+
   function setCardState(target, state, stateText) {
     target.element.setAttribute('data-state', state);
     webui.fillFields(target.element, { state: stateText || '' });
@@ -229,13 +460,17 @@
   }
 
   // The buttons belong to this request: they send the id the card was drawn
-  // with, and the server refuses an id that no longer waits.
-  function addApproval(event) {
+  // with, and the server refuses an id that no longer waits. pending is the request
+  // that waits now, or null.
+  function addApproval(event, pending) {
     if (event.tag === 'runcode' && card && card.tag === 'runcode' && card.approvalId === null) {
       setCardContent(card, event.content);
     } else {
       noteShown(event.tag, event.content);
       card = addCard(event.tag, event.content, event.write_target);
+      if (pending && pending.id === event.approval && pending.target_state) {
+        showTarget(card, pending);
+      }
     }
     var target = card;
     var approvalId = event.approval;
@@ -243,7 +478,7 @@
     var approveButton = target.element.querySelector('[data-action="approve"]');
     var rejectButton = target.element.querySelector('[data-action="reject"]');
     target.approvalId = approvalId;
-    approveButton.textContent = event.tag === 'runcode' ? 'Run' : 'Save file';
+    approveButton.textContent = APPROVE_LABELS[event.tag];
     setCardState(target, 'waiting', 'Waiting for your approval');
 
     function answer(isApproved) {
@@ -287,8 +522,7 @@
   }
 
   function fileResultText(event) {
-    var sizeText = event.file_size === null ? '' : event.file_size.toLocaleString('en-US') +
-      (event.file_size === 1 ? ' byte' : ' bytes');
+    var sizeText = event.file_size === null ? '' : countText(event.file_size, 'byte');
     switch (event.result) {
       case 'done':
         return event.tag === 'appendtofile' ? 'Appended, the file now has ' + sizeText : 'Saved, ' + sizeText;
@@ -522,7 +756,7 @@
     newEvents.forEach(function (event) {
       lastNumber = event.number;
       if (EVENT_HANDLERS[event.kind]) {
-        EVENT_HANDLERS[event.kind](event);
+        EVENT_HANDLERS[event.kind](event, next.approval);
       }
     });
     renderControls();

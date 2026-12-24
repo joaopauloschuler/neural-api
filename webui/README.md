@@ -26,8 +26,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   conversation to one file, without pictures and sounds, and **Restore
   chats…** adds them back in any browser.
 - **Coder**: give a chat model a coding task in one folder. It proposes
-  commands and files, and each waits for your approval. Off unless the program
-  is started with `--coder FOLDER`.
+  commands and files, and each waits for your approval; a file that replaces
+  another shows its changes line by line. Off unless the program is started
+  with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
@@ -75,7 +76,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   transparency, from documentation). An odd width or height loses one pixel.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
-  from scratch or continue a saved model.
+  from scratch or continue a saved model. **Why this answer?** shows on a
+  classified picture which areas raised the score of a class.
 - **Datasets** lists saved datasets and a catalogue of image, text and
   chat datasets. Use **Add a dataset** to register an absolute folder
   path on the server, upload a folder from your computer or look up a public

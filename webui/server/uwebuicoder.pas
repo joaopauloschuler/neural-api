@@ -39,7 +39,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralchathttp,
   uwebuijobs, uwebuihttp, uwebuicheckpoints, uwebuichat, uwebuisettings,
-  ncbackend, ncapproval, ncagent, nctools;
+  ncbackend, ncapproval, ncagent, ncfiles, nctools;
 
 const
   // The events kept for the page; the oldest go first.
@@ -114,12 +114,16 @@ type
   TWebUICoderApproval = class(TNCApproval)
   private
     FSession: TWebUICoderSession; // not owned
+    // What the last request for a file showed; only the turn's thread uses them.
+    FShownTarget: TNCTargetInfo;
+    FIsAppend: boolean;
   public
     constructor Create(ASession: TWebUICoderSession);
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; override;
     // JSON has no place for a byte that is not UTF-8: the card would hide it.
     function WriteProblem(const Content, WriteTarget: string): string; override;
+    function ChangeProblem(const WriteTarget: string): string; override;
   end;
 
   // The thread of one turn.
@@ -167,7 +171,9 @@ type
     procedure AnswerPending(IsApproved, IsStopped: boolean);
     function StateName(): string;
     procedure TakeAgentEvent(const Event: TNCAgentEvent);
-    function WaitForApproval(const TagType, Content, WriteTarget: string): boolean;
+    // Target is of a file tag, else ignored.
+    function WaitForApproval(const TagType, Content, WriteTarget: string;
+      const Target: TNCTargetInfo): boolean;
     procedure RunTask(const Task: string);
   public
     MaxEvents: integer;           // csWebUICoderMaxEvents; the selftest sets less
@@ -226,7 +232,7 @@ type
 implementation
 
 uses
-  neuralchatengine, neuralpretrained, ncfiles, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, neuralpretrained, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -239,6 +245,12 @@ const
     ' go on with this conversation.';
   csSameReplyText = 'The model wrote the same reply several times in a row, without' +
     ' commands or an answer.';
+  csFileChangedText = 'the file changed while this waited for approval. Read it' +
+    ' again, then save.';
+  csPathChangedText = 'the path leads to another place since this waited for' +
+    ' approval. Look at the path again, then save.';
+  csTargetStateNames: array[TNCTargetState] of string = ('new', 'exists',
+    'unreadable');
   csTurnResultNames: array[TNCTurnResult] of string = ('answered', 'step_limit',
     'not_approved', 'context_full', 'stopped');
   csWriteResultNames: array[TNCWriteResult] of string = ('done', 'failed',
@@ -251,6 +263,36 @@ function TextOrNull(const Text: string): TJSONData;
 begin
   if Text = '' then Result := TJSONNull.Create()
   else Result := TJSONString.Create(JSONString(Text));
+end;
+
+// JSONString puts the three bytes of U+FFFD in the place of each byte that is not.
+function IsUtf8(const Text: string): boolean;
+begin
+  Result := Length(JSONString(Text)) = Length(Text);
+end;
+
+// Adds what a write to Target replaces or extends to the pending approval.
+procedure AddTargetFields(Approval: TJSONObject; const Target: TNCTargetInfo;
+  IsAppend: boolean);
+var
+  Problem: string;
+begin
+  Approval.Add('target_state', csTargetStateNames[Target.State]);
+  if Target.State = ntsExists then Approval.Add('target_size', Target.Size)
+  else Approval.Add('target_size', TJSONNull.Create());
+  Problem := '';
+  if not IsAppend and (Target.State <> ntsNew) then
+  begin
+    if not Target.IsRead then Problem := 'unreadable'
+    else if (Target.Digest = '') or (Target.Size > csMaxOldTextBytes) then
+      Problem := 'too_large'
+    else if (Pos(#0, Target.Text) > 0) or not IsUtf8(Target.Text) then
+      Problem := 'not_text';
+  end;
+  if IsAppend or (Target.State = ntsNew) or (Problem <> '') then
+    Approval.Add('old_text', TJSONNull.Create())
+  else Approval.Add('old_text', JSONString(Target.Text));
+  Approval.Add('old_text_problem', TextOrNull(Problem));
 end;
 
 // Whether the files in ModelDir have a vision tower, by the engine's own test. Not
@@ -468,18 +510,26 @@ end;
 function TWebUICoderApproval.Approved(const TagType, Content: string;
   const WriteTarget: string): boolean;
 begin
-  Result := FSession.WaitForApproval(TagType, Content, WriteTarget);
+  FIsAppend := TagType = csTagNames[ntkAppendToFile];
+  FShownTarget := Default(TNCTargetInfo);
+  if WriteTarget <> '' then
+    FShownTarget := InspectWriteTarget(WriteTarget, {ReadsContent=}not FIsAppend);
+  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, FShownTarget);
+  FShownTarget.Text := '';
+end;
+
+function TWebUICoderApproval.ChangeProblem(const WriteTarget: string): string;
+begin
+  Result := '';
+  // A resolved path resolves to itself until a link takes the place of a part of it.
+  if ResolveWriteTarget(WriteTarget, '') <> WriteTarget then
+    Result := csPathChangedText
+  else if TargetHasChanged(FShownTarget, InspectWriteTarget(WriteTarget,
+    {ReadsContent=}not FIsAppend), FIsAppend) then Result := csFileChangedText;
 end;
 
 function TWebUICoderApproval.WriteProblem(const Content,
   WriteTarget: string): string;
-
-  // JSONString puts the three bytes of U+FFFD in the place of each such byte.
-  function IsUtf8(const Text: string): boolean;
-  begin
-    Result := Length(JSONString(Text)) = Length(Text);
-  end;
-
 begin
   Result := '';
   if not IsUtf8(WriteTarget) then
@@ -648,7 +698,7 @@ begin
 end;
 
 function TWebUICoderSession.WaitForApproval(const TagType, Content,
-  WriteTarget: string): boolean;
+  WriteTarget: string; const Target: TNCTargetInfo): boolean;
 var
   Fields: TJSONObject;
 begin
@@ -665,6 +715,10 @@ begin
     Fields.Delete('id');
     Fields.Add('approval', FLastApprovalId);
     AddEvent('approval', Fields);
+    // After the clone: the event log keeps no old text.
+    if WriteTarget <> '' then
+      AddTargetFields(FPendingApproval, Target,
+        TagType = csTagNames[ntkAppendToFile]);
   finally
     FLock.Leave;
   end;

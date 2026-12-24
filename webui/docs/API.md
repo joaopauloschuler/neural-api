@@ -3483,7 +3483,7 @@ The job writes no file. Its `result`:
 | Field | Meaning |
 | --- | --- |
 | `output_id`, `checkpoint` (`{id, name}`), `category` | From the submit on |
-| `map_width`, `map_height` | The size of that layer's output; a side above 64 is averaged down to 64 |
+| `map_width`, `map_height` | The size of that layer's output; a side above 32 is averaged down to 32 |
 | `map` | `map_width` × `map_height` numbers, row by row from the top left, 0 to 1 with 3 decimals; the largest is 1. The map covers the whole picture, stretched as the network's input is |
 | `view_count` | 2 when the model averages the picture and its flip: the map is then the average of both, the flipped one mirrored back. Else 1. The centre crop some older models also average is left out |
 | `has_evidence` | false when no area raised the score: every number is 0 |
@@ -4711,6 +4711,15 @@ all that are kept).
 - `model` and `model_name` are those of the last task, null before the first.
 - `approval` is the request that waits for an answer, or null. Its `id` is above
   2^31 and never used again, also not after a restart.
+- For `savetofile` and `appendtofile`, `approval` also says what is at
+  `write_target`. These fields are not in the `approval` event:
+
+  | Field | Value |
+  | --- | --- |
+  | `target_state` | `new` (no file there), `exists`, or `unreadable` (a folder, a pipe, a device, or no access) |
+  | `target_size` | bytes of a file that `exists`, else null |
+  | `old_text` | the text that a `savetofile` replaces, else null |
+  | `old_text_problem` | why a `savetofile` has no `old_text`: `too_large` (above `csMaxOldTextBytes`, 128 KB), `not_text` (not UTF-8, or a NUL byte) or `unreadable`; else null |
 - An `after` that is not a number: 400 `after_invalid`.
 
 Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
@@ -4744,6 +4753,11 @@ or more bytes than Linux takes) gets no `approval`: its `output` follows
 `commands` at once with exit code 127 and the reason. A file whose content or
 path has a byte that is not UTF-8 gets no `approval` either: its `file` event has
 `result` `failed` and the reason, and the model is told.
+
+An approved file is also `failed`, and stays as it is, when its target changed while
+the request waited: for `savetofile` another content, for both tags a file that
+appeared or went away, or a symbolic link now in the path. The model is told and the
+turn goes on.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks
 control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.
