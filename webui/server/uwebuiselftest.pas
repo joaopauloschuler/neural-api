@@ -2814,13 +2814,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'blur') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'detect') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), blur last; Qwen3 has' +
+        ' pictures and sounds), detect last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -16643,7 +16643,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
       csRevision + '", "files": ["config.json", "model.safetensors"]}]}';
   var
-    Catalogue: TWebUICheckpointCatalogue;
+    Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
+    Entry: TWebUICheckpointEntry;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, DetectDir, Body,
@@ -16772,6 +16773,20 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
 
   begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('detect');
+      Check((Entry <> nil) and (Entry.Id = 'rtdetr-r18vd') and
+        (Entry.Family = csWebUIRtDetrFamily) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIRtDetrConfigFile + ' ' + csWebUIRtDetrWeightsFile),
+        'detect: webui/catalogue recommends RT-DETR R18 (the two files the' +
+        ' loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
     FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures/');
     BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +

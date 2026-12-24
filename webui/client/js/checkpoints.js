@@ -7,14 +7,14 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'classify'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'classify'];
   // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
     transcribe: 'transcribe', cutout: 'cutout', colorize: 'colorize', blur: 'blur',
-    classify: 'classify' };
+    detect: 'detect', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
     transcribe: 'Transcribe', cutout: 'Cut Out', colorize: 'Colorize', blur: 'Blur Background',
-    classify: 'Classifiers' };
+    detect: 'Find Objects', classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
@@ -23,10 +23,11 @@
     transcribe: 'Transcribe needs a model',
     cutout: 'Cut Out needs a model',
     colorize: 'Colorize needs a model',
-    blur: 'Blur Background needs a model'
+    blur: 'Blur Background needs a model',
+    detect: 'Find Objects needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize and Blur Background have none.
+  // memory; Image Enlarge, Colorize, Blur Background and Find Objects have none.
   var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
@@ -39,6 +40,7 @@
     cutout: { button: 'cutout-submit', label: 'Cut out' },
     colorize: { button: 'colorize-submit', label: 'Colorize' },
     blur: { button: 'blur-submit', label: 'Blur background' },
+    detect: { button: 'detect-submit', label: 'Find objects' },
     classify: { button: 'classify-submit', label: 'Classify' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
@@ -47,7 +49,7 @@
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
     transcribe: 'transcription', cutout: 'cut out', colorize: 'colorize', blur: 'blur background',
-    classify: 'trained' };
+    detect: 'object', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // The wait before the details of a model are asked for again; it doubles after each failure.
   var DETAIL_RETRY_FIRST_MS = 5000;

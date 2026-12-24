@@ -94,6 +94,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   coarse: hair and other thin edges are soft, and small or dark details can be
   blurred with the background. Up to 20 pictures chosen at once are blurred one
   after another.
+- **Find Objects**: draws a box and a name on each thing it knows in a picture,
+  and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
+  everyday things, for example people, animals, vehicles and furniture, and can
+  miss small ones. A slider sets how certain the model must be. Up to 20 pictures
+  chosen at once are searched one after another.
 - **Save image** on a result of these picture screens saves a PNG, **Save as JPEG** a smaller
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new

@@ -24,6 +24,7 @@
     video_cutout: { name: 'Cut Out · Video', icon: 'video' },
     colorize: { name: 'Colorize', icon: 'colorize' },
     blur: { name: 'Blur Background', icon: 'blur' },
+    detect: { name: 'Find Objects', icon: 'detect' },
     transcript: { name: 'Transcribe', icon: 'microphone' }
   };
 

@@ -747,7 +747,7 @@
     webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize and Blur Background, after a change of the models on the server.
+  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects, after a change of the models on the server.
   function refreshEditBlocks() {
     document.querySelectorAll('[data-edit-button]').forEach(function (button) {
       showEditBlock(button);
@@ -779,7 +779,7 @@
     }
   };
 
-  // An earlier result (Image, Image Enlarge, Cut Out, Colorize or Blur Background) becomes the picture to change; the description box takes the focus.
+  // An earlier result (Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
     if (choice.isUploading()) {
       webui.announce(UPLOAD_WAIT_TEXT);
@@ -819,7 +819,7 @@
   }
 
   // settings.source of an image made from a picture: {kind: 'upload', name} or
-  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; null otherwise.
+  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; null otherwise.
   function pictureSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
@@ -839,7 +839,7 @@
   }
 
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
-    blur: 'a blurred image' };
+    blur: 'a blurred image', detect: 'an image with marked objects' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {

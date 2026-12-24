@@ -2344,7 +2344,7 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }
@@ -2352,8 +2352,11 @@
   // What a search finds an output by, in lower case; the whole text of a transcript once webui.transcriptTexts has it.
   function outputSearchText(output) {
     var settings = output.settings || {};
+    var labels = ((output.info || {}).detections || []).map(function (detection) {
+      return detection.label;
+    });
     return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
-      (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
+      labels.join('\n'), (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 
