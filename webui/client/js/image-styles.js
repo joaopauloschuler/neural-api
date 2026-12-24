@@ -24,6 +24,7 @@
     var nameSuggestion = webui.nameSuggestion(nameInput);
     var guard = webui.guardUpload(dialogElement);
     var operation = null;       // the upload the open dialog shows
+    var isAdded = false;        // the open dialog added a style
 
     function setError(text) {
       webui.setAlertText(byId('add-style-error'), text);
@@ -60,6 +61,7 @@
         var reply = await webui.uploadFolder(STYLES_PATH, ownOperation, body, [fileInput.files[0]], status,
           isCurrent, guard);
         if (reply) {
+          isAdded = isAdded || isCurrent();
           onAdded(reply.style, isCurrent());
         }
         if (isCurrent()) {
@@ -98,7 +100,7 @@
       }
     });
     dialogElement.addEventListener('hidden.bs.modal', function () {
-      byId('image-style').focus();
+      byId(isAdded ? 'image-style' : 'image-style-add').focus();
     });
     document.addEventListener('webui:route', function (event) {
       if (event.detail.isScreenChange) {
@@ -111,6 +113,7 @@
         byId('add-style-form').reset();
         byId('add-style-selection').textContent = '';
         nameSuggestion.forget();
+        isAdded = false;
         setError('');
         setSending(false);
         window.bootstrap.Modal.getOrCreateInstance(dialogElement).show();
@@ -221,7 +224,7 @@
         setChosen(style, false);
       }
       render();
-      onChange(true);
+      onChange(isShown);
       webui.announce('The style ' + style.name + ' was added.');
       refresh();
     });
@@ -268,8 +271,9 @@
     byId('image-style-add').addEventListener('click', addDialog.open);
     deleteButton.addEventListener('click', deleteChosen);
     byId('image-style-retry').addEventListener('click', function () {
-      // The button goes away with the problem.
+      // The button goes away with the problem; the same reason again is a new alert.
       select.focus();
+      showProblem('', false);
       refresh();
     });
     // Another tab may have added or deleted a style.
@@ -316,11 +320,15 @@
       requestValue: function () {
         return isOffered && chosen ? { id: chosen.id, strength: Number(strengthSlider.value) } : null;
       },
-      // The server refused the chosen style as unknown.
-      dropChosen: function () {
-        choose(null, false);
-        onChange(false);
+      // The server does not know this style; true when it was still chosen, so None is chosen now.
+      dropUnknown: function (id) {
+        var isChosen = Boolean(chosen) && chosen.id === id;
+        if (isChosen) {
+          choose(null, false);
+          onChange(false);
+        }
         refresh();
+        return isChosen;
       }
     };
   };

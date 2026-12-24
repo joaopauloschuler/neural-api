@@ -910,7 +910,8 @@ while the list cannot be read, it stays chosen and is sent. Then Style becomes
 None and `#image-reuse-note` says so: "This image was made with the style Ink,
 which was deleted; Style was set to None." after Reuse settings, else "The style
 Ink was deleted; Style was set to None." Undo of Reuse settings stays. A refused
-`style_unknown` on Generate also sets None. A model without styles hides the box,
+`style_unknown` on Generate also sets None, unless another style was chosen
+meanwhile. A model without styles hides the box,
 sends no style and keeps the choice. The caption adds "style Ink (0.8)".
 
 The dialog `#add-style-dialog` sends one file with `webui.uploadFolder` and

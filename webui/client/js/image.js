@@ -1282,10 +1282,10 @@
     validate: validate,
     requestBody: requestBody,
     onRefused: function (body, error) {
-      if (error.code !== 'style_unknown') {
+      // Another style chosen while the picture was being sent stays chosen.
+      if (error.code !== 'style_unknown' || !styles.dropUnknown(body.style.id)) {
         return '';
       }
-      styles.dropChosen();
       return 'This style is no longer on the server, so Style was set to None. Choose another style, or press' +
         ' Generate to make the image without one.';
     },
