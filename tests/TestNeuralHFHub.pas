@@ -1069,7 +1069,11 @@ begin
   Check(false, 'https://hub.test/a', '//cdn.test/b', 'https://cdn.test/b');
   Check(false, 'https://hub.test/a', 'https://hub.test@cdn.test/b',
     'https://hub.test@cdn.test/b');
+  Check(true, 'http://[::1]:80/a', 'http://[::1]/b', 'http://[::1]/b');
+  Check(false, 'http://[::1]/a', 'http://[::2]/b', 'http://[::2]/b');
   Check(false, 'hub.test/a', '/b', '');
+  Check(false, 'https://hub.test/a', 'https://hub.test:99999999999999999999/b', '');
+  Check(false, 'https://hub.test/a', '//hub.test:99999999999999999999/b', '');
 end;
 
 // Fetches config.json with TestToken after setting both servers' redirects,
@@ -1155,12 +1159,16 @@ begin
       FOtherEndpoint + TestTargetPath);
     FServerThread.RedirectLocations.Add(TestRepoPrefix + 'relative.bin=' +
       Copy(FOtherEndpoint, 6, MaxInt) + TestTargetPath);
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'huge.bin=' +
+      'http://127.0.0.1:99999999999999999999/');
     FServerThread.RedirectLocations.Add(TestRepoPrefix + 'same.bin=' +
       TestTargetPath);
     AssertEquals('another port', -1,
       Fetcher.RemoteFileSize(TestRepoId, 'port.bin'));
     AssertEquals('//host:port', -1,
       Fetcher.RemoteFileSize(TestRepoId, 'relative.bin'));
+    AssertEquals('an unusable port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'huge.bin'));
     AssertEquals('the same origin', Length(TestFileBody('unet/config.json')),
       Fetcher.RemoteFileSize(TestRepoId, 'same.bin'));
   finally
@@ -1168,10 +1176,10 @@ begin
   end;
   AssertEquals('requests to the other server', 0,
     FOtherServerThread.RequestLog.Count);
-  AssertEquals('requests to the first server', 4,
+  AssertEquals('requests to the first server', 5,
     FServerThread.RequestLog.Count);
   AssertEquals('the same origin keeps the token', 'HEAD ' + TestTargetPath +
-    TestTokenHeader, FServerThread.RequestLog[3]);
+    TestTokenHeader, FServerThread.RequestLog[4]);
 end;
 
 initialization

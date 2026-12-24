@@ -537,10 +537,20 @@ var
   RequestURI, TargetURI: TURI;
 begin
   TargetURL := Location;
-  if (not IsAbsoluteURI(Location)) and
-    (not ResolveRelativeURI(RequestURL, Location, TargetURL)) then Exit(false);
-  RequestURI := ParseURI(RequestURL, false);
-  TargetURI := ParseURI(TargetURL, false);
+  try
+    if (not IsAbsoluteURI(Location)) and
+      (not ResolveRelativeURI(RequestURL, Location, TargetURL)) then
+      Exit(false);
+    RequestURI := ParseURI(RequestURL, false);
+    TargetURI := ParseURI(TargetURL, false);
+  except
+    // a port with too many digits
+    on EConvertError do
+    begin
+      TargetURL := '';
+      Exit(false);
+    end;
+  end;
   Result := SameText(RequestURI.Protocol, TargetURI.Protocol) and
     SameText(RequestURI.Host, TargetURI.Host) and
     (EffectivePort(RequestURI) = EffectivePort(TargetURI));
