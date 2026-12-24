@@ -867,6 +867,8 @@ bases, with the request's `strength` and `focus` in `CheckOwnFields`.
 checkpoint open and the net of the last input size. `DepthInputSize` chooses that
 size: the picture's aspect ratio, at most 720 patches (504 × 280 pixels) and 37 a
 side, because the net's memory grows with the square of the number of patches.
+After a picture the kept net holds about 1.3 GB; the estimator gives what it freed
+back to the system (`ReturnFreedHostMemory`), and all of it when it is unloaded.
 `BlurByDepth` turns the depth into an amount of blur per pixel and mixes four
 blurred levels, each made on a picture halved until its sigma is at most 2.5 pixels.
 A pixel weighs in a level by its amount and its alpha, so the colours of the sharp

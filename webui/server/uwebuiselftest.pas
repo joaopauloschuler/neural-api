@@ -16772,6 +16772,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (StrongChange > WeakChange), Format('blur: strength 100' +
         ' changes more than 20 (%g, %g)', [StrongChange, WeakChange]));
       if IsDone then AdjustChecks();
+      IsDone := RunJob(csWebUIBlurPath, '{"upload": "' + Server.PostUpload(
+        SamplePng(1, 1, false)) + '", "focus": {"x": 1, "y": 1}}', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 1),
+        'blur: a 1 x 1 picture with the focus on its far corner: ' + Phases);
       CheckPicture(300, 40, 74, 10, false);
       CheckPicture(9, 1, 74, 8, false);
 

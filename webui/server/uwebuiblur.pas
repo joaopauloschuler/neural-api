@@ -507,6 +507,7 @@ destructor TWebUIDepthEstimator.Destroy;
 begin
   FNet.Free;
   FReader.Free;
+  ReturnFreedHostMemory();
   inherited Destroy;
 end;
 
@@ -526,7 +527,11 @@ end;
 
 procedure TWebUIDepthEstimator.Build(InputWidth, InputHeight: integer);
 begin
-  FreeAndNil(FNet);
+  if FNet <> nil then
+  begin
+    FreeAndNil(FNet);
+    ReturnFreedHostMemory();
+  end;
   FConfig.InputWidth := InputWidth;
   FConfig.InputHeight := InputHeight;
   FProcessor.Clip.ResizeWidth := InputWidth;
@@ -540,7 +545,7 @@ end;
 procedure TWebUIDepthEstimator.EstimateDepth(Color, Depth: TNNetVolume);
 var
   Input: TNNetVolume;
-  MinDepth, DepthRange: TNeuralFloat;
+  MinDepth, DepthRange, DepthSum: TNeuralFloat;
   ValuePos: integer;
 begin
   Input := TNNetVolume.Create;
@@ -551,7 +556,11 @@ begin
   finally
     FNet.ReleaseHostOutputs();
     Input.Free;
+    ReturnFreedHostMemory();
   end;
+  DepthSum := Depth.GetSum();
+  if IsNan(DepthSum) or IsInfinite(DepthSum) then
+    raise Exception.Create('the model answers with numbers that are not valid');
   MinDepth := Depth.GetMin();
   DepthRange := Depth.GetMax() - MinDepth;
   if DepthRange <= 1e-6 then Depth.Fill(0)

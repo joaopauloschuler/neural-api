@@ -642,6 +642,9 @@ function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
 function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
 // The "limits" of a speech entry: max_text_chars, speed_min, speed_max.
 function SpeechLimitsJSON(): TJSONObject;
+// glibc keeps what the compute thread freed (the read weights, the nets of the
+// last size) in its arenas; malloc_trim, looked up so musl libc still links.
+procedure ReturnFreedHostMemory();
 // True when Node is a JSON number from Low to High, whole when IsWhole.
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
@@ -783,7 +786,8 @@ implementation
 
 uses
   {$IFDEF UNIX}Unix,{$ENDIF}
-  Math, md5, uwebuiuploads;
+  Math, md5, uwebuiuploads
+  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
 
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
@@ -978,6 +982,25 @@ begin
   Result := TJSONObject.Create(['max_text_chars', csWebUISpeechMaxTextChars,
     'speed_min', csWebUISpeechMinSpeed, 'speed_max', csWebUISpeechMaxSpeed]);
 end;
+
+procedure ReturnFreedHostMemory();
+{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
+type
+  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
+var
+  LibC: TLibHandle;
+  MallocTrim: TMallocTrim;
+begin
+  LibC := LoadLibrary('libc.so.6');
+  if LibC = NilHandle then exit;
+  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
+  if Assigned(MallocTrim) then MallocTrim(0);
+  UnloadLibrary(LibC);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
