@@ -52,7 +52,9 @@ Coded by Claude (AI).
 //     environment variable.
 //
 // Robustness notes:
-//   * resolve/ URLs redirect to the CDN, so AllowRedirect is on.
+//   * resolve/ URLs redirect to the CDN, so AllowRedirect is on. The token
+//     stays on the origin (scheme, host, port) it was made for: a redirect to
+//     another origin drops it for the rest of that request's redirects.
 //   * Downloads go to "<name>.part" first and are renamed only on
 //     success, so an interrupted or cancelled download never poisons the
 //     cache. Two concurrent fetches of one file share that part file and
@@ -177,7 +179,7 @@ type
     // FetchURL into a caller-selected local file, without changing the Hub cache.
     procedure FetchURLToPath(const URL, FileName, LocalPath: string);
     // Size in bytes from HEAD: X-Linked-Size, else a 200's Content-Length;
-    // -1 when unknown (incl. cross-host redirects). Raises EHubError.
+    // -1 when unknown (incl. redirects to another origin). Raises EHubError.
     function RemoteFileSize(const RepoId, FileName: string): int64;
     // Any thread may call it. The fetch stops at the next read; a stalled
     // connection delays it up to IOTimeout (60 s). Then EHubCancelled.
@@ -237,10 +239,14 @@ function HubLocalWeightFiles(const RepoId: string;
 function HubLocalFileSize(const FileName: string): int64;
 // True for an absolute https:// URL.
 function HubIsHttpsURL(const URL: string): boolean;
+// Resolves a redirect's Location as fphttpclient does. True when TargetURL has
+// RequestURL's scheme, host and port; false and '' when it cannot resolve.
+function HubResolveSameOrigin(const RequestURL, Location: string;
+  out TargetURL: string): boolean;
 
 // ---- downloads -------------------------------------------------------------
-// HTTP client with redirects, timeout and user agent. Sends Token, or
-// HF_TOKEN when Endpoint is the Hub itself. The caller frees it.
+// HTTP client with redirects, timeout and user agent. Sends Token, or HF_TOKEN
+// when Endpoint is the Hub; its OnRedirect drops it on leaving the origin.
 function HubCreateClient(const Token, Endpoint: string): TFPHTTPClient;
 // Downloads one file (skip-if-present) and returns its local path.
 // Raises EHubError on any HTTP/network failure (including 404).
@@ -514,6 +520,66 @@ begin
   Result := (LowerCase(Copy(URL, 1, 8)) = 'https://') and (Length(URL) > 8);
 end;
 
+function HubResolveSameOrigin(const RequestURL, Location: string;
+  out TargetURL: string): boolean;
+
+  function EffectivePort(const URI: TURI): word;
+  begin
+    Result := URI.Port;
+    if Result = 0 then
+    begin
+      if SameText(URI.Protocol, 'https') then Result := 443
+      else Result := 80;
+    end;
+  end;
+
+var
+  RequestURI, TargetURI: TURI;
+begin
+  TargetURL := Location;
+  if (not IsAbsoluteURI(Location)) and
+    (not ResolveRelativeURI(RequestURL, Location, TargetURL)) then Exit(false);
+  RequestURI := ParseURI(RequestURL, false);
+  TargetURI := ParseURI(TargetURL, false);
+  Result := SameText(RequestURI.Protocol, TargetURI.Protocol) and
+    SameText(RequestURI.Host, TargetURI.Host) and
+    (EffectivePort(RequestURI) = EffectivePort(TargetURI));
+end;
+
+type
+  // Follows redirects without taking the token to another origin.
+  // Coded by Claude (AI).
+  THubHTTPClient = class(TFPHTTPClient)
+  private
+    procedure DropTokenOnNewOrigin(Sender: TObject; const RequestURL: string;
+      var Location: string);
+  public
+    constructor Create(AOwner: TComponent); override;
+  end;
+
+constructor THubHTTPClient.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  OnRedirect := @DropTokenOnNewOrigin;
+end;
+
+// fphttpclient sends RequestHeaders again on every hop, so a deleted token
+// stays away, also when a later redirect returns to the first origin.
+procedure THubHTTPClient.DropTokenOnNewOrigin(Sender: TObject;
+  const RequestURL: string; var Location: string);
+var
+  TargetURL: string;
+  HeaderPos: integer;
+begin
+  if HubResolveSameOrigin(RequestURL, Location, TargetURL) then Exit;
+  HeaderPos := IndexOfHeader('Authorization');
+  while HeaderPos >= 0 do
+  begin
+    RequestHeaders.Delete(HeaderPos);
+    HeaderPos := IndexOfHeader('Authorization');
+  end;
+end;
+
 const
   ProgressReportMs = 100;
   ProgressReportBytes = 1048576;
@@ -542,7 +608,7 @@ begin
   UseToken := Token;
   if (UseToken = '') and (Endpoint = HubDefaultEndpoint) then
     UseToken := GetEnvironmentVariable('HF_TOKEN');
-  Result := TFPHTTPClient.Create(nil);
+  Result := THubHTTPClient.Create(nil);
   Result.AllowRedirect := True;
   Result.MaxRedirects := MaxHeadRedirects;
   Result.IOTimeout := 60000;
@@ -783,7 +849,7 @@ begin
   URL := HubResolveURLAt(FEndpoint, RepoId, FileName, FRevision);
   Client := HubCreateClient(FToken, FEndpoint);
   try
-    // redirects by hand: a cross-host CDN must not see the token
+    // redirects by hand: the size may be in a redirect's own headers
     Client.AllowRedirect := False;
     for Hop := 0 to MaxHeadRedirects do
     begin
@@ -804,16 +870,8 @@ begin
       if Location = '' then
         raise EHubError.Create('neuralhfhub: HEAD ' + URL + ' returned HTTP ' +
           IntToStr(Status) + ' without Location.');
-      if not IsAbsoluteURI(Location) then
-      begin
-        if not ResolveRelativeURI(URL, Location, NextURL) then
-          raise EHubError.Create('neuralhfhub: HEAD ' + URL +
-            ' returned an unusable Location "' + Location + '".');
-      end
-      else if SameText(ParseURI(Location).Host, ParseURI(URL).Host) then
-        NextURL := Location
-      else
-        Exit(-1);
+      // another origin must not see the token
+      if not HubResolveSameOrigin(URL, Location, NextURL) then Exit(-1);
       URL := NextURL;
     end;
     raise EHubError.Create('neuralhfhub: HEAD ' + URL + ' exceeded ' +

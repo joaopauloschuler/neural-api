@@ -7,7 +7,8 @@ unit TestNeuralHFHub;
 // any network activity).
 //
 // The THubFetcher tests (progress, cancel, file list, HEAD size, 404) talk
-// to a loopback TFPHTTPServer on 127.0.0.1 started inside the test.
+// to a loopback TFPHTTPServer on 127.0.0.1 started inside the test; the
+// token tests start a second one, on another port, as another origin.
 //
 // TestLiveFetchSmallRepo actually downloads prajjwal1/bert-tiny's
 // config.json (~285 bytes) from huggingface.co into a temp cache. It is
@@ -47,6 +48,10 @@ type
     procedure Execute; override;
   public
     ServedGetPaths: TStringList;
+    // "METHOD path [Authorization]" of every request, in order.
+    RequestLog: TStringList;
+    // path=Location: a 302 for a GET or HEAD of path. Set before any request.
+    RedirectLocations: TStringList;
     CancelFetcherOnGet: THubFetcher;
     constructor Create(APort: word);
     destructor Destroy; override;
@@ -56,7 +61,9 @@ type
   private
     FTempDir: string;
     FServerThread: THubTestServerThread;
+    FOtherServerThread: THubTestServerThread;
     FEndpoint: string;
+    FOtherEndpoint: string;
     FProgressLog: array of THubFetchProgress;
     FCancelAtBodyStart: boolean;
     FCancelAtFileIndex: integer;
@@ -64,8 +71,12 @@ type
     function SnapshotHasNoFiles: boolean;
     function MakeTempCacheDir: string;
     procedure RemoveTree(const Dir: string);
+    function StartServerThread: THubTestServerThread;
     procedure StartTestServer;
     function CreateTestFetcher: THubFetcher;
+    function CreateTokenFetcher: THubFetcher;
+    procedure CheckTokenFetch(const Locations, OtherLocations,
+      ExpectedLog, ExpectedOtherLog: array of string);
     procedure LogProgress(Sender: TObject; const Progress: THubFetchProgress;
       var Cancel: boolean);
   protected
@@ -94,6 +105,12 @@ type
     procedure TestFetcherFetchURL;
     procedure TestFetchURLFollowsRelativeRedirect;
     procedure TestErrorStatusAndBadIndex;
+    procedure TestResolveSameOrigin;
+    procedure TestTokenKeptOnSameOriginRedirect;
+    procedure TestTokenDroppedOnOtherPort;
+    procedure TestTokenStaysDroppedOnReturn;
+    procedure TestTokenDroppedOnSchemeRelativeRedirect;
+    procedure TestHeadSendsNothingToOtherOrigin;
   end;
 
 implementation
@@ -107,6 +124,11 @@ const
   TestExternalPath = '/external/data/dictionary.json';
   TestExternalBody = '{"word": "reading"}';
   TestExternalMovedPath = '/external/moved/dictionary.json';
+  TestToken = 'hf_test';
+  TestTokenHeader = ' [Bearer hf_test]';
+  TestNoTokenHeader = ' []';
+  TestConfigPath = TestRepoPrefix + 'config.json';
+  TestTargetPath = TestRepoPrefix + 'unet/config.json';
 
 // Body the loopback server serves for a file name; '' means 404.
 function TestFileBody(const FileName: string): string;
@@ -149,6 +171,8 @@ end;
 constructor THubTestServerThread.Create(APort: word);
 begin
   ServedGetPaths := TStringList.Create;
+  RequestLog := TStringList.Create;
+  RedirectLocations := TStringList.Create;
   FServer := THubTestHTTPServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
@@ -165,6 +189,8 @@ begin
   WaitFor;
   FServer.Free;
   ServedGetPaths.Free;
+  RequestLog.Free;
+  RedirectLocations.Free;
   inherited Destroy;
 end;
 
@@ -190,6 +216,17 @@ var
   FileName, Body: string;
 begin
   FileName := ARequest.URI;
+  RequestLog.Add(ARequest.Method + ' ' + FileName + ' [' +
+    ARequest.Authorization + ']');
+  if RedirectLocations.IndexOfName(FileName) >= 0 then
+  begin
+    AResponse.Code := 302;
+    AResponse.CodeText := 'Found';
+    AResponse.Location := RedirectLocations.Values[FileName];
+    AResponse.ContentLength := 0;
+    AResponse.SendHeaders;
+    Exit;
+  end;
   if (FileName = TestExternalMovedPath) and (ARequest.Method = 'GET') then
   begin
     // The dataset form of huggingface.co: 307 with a relative Location.
@@ -281,28 +318,30 @@ begin
   RemoveDir(Dir);
 end;
 
-procedure TTestNeuralHFHub.StartTestServer;
+function TTestNeuralHFHub.StartServerThread: THubTestServerThread;
 var
   Attempt, WaitStep: integer;
 begin
   for Attempt := 1 to 10 do
   begin
-    FServerThread := THubTestServerThread.Create(20000 + Random(30000));
+    Result := THubTestServerThread.Create(20000 + Random(30000));
     WaitStep := 0;
-    while (not FServerThread.FIsListening) and (not FServerThread.Finished)
+    while (not Result.FIsListening) and (not Result.Finished)
       and (WaitStep < 500) do
     begin
       Sleep(10);
       Inc(WaitStep);
     end;
-    if FServerThread.FIsListening then
-    begin
-      FEndpoint := 'http://127.0.0.1:' + IntToStr(FServerThread.FServer.Port);
-      Exit;
-    end;
-    FreeAndNil(FServerThread);
+    if Result.FIsListening then Exit;
+    FreeAndNil(Result);
   end;
   Fail('cannot start the loopback HTTP server');
+end;
+
+procedure TTestNeuralHFHub.StartTestServer;
+begin
+  FServerThread := StartServerThread;
+  FEndpoint := 'http://127.0.0.1:' + IntToStr(FServerThread.FServer.Port);
 end;
 
 function TTestNeuralHFHub.CreateTestFetcher: THubFetcher;
@@ -316,6 +355,16 @@ begin
   Result := THubFetcher.Create;
   Result.Endpoint := FEndpoint;
   Result.OnProgress := @LogProgress;
+end;
+
+// CreateTestFetcher with TestToken, and the second server on another port.
+function TTestNeuralHFHub.CreateTokenFetcher: THubFetcher;
+begin
+  Result := CreateTestFetcher;
+  Result.Token := TestToken;
+  FOtherServerThread := StartServerThread;
+  FOtherEndpoint := 'http://127.0.0.1:' +
+    IntToStr(FOtherServerThread.FServer.Port);
 end;
 
 procedure TTestNeuralHFHub.LogProgress(Sender: TObject;
@@ -345,6 +394,7 @@ end;
 procedure TTestNeuralHFHub.TearDown;
 begin
   FreeAndNil(FServerThread);
+  FreeAndNil(FOtherServerThread);
   HubSetCacheDir(''); // restore the default for the next test
   RemoveTree(FTempDir);
   FTempDir := '';
@@ -989,6 +1039,139 @@ begin
   AssertFalse('a bad index in the cache is incomplete', IsComplete);
   AssertEquals(1, Length(LayoutFiles));
   AssertEquals(-1, HubLocalFileSize(HubLocalPath(TestRepoId, 'nothing.bin')));
+end;
+
+procedure TTestNeuralHFHub.TestResolveSameOrigin;
+
+  procedure Check(IsSame: boolean; const RequestURL, Location,
+    ExpectedTarget: string);
+  var
+    TargetURL: string;
+  begin
+    AssertEquals(RequestURL + ' -> ' + Location, IsSame,
+      HubResolveSameOrigin(RequestURL, Location, TargetURL));
+    AssertEquals(ExpectedTarget, TargetURL);
+  end;
+
+begin
+  Check(true, 'https://hub.test/a/b', '/c/d', 'https://hub.test/c/d');
+  Check(true, 'https://hub.test/a/b', 'd', 'https://hub.test/a/d');
+  Check(true, 'https://hub.test/a', 'HTTPS://Hub.Test:443/b',
+    'HTTPS://Hub.Test:443/b');
+  Check(true, 'http://hub.test:80/a', 'http://hub.test/b', 'http://hub.test/b');
+  Check(false, 'https://hub.test/a', 'http://hub.test/b', 'http://hub.test/b');
+  Check(false, 'https://hub.test/a', 'http://hub.test:443/b',
+    'http://hub.test:443/b');
+  Check(false, 'https://hub.test/a', 'https://hub.test:8443/b',
+    'https://hub.test:8443/b');
+  Check(false, 'https://hub.test/a', 'https://cdn.hub.test/b',
+    'https://cdn.hub.test/b');
+  Check(false, 'https://hub.test/a', '//cdn.test/b', 'https://cdn.test/b');
+  Check(false, 'https://hub.test/a', 'https://hub.test@cdn.test/b',
+    'https://hub.test@cdn.test/b');
+  Check(false, 'hub.test/a', '/b', '');
+end;
+
+// Fetches config.json with TestToken after setting both servers' redirects,
+// then compares the body (that of TestTargetPath) and both request logs.
+procedure TTestNeuralHFHub.CheckTokenFetch(const Locations, OtherLocations,
+  ExpectedLog, ExpectedOtherLog: array of string);
+var
+  Fetcher: THubFetcher;
+  LocalPath: string;
+
+  // '$A' and '$B' in a location stand for the host:port of the two servers.
+  procedure SetLocations(Server: THubTestServerThread;
+    const NewLocations: array of string);
+  var
+    LocationPos: integer;
+  begin
+    for LocationPos := 0 to High(NewLocations) do
+      Server.RedirectLocations.Add(StringReplace(StringReplace(
+        NewLocations[LocationPos], '$A', Copy(FEndpoint, 8, MaxInt), []),
+        '$B', Copy(FOtherEndpoint, 8, MaxInt), []));
+  end;
+
+  procedure CheckLog(const ServerName: string; Server: THubTestServerThread;
+    const Expected: array of string);
+  var
+    LogPos: integer;
+  begin
+    AssertEquals('requests to ' + ServerName, Length(Expected),
+      Server.RequestLog.Count);
+    for LogPos := 0 to High(Expected) do
+      AssertEquals(ServerName, 'GET ' + Expected[LogPos],
+        Server.RequestLog[LogPos]);
+  end;
+
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    SetLocations(FServerThread, Locations);
+    SetLocations(FOtherServerThread, OtherLocations);
+    LocalPath := Fetcher.FetchFile(TestRepoId, 'config.json');
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('the body still downloads', TestFileBody('unet/config.json'),
+    ReadWholeFile(LocalPath));
+  CheckLog('the first server', FServerThread, ExpectedLog);
+  CheckLog('the other server', FOtherServerThread, ExpectedOtherLog);
+end;
+
+procedure TTestNeuralHFHub.TestTokenKeptOnSameOriginRedirect;
+begin
+  CheckTokenFetch([TestConfigPath + '=' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader, TestTargetPath + TestTokenHeader], []);
+end;
+
+procedure TTestNeuralHFHub.TestTokenDroppedOnOtherPort;
+begin
+  CheckTokenFetch([TestConfigPath + '=http://$B' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader], [TestTargetPath + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestTokenStaysDroppedOnReturn;
+begin
+  CheckTokenFetch([TestConfigPath + '=http://$B/hop'],
+    ['/hop=http://$A' + TestTargetPath],
+    [TestConfigPath + TestTokenHeader, TestTargetPath + TestNoTokenHeader],
+    ['/hop' + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestTokenDroppedOnSchemeRelativeRedirect;
+begin
+  CheckTokenFetch([TestConfigPath + '=//$B' + TestTargetPath], [],
+    [TestConfigPath + TestTokenHeader], [TestTargetPath + TestNoTokenHeader]);
+end;
+
+procedure TTestNeuralHFHub.TestHeadSendsNothingToOtherOrigin;
+var
+  Fetcher: THubFetcher;
+begin
+  Fetcher := CreateTokenFetcher;
+  try
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'port.bin=' +
+      FOtherEndpoint + TestTargetPath);
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'relative.bin=' +
+      Copy(FOtherEndpoint, 6, MaxInt) + TestTargetPath);
+    FServerThread.RedirectLocations.Add(TestRepoPrefix + 'same.bin=' +
+      TestTargetPath);
+    AssertEquals('another port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'port.bin'));
+    AssertEquals('//host:port', -1,
+      Fetcher.RemoteFileSize(TestRepoId, 'relative.bin'));
+    AssertEquals('the same origin', Length(TestFileBody('unet/config.json')),
+      Fetcher.RemoteFileSize(TestRepoId, 'same.bin'));
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('requests to the other server', 0,
+    FOtherServerThread.RequestLog.Count);
+  AssertEquals('requests to the first server', 4,
+    FServerThread.RequestLog.Count);
+  AssertEquals('the same origin keeps the token', 'HEAD ' + TestTargetPath +
+    TestTokenHeader, FServerThread.RequestLog[3]);
 end;
 
 initialization

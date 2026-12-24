@@ -1895,13 +1895,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI. `HubCreateClient`
-      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
-      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
-      header on every redirect, to any host and scheme; the download GET in
-      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
-      client. Checked again 2026-12-14.
 - [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
       `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
       at 90% starts over). The page says so ("the file in progress starts
