@@ -1193,7 +1193,7 @@ begin
   BlockAlign := 0;
   ChunkCount := 0;
   // Every chunk lies inside the file (with its pad byte); one "fmt " (16, 18
-  // or 40 bytes, so LoadWav16ToVolume stays aligned), then one "data".
+  // or 40 bytes, the sizes the format defines), then one "data".
   while Pos < ByteCount do
   begin
     Inc(ChunkCount);

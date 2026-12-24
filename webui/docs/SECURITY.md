@@ -218,9 +218,8 @@ second. The page decodes every other format (MP3, M4A, Ogg, FLAC, WebM, ...)
 with the browser's own decoders (Web Audio) and sends 16 kHz mono 16-bit WAV,
 so no compressed-audio decoder runs in the server: such decoders are large
 and a usual place of memory faults on crafted files. The library's WAV reader
-(`LoadWav16ToVolume`) is not safe on hostile input on its own (a chunk size
-near 2^31 turns its seek negative and it loops; it reads any rate), so it
-only ever reads files that passed the check below.
+(`LoadWav16ToVolume`) takes any rate, any length and any number of chunks, so
+of the uploads it only ever reads files that passed the check below.
 
 **The check** (`CheckUploadedWav`, `server/uwebuiuploads.pas`), on the bytes
 in memory, before anything is stored or allocated by a size from the file;
@@ -231,8 +230,8 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 - every chunk, with its pad byte, lies inside the file, and there are at
   most 16 chunks (usual files have 2 to 5; a file of millions of empty
   chunks would cost millions of reads in the library's reader);
-- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the reader skips
-  correctly), before the `data` chunk;
+- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the format
+  defines), before the `data` chunk;
 - format tag 1 (PCM; compressed, floating point and extensible files are
   `audio_format_not_accepted`), 16 bits, 1 or 2 channels, 8,000 to 48,000
   samples per second, block align 2 × channels and byte rate

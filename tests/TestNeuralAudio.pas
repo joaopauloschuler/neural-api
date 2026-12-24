@@ -34,6 +34,9 @@ type
     procedure TestWavHeader;
     // An empty (zero-length) waveform writes a valid header and reads back 0.
     procedure TestWavEmpty;
+    // ReadWav16Header skips other chunks (odd size, a longer fmt), stops at the
+    // first sample, counts the frames of a cut file and refuses other files.
+    procedure TestReadWav16Header;
     // Forward STFT -> ISTFTOverlapAdd round-trips the interior near-exactly
     // under a perfect-reconstruction Hann window with 75% overlap.
     procedure TestISTFTRoundTrip;
@@ -186,6 +189,57 @@ begin
     Src.Free;
     Dst.Free;
   end;
+end;
+
+procedure TTestNeuralAudio.TestReadWav16Header;
+const
+  csRiff = 'RIFF'#0#0#0#0'WAVE';
+  // Stereo, 24000 Hz, 16-bit PCM, after the chunk's size.
+  csFormat = #1#0#2#0#$C0#$5D#0#0#0#$77#1#0#4#0#16#0;
+  csFmt = 'fmt '#16#0#0#0 + csFormat;
+  csData = 'data'#8#0#0#0'abcdefgh';
+var
+  NumChannels: word;
+  SampleRate, FrameCount: longword;
+  FirstSampleBytes: string;
+
+  function IsAccepted(const Bytes: string): boolean;
+  var
+    Stream: TStringStream;
+  begin
+    Stream := TStringStream.Create(Bytes);
+    try
+      try
+        ReadWav16Header(Stream, 'test', NumChannels, SampleRate, FrameCount);
+        FirstSampleBytes := Copy(Bytes, Stream.Position + 1, 4);
+        Result := true;
+      except
+        on Exception do Result := false;
+      end;
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  AssertTrue('plain header', IsAccepted(csRiff + csFmt + csData));
+  AssertEquals('channels', 2, NumChannels);
+  AssertEquals('rate', 24000, SampleRate);
+  AssertEquals('frames', 2, FrameCount);
+  AssertEquals('stops at the first sample', 'abcd', FirstSampleBytes);
+  AssertTrue('odd chunk and longer fmt', IsAccepted(csRiff + 'LIST'#3#0#0#0'xyz'#0 +
+    'fmt '#18#0#0#0 + csFormat + #0#0 + csData));
+  AssertEquals('stops at the first sample after them', 'abcd', FirstSampleBytes);
+  AssertTrue('cut file', IsAccepted(csRiff + csFmt + 'data'#8#0#0#0'abcdef'));
+  AssertEquals('frames of a cut file', 1, FrameCount);
+  AssertFalse('no RIFF', IsAccepted('RIFX' + Copy(csRiff, 5, 8) + csFmt + csData));
+  AssertFalse('data before fmt', IsAccepted(csRiff + csData + csFmt));
+  AssertFalse('no data', IsAccepted(csRiff + csFmt));
+  AssertFalse('empty file', IsAccepted(''));
+  AssertFalse('float samples', IsAccepted(csRiff +
+    StringReplace(csFmt, #1#0#2, #3#0#2, []) + csData));
+  AssertFalse('a chunk larger than the file', IsAccepted(csRiff +
+    'LIST'#$F0#$FF#$FF#$FF + csFmt + csData));
 end;
 
 // Forward real STFT mirroring neuralaudio's CosTab/SinTab convention exactly:

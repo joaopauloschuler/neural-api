@@ -84,6 +84,11 @@ procedure SaveVolumeToWav16(Samples: TNNetVolume; const FileName: string;
 procedure WriteWav16Header(Stream: TStream; NumChannels: word;
   SampleRate, FrameCount: longword);
 
+// Reads the header of a 16-bit PCM RIFF/WAVE file (SourceName in messages) and leaves Stream
+// at its first sample. FrameCount counts the frames present: a cut file has fewer. Else raises.
+procedure ReadWav16Header(Stream: TStream; const SourceName: string;
+  out NumChannels: word; out SampleRate, FrameCount: longword);
+
 // Sample-rate conversion of a mono waveform (floats in [-1, 1], laid out
 // along FData as LoadWav16ToVolume reads them) from SourceRate to TargetRate.
 // Returns a NEWLY created TNNetVolume of shape (round(N * TargetRate /
@@ -401,120 +406,121 @@ begin
   Result := (s0 + s1) + (s2 + s3);
 end;
 
+procedure ReadWav16Header(Stream: TStream; const SourceName: string;
+  out NumChannels: word; out SampleRate, FrameCount: longword);
+var
+  ChunkId, RiffType: array[0..3] of AnsiChar;
+  ChunkSize, ByteRate: longword;
+  AudioFormat, BlockAlign, BitsPerSample: word;
+  HasFormat: boolean;
+  ChunkEnd: int64;
+
+  procedure RaiseProblem(const Problem: string);
+  begin
+    raise Exception.Create('ReadWav16Header: ' + Problem + ' in ' + SourceName);
+  end;
+
+  procedure ReadExact(out Buf; Count: integer);
+  begin
+    if Stream.Read(Buf, Count) <> Count then RaiseProblem('unexpected end of file');
+  end;
+
+begin
+  NumChannels := 0;
+  SampleRate := 0;
+  FrameCount := 0;
+  HasFormat := false;
+  ReadExact(ChunkId, 4);
+  ReadExact(ChunkSize, 4);
+  ReadExact(RiffType, 4);
+  if (ChunkId <> 'RIFF') or (RiffType <> 'WAVE') then
+    RaiseProblem('no RIFF/WAVE header');
+  // Walk the chunks: "fmt " must precede "data".
+  while Stream.Position + 8 <= Stream.Size do
+  begin
+    ReadExact(ChunkId, 4);
+    ReadExact(ChunkSize, 4);
+    // A chunk of odd size has a pad byte.
+    ChunkEnd := Stream.Position + int64(ChunkSize) + (ChunkSize and 1);
+    if ChunkId = 'fmt ' then
+    begin
+      if ChunkSize < 16 then RaiseProblem('malformed fmt chunk');
+      ReadExact(AudioFormat, 2);
+      ReadExact(NumChannels, 2);
+      ReadExact(SampleRate, 4);
+      ReadExact(ByteRate, 4);
+      ReadExact(BlockAlign, 2);
+      ReadExact(BitsPerSample, 2);
+      if AudioFormat <> 1 then
+        RaiseProblem(Format('format %d instead of uncompressed PCM (format 1)',
+          [AudioFormat]));
+      if BitsPerSample <> 16 then
+        RaiseProblem(Format('%d-bit instead of 16-bit samples', [BitsPerSample]));
+      if NumChannels < 1 then RaiseProblem('zero channels');
+      HasFormat := true;
+    end
+    else if ChunkId = 'data' then
+    begin
+      if not HasFormat then RaiseProblem('"data" before "fmt "');
+      // Tolerates a cut file: only the frames present count.
+      FrameCount := Min(int64(ChunkSize), Stream.Size - Stream.Position) div
+        (2 * NumChannels);
+      exit;
+    end;
+    Stream.Seek(ChunkEnd, soBeginning);
+  end;
+  RaiseProblem('no "data" chunk');
+end;
+
 function LoadWav16ToVolume(const FileName: string;
   Samples: TNNetVolume): integer;
 var
   FS: TFileStream;
-  ChunkId: array[0..3] of AnsiChar;
-  ChunkSize, RiffType: longword;
-  AudioFormat, NumChannels, BitsPerSample: word;
-  SampleRate, ByteRate: longword;
-  BlockAlign: word;
-  HaveFmt: boolean;
-  DataBytes, FrameCnt, NumFrames, ChCnt: integer;
+  NumChannels: word;
+  SampleRate, FrameCount: longword;
+  FrameCnt, NumFrames, ChCnt: integer;
   NumFramesM1, NumChannelsM1, fBase: integer;
   Raw: array of smallint;
   Acc, InvScale: double;
-
-  procedure ReadExact(var Buf; Count: integer);
-  begin
-    if FS.Read(Buf, Count) <> Count then
-      raise Exception.Create('LoadWav16ToVolume: unexpected end of file in ' +
-        FileName);
-  end;
-
 begin
-  Result := 0;
-  AudioFormat := 0; NumChannels := 0; BitsPerSample := 0; SampleRate := 0;
-  HaveFmt := false;
   FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
   try
-    ReadExact(ChunkId, 4);
-    if ChunkId <> 'RIFF' then
-      raise Exception.Create('LoadWav16ToVolume: not a RIFF file: ' +
+    ReadWav16Header(FS, FileName, NumChannels, SampleRate, FrameCount);
+    if int64(FrameCount) * NumChannels * 2 > MaxInt then
+      raise Exception.Create('LoadWav16ToVolume: more than 2 GiB of samples in ' +
         FileName);
-    ReadExact(ChunkSize, 4);
-    ReadExact(RiffType, 4);
-    if RiffType <> $45564157 then // 'WAVE' little-endian
-      raise Exception.Create('LoadWav16ToVolume: not a WAVE file: ' +
-        FileName);
-    // Walk the chunks: "fmt " must precede "data".
-    while FS.Position + 8 <= FS.Size do
-    begin
-      ReadExact(ChunkId, 4);
-      ReadExact(ChunkSize, 4);
-      if ChunkId = 'fmt ' then
-      begin
-        if ChunkSize < 16 then
-          raise Exception.Create('LoadWav16ToVolume: malformed fmt chunk in ' +
-            FileName);
-        ReadExact(AudioFormat, 2);
-        ReadExact(NumChannels, 2);
-        ReadExact(SampleRate, 4);
-        ReadExact(ByteRate, 4);
-        ReadExact(BlockAlign, 2);
-        ReadExact(BitsPerSample, 2);
-        FS.Seek(ChunkSize - 16, soFromCurrent);
-        if AudioFormat <> 1 then
-          raise Exception.Create('LoadWav16ToVolume: only uncompressed PCM ' +
-            '(format 1) is supported, got format ' + IntToStr(AudioFormat) +
-            ' in ' + FileName);
-        if BitsPerSample <> 16 then
-          raise Exception.Create('LoadWav16ToVolume: only 16-bit PCM is ' +
-            'supported, got ' + IntToStr(BitsPerSample) + '-bit in ' +
-            FileName);
-        if NumChannels < 1 then
-          raise Exception.Create('LoadWav16ToVolume: zero channels in ' +
-            FileName);
-        HaveFmt := true;
-      end
-      else if ChunkId = 'data' then
-      begin
-        if not HaveFmt then
-          raise Exception.Create('LoadWav16ToVolume: "data" before "fmt " ' +
-            'in ' + FileName);
-        DataBytes := ChunkSize;
-        if FS.Position + DataBytes > FS.Size then
-          DataBytes := FS.Size - FS.Position; // tolerate a truncated tail
-        NumFrames := DataBytes div (2 * NumChannels);
-        SetLength(Raw, NumFrames * NumChannels);
-        if NumFrames > 0 then
-          ReadExact(Raw[0], NumFrames * NumChannels * 2);
-        Samples.ReSize(NumFrames, 1, 1);
-        NumFramesM1 := NumFrames - 1;
-        NumChannelsM1 := NumChannels - 1;
-        // Invariant per-frame base (#11) and the two constant divides folded
-        // into one reciprocal multiply (#5).
-        InvScale := 1.0 / (NumChannels * 32768.0);
-        // Mono is the common case: unswitch it so the frame loop is a plain
-        // scale instead of a one-trip channel-average nest (#3).
-        if NumChannels = 1 then
-        begin
-          for FrameCnt := 0 to NumFramesM1 do
-            Samples.FData[FrameCnt] := Raw[FrameCnt] * InvScale;
-        end
-        else
-        begin
-          for FrameCnt := 0 to NumFramesM1 do
-          begin
-            fBase := FrameCnt * NumChannels;
-            Acc := 0;
-            for ChCnt := 0 to NumChannelsM1 do
-              Acc := Acc + Raw[fBase + ChCnt];
-            Samples.FData[FrameCnt] := Acc * InvScale;
-          end;
-        end;
-        Result := SampleRate;
-        exit;
-      end
-      else
-        FS.Seek(longint(ChunkSize + (ChunkSize and 1)), soFromCurrent);
-    end;
-    raise Exception.Create('LoadWav16ToVolume: no "data" chunk in ' +
-      FileName);
+    NumFrames := FrameCount;
+    SetLength(Raw, NumFrames * NumChannels);
+    if NumFrames > 0 then
+      FS.ReadBuffer(Raw[0], NumFrames * NumChannels * 2);
   finally
     FS.Free;
   end;
+  Samples.ReSize(NumFrames, 1, 1);
+  NumFramesM1 := NumFrames - 1;
+  NumChannelsM1 := NumChannels - 1;
+  // Invariant per-frame base (#11) and the two constant divides folded
+  // into one reciprocal multiply (#5).
+  InvScale := 1.0 / (NumChannels * 32768.0);
+  // Mono is the common case: unswitch it so the frame loop is a plain
+  // scale instead of a one-trip channel-average nest (#3).
+  if NumChannels = 1 then
+  begin
+    for FrameCnt := 0 to NumFramesM1 do
+      Samples.FData[FrameCnt] := Raw[FrameCnt] * InvScale;
+  end
+  else
+  begin
+    for FrameCnt := 0 to NumFramesM1 do
+    begin
+      fBase := FrameCnt * NumChannels;
+      Acc := 0;
+      for ChCnt := 0 to NumChannelsM1 do
+        Acc := Acc + Raw[fBase + ChCnt];
+      Samples.FData[FrameCnt] := Acc * InvScale;
+    end;
+  end;
+  Result := SampleRate;
 end;
 
 function ResampleVolume(Wave: TNNetVolume; SourceRate, TargetRate: integer): TNNetVolume;

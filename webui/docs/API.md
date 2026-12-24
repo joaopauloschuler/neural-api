@@ -1014,7 +1014,10 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 Body `{"text": "...", "voice": "af_heart", "speed": 1.0, "model": "kokoro-82m"}`;
 `voice`, `speed` and `model` are optional (the entry's default voice, its
-`defaults.speed` or 1, the recommended speech entry). The HTTP thread checks
+`defaults.speed` or 1, the recommended speech entry). The optional `series`,
+`{"id": "series-1f2e", "part": 1, "part_count": 4}`, says that the clip is
+part 1 of 4 of one text; it is stored in the clip's `settings.series`
+for `POST /api/speech/join`. The HTTP thread checks
 the request; a refusal is `{"error": {"message", "type", "code"}}`:
 
 | Status, `code` | When |
@@ -1024,6 +1027,7 @@ the request; a refusal is `{"error": {"message", "type", "code"}}`:
 | 400 `voice_unknown` | `voice` is not one of the entry's voice ids |
 | 409 `voice_not_downloaded` | The voice file `voices/<id>.pt` is not on disk |
 | 400 `speed_out_of_range` | `speed` is not a number from 0.5 to 2.0 |
+| 400 `series_invalid` | `series` is not an object with an `id` of 1 to 64 characters `a-z`, `0-9` and `-`, a `part_count` from 2 to 10 and a `part` from 1 to `part_count` |
 | 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | `model` is unknown, not a `kokoro` speech entry, or not on disk |
 
 Otherwise it submits a compute job of kind `speech`, titled
@@ -1045,6 +1049,32 @@ slider range, the text limit and (with `defaults.speed`) the default speed
 from there. Load phases: `Loading <name>`,
 `Reading the voice model`, `Running on CPU` (or the OpenCL device of stage A),
 `Reading the pronunciation dictionaries`, `Loaded <name>`.
+
+### `POST /api/speech/join`
+
+Body `{"series_id": "series-1f2e"}`. Makes one clip of the stored clips of a
+series: their samples unchanged, in the order of `part`, with 300 ms of silence
+between two. Of two clips of the same part the newer counts. The answer is
+`{"now_ms", "output", "made"}`; `output` is an ordinary `speech` output (MP3,
+Keep and `DELETE` work on it). When the series has a joined clip already, the
+answer is that clip with `made: false`, also when parts are deleted since. The
+copy runs on the HTTP thread of the request, one at a time.
+
+The new clip has the checkpoint, `voice` and `speed` of part 1. Its
+`settings.text` holds the texts with a line break between two, and
+`settings.joined` is `{"series_id", "part_count"}`; it has no
+`settings.series`. In `info`, `duration_seconds` is the whole length,
+`part_count` and `unknown_word_count` are sums, `skipped_symbols` holds those of
+all parts, and `truncated` is true when it is true for one part.
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `series_invalid` | `series_id` is missing or has other characters |
+| 404 `series_unknown` | The server has no clip of the series |
+| 409 `series_incomplete` | "Clips 2 and 4 of 5 are not on the server. Speak the text again to get all clips." |
+| 409 `series_mismatch` | The clips differ in `part_count`, sample rate or channels |
+| 500 `join_failed` | A clip could not be read or the new one not written; no file is left |
+| 503 `stopping` | The program is stopping |
 
 ### `POST /api/music`
 

@@ -534,7 +534,11 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name.
+rest after `_` the name. `TWebUISpeechFeature.JoinSeries` serves
+`POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
+opens the WAV of every part before it copies, so the cap can delete a part
+meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
 `POST /api/music`; `CheckMusicRequest` holds the checks and

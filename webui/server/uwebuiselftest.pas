@@ -44,7 +44,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
@@ -7543,6 +7543,168 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // JoinSeries on a store that keeps 5 clips, over clips of known samples.
+  procedure SpeechSeriesChecks();
+  var
+    Store: TWebUIOutputStore;
+    Feature: TWebUISpeechFeature;
+    Ffmpeg: TWebUIFfmpeg;
+    FfmpegFeature: TWebUIFfmpegFeature;
+    TempRoot, SpeechDir, Outcomes, ErrorText, Pause, JoinedId, Mp3Name, Wav: string;
+    PartIds: array[1..5] of string;
+    Joined: TJSONObject;
+    Status: integer;
+    IsMade, IsMp3Made: boolean;
+
+    // The samples of clip PartIndex, 16-bit, FrameCount frames.
+    function PartSamples(PartIndex, FrameCount: integer): string;
+    begin
+      Result := StringOfChar(Chr(Ord('a') + PartIndex), 2 * FrameCount);
+    end;
+
+    // A stored clip of a series; returns its id.
+    function PublishPart(const SeriesId: string; PartIndex, PartCount,
+      SampleRate: integer; const Samples: string): string;
+    var
+      Wave: TFileStream;
+      Settings, Info: TJSONObject;
+    begin
+      Result := Store.AllocateId('speech');
+      Wave := TFileStream.Create(Store.TempFileName('speech', Result, 'wav'), fmCreate);
+      WriteWav16Header(Wave, 1, SampleRate, Length(Samples) div 2);
+      if Samples <> '' then Wave.WriteBuffer(Samples[1], Length(Samples));
+      Wave.Free;
+      Settings := TJSONObject.Create(['text', Format('Text %d.', [PartIndex]),
+        'voice', 'bf_emma', 'speed', 1.25, 'series', TJSONObject.Create(['id',
+        SeriesId, 'part', PartIndex, 'part_count', PartCount])]);
+      Info := TJSONObject.Create(['part_count', PartIndex, 'voice_name', 'Emma',
+        'truncated', PartIndex = 2, 'skipped_symbols', IntToStr(PartIndex),
+        'unknown_word_count', PartIndex]);
+      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info).Free;
+      Settings.Free;
+      Info.Free;
+    end;
+
+    // "<status> <error.code>"; Joined and IsMade are set on 200.
+    function Join(const SeriesId: string): string;
+    var
+      ErrorCode: string;
+    begin
+      FreeAndNil(Joined);
+      Feature.JoinSeries(SeriesId, Joined, IsMade, Status, ErrorCode, ErrorText);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-series-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot, 5);
+    Feature := TWebUISpeechFeature.Create(nil, Store);
+    Joined := nil;
+    SpeechDir := Store.KindDir('speech');
+    try
+      Outcomes := Join('') + ', ' + Join('Up/../x') + ', ' + Join('series-none');
+      Check(Outcomes = '400 series_invalid, 400 series_invalid, 404 series_unknown',
+        'speech series: a bad or unknown series_id is refused: ' + Outcomes);
+
+      // Five parts, stored out of order, fill the store; one is longer than the copy buffer.
+      PartIds[4] := PublishPart('series-a', 4, 5, 24000, PartSamples(4, 40000));
+      PartIds[1] := PublishPart('series-a', 1, 5, 24000, PartSamples(1, 100));
+      PartIds[3] := PublishPart('series-a', 3, 5, 24000, '');
+      PartIds[5] := PublishPart('series-a', 5, 5, 24000, PartSamples(5, 1));
+      Outcomes := Join('series-a');
+      Check((Outcomes = '409 series_incomplete') and (ErrorText = 'Clip 2 of 5 is' +
+        ' not on the server. Speak the text again to get all clips.'),
+        'speech series: a missing clip is named: ' + ErrorText);
+      PartIds[2] := PublishPart('series-a', 2, 5, 24000, PartSamples(2, 200));
+      Outcomes := Join('series-a');
+      Pause := StringOfChar(#0, 2 * 7200);
+      Check((Outcomes = '200 ') and IsMade and (Joined <> nil),
+        'speech series: the clips of a full store are joined: ' + Outcomes + ' ' + ErrorText);
+      if Joined = nil then exit;
+      JoinedId := Joined.Get('id', '');
+      Wav := ReadFileBytes(SpeechDir + Joined.Get('file', ''));
+      Check(Copy(Wav, 45, MaxInt) = PartSamples(1, 100) + Pause +
+        PartSamples(2, 200) + Pause + Pause + PartSamples(4, 40000) + Pause +
+        PartSamples(5, 1), 'speech series: the file holds the samples of the' +
+        ' clips in their order, with 300 ms of silence between two');
+      Check((LEtoN(PLongWord(@Wav[41])^) = longword(Length(Wav) - 44)) and
+        (LEtoN(PLongWord(@Wav[25])^) = 24000) and
+        (FilesIn(SpeechDir, '.tmp') = ''),
+        'speech series: the header gives the size and the rate; no .tmp file stays');
+      Check((Joined.Objects['settings'].AsJSON = '{ "text" : "Text 1.\nText 2.' +
+        '\nText 3.\nText 4.\nText 5.", "voice" : "bf_emma", "speed" :' +
+        ' 1.2500000000000000E+000, "joined" : { "series_id" : "series-a",' +
+        ' "part_count" : 5 } }') and
+        (Joined.Objects['checkpoint'].Get('id', '') = 'ck') and
+        (Joined.Objects['checkpoint'].Get('name', '') = 'Ck Name'),
+        'speech series: settings and checkpoint of the joined clip: ' +
+        Joined.Objects['settings'].AsJSON);
+      Check((Abs(Joined.Objects['info'].Get('duration_seconds', 0.0) -
+        (Length(Wav) - 44) / 48000) < 1E-9) and
+        (Joined.Objects['info'].Get('sample_rate', 0) = 24000) and
+        (Joined.Objects['info'].Get('part_count', 0) = 15) and
+        (Joined.Objects['info'].Get('voice_name', '') = 'Emma') and
+        Joined.Objects['info'].Get('truncated', false) and
+        (Joined.Objects['info'].Get('skipped_symbols', '') = '12345') and
+        (Joined.Objects['info'].Get('unknown_word_count', 0) = 15),
+        'speech series: info of the joined clip: ' + Joined.Objects['info'].AsJSON);
+
+      Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+      FfmpegFeature := TWebUIFfmpegFeature.Create(Store, Ffmpeg, nil);
+      try
+        if Ffmpeg.HasMp3Encoder then
+          Check(FfmpegFeature.MakeMp3('speech', JoinedId, Mp3Name, IsMp3Made,
+            Status, Outcomes, ErrorText) and IsMp3Made,
+            'speech series: the joined clip is saved as MP3 ' + ErrorText)
+        else Skip('speech series: the joined clip is saved as MP3',
+          Ffmpeg.Mp3UnavailableText);
+      finally
+        FfmpegFeature.Free;
+        Ffmpeg.Free;
+      end;
+
+      // The cap deleted the oldest clip (part 4) when the joined one was stored.
+      Store.Delete('speech', PartIds[2]);
+      Outcomes := Join('series-a');
+      Check((Outcomes = '200 ') and not IsMade and (Joined.Get('id', '') = JoinedId) and
+        not FileExists(SpeechDir + PartIds[4] + '.wav'),
+        'speech series: a repeat gives the same clip, also when parts are gone');
+      Store.Delete('speech', JoinedId);
+      Outcomes := Join('series-a');
+      Check((Outcomes = '409 series_incomplete') and (Pos('Clips 2 and 4 of 5 are' +
+        ' not on the server.', ErrorText) = 1),
+        'speech series: two missing clips are named: ' + ErrorText);
+
+      PublishPart('series-b', 1, 2, 24000, PartSamples(1, 10));
+      PublishPart('series-b', 2, 3, 24000, PartSamples(2, 10));
+      Outcomes := Join('series-b');
+      PublishPart('series-c', 1, 2, 24000, PartSamples(1, 10));
+      PublishPart('series-c', 2, 2, 16000, PartSamples(2, 10));
+      Outcomes := Outcomes + ', ' + Join('series-c');
+      // The newest clip of a part counts.
+      PublishPart('series-c', 2, 2, 24000, PartSamples(3, 10));
+      Outcomes := Outcomes + ', ' + Join('series-c');
+      Check((Outcomes = '409 series_mismatch, 409 series_mismatch, 200 ') and
+        (Joined <> nil) and (Copy(ReadFileBytes(SpeechDir + Joined.Get('file', '')),
+        45, MaxInt) = PartSamples(1, 10) + Pause + PartSamples(3, 10)),
+        'speech series: other part counts and sample rates do not fit; the' +
+        ' newest clip of a part counts: ' + Outcomes);
+
+      PublishPart('series-d', 1, 2, 24000, PartSamples(1, 10));
+      PartIds[2] := PublishPart('series-d', 2, 2, 24000, PartSamples(2, 10));
+      WriteTextFile(SpeechDir + PartIds[2] + '.wav', 'no sound');
+      Outcomes := Join('series-d');
+      Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = ''),
+        'speech series: a damaged clip fails the join: ' + ErrorText);
+    finally
+      Joined.Free;
+      Feature.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure SpeechChecks(const ClientDir: string);
   const
     csKokoroFiles: array[0..6, 0..1] of string = (
@@ -7559,7 +7721,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     FixtureDir, TempRoot, OldCacheDir, Body,
       FirstId, SecondId, SpeechDir, Url, ErrorCodes: string;
     FilePos, JobId: integer;
-    Output: TJSONObject;
+    Output, Joined: TJSONObject;
+    Feature: TWebUISpeechFeature;
+    Status: integer;
+    ErrorCode, ErrorText: string;
     Voices: TJSONArray;
     StartTick: QWord;
     IsFixturePresent, IsDone, AreAnswersRight: boolean;
@@ -7602,7 +7767,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Voices.Free;
     Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
-      Server.Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, Server.Store));
+      Feature := TWebUISpeechFeature.Create(Catalogue, Server.Store);
+      Server.Handler.AddFeature(Feature);
       SpeechDir := Server.Store.KindDir('speech');
       Body := Server.Start('speech');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
@@ -7633,6 +7799,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Pos('The text has 2001 characters; this voice model reads at most 2000' +
         ' in one go. Shorten the text and press Speak again.', Body) > 0,
         'speech: the too-long sentence names the limit and the next step');
+      ErrorCodes := '';
+      for Body in TStringArray.Create('5', '{}', '{"id": "A", "part": 1, "part_count": 2}',
+        '{"id": "s-1", "part": 1, "part_count": 1}', '{"id": "s-1", "part": 1, "part_count": 11}',
+        '{"id": "s-1", "part": 0, "part_count": 2}', '{"id": "s-1", "part": 3, "part_count": 2}',
+        '{"id": "s-1", "part": "1", "part_count": 2}') do
+        if Server.Refusal('/api/speech', '{"text": "Hi.", "series": ' + Body + '}') <>
+          '400 series_invalid' then ErrorCodes := ErrorCodes + Body;
+      Check((ErrorCodes = '') and (Server.Refusal('/api/speech/join', '{}') =
+        '400 series_invalid') and (Server.Refusal('/api/speech/join',
+        '{"series_id": 5}') = '400 series_invalid') and
+        (Server.Refusal('/api/speech/join', '{"series_id": "s-1"}') = '404 series_unknown'),
+        'speech: a bad "series" and a bad or unknown "series_id" are refused ' + ErrorCodes);
       Check(Server.JobSystem.Jobs.Count() = 0, 'speech: no refused request made a job');
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "voice": "af_heart",' +
@@ -7769,6 +7947,28 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         FileExists(SpeechDir + SecondId + '.wav');
       Check(AreAnswersRight, 'speech: DELETE removes the clip (its URL is then 404), a' +
         ' second DELETE, an unsafe id and an unknown kind are 404');
+
+      JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "series":' +
+        ' {"id": "s-1", "part": 1, "part_count": 2}}');
+      IsDone := Server.WaitJob(JobId, 'done', 120000) and (Server.OutputOfJob() <> nil) and
+        (Server.OutputOfJob().Objects['settings'].Objects['series'].AsJSON =
+        '{ "id" : "s-1", "part" : 1, "part_count" : 2 }');
+      JobId := Server.Submit('/api/speech', '{"text": "The lazy dog.", "series":' +
+        ' {"id": "s-1", "part": 2, "part_count": 2}}');
+      IsDone := IsDone and Server.WaitJob(JobId, 'done', 120000);
+      Body := Server.Call('POST', '/api/speech/join', '{"series_id": "s-1"}');
+      FreeAndNil(Server.Reply);
+      Server.Reply := ParseJSONObject(Body);
+      Check(IsDone and (Server.Code = 200) and (Server.Reply <> nil) and
+        Server.Reply.Get('made', false) and (Server.Reply.Get('now_ms', int64(0)) > 0) and
+        (Server.Reply.Objects['output'].Objects['settings'].Get('text', '') =
+        'The quick brown fox.'#10'The lazy dog.'),
+        'speech: "series" is stored with the clip and POST /api/speech/join joins the clips: ' +
+        Body);
+      Server.Handler.RequestStop();
+      Feature.JoinSeries('s-2', Joined, AreAnswersRight, Status, ErrorCode, ErrorText);
+      Check((Joined = nil) and (Status = 503) and (ErrorCode = 'stopping'),
+        'speech: a join while the program stops is 503 stopping');
     finally
       Server.Free;
       Catalogue.Free;
@@ -19569,6 +19769,7 @@ begin
     if IsAsked('outputs') then OutputStoreChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
+    if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('music') then MusicChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('synth') then SynthChecks(ClientDir);
