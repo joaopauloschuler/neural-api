@@ -39,16 +39,31 @@ static inline float cai_erf(const float x)
   return erf(clamp(x, -10.0f, 10.0f));
 }
 
-// sin/cos with the argument clamped to +-1e8, past which float spacing exceeds
-// 2*pi and the result is noise anyway: PoCL's range reduction traps on huge ones.
+// x minus the nearest multiple of 2*pi. The relaxed-math sin/cos are specified
+// on [-pi, pi] only and may reduce a larger x with an error of |x| * 2^-24. The
+// first fma is exact and the second subtracts the rounding error of the float
+// 2*pi, so this error stays near 1e-7 up to the cap; fma() is never reassociated.
+// Past 1e8 float spacing exceeds 2*pi and the result is noise anyway: x is
+// clamped there because PoCL's own range reduction traps on huge arguments.
+// Adding 2^23 rounds to an integer held in the low mantissa bits; rint() would
+// trap on PoCL, whose float to int conversion also reads stale vector lanes.
 #define CAI_TRIG_ARG_CAP 1e8f
+static inline float cai_reduce_angle(const float x)
+{
+  const float a = fmin(fabs(x), CAI_TRIG_ARG_CAP);
+  const float q = a * 0.15915494f;
+  const float Rounded = (float)(as_int(q + 8388608.0f) - 0x4B000000);
+  const float Turns = (q < 8388608.0f) ? Rounded : q;
+  const float r = fma(-Turns, -1.7484556e-7f, fma(-Turns, 6.2831855f, a));
+  return (x < 0.0f) ? -r : r;
+}
 static inline float cai_sin(const float x)
 {
-  return sin(clamp(x, -CAI_TRIG_ARG_CAP, CAI_TRIG_ARG_CAP));
+  return sin(cai_reduce_angle(x));
 }
 static inline float cai_cos(const float x)
 {
-  return cos(clamp(x, -CAI_TRIG_ARG_CAP, CAI_TRIG_ARG_CAP));
+  return cos(cai_reduce_angle(x));
 }
 
 // log of a positive x; above 1e18 it is taken of x*2^-64 plus 64*ln(2), since
