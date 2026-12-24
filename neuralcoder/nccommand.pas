@@ -32,7 +32,6 @@ uses
 
 const
   csDefaultCommandTimeoutSeconds = 120;
-  csCannotRunExitCode = 127; // as a shell for a command it cannot find
   // Directories with tool programs of the user, separated as in PATH.
   csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
   csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
@@ -80,8 +79,8 @@ function CommandSearchPath(): string;
 // one argument of the shell, which ends at a NUL byte and has a largest length; the
 // page of the web UI shows any byte that is not UTF-8 as the same character.
 function CommandsProblem(const Commands: string): string;
-// Whether a | outside of quotes and comments sends the output of a program to another
-// one. The shell is not parsed further: the | of a case pattern or of a here-document
+// Whether a | outside of quotes, comments and here-documents sends the output of a
+// program to another one. The shell is not parsed further: the | of a case pattern
 // counts, one inside "$(...)" does not. False when Commands name PIPESTATUS or
 // pipefail: they look after the exit codes themselves.
 function PipesOutput(const Commands: string): boolean;
@@ -132,7 +131,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall,{$ENDIF}
   {$IFDEF UNIX}ctypes,{$ENDIF}
-  process, ncfiles, nctext;
+  process, StrUtils, ncfiles, nctext;
 
 const
   {$IFDEF UNIX}
@@ -142,6 +141,7 @@ const
   {$ENDIF}
   csReadBufferBytes = 65536;
   csPollMilliseconds = 5;
+  csCannotRunExitCode = 127; // as a shell for a command it cannot find
   {$IFDEF LINUX}
   csMaxCommandBytes = 131071; // MAX_ARG_STRLEN with pages of 4 KB, without the NUL
   {$ENDIF}
@@ -519,6 +519,7 @@ end;
 function PipesOutput(const Commands: string): boolean;
 var
   Position: integer;
+  HereEnd: string; // the line that ends the here-document of this line, '' for none
 
   function IsAt(Offset: integer; const Characters: TSysCharSet): boolean;
   begin
@@ -535,9 +536,48 @@ var
     until (Position > Length(Commands)) or (Commands[Position] = Quote);
   end;
 
+  // Reads the END of <<END, <<-END or << 'END', and moves to its last character.
+  procedure TakeHereEnd();
+  const
+    csWordEnds = [' ', #9, #10, ';', '&', '|', '<', '>', '(', ')'];
+  begin
+    Inc(Position, 2);
+    if IsAt(0, ['-']) then Inc(Position);
+    while IsAt(0, [' ', #9]) do Inc(Position);
+    HereEnd := '';
+    while (Position <= Length(Commands)) and not IsAt(0, csWordEnds) do
+    begin
+      if not IsAt(0, ['''', '"', '\']) then HereEnd := HereEnd + Commands[Position];
+      Inc(Position);
+    end;
+    Dec(Position);
+  end;
+
+  // From the end of a line to the end of the line HereEnd. Without such a line the <<
+  // was no here-document, as in $((1 << 2)), and nothing is skipped.
+  procedure SkipHereDocument();
+  var
+    LineStart, LineEnd: integer;
+  begin
+    LineStart := Position + 1;
+    while LineStart <= Length(Commands) do
+    begin
+      LineEnd := PosEx(#10, Commands, LineStart);
+      if LineEnd = 0 then LineEnd := Length(Commands) + 1;
+      if Trim(Copy(Commands, LineStart, LineEnd - LineStart)) = HereEnd then
+      begin
+        Position := LineEnd - 1;
+        break;
+      end;
+      LineStart := LineEnd + 1;
+    end;
+    HereEnd := '';
+  end;
+
 begin
   Result := false;
   if (Pos('PIPESTATUS', Commands) > 0) or (Pos('pipefail', Commands) > 0) then exit;
+  HereEnd := '';
   Position := 1;
   while Position <= Length(Commands) do
   begin
@@ -546,7 +586,14 @@ begin
       '''': SkipTo('''', {HasEscapes=}false);
       '"': SkipTo('"', {HasEscapes=}true);
       '#': if (Position = 1) or IsAt(-1, [' ', #9, #10, ';', '&', '|', '(', ')']) then
+      begin
         SkipTo(#10, {HasEscapes=}false);
+        Dec(Position); // the end of the line is read too
+      end;
+      '<':
+        if IsAt(1, ['<']) and IsAt(2, ['<']) then Inc(Position, 2) // <<< takes a word
+        else if IsAt(1, ['<']) then TakeHereEnd();
+      #10: if HereEnd <> '' then SkipHereDocument();
       '|':
         if IsAt(1, ['|']) then Inc(Position)
         else if not IsAt(-1, ['>']) then exit(true); // >| writes to a file

@@ -921,11 +921,14 @@ end;
 {$IFDEF UNIX}
 procedure TestPipeNote();
 const
-  csWithPipe: array[0..7] of string = ('make | tail', 'make 2>&1|tail -n 3; echo a',
+  csWithPipe: array[0..10] of string = ('make | tail', 'make 2>&1|tail -n 3; echo a',
     'make |& tail', 'echo "a\"" | cat', 'echo \" | cat', 'a || b | c',
-    '# it''s a build'#10'make | tail', 'echo $# | cat');
-  csWithoutPipe: array[0..10] of string = ('', 'make || echo failed', 'grep ''a|b'' f',
+    '# it''s a build'#10'make | tail', 'echo $# | cat',
+    'cat <<END | sh'#10'a'#10'END', 'cat > f <<-"END" # it'#10'don''t'#10#9'END'#10'a | b',
+    'echo $((1 << 2))'#10'a <<<b | c');
+  csWithoutPipe: array[0..12] of string = ('', 'make || echo failed', 'grep ''a|b'' f',
     'grep "a\"|b" f', 'echo a\|b', 'echo a >| f', 'make # | tail', '"a | b', 'a \',
+    'cat > f << ''END'''#10'a | b'#10'END'#10'echo a', 'cat <<\END'#10'a | b'#10'END',
     'set -o pipefail; make | tail', 'make | tail; exit ${PIPESTATUS[0]}');
 var
   Commands: string;
@@ -938,10 +941,10 @@ begin
   for Commands in csWithoutPipe do
     Check(not PipesOutput(Commands), 'no pipe in: ' + Commands);
   AgentLoop := RunScriptedTurn(['<runcode>(echo a; exit 2) | cat</runcode>',
-    '<runcode>echo a'#0' | cat</runcode>', '<runcode>echo a; exit 2</runcode>',
+    '<runcode>echo a | grep b</runcode>', '<runcode>echo a; exit 2</runcode>',
     '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
   Check((AgentLoop.Messages[3].Content = 'Execution logs:'#10'a'#10'Exit code: 0'#10 +
-    csPipeNote) and AnsiEndsStr('Exit code: 127', AgentLoop.Messages[5].Content) and
+    csPipeNote) and AnsiEndsStr('Exit code: 1', AgentLoop.Messages[5].Content) and
     AnsiEndsStr('Exit code: 2', AgentLoop.Messages[7].Content),
     'the report of a pipe says whose exit code it is: ' + AgentLoop.Messages[3].Content);
   AgentLoop.Free;

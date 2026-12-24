@@ -282,8 +282,8 @@ begin
   begin
     Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
     {$IFDEF UNIX}
-    // Commands that were not run have csCannotRunExitCode.
-    if (CommandResult.ExitCode <> csCannotRunExitCode) and PipesOutput(Commands) then
+    // Only a 0 hides the failure of an earlier program.
+    if (CommandResult.ExitCode = 0) and PipesOutput(Commands) then
       Result := Result + LineEnding + csPipeNote;
     {$ENDIF}
   end;
