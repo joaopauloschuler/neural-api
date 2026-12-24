@@ -196,6 +196,10 @@
     var text = hasLineEnd ? row.line.slice(0, -1) : row.line;
     element.className = 'coder-diff-row';
     element.setAttribute('data-change', row.change);
+    // Screen readers may leave out the signs.
+    if (row.change !== 'same') {
+      element.setAttribute('role', row.change === 'added' ? 'insertion' : 'deletion');
+    }
     addSpan(element, 'coder-diff-sign', { same: ' ', removed: '-', added: '+' }[row.change]);
     var shownText = addSpan(element, 'coder-diff-text', '');
     if (row.change === 'same') {
