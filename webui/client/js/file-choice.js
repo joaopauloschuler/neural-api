@@ -319,18 +319,21 @@
       webui.setTextIfChanged(sendStatus, text);
     }
 
-    // The source fields of the request: {output} of a result, else the upload of the file.
-    function sourceBody() {
-      var item = chosen;
+    // The source fields of an item the server already holds; null for a file to upload.
+    function heldBody(item) {
       if (item.output) {
-        return Promise.resolve({ output: { kind: item.output.kind, id: item.output.id } });
+        return { output: { kind: item.output.kind, id: item.output.id } };
       }
-      // A file the server already holds (Video Enlarge uploads it when chosen) goes once by its id.
+      // Video Enlarge uploads a file when it is chosen; it goes once by its id.
       var uploadId = config.takeUpload ? config.takeUpload(item) : '';
       if (uploadId) {
-        return Promise.resolve(item.name ? { upload: uploadId, name: item.name } : { upload: uploadId });
+        return item.name ? { upload: uploadId, name: item.name } : { upload: uploadId };
       }
-      setUploading(true);
+      return null;
+    }
+
+    // Uploads the item's file: a promise of its source fields.
+    function uploadItem(item) {
       showSendStatus(config.isConverted(item) ? words.preparing : words.sending);
       // fileToSend runs inside the chain, so a throw still ends the upload state below.
       return Promise.resolve(item).then(config.fileToSend).then(function (blob) {
@@ -349,6 +352,28 @@
           body.name = item.name;
         }
         return body;
+      });
+    }
+
+    // The source fields of the request: {output} of a result, else the upload of the file; with
+    // config.secondUpload also its field. The choice waits until both are sent.
+    function sourceBody() {
+      var item = chosen;
+      var held = heldBody(item);
+      var second = config.secondUpload ? config.secondUpload(item) : null;
+      if (held && !second) {
+        return Promise.resolve(held);
+      }
+      setUploading(true);
+      return (held ? Promise.resolve(held) : uploadItem(item)).then(function (body) {
+        if (!second) {
+          return body;
+        }
+        showSendStatus(second.sending);
+        return webui.api.postFile(config.uploadPath, second.file, { timeoutMs: 0 }).then(function (reply) {
+          body[second.field] = reply.upload.id;
+          return body;
+        });
       }).finally(function () {
         setUploading(false);
         showSendStatus('');

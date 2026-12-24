@@ -1895,13 +1895,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI. `HubCreateClient`
-      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
-      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
-      header on every redirect, to any host and scheme; the download GET in
-      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
-      client. Checked again 2026-12-14.
 - [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
       `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
       at 90% starts over). The page says so ("the file in progress starts
@@ -1970,6 +1963,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
+- [ ] Image, starting from a picture (`TWebUIImageFeature`,
+      `webui/server/uwebuiimage.pas`): the first image after the model loads
+      differs from later ones with the same seed and settings, with or without
+      a marking, so Reuse settings does not reproduce it. Images made without a
+      picture repeat exactly.
+- [ ] Image, "Change only a part": another size can crop the whole marking
+      away. The page (`webui/client/js/image.js`) then still allows Generate,
+      and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
@@ -2104,11 +2105,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the pictures sent (`postPicture` and `finishDataset`,
       `webui/client/js/classifiers.js`).
 - [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
-      `webui/client/js/webui.js`) has no retry: after one failed 8 MiB chunk or
-      a lost last reply, its `finally` sends DELETE, which removes everything
-      sent, and also a dataset that the server had already finished
-      (`TWebUIFolderImports.Handle`, `uwebuidatasetimports.pas`); a finished
-      model stays.
+      `webui/client/js/webui.js`): when the reply to the first POST or the
+      cancel is lost, the unfinished upload blocks new ones ("Another upload is
+      in progress") until its idle hour ends or the server restarts.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).

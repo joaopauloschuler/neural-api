@@ -631,8 +631,9 @@ What a page can make the server write and read there:
 
 ## Hugging Face token
 
-`HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
-follows a redirect to another host; see
+`HF_TOKEN` goes only to https://huggingface.co. When a redirect leads to
+another origin (scheme, host or port), the client of `HubCreateClient`
+(`neural/neuralhfhub.pas`) drops the token before it follows; see
 [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face).
 
 ## The program ffmpeg

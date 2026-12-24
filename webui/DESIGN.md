@@ -36,6 +36,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/mask-dialog.js` | The dialog "Change only a part" (`#mask-dialog`) of the Image screen; see "Change only a part" and `docs/CLIENT.md` "Marking dialog" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -1043,6 +1044,25 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
+
+### Change only a part (Stable Diffusion)
+
+Offered in `start` mode while the model has `limits.start_image.mask`. The user
+marks the part to make again; the rest of the picture stays.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#image-mask-mark` | "Change only a part" beside the other actions of the chosen picture, once it was read and is not refused; opens the dialog. `hidden` while the picture has a marking |
+| `#image-mask-note`, `#image-mask-edit`, `#image-mask-remove` | "Only the marked part changes." with "Edit" and "Remove". Another, cropped or smaller picture has no marking; another size keeps it |
+| `#image-karras` | Off and disabled with a marking; the hint adds "It is off while only the marked part changes." |
+| `#image-send-status` | "Sending the image…", then "Sending the marking…"; Generate and the picture's buttons wait for both |
+| `#image-result-detail` | "Started from photo.jpg · 60% changed in the marked part · …" |
+| Reuse settings | The marking and the cropped copy of the picture it was made on. When one of them cannot be loaded, Generate waits with "The image and the marking of this result could not be loaded; choose the image and mark the part again." |
+| `#mask-dialog` | "Change only a part" (the whole window on a phone; a press beside it does not close it). "Paint over what should change." and the keys (the keys not on a touch screen) |
+| `#mask-brush`, `#mask-erase`, `#mask-size`, `#mask-undo`, `#mask-clear`, `#mask-invert` | "Brush" / "Erase"; "Brush size" with "72 pixels" of the picture, 1 to 50% of its long side; "Undo" (the last 50 steps), "Clear", "Invert". Undo and Clear are disabled while they would do nothing |
+| `#mask-canvas`, `#mask-cursor` | The picture with the marking over it in see-through magenta, and the brush as a ring. Arrow keys move the brush by a quarter of its size (Shift: 1 pixel), Space paints, also along the way while it is held, `[` and `]` change the size, Ctrl+Z undoes. `#mask-spoken` (`role="status"`) says each change: "Painted. 12% of the image is marked." |
+| `#mask-cut-note` | "The dark part is cut off to fit the chosen size." while the centred crop darkens a part |
+| `#mask-state`, `#mask-submit`, `#mask-reason` | "12% of the image is marked." (of the bright part). "Use the marking" waits with "Mark what to change first." or "Mark something in the bright part; the dark part of the image is cut off." |
 
 ## Image Enlarge (`#screen-enlarge`)
 

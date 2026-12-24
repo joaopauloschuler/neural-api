@@ -278,8 +278,9 @@ route `#checkpoints/add` opens it, any other route closes it, so Back closes it
 on a phone. For chat models, choose a folder on the server, a folder on this
 computer or Hugging Face. WebUI registers absolute server paths in place.
 For browser folders it sends the supported files at the top level in chunks to
-`/api/model-imports`. Closing the dialog asks, then cancels the
-upload; a route change cancels it at once. Removing
+`/api/model-imports` with `webui.uploadFolder` (see [Datasets](#datasets)).
+Closing the dialog asks, then cancels the upload; a route change cancels it at
+once. A model that had already finished stays and is announced. Removing
 a server reference leaves its files intact. Removing an uploaded model deletes
 its server copy.
 
@@ -862,6 +863,20 @@ settings fills the form as for a new image, with the slider and the picture
 (as for an edit). Choosing the other model keeps the picture and changes the
 mode. The Edit buttons and Home's file choice always edit.
 
+**Change only a part** ([`DESIGN.md`](../DESIGN.md) "Change only a part"): with
+`limits.start_image.mask` a chosen picture can have a marking, made in the
+[marking dialog](#marking-dialog-clientjsmask-dialogjs). It is a PNG `File` of
+the picture's size in the field `marking` of the picture choice's chosen item.
+Another, cropped or smaller picture is a new item and so has none; it is not in
+the remembered form. `chosenMarking()` gives it while the model takes one.
+`secondUpload` sends it as `mask_upload` at each Generate. The Karras switch is
+off meanwhile and `karras_sigmas` is not sent; the user's choice comes back when
+the marking is removed. Reuse settings of a record with `settings.mask` always
+loads `input_url` and `mask_url`, never the source output, because the marking
+fits only that cropped copy; when either is missing or cannot be read, the choice
+fails with a sentence and Generate stays disabled. The marking also comes back
+with Undo of Reuse settings.
+
 ## Music
 
 Music (`client/js/music.js`): the slider range and default length, the
@@ -1383,6 +1398,20 @@ Both stay on Datasets. Each dialog has its own copy of the image import
 controls, form state and download watcher. The dialogs use the shared
 `tpl-image-import-controls` template.
 
+**Folder uploads.** `webui.uploadFolder` (`client/js/webui.js`) sends the
+chunks for Datasets and for "Add a chat model". Each chunk has 150 s. After no
+answer, 408, 429 `busy`, 502, 503, 504 or 409 `upload_position` it waits, reads
+the [upload's position](API.md#folder-imports) and continues there. The waits
+are 1, 2, 4, 8, 15 and then 30 s, at most 10 in a row; an accepted chunk starts
+the count again. The status line says "Lost contact. Trying again (3 of 10)…".
+Any other error, a chosen file the browser can no longer read, and the end of
+the tries stop the upload. **Cancel** in Datasets and closing either dialog end
+a wait or a request at once. Every way out without a saved dataset or model
+sends `DELETE` with `?unfinished=1`, never the plain form, which would remove a
+finished one. If the server answers `upload_finished`, the page reads the saved
+entry and shows it as added. The first `POST` is not repeated, because without
+its reply the page has no upload id.
+
 Closing the dialog after a save, including with **Show in Datasets**, calls
 `reveal(id)`. Closing during a server download leaves it running. Activity
 links image downloads to `#datasets/image` and other downloads to `#datasets`.
@@ -1614,6 +1643,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | `isConverted(item)`, `fileToSend(item)` | Whether the upload starts with "Preparing…"; the `Blob` to upload or a promise of it (called inside the upload's promise chain, so a throw ends the upload state and shows in the error area) |
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
+| Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
 | Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
@@ -1634,7 +1664,7 @@ choice replaced, and a read that ends after a newer choice is dropped. Only
 drags whose `dataTransfer.types` hold `Files` are taken; a paste into a text
 box whose clipboard also holds `text/plain` is left alone; a choice that ends
 while the area does not take files is not announced and does not move the
-focus. `sourceBody()` resolves `{output: {kind, id}}`, or uploads
+focus. `sourceBody()` resolves `{output: {kind, id}}` (a `secondUpload` is still sent), or uploads
 (`words.preparing` / `words.sending` in `-send-status`, the Choose buttons
 waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
@@ -1669,7 +1699,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
-| Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons` | One more refusal ('' when none); the others are passed on to the file choice |
+| Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
 It returns the file choice's object. A file is read
@@ -1759,6 +1789,23 @@ Next step through. The dialog copies `ids()` (the task screen's `shownIds()`)
 when it opens and asks `find(id)` (`findOutput`) at each step; null means that
 the result is gone. It counts again on `webui:outputs`. When the focused button
 becomes disabled, the focus goes to the other one, else to the picture area.
+
+## Marking dialog (`client/js/mask-dialog.js`)
+
+`webui.maskDialog.open(opener, original, startFile, part, onClose)` lets the user
+paint over a part of a picture in `#mask-dialog`. `original` is
+`{width, height, previewUrl}`, `startFile` an earlier marking or null, `part`
+`{left, top, width, height}` the area the image is made from (`usedPart` in
+`image.js`, the server's centred crop); the rest is dark. `onClose(file)` gets an
+opaque PNG of the picture's size, white where marked and black elsewhere, or null
+after Cancel, Escape, another address or `close()`. The promise rejects when
+`startFile` cannot be read.
+
+`#mask-canvas` has the picture's full size whatever its size on screen, and holds
+the marking as opaque pixels of one colour; pointer places are converted to
+picture pixels. A pixel counts as marked from half opacity up. Undo keeps the
+last 50 strokes, clears and inversions and draws them again over `baseCanvas`,
+which holds the earlier ones, so no picture snapshots pile up.
 
 ## Sound file (`client/js/sound-file.js`)
 

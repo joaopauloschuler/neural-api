@@ -38,10 +38,25 @@ type
     FSlots: TWebUIBodySlots;
     FUpload: TJSONObject;
     FFileIndex: integer;
-    FOffset, FLastChunkMs: int64;
-    procedure RegisterModel(const Name, Folder, Id: string;
-      Uploaded: boolean; Response: TFPHTTPConnectionResponse);
+    FOffset, FLastContactMs: int64;
+    // The last finished upload, so a lost last reply can be asked for again.
+    FFinishedId: string;
+    FFinishedItem: TJSONObject;
+    // Returns the catalogue entry of the new model; the caller owns it.
+    function RegisterModel(const Name, Folder, Id: string;
+      Uploaded: boolean): TJSONObject;
     procedure ClearUpload();
+    function IsActiveUpload(const Id: string): boolean;
+    // False again once the finished dataset or model was removed.
+    function IsFinishedUpload(const Id: string): boolean;
+    // The reply field of a finished import: 'dataset' or 'checkpoint'.
+    function ItemFieldName(): string;
+    procedure SendUploadState(Response: TFPHTTPConnectionResponse; const Id: string);
+    procedure CancelUnfinished(const Id: string);
+    // Writes at FOffset; after a failure the file is cut back to FOffset.
+    procedure WriteChunk(const FileName: string; Body: TMemoryStream);
+    // Publishes the received files; the upload ends also when this raises.
+    procedure FinishUpload();
     function ListImports(): TJSONArray;
     procedure BeginImport(Request: TJSONObject; Response: TFPHTTPConnectionResponse);
     procedure ReceiveChunk(Request: TFPHTTPConnectionRequest;
@@ -75,11 +90,18 @@ const
   csImports = '/api/dataset-imports';
   csRecord = 'import.json';
   csChunkBytes = 8 * 1024 * 1024;
+  csInvalidImport = 'dataset_import_invalid';
 
 procedure Require(Condition: boolean; const Reason: string);
 begin
   if not Condition then
-    raise EWebUIDatasetRefused.Create(400, 'dataset_import_invalid', Reason);
+    raise EWebUIDatasetRefused.Create(400, csInvalidImport, Reason);
+end;
+
+procedure RefuseUnknownUpload();
+begin
+  raise EWebUIDatasetRefused.Create(404, 'upload_unknown',
+    'This upload is no longer on the server. Start it again.');
 end;
 
 function ServerImportFolder(const Path: string): string;
@@ -306,6 +328,7 @@ end;
 destructor TWebUIFolderImports.Destroy;
 begin
   ClearUpload();
+  FFinishedItem.Free;
   FLock.Free;
   FSlots.Free;
   inherited Destroy;
@@ -317,12 +340,60 @@ begin
   if not IsSymbolicLink(FRoot) then RemoveFolderTree(FStage);
 end;
 
+function TWebUIFolderImports.IsActiveUpload(const Id: string): boolean;
+begin
+  Result := (FUpload <> nil) and (FUpload.Get('id', '') = Id);
+end;
+
+function TWebUIFolderImports.IsFinishedUpload(const Id: string): boolean;
+begin
+  Result := (Id <> '') and (Id = FFinishedId) and
+    DirectoryExists(FRoot + PathDelim + Id);
+end;
+
+function TWebUIFolderImports.ItemFieldName(): string;
+begin
+  if FModels <> nil then Result := 'checkpoint' else Result := 'dataset';
+end;
+
+procedure TWebUIFolderImports.SendUploadState(Response: TFPHTTPConnectionResponse;
+  const Id: string);
+var
+  Root: TJSONObject;
+begin
+  if IsActiveUpload(Id) then
+  begin
+    FLastContactMs := WebUIUnixMs();
+    SendJSONWithTime(Response, 200, 'upload', TJSONObject.Create(['id', Id,
+      'state', 'receiving', 'index', FFileIndex, 'offset', FOffset,
+      'chunk_bytes', csChunkBytes]));
+  end
+  else if IsFinishedUpload(Id) then
+  begin
+    Root := TJSONObject.Create(['now_ms', WebUIUnixMs(),
+      'upload', TJSONObject.Create(['id', Id, 'state', 'finished'])]);
+    Root.Add(ItemFieldName(), FFinishedItem.Clone);
+    SendJSON(Response, 200, Root);
+  end
+  else RefuseUnknownUpload();
+end;
+
+procedure TWebUIFolderImports.CancelUnfinished(const Id: string);
+begin
+  if IsActiveUpload(Id) then ClearUpload()
+  else if IsFinishedUpload(Id) then
+    raise EWebUIDatasetRefused.Create(409, 'upload_finished',
+      'This upload had already finished, so nothing was removed.')
+  else RefuseUnknownUpload();
+end;
+
 procedure TWebUIFolderImports.RegisterRoutes();
 var
   Rule: TWebUIBodyRule;
 begin
   if FModels = nil then Handler.AddRoute('GET', FRoute, @Handle);
   Handler.AddRoute('POST', FRoute, @Handle);
+  Handler.AddRoute('GET', FRoute + '/', @Handle);
   Handler.AddRoute('DELETE', FRoute + '/', @Handle);
   Rule := WebUIJSONBodyRule();
   Rule.IsBinary := true;
@@ -380,8 +451,8 @@ begin
   Result := MatchStr(ExtractFileExt(Name), ['.json', '.bin', '.safetensors', '.jinja']);
 end;
 
-procedure TWebUIFolderImports.RegisterModel(const Name, Folder, Id: string;
-  Uploaded: boolean; Response: TFPHTTPConnectionResponse);
+function TWebUIFolderImports.RegisterModel(const Name, Folder, Id: string;
+  Uploaded: boolean): TJSONObject;
 var
   Item, Source: TJSONObject;
   Files: TJSONArray;
@@ -481,7 +552,7 @@ begin
       if Uploaded then RemoveFolderTree(Destination);
       raise;
     end;
-    SendJSONWithTime(Response, 200, 'checkpoint', Entry.CatalogueJSON());
+    Result := Entry.CatalogueJSON();
   finally
     Item.Free;
   end;
@@ -513,7 +584,8 @@ begin
     Kind := 'chat';
     if Path <> '' then
     begin
-      RegisterModel(Name, Path, LowerCase(Copy(GUIDToString(Guid), 2, 36)), false, Response);
+      SendJSONWithTime(Response, 200, ItemFieldName(), RegisterModel(Name, Path,
+        LowerCase(Copy(GUIDToString(Guid), 2, 36)), false));
       exit;
     end;
   end
@@ -598,12 +670,62 @@ begin
     FUpload.Add('stored_bytes', Bytes);
     FFileIndex := 0;
     FOffset := 0;
-    FLastChunkMs := WebUIUnixMs();
+    FLastContactMs := WebUIUnixMs();
     SendJSONWithTime(Response, 200, 'upload', TJSONObject.Create([
       'id', FUpload.Get('id', ''), 'chunk_bytes', csChunkBytes]));
   except
     ClearUpload();
     raise;
+  end;
+end;
+
+procedure TWebUIFolderImports.WriteChunk(const FileName: string;
+  Body: TMemoryStream);
+var
+  OutputFile: TFileStream;
+begin
+  Require(not IsSymbolicLink(FStage) and not IsSymbolicLink(FileName), 'Linked upload file.');
+  RequireDiskSpace(FStage, Body.Size);
+  if FOffset = 0 then OutputFile := TFileStream.Create(FileName, fmCreate)
+  else OutputFile := TFileStream.Create(FileName, fmOpenWrite);
+  try
+    Require(OutputFile.Size >= FOffset, 'Upload file changed.');
+    if OutputFile.Size > FOffset then OutputFile.Size := FOffset;
+    OutputFile.Position := FOffset;
+    try
+      OutputFile.WriteBuffer(Body.Memory^, Body.Size);
+    except
+      try
+        OutputFile.Size := FOffset;
+      except
+        // The next write cuts the file back; report the write error.
+      end;
+      raise;
+    end;
+  finally
+    OutputFile.Free;
+  end;
+end;
+
+procedure TWebUIFolderImports.FinishUpload();
+var
+  Id: string;
+  Item: TJSONObject;
+begin
+  try
+    Id := FUpload.Get('id', '');
+    FUpload.Delete('files');
+    if FModels <> nil then Item := RegisterModel(FUpload.Get('name', ''), FStage, Id, true)
+    else
+    begin
+      PublishDatasetImport(FRoot, FStage, FUpload);
+      Item := TJSONObject(FUpload.Clone);
+    end;
+    FFinishedItem.Free;
+    FFinishedItem := Item;
+    FFinishedId := Id;
+  finally
+    ClearUpload();
   end;
 end;
 
@@ -613,12 +735,18 @@ var
   Body: TMemoryStream;
   InputFile: TJSONObject;
   FileName: string;
-  OutputFile: TFileStream;
   Size: int64;
 begin
-  Require((FUpload <> nil) and (FUpload.Get('id', '') = Id), 'Unknown upload.');
-  Require((Request.QueryFields.Values['index'] = IntToStr(FFileIndex)) and
-    (Request.QueryFields.Values['offset'] = IntToStr(FOffset)), 'Unexpected chunk position.');
+  if not IsActiveUpload(Id) then
+  begin
+    if not IsFinishedUpload(Id) then RefuseUnknownUpload();
+    SendJSONWithTime(Response, 200, ItemFieldName(), FFinishedItem.Clone);
+    exit;
+  end;
+  if (Request.QueryFields.Values['index'] <> IntToStr(FFileIndex)) or
+    (Request.QueryFields.Values['offset'] <> IntToStr(FOffset)) then
+    raise EWebUIDatasetRefused.Create(409, 'upload_position',
+      'The server expects another part of this upload. Ask for its position and continue there.');
   Body := TWebUIConnectionRequest(Request).Body;
   InputFile := FUpload.Arrays['files'].Objects[FFileIndex];
   Size := InputFile.Get('size', int64(-1));
@@ -627,43 +755,22 @@ begin
   if FModels <> nil then FileName := FStage + PathDelim + InputFile.Get('name', '')
   else FileName := FStage + PathDelim + IntToStr(FFileIndex) +
     LowerCase(ExtractFileExt(InputFile.Get('name', '')));
-  try
-    Require(not IsSymbolicLink(FStage) and not IsSymbolicLink(FileName), 'Linked upload file.');
-    RequireDiskSpace(FStage, Body.Size);
-    if FOffset = 0 then OutputFile := TFileStream.Create(FileName, fmCreate)
-    else OutputFile := TFileStream.Create(FileName, fmOpenWrite);
-    try
-      Require(OutputFile.Size = FOffset, 'Upload file changed.');
-      OutputFile.Position := FOffset;
-      OutputFile.WriteBuffer(Body.Memory^, Body.Size);
-    finally
-      OutputFile.Free;
-    end;
-    FLastChunkMs := WebUIUnixMs();
-    Inc(FOffset, Body.Size);
-    // The client may send the next chunk as soon as it receives this reply.
-    TWebUIConnectionRequest(Request).ReleaseBody();
-    if FOffset = Size then
-    begin
-      Inc(FFileIndex);
-      FOffset := 0;
-    end;
-    if FFileIndex = FUpload.Arrays['files'].Count then
-    begin
-      FUpload.Delete('files');
-      if FModels <> nil then RegisterModel(FUpload.Get('name', ''), FStage, Id, true, Response)
-      else
-      begin
-        PublishDatasetImport(FRoot, FStage, FUpload);
-        SendJSONWithTime(Response, 200, 'dataset', FUpload.Clone);
-      end;
-      FreeAndNil(FUpload);
-    end
-    else SendJSONWithTime(Response, 200, 'received', TJSONBoolean.Create(true));
-  except
-    ClearUpload();
-    raise;
+  WriteChunk(FileName, Body);
+  FLastContactMs := WebUIUnixMs();
+  Inc(FOffset, Body.Size);
+  // The client may send the next chunk as soon as it receives this reply.
+  TWebUIConnectionRequest(Request).ReleaseBody();
+  if FOffset = Size then
+  begin
+    Inc(FFileIndex);
+    FOffset := 0;
   end;
+  if FFileIndex = FUpload.Arrays['files'].Count then
+  begin
+    FinishUpload();
+    SendJSONWithTime(Response, 200, ItemFieldName(), FFinishedItem.Clone);
+  end
+  else SendJSONWithTime(Response, 200, 'received', TJSONBoolean.Create(true));
 end;
 
 procedure TWebUIFolderImports.Handle(ARequest: TFPHTTPConnectionRequest;
@@ -675,14 +782,24 @@ begin
   try
     try
       Require(not IsSymbolicLink(FRoot), 'The imports folder cannot be a symbolic link.');
-      if (FUpload <> nil) and (WebUIUnixMs() - FLastChunkMs > csWebUIDatasetIdleMs) then
+      if (FUpload <> nil) and (WebUIUnixMs() - FLastContactMs > csWebUIDatasetIdleMs) then
         ClearUpload();
       if ARequest.Method = 'GET' then
-        SendJSONWithTime(AResponse, 200, 'datasets', ListImports())
+      begin
+        if (PathRest = '') and (FModels = nil) then
+          SendJSONWithTime(AResponse, 200, 'datasets', ListImports())
+        else SendUploadState(AResponse, PathRest);
+      end
+      else if (ARequest.Method = 'DELETE') and
+        (ARequest.QueryFields.Values['unfinished'] = '1') then
+      begin
+        CancelUnfinished(PathRest);
+        SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
+      end
       else if ARequest.Method = 'DELETE' then
       begin
         Require((Length(PathRest) = 36) and IsWebUIOutputId(PathRest), 'Invalid dataset id.');
-        if (FUpload <> nil) and (FUpload.Get('id', '') = PathRest) then ClearUpload()
+        if IsActiveUpload(PathRest) then ClearUpload()
         else if FModels <> nil then Require(false, 'Unknown model upload.')
         else Require(RemoveFolderTree(FRoot + PathDelim + PathRest), 'Cannot remove the dataset.');
         SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
@@ -696,7 +813,8 @@ begin
       end;
     except
       on E: EWebUIDatasetRefused do
-        if FModels <> nil then SendError(AResponse, E.Status, E.Message, 'model_import_invalid')
+        if (FModels <> nil) and (E.Code = csInvalidImport) then
+          SendError(AResponse, E.Status, E.Message, 'model_import_invalid')
         else SendError(AResponse, E.Status, E.Message, E.Code);
       on E: Exception do
         if FModels <> nil then SendError(AResponse, 500, 'Cannot save model. Check files, permissions and disk space.', 'model_not_saved')

@@ -2,7 +2,8 @@
  * image.js -- the Image screen: the description, the size presets of the
  * image model, the Advanced settings (empty box = the model's default; the
  * sampler of a Stable Diffusion model starts on its default), the optional
- * picture to change (a model that edits) or to start from (image-choice.js), and
+ * picture to change (a model that edits) or to start from (image-choice.js), the
+ * marking of the only part to change (mask-dialog.js), and
  * webui.createTaskScreen for POST /api/image or POST /api/image-edit and the
  * gallery of GET /api/outputs/image. Sizes, ranges and defaults come from the
  * image model's "sizes", "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -34,6 +35,9 @@
   var chooseButton = byId('image-choose');
   var chooseOtherButton = byId('image-choose-other');
   var removePictureButton = byId('image-choice-remove');
+  var markButton = byId('image-mask-mark');
+  var editMarkingButton = byId('image-mask-edit');
+  var removeMarkingButton = byId('image-mask-remove');
   var negativeBox = byId('image-negative-prompt');
   var sizeOptions = byId('image-size-options');
   var resultImage = byId('image-result-image');
@@ -206,11 +210,14 @@
     var help = 'Spends more of the steps on fine detail.';
     var modelSampler = limits && limits.model_sampler;
     var notice = id === 'auto' && modelSampler && modelSampler.notice ? modelSampler.notice : '';
-    karrasBox.disabled = !isUsed;
-    karrasBox.checked = isUsed && (karrasOverride !== null ? karrasOverride : defaultKarras(id));
+    var isOffForMarking = isUsed && chosenMarking() !== null;
+    karrasBox.disabled = !isUsed || isOffForMarking;
+    karrasBox.checked = isUsed && !isOffForMarking && (karrasOverride !== null ? karrasOverride : defaultKarras(id));
     if (!isUsed) {
       help += ' ' + (id !== 'auto' ? samplerOf(id).name : modelSampler ? modelSampler.name
         : "The model's own sampler") + ' does not use it.';
+    } else if (isOffForMarking) {
+      help += ' It is off while only the marked part changes.';
     }
     webui.setTextIfChanged(byId('image-karras-help'), help);
     webui.setTextIfChanged(byId('image-sampler-notice'), notice
@@ -542,13 +549,21 @@
     onMadeSmaller: function () {
       taskScreen.forgetReuse();
     },
-    waitingButtons: [removePictureButton],
+    waitingButtons: [removePictureButton, markButton, editMarkingButton, removeMarkingButton],
+    secondUpload: function () {
+      var marking = chosenMarking();
+      return marking ? { file: marking, field: 'mask_upload', sending: 'Sending the marking…' } : null;
+    },
     canMakeSmaller: true,
     canCrop: true,
     onCropped: function () {
       taskScreen.forgetReuse();
     },
     onChange: function () {
+      // An image pasted over the open dialog.
+      if (markingItem && choice.chosen() !== markingItem) {
+        webui.maskDialog.close();
+      }
       showMode();
       taskScreen.validate();
     },
@@ -558,6 +573,76 @@
       }
       return submitButton.disabled ? promptBox : submitButton;
     }
+  });
+
+  // ------------------------------------------------------------ change only a part
+
+  // The marking is a PNG File of the picture's size kept on the chosen item ("marking"), so another,
+  // cropped or smaller picture, which is another item, has none.
+  var markingItem = null;       // the item shown in the marking dialog
+
+  function isMarkingOffered() {
+    var startLimits = startLimitsOf(webui.checkpoints.selected('image'));
+    return Boolean(startLimits && startLimits.mask) && formMode() === 'start';
+  }
+
+  // The marking the next image uses; null without one.
+  function chosenMarking() {
+    return isMarkingOffered() && choice.chosen().marking || null;
+  }
+
+  function renderMarking() {
+    var item = choice.chosen();
+    var isMarked = chosenMarking() !== null;
+    var isReady = isMarkingOffered() && !choice.reason() && item.width > 0 && item.height > 0;
+    markButton.hidden = !isReady || isMarked;
+    byId('image-mask-note').hidden = !isReady || !isMarked;
+  }
+
+  // The centred part of a picture that the chosen size keeps, as the server cuts it (CentredCrop).
+  function usedPart(width, height) {
+    var size = baseSize() || { width: width, height: height };
+    var partWidth = Math.min(width, Math.max(1, roundHalfEven(height * size.width / size.height)));
+    var partHeight = Math.min(height, Math.max(1, roundHalfEven(width * size.height / size.width)));
+    return { left: Math.floor((width - partWidth) / 2), top: Math.floor((height - partHeight) / 2),
+      width: partWidth, height: partHeight };
+  }
+
+  // The user set (a File) or removed (null) the marking of the chosen picture; button takes the focus.
+  function setMarking(marking, button, announcement) {
+    choice.chosen().marking = marking;
+    taskScreen.forgetReuse();
+    showMode();
+    taskScreen.validate();
+    button.focus();
+    webui.announce(announcement);
+  }
+
+  function openMarking(opener) {
+    var item = choice.chosen();
+    markingItem = item;
+    webui.maskDialog.open(opener, { width: item.width, height: item.height,
+      previewUrl: byId('image-choice-image').src }, item.marking || null, usedPart(item.width, item.height),
+    function (marking) {
+      markingItem = null;
+      if (marking && choice.chosen() === item) {
+        setMarking(marking, editMarkingButton, 'Only the marked part changes.');
+      }
+    }).catch(function (error) {
+      markingItem = null;
+      window.console.error('Image: the marking could not be read', error);
+      webui.announce('The marking could not be opened. Remove it, then mark the part again.');
+    });
+  }
+
+  markButton.addEventListener('click', function () {
+    openMarking(markButton);
+  });
+  editMarkingButton.addEventListener('click', function () {
+    openMarking(editMarkingButton);
+  });
+  removeMarkingButton.addEventListener('click', function () {
+    setMarking(null, markButton, 'The marking was removed.');
   });
 
   // The form's data-mode shows the parts of its mode; the Steps placeholder of an edit is the edit default.
@@ -580,6 +665,10 @@
         ? Object.assign({}, defaults, { steps: defaults.edit_steps }) : defaults);
     }
     choice.render();
+    renderMarking();
+    if (offeredSamplers().length > 0) {
+      showKarras();
+    }
     renderHighRes();
   }
 
@@ -705,6 +794,10 @@
     return pictureSource(output) !== null && !isStartedFromPicture(output);
   }
 
+  function hasMarking(output) {
+    return Boolean(output.settings && output.settings.mask);
+  }
+
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
@@ -713,17 +806,42 @@
     var picture = source.kind === 'upload' ? source.name || 'a chosen image'
       : SOURCE_RESULT_TEXT[source.kind] || 'an earlier image';
     return isEdited(output) ? 'Edited from ' + picture
-      : 'Started from ' + picture + ' · ' + strengthPercent(output.settings.strength) + '% changed';
+      : 'Started from ' + picture + ' · ' + strengthPercent(output.settings.strength) + '% changed' +
+        (hasMarking(output) ? ' in the marked part' : '');
   }
 
   // Reuse settings of an image made from a picture: its original output while it is kept, else the copy
-  // kept with the image. A reply that comes after another choice is dropped (the reserved serial).
+  // kept with the image; with a marking always that copy, the only picture the kept marking fits. A reply
+  // that comes after another choice is dropped (the reserved serial).
   function choosePictureOf(output) {
     var source = pictureSource(output);
     var serial = choice.reserve(source.kind === 'upload' ? source.name || '' : '');
     if (!serial) {
       webui.announce(UPLOAD_WAIT_TEXT);
       return;
+    }
+    function failMarked() {
+      choice.fail(serial, 'The image and the marking of this result could not be loaded; choose the image and mark' +
+        ' the part again.');
+    }
+    function chooseMarkedCopy() {
+      if (!output.input_url || !output.mask_url) {
+        failMarked();
+        return;
+      }
+      Promise.all([webui.fileChoice.fetchFile(output.input_url, source.name || ''),
+        webui.fileChoice.fetchFile(output.mask_url, 'marking.png').then(function (marking) {
+          // A marking the browser cannot read must not reach the form.
+          return webui.imageChoice.readPicture(marking, false).then(function (picture) {
+            picture.bitmap.close();
+            return marking;
+          });
+        })]).then(function (files) {
+        choice.choose(files[0], serial);
+        if (choice.chosen() && choice.chosen().file === files[0]) {
+          choice.chosen().marking = files[1];
+        }
+      }).catch(failMarked);
     }
     function fail() {
       choice.fail(serial, isEdited(output) ? 'The original image of this edit could not be loaded; choose it again.'
@@ -737,6 +855,10 @@
       webui.fileChoice.fetchFile(output.input_url, source.name || '').then(function (file) {
         choice.choose(file, serial);
       }, fail);
+    }
+    if (hasMarking(output)) {
+      chooseMarkedCopy();
+      return;
     }
     // A result of a picture screen has its name there ("Enlarged image"); an image, its prompt.
     var resultName = webui.pictureScreens.outputName(source.kind);
@@ -972,7 +1094,8 @@
       guidance: typeof info.guidance === 'number' ? info.guidance : (settings.guidance || ''),
       // A record from before samplers were recorded ran the model's own.
       sampler: info.sampler || (info.scheduler ? 'auto' : ''),
-      karras: typeof info.karras_sigmas === 'boolean' ? info.karras_sigmas : '',
+      // Off with a marking, whatever the user chose.
+      karras: typeof info.karras_sigmas === 'boolean' && !hasMarking(output) ? info.karras_sigmas : '',
       karrasSampler: info.sampler || '',
       reusedSamplerName: info.sampler_name || '',
       strength: settings.strength,
@@ -1128,7 +1251,16 @@
     batchPartName: 'Image',
     settingsFromOutput: settingsFromOutput,
     hideReuseNote: hideReuseNote,
-    pictureChoice: choice,
+    // Undo of Reuse settings chooses the earlier picture again, as a new item, with its marking.
+    pictureChoice: Object.assign({}, choice, {
+      restore: function (item) {
+        choice.restore(item);
+        if (item && item.marking) {
+          choice.chosen().marking = item.marking;
+          showMode();
+        }
+      }
+    }),
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',
     phaseRules: phaseRules,

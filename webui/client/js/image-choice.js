@@ -438,6 +438,7 @@
       onChange: config.onChange,
       focusAfterChoice: config.focusAfterChoice,
       uploadPath: '/api/uploads',
+      secondUpload: config.secondUpload,
       pasteType: /^image\//,
       words: {
         waitRead: 'Wait until the image has been read.',

@@ -1650,6 +1650,32 @@ begin
   end;
 end;
 
+// A W x H PNG, black, with white columns Left..Right in rows Top..Bottom.
+function MaskPng(W, H, Left, Top, Right, Bottom: integer): string;
+var
+  Picture: TFPMemoryImage;
+  Stream: TMemoryStream;
+  Writer: TFPWriterPNG;
+  X, Y: integer;
+begin
+  Picture := TFPMemoryImage.Create(W, H);
+  Writer := TFPWriterPNG.Create;
+  Stream := TMemoryStream.Create;
+  try
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        if (X >= Left) and (X <= Right) and (Y >= Top) and (Y <= Bottom) then
+          Picture.Colors[X, Y] := colWhite
+        else Picture.Colors[X, Y] := colBlack;
+    Picture.SaveToStream(Stream, Writer);
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+    Writer.Free;
+    Picture.Free;
+  end;
+end;
+
 function RunWebUISelfTest(): integer;
 
   // Parses ArgList, plus --client-dir ClientDir when ClientDir is not '' and
@@ -9692,6 +9718,197 @@ function RunWebUISelfTest(): integer;
         end;
       end;
 
+      function MaskField(const Id: string): string;
+      begin
+        Result := '"mask_upload": "' + Id + '"';
+      end;
+
+      // The last output against its input: "<marked pixels> marked, <changed>
+      // changed, <changed> outside", the last two of the marked and the others.
+      function PartOfOutput(): string;
+      var
+        Pictures: array[0..2] of TFPMemoryImage;
+        PicturePos, X, Y, MarkedCount, ChangedCount, OutsideCount: integer;
+        Id: string;
+        IsChanged: boolean;
+      begin
+        Result := '';
+        if Server.OutputOfJob() = nil then exit;
+        Id := Server.OutputOfJob().Get('id', '');
+        MarkedCount := 0;
+        ChangedCount := 0;
+        OutsideCount := 0;
+        for PicturePos := 0 to 2 do
+          Pictures[PicturePos] := TFPMemoryImage.Create(0, 0);
+        try
+          Pictures[0].LoadFromFile(ImageDir + Id + '.png');
+          Pictures[1].LoadFromFile(ImageDir + Id + '.input.png');
+          Pictures[2].LoadFromFile(ImageDir + Id + '.mask.png');
+          for Y := 0 to Pictures[2].Height - 1 do
+            for X := 0 to Pictures[2].Width - 1 do
+            begin
+              IsChanged := Pictures[0].Colors[X, Y] <> Pictures[1].Colors[X, Y];
+              if Pictures[2].Colors[X, Y].Red > $8000 then
+              begin
+                Inc(MarkedCount);
+                Inc(ChangedCount, Ord(IsChanged));
+              end
+              else Inc(OutsideCount, Ord(IsChanged));
+            end;
+        finally
+          for PicturePos := 0 to 2 do Pictures[PicturePos].Free;
+        end;
+        Result := Format('%d marked, %d changed, %d outside', [MarkedCount,
+          ChangedCount, OutsideCount]);
+      end;
+
+      // PartOfOutput of a W x H picture with that MaskPng, and "by the prompt"
+      // when another prompt draws other pixels: the sampler saw the mask.
+      function StrokePart(W, H, Left, Top, Right, Bottom: integer): string;
+      var
+        RequestBody, StrokeBytes: string;
+
+        function MakeStroke(const Prompt: string): boolean;
+        begin
+          RequestBody := StringReplace(StartBody('"strength": 1, ' + UploadField(
+            Server.PostUpload(SamplePng(W, H, false))) + ', ' + MaskField(
+            Server.PostUpload(MaskPng(W, H, Left, Top, Right, Bottom)))),
+            'a red cat', Prompt, []);
+          Result := GenerateImage(RequestBody, 'done');
+        end;
+
+      begin
+        if not MakeStroke('a red cat') then Exit(Phases);
+        Result := PartOfOutput();
+        StrokeBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+        if MakeStroke('a blue house on a hill') and (StrokeBytes <> '') and
+          (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> StrokeBytes)
+          then Result := Result + ', by the prompt';
+      end;
+
+      // "mask_upload": the refusals, the pixels changed and kept, thin strokes,
+      // the steps of each sampler, Stop, the saved files used again.
+      procedure MaskChecks();
+      var
+        MaskId, OffCropId, SmallId, Id, PartBytes, StepCounts, Part: string;
+        SamplerId, StrengthText: string;
+        AreStepsRight: boolean;
+      begin
+        UploadId := Server.PostUpload(SamplePng(48, 16, false));
+        // Columns 20 to 27 are 4 to 11 of the centred 16 x 16 part.
+        MaskId := Server.PostUpload(MaskPng(48, 16, 20, 4, 27, 9));
+        OffCropId := Server.PostUpload(MaskPng(48, 16, 0, 0, 15, 15));
+        SmallId := Server.PostUpload(MaskPng(16, 16, 0, 0, 15, 15));
+        ErrorCodes := Server.Refusal('/api/image', StartBody(MaskField(MaskId))) +
+          ', ' + Server.Refusal('/api/image', '{"prompt": "x", "model":' +
+          ' "pico-qwen", ' + UploadField(UploadId) + ', ' + MaskField(MaskId) +
+          '}') + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(SmallId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(OffCropId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField('nope'))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(UploadId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "mask_upload": 5')) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "karras_sigmas": true, ' + MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "highres_fix": {"scale": 2}, ' + MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField('nope') + ', ' +
+          MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+          ' "id": "20200101-000000-000"}, ' + MaskField(MaskId)));
+        Check((ErrorCodes = '400 mask_without_image, 400 mask_not_offered, 400' +
+          ' mask_size_mismatch, 400 mask_empty, 404 mask_unknown, 400' +
+          ' mask_invalid, 400 mask_invalid, 400 karras_sigmas_unused, 400' +
+          ' start_image_highres_fix, 404 upload_unknown, 404 source_unknown')
+          and IsWaiting(UploadId) and IsWaiting(MaskId) and
+          IsWaiting(OffCropId) and IsWaiting(SmallId), 'image: the refusals of' +
+          ' a mask, also of one the centred crop cuts off, leave the picture' +
+          ' and the mask waiting: ' + ErrorCodes);
+        Uploads.Discard(OffCropId);
+        Uploads.Discard(SmallId);
+
+        IsDone := GenerateImage(StartBody(UploadField(UploadId) + ', ' +
+          MaskField(MaskId)), 'done');
+        Output := Server.OutputOfJob();
+        if not (IsDone and (Output <> nil)) then
+        begin
+          Check(false, 'image: a mask makes an image: ' + Phases);
+          exit;
+        end;
+        Id := Output.Get('id', '');
+        PartBytes := ServedPng(Output, PngWidth, PngHeight);
+        Part := PartOfOutput();
+        Check((Part = '48 marked, 48 changed, 0 outside') and
+          (InputPixel(0, 1) = '16x16 91,103,16'), 'image: a mask changes the' +
+          ' marked pixels, and every other pixel is the input''s: ' + Part);
+        Check((Output.Get('mask_url', '') = '/files/image/' + Id + '.mask.png')
+          and Output.Objects['settings'].Get('mask', false) and
+          not Output.Objects['settings'].Get('karras_sigmas', true) and
+          (Output.Objects['settings'].Find('_mask_file') = nil) and
+          (Output.Objects['info'].Get('sampler', '') = 'dpm++2m') and
+          not Output.Objects['info'].Get('karras_sigmas', true) and
+          not IsWaiting(UploadId) and not IsWaiting(MaskId), 'image: the record' +
+          ' of a mask has mask_url, "mask" and the default Karras schedule' +
+          ' turned off; both uploads are gone: ' + Output.AsJSON);
+        IsDone := GenerateImage(StartBody(UploadField(Server.PostUpload(
+          FileBytes(ImageDir + Id + '.input.png'))) + ', ' + MaskField(
+          Server.PostUpload(FileBytes(ImageDir + Id + '.mask.png')))), 'done');
+        Check(IsDone and (PartBytes <> '') and (ServedPng(Server.OutputOfJob(),
+          PngWidth, PngHeight) = PartBytes), 'image: the saved input and mask,' +
+          ' sent again, make the same PNG bytes ' + Phases);
+
+        // Pixel (5, 5) of the image: not the first pixel of its latent cell.
+        Part := StrokePart(16, 16, 5, 5, 5, 5);
+        // Column (200 - 120) * 16 div 240 = 5, rows 2 to 13.
+        Part := Part + '; ' + StrokePart(480, 240, 200, 30, 201, 209);
+        Check(Part = '1 marked, 1 changed, 0 outside, by the prompt; 12 marked,' +
+          ' 12 changed, 0 outside, by the prompt', 'image: one marked pixel, and' +
+          ' a 2-pixel stroke on a 480 x 240 picture, are redrawn by the' +
+          ' prompt: ' + Part);
+
+        StepCounts := '';
+        AreStepsRight := true;
+        for SamplerId in csWebUIOfferedSamplerIds do
+          for StrengthText in TStringArray.Create('0.5', '1') do
+          begin
+            IsDone := GenerateImage(StartBody('"sampler": "' + SamplerId +
+              '", "strength": ' + StrengthText + ', "output": {"kind": "image",' +
+              ' "id": "' + PlainId + '"}, ' + MaskField(Server.PostUpload(
+              MaskPng(16, 16, 4, 4, 9, 9)))), 'done');
+            AreStepsRight := AreStepsRight and IsDone and
+              (Pos(' 0 outside', PartOfOutput()) > 0) and
+              (Server.JobObject.Get('step_count', 0) =
+              Server.OutputOfJob().Objects['info'].Get('step_count', -1));
+            if IsDone then
+              StepCounts := StepCounts + Format(' %s at %s: %d of %d', [SamplerId,
+                StrengthText, Server.OutputOfJob().Objects['info'].Get(
+                'step_count', -1), Server.JobObject.Get('step_count', 0)]);
+          end;
+        Check(AreStepsRight, 'image: with a mask each sampler runs the steps' +
+          ' the job shows:' + StepCounts);
+
+        UploadId := Server.PostUpload(SamplePng(20, 30, false));
+        MaskId := Server.PostUpload(MaskPng(20, 30, 8, 8, 12, 20));
+        IsDone := WatchImage(StartBody('"strength": 1, ' + UploadField(UploadId) +
+          ', ' + MaskField(MaskId)), 'Step 2', 'cancelled');
+        Check(IsDone and (Server.OutputOfJob() = nil) and
+          not IsWaiting(UploadId) and not IsWaiting(MaskId) and
+          (FilesIn(ImageDir, '.tmp') = ''), 'image: Stop with a mask leaves no' +
+          ' file, and both uploads are gone:' + Details);
+        IsDone := GenerateImage(csPlainRequest, 'done') and (ServedPng(
+          Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes) and
+          GenerateImage(StartRequest, 'done');
+        Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
+          StartBytes) and (Server.OutputOfJob().Find('mask_url') = nil),
+          'image: a plain image and a start image have identical PNG bytes' +
+          ' before and after images with a mask ' + Phases);
+      end;
+
     begin
       UploadId := Server.PostUpload(SamplePng(48, 16, false));
       ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x", "model":' +
@@ -9806,6 +10023,7 @@ function RunWebUISelfTest(): integer;
         Server.OutputOfJob().Objects['info'].Get('step_count', -1)) and
         (Pos('16x16 ', InputPixel(0, 0)) = 1), 'image: a start image with PNDM,' +
         ' from a picture smaller than the output ' + Phases);
+      MaskChecks();
     end;
 
   begin
@@ -9952,11 +10170,11 @@ function RunWebUISelfTest(): integer;
         ' [1.5000000000000000E+000, 2.0000000000000000E+000], "scale_max" :' +
         ' 4.0000000000000000E+000 }, "start_image" : { "strength_default" :' +
         ' 5.9999999999999998E-001, "input_pixels_max" : 4194304,' +
-        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432 },' +
-        ' "samplers" :', Body) > 0,
+        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432, "mask" :' +
+        ' true }, "samplers" :', Body) > 0,
         'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
         ' 4 through the API) with no pixel limit of its own, and a picture to' +
-        ' start from: ' + Body);
+        ' start from, also with a mask: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
@@ -11293,10 +11511,12 @@ function RunWebUISelfTest(): integer;
         ' "20200101-000000-000"}}') + '|' + Server.Refusal(csWebUIImageEditPath,
         '{"prompt": "x", "steps": 1, "upload": "' + UploadId + '"}') + '|' +
         Server.Refusal(csWebUIImageEditPath, '{"prompt": "x", "upload": "' +
-        TallId + '"}');
+        TallId + '"}') + '|' + Server.Refusal(csWebUIImageEditPath,
+        '{"prompt": "x", "upload": "' + UploadId + '", "mask_upload": "' +
+        UploadId + '"}');
       Check((ErrorText = '400 source_missing|400 prompt_empty|400 wrong_model|' +
         '404 upload_unknown|404 source_unknown|400 steps_out_of_range|400' +
-        ' image_shape_not_supported') and not UploadGone(UploadId) and
+        ' image_shape_not_supported|400 mask_not_offered') and not UploadGone(UploadId) and
         UploadGone(TallId), 'image edit: the refusals, an upload refused before' +
         ' its take stays, a 4096 x 1 upload refused after it is deleted: ' +
         ErrorText);
@@ -14993,6 +15213,188 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Folder uploads of a dataset and of a model over HTTP: the position after
+  // each chunk, repeated and misplaced chunks, damaged files and both cancels.
+  procedure FolderUploadChecks(const ClientDir: string);
+  const
+    csDatasets = '/api/dataset-imports';
+    csModels = '/api/model-imports';
+    csTextFiles = '[{"name":"a.txt","size":6},{"name":"b.txt","size":4}]';
+    csConfig = '{"model_type":"llama"}';
+    csBadConfig = '{"model_type":"other"}';
+  var
+    TempRoot, Id, SecondId, Answer, PartialFile, FinishedFolder: string;
+    Store: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+
+    // "<code>" and what the reply says: error code, position, item name.
+    function Summary(const ReplyText: string): string;
+    var
+      Reply, Upload: TJSONObject;
+    begin
+      Result := IntToStr(Server.Code);
+      Reply := ParseJSONObject(ReplyText);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+      if Reply.Find('upload') is TJSONObject then
+      begin
+        Upload := Reply.Objects['upload'];
+        Result := Result + ' ' + Upload.Get('state', '');
+        if Upload.Find('offset') <> nil then
+          Result := Result + Format(' %d:%d', [Upload.Get('index', -1), Upload.Get('offset', -1)]);
+      end;
+      if Reply.Find('received') <> nil then Result := Result + ' received';
+      if Reply.Find('deleted') <> nil then Result := Result + ' deleted';
+      if Reply.Find('dataset') is TJSONObject then
+        Result := Result + ' dataset ' + Reply.Objects['dataset'].Get('name', '');
+      if Reply.Find('checkpoint') is TJSONObject then
+        Result := Result + ' checkpoint ' + Reply.Objects['checkpoint'].Get('name', '');
+      Reply.Free;
+    end;
+
+    function StartUpload(const Route, Name, Files: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('POST', Route, '{"name":"' + Name +
+        '","kind":"text","files":' + Files + '}'));
+      if (Reply <> nil) and (Reply.Find('upload') is TJSONObject) then
+        Result := Reply.Objects['upload'].Get('id', '');
+      Reply.Free;
+    end;
+
+    function Send(const Route, UploadId: string; Index, Offset: integer;
+      const Bytes: string): string;
+    var
+      Headers: string;
+    begin
+      Result := HttpCallWithHeaders('POST', Format('%s%s/%s?index=%d&offset=%d',
+        [Server.BaseURL, Route, UploadId, Index, Offset]), Bytes,
+        ['Content-Type: application/octet-stream'], Server.Code, Headers);
+      Result := Summary(Result);
+    end;
+
+    function State(const Route, UploadId: string): string;
+    begin
+      Result := Summary(Server.Call('GET', Route + '/' + UploadId, ''));
+    end;
+
+    function Cancel(const Route, UploadId, Query: string): string;
+    begin
+      Result := Summary(Server.Call('DELETE', Route + '/' + UploadId + Query, ''));
+    end;
+
+    function ModelFiles(const Config: string): string;
+    begin
+      Result := Format('[{"name":"config.json","size":%d},' +
+        '{"name":"tokenizer.json","size":2},{"name":"model.safetensors","size":8}]',
+        [Length(Config)]);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-folder-uploads-%d', [GetProcessID()]);
+    RemoveFolderTree(TempRoot);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'added-models.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, nil, Catalogue));
+      Server.Start('image');
+
+      Id := StartUpload(csDatasets, 'Letters', csTextFiles);
+      Answer := State(csDatasets, Id) + ',' + Send(csDatasets, Id, 0, 0, 'abc') +
+        ',' + State(csDatasets, Id);
+      Check((Id <> '') and (Answer = '200 receiving 0:0,200 received,200 receiving 0:3'),
+        'folder uploads: the server tells the position after a chunk: ' + Answer);
+      Answer := Send(csDatasets, Id, 0, 0, 'xyz') + ',' + Send(csDatasets, Id, 1, 0,
+        'xyz') + ',' + State(csDatasets, Id);
+      PartialFile := DatasetImportsRoot(TempRoot) + PathDelim + 'upload.partial' +
+        PathDelim + '0.txt';
+      Check((Answer = '409 upload_position,409 upload_position,200 receiving 0:3')
+        and (FileBytes(PartialFile) = 'abc'),
+        'folder uploads: a chunk at the wrong position changes nothing: ' + Answer);
+
+      SaveBytes(PartialFile, 'a');
+      Answer := Send(csDatasets, Id, 0, 3, 'def');
+      DeleteFile(PartialFile);
+      CreateDir(PartialFile);
+      Answer := Answer + ',' + Send(csDatasets, Id, 0, 3, 'def') + ',' +
+        State(csDatasets, Id);
+      RemoveDir(PartialFile);
+      Check(Answer = '400 dataset_import_invalid,500 dataset_not_saved,200 receiving 0:3',
+        'folder uploads: a shorter file and a failed write are errors and keep' +
+        ' the upload: ' + Answer);
+      SaveBytes(PartialFile, 'abc-half a chunk');
+      Answer := Send(csDatasets, Id, 0, 3, 'de') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 received,200 receiving 0:5') and
+        (FileBytes(PartialFile) = 'abcde'),
+        'folder uploads: the next chunk cuts a longer partial file back: ' + Answer);
+
+      Answer := Send(csDatasets, Id, 0, 5, 'f') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij');
+      FinishedFolder := DatasetImportsRoot(TempRoot) + PathDelim + Id + PathDelim;
+      Check((Answer = '200 received,200 receiving 1:0,200 dataset Letters,' +
+        '200 finished dataset Letters,200 dataset Letters') and
+        (FileBytes(FinishedFolder + '0.txt') = 'abcdef') and
+        (FileBytes(FinishedFolder + '1.txt') = 'ghij'),
+        'folder uploads: a finished upload answers its dataset to a query and' +
+        ' to a repeated last chunk: ' + Answer);
+
+      SecondId := StartUpload(csDatasets, 'Second', csTextFiles);
+      Answer := Cancel(csDatasets, Id, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        Send(csDatasets, SecondId, 0, 0, 'abc');
+      Check((Answer = '409 upload_finished,200 receiving 0:0,200 deleted,' +
+        '404 upload_unknown,404 upload_unknown,404 upload_unknown') and
+        FileExists(FinishedFolder + '0.txt') and not DirectoryExists(
+        ExtractFileDir(PartialFile)), 'folder uploads: the unfinished-only cancel' +
+        ' removes the active upload and leaves a finished dataset: ' + Answer);
+      SecondId := StartUpload(csDatasets, 'Third', csTextFiles);
+      Answer := Cancel(csDatasets, SecondId, '') + ',' + State(csDatasets, SecondId) +
+        ',' + Cancel(csDatasets, Id, '') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 deleted,404 upload_unknown,200 deleted,404 upload_unknown')
+        and not DirectoryExists(FinishedFolder), 'folder uploads: a plain DELETE' +
+        ' removes an active upload and a finished dataset: ' + Answer);
+
+      Id := StartUpload(csModels, 'Model', ModelFiles(csConfig));
+      Answer := Send(csModels, Id, 0, 0, csConfig) + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 0, 0, csConfig) + ',' + Send(csModels, Id, 1, 0, '{}') +
+        ',' + Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 2, 0, '12345678') + ',' +
+        Cancel(csModels, Id, '?unfinished=1') + ',' + State(csModels, '');
+      Check((Answer = '200 received,200 receiving 1:0,409 upload_position,200 received,' +
+        '200 checkpoint Model,200 finished checkpoint Model,200 checkpoint Model,' +
+        '409 upload_finished,404 upload_unknown') and FileExists(TempRoot + PathDelim +
+        'model-uploads' + PathDelim + Id + PathDelim + 'config.json'),
+        'folder uploads: a model upload has the same position, repeat and cancel: ' +
+        Answer);
+      Id := StartUpload(csModels, 'Wrong', ModelFiles(csBadConfig));
+      Send(csModels, Id, 0, 0, csBadConfig);
+      Send(csModels, Id, 1, 0, '{}');
+      Answer := Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id);
+      Check((Answer = '400 model_import_invalid,404 upload_unknown') and
+        not DirectoryExists(TempRoot + PathDelim + 'model-uploads' + PathDelim +
+        'upload.partial'), 'folder uploads: a refused model ends its upload: ' + Answer);
+    finally
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
   // one epoch and before the first, the trained entry's rules, a restart;
   // then POST /api/classify with the trained classifiers.
@@ -18446,6 +18848,7 @@ begin
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);
+    if ClientDir <> '' then FolderUploadChecks(ClientDir);
     if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
     if ClientDir <> '' then HubDatasetChecks(ClientDir);
   finally
