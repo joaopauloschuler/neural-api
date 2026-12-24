@@ -2033,11 +2033,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `webui/client/js/taskscreen.js`). Read in the code.
 - [ ] Studio Variations: when the server finds nothing to vary, the button is
       disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
-- [ ] Image, Reuse settings: while the details of the image's model are still
-      loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
-      high res scale against the previously selected model's `limits`. A value
-      that model lacks is reset to the default with a false "no longer offered"
-      note, and stays reset when the right details arrive.
 - [ ] A double click on **Activity** or a settings button hides the panel while
       it opens; the panel then does not take the focus the next time it opens,
       so Escape does not close it (Bootstrap leaves its focus trap on;
@@ -2108,9 +2103,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
-      reply is stopped or cut off, the answer stays under Reasoning
-      (`splitReasoning`, `webui/client/js/chat.js`).
 - [ ] Synth Studio, chords: chords typed after a section rename are dropped when
       Undo takes back that rename (`webui/client/studio/strip.js`).
 - [ ] Synth Studio: the refusal of Save says kept chords or steps "have a
