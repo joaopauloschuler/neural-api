@@ -2026,9 +2026,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the MP4 has no sound.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no
-      progress and no Stop button (`ensureLoaded`, `webui/client/js/chat.js`;
-      it also reads `request.signal`, which `startReply` never sets).
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
