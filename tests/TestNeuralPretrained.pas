@@ -1238,6 +1238,9 @@ type
     // English text on the tiny fixture with the G2P fixture dictionaries: one
     // chunk equals SynthesizePhonemes; several equal the per-chunk audio joined.
     procedure TestKokoroTinySynthesizeText;
+    // KokoroTokenTimes on made-up chunks (skipped symbol, empty token, leading
+    // white space, cut) and on the tiny fixture's report at speeds 1 and 1.5.
+    procedure TestKokoroTokenTimes;
     // The G2P follows the voice's accent: a* -> b* re-creates it, a* -> a*
     // keeps it; a non-English voice or a missing folder raises.
     procedure TestKokoroEnglishG2PAccentSwitch;
@@ -34467,6 +34470,135 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestKokoroTokenTimes;
+const
+  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
+    'The sunflowerfield.';
+  cSpeeds: array[0..1] of TNeuralFloat = (1.0, 1.5);
+var
+  Kokoro: TNNetKokoro;
+  Voice: TKokoroVoicePack;
+  Audio, ChunkAudio: TNNetVolume;
+  Report: TKokoroTextReport;
+  Chunk: TKokoroTextChunk;
+  Times: TKokoroTokenTimeArray;
+  Durations: TNeuralIntegerArray;
+  SkippedSymbols: string;
+  SpeedPos, ChunkPos, TokenPos, LastEnd, SpokenCount: integer;
+
+  procedure AddToken(const Phonemes, Whitespace: string);
+  var
+    TokenCount: integer;
+  begin
+    TokenCount := Length(Chunk.G2PChunk.Tokens);
+    SetLength(Chunk.G2PChunk.Tokens, TokenCount + 1);
+    Chunk.G2PChunk.Tokens[TokenCount] := Default(TNeuralG2PToken);
+    Chunk.G2PChunk.Tokens[TokenCount].Phonemes := Phonemes;
+    Chunk.G2PChunk.Tokens[TokenCount].Whitespace := Whitespace;
+  end;
+
+  // FirstFrame and EndFrame count from the start of Chunk's audio.
+  procedure CheckTime(const TokenName: string; Token, FirstFrame,
+    EndFrame: integer; IsBeyondCut: boolean = false);
+  begin
+    AssertEquals(TokenName + ' first sample', 1200 + 600 * FirstFrame,
+      Times[Token].FirstSample);
+    AssertEquals(TokenName + ' end sample', 1200 + 600 * EndFrame,
+      Times[Token].EndSample);
+    AssertEquals(TokenName + ' beyond the cut', IsBeyondCut,
+      Times[Token].IsBeyondCut);
+  end;
+
+begin
+  // Joined 'ab O~ .': O is a two-byte code point, ~ the skipped symbol.
+  Chunk := Default(TKokoroTextChunk);
+  AddToken('', ' ');
+  AddToken(' ab', ' ');
+  AddToken(#$C9#$94 + '~', ' ');
+  AddToken('', '');
+  AddToken('.', ' ');
+  Chunk.FirstSample := 1200;
+  Chunk.G2PChunk.Phonemes := 'ab ' + #$C9#$94 + '~ .';
+  Chunk.SkippedSymbols := '~';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 2, 4, 5, 6, 7, 8]);
+  AssertEquals('lead frames', 3, Chunk.LeadFrames);
+  AssertEquals('one count per code point', 7, Length(Chunk.PhonemeFrames));
+  AssertEquals('skipped symbol', 0, Chunk.PhonemeFrames[4]);
+  Times := KokoroTokenTimes(Chunk);
+  AssertEquals('one time per token', 5, Length(Times));
+  CheckTime('empty first token', 0, 3, 3);
+  CheckTime('leading white space', 1, 3, 6);
+  CheckTime('skipped symbol', 2, 10, 15);
+  CheckTime('empty token', 3, 21, 21);
+  CheckTime('full stop', 4, 21, 28);
+  // the same tokens cut after two and after one code point
+  Chunk.SkippedSymbols := '';
+  Chunk.G2PChunk.IsTruncated := true;
+  Chunk.G2PChunk.Phonemes := 'ab';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 2, 9]);
+  Times := KokoroTokenTimes(Chunk);
+  CheckTime('last token before the cut', 1, 3, 6);
+  CheckTime('first token beyond the cut', 2, 6, 6, true);
+  CheckTime('last token beyond the cut', 4, 6, 6, true);
+  Chunk.G2PChunk.Phonemes := 'a';
+  SetKokoroPhonemeFrames(Chunk, [3, 1, 9]);
+  Times := KokoroTokenTimes(Chunk);
+  CheckTime('token with the cut inside', 1, 3, 4);
+
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
+  Audio := TNNetVolume.Create;
+  ChunkAudio := TNNetVolume.Create;
+  try
+    Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
+      DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
+      Kokoro.Config.StyleDim);
+    Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
+      DirectorySeparator + 'us_gold.json'));
+    for SpeedPos := 0 to High(cSpeeds) do
+    begin
+      Kokoro.SynthesizeText(cLongText, Voice, cSpeeds[SpeedPos], Audio, Report);
+      AssertTrue('several chunks', Length(Report) >= 3);
+      LastEnd := 0;
+      SpokenCount := 0;
+      for ChunkPos := 0 to High(Report) do
+      begin
+        Kokoro.SynthesizePhonemes(Report[ChunkPos].G2PChunk.Phonemes, Voice,
+          cSpeeds[SpeedPos], ChunkAudio, SkippedSymbols, Durations);
+        AssertEquals('every frame is KokoroFrameSamples samples',
+          Report[ChunkPos].SampleCount, SumInt(Durations) * KokoroFrameSamples);
+        AssertEquals('the chunk holds every frame but those of the last 0',
+          SumInt(Durations) - Durations[High(Durations)],
+          Report[ChunkPos].LeadFrames + SumInt(Report[ChunkPos].PhonemeFrames));
+        Times := KokoroTokenTimes(Report[ChunkPos]);
+        AssertEquals('times of the chunk', Length(Report[ChunkPos].G2PChunk.Tokens),
+          Length(Times));
+        AssertTrue('the chunk starts after the one before',
+          Report[ChunkPos].FirstSample >= LastEnd);
+        LastEnd := Report[ChunkPos].FirstSample;
+        for TokenPos := 0 to High(Times) do
+        begin
+          AssertTrue('times rise', Times[TokenPos].FirstSample >= LastEnd);
+          if Report[ChunkPos].G2PChunk.Tokens[TokenPos].Phonemes <> '' then
+          begin
+            AssertTrue('a spoken token lasts',
+              Times[TokenPos].EndSample > Times[TokenPos].FirstSample);
+            Inc(SpokenCount);
+          end;
+          LastEnd := Times[TokenPos].EndSample;
+          AssertFalse('nothing cut', Times[TokenPos].IsBeyondCut);
+        end;
+        AssertTrue('times inside the chunk', LastEnd <
+          Report[ChunkPos].FirstSample + Report[ChunkPos].SampleCount);
+      end;
+      AssertTrue('words spoken', SpokenCount >= 11);
+    end;
+  finally
+    ChunkAudio.Free;
+    Audio.Free;
+    Kokoro.Free;
+  end;
+end;
+
 procedure TTestNeuralPretrained.TestKokoroEnglishG2PAccentSwitch;
 var
   Kokoro: TNNetKokoro;
@@ -34630,6 +34762,8 @@ begin
     AssertEquals('phoneme line chunks', 1, Length(LineResult.Report));
     AssertEquals('phoneme line count', 4, LineResult.PhonemeCount);
     AssertTrue('phoneme line audio', LineResult.SampleCount > 0);
+    AssertEquals('phoneme line has no token times', 0,
+      Length(KokoroTokenTimes(LineResult.Report[0])));
   finally
     Audio.Free;
     Session.Free;
