@@ -1313,8 +1313,9 @@ keeps driving) and `#screen-cutout-video`, made by `webui.createVideoMode`
 tile is added; the tile says "Remove the background of an image or a video."
 While a Video mode shows, `pinVideoModel` pins `store.videoEntry(task)`, again at
 each store change, and ends the pin when the mode is left: the remembered
-Picture choice stays. Home's "Cut Out video" button asks the same entry for its
-"Needs a download".
+Picture choice stays. The hidden Picture mode keeps its screen state meanwhile,
+so a failure message is still there on return. Home's "Cut Out video" button
+asks the same entry for its "Needs a download".
 While the Video mode shows, the checkpoint panel `#cutout-checkpoint-panel`
 is moved into `#cutout-video-checkpoint-place` (and back for the Picture
 mode), so the download is offered in both with the same words; the video

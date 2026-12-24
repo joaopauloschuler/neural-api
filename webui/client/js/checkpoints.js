@@ -1169,6 +1169,9 @@
       var entry = availability.entry;
       var hasDetails = !entry || store.hasDetails(entry);
       var screenState = screen.getAttribute('data-screen-state');
+      // The Video mode shows and its model may not be this screen's (store.pin): this screen keeps
+      // its state and its failure message until it shows again.
+      var isStateKept = Boolean(store.pins[task]) && screen.hidden;
       if (!hasDetails) {
         store.fetchDetails(entry.id).catch(function () {});
       }
@@ -1182,7 +1185,7 @@
         if (!hasDetails) {
           return;
         }
-        if (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable') {
+        if (!isStateKept && (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable')) {
           webui.setScreenState(screen, 'ready');
         }
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
@@ -1192,7 +1195,7 @@
         return;
       }
       if (availability.state === 'unusable') {
-        renderUnusable(entry, screenState, hasDetails);
+        renderUnusable(entry, screenState, hasDetails, isStateKept);
         return;
       }
       if (!panel) {
@@ -1217,7 +1220,7 @@
       } else {
         setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
       }
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
+      if (!isStateKept && !webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
         webui.setScreenState(screen, availability.state);
       }
       if (hasDetails) {
@@ -1227,13 +1230,15 @@
 
     // A model that is part of the program cannot be downloaded: the error alert
     // shows the server's sentence and the submit button waits with it.
-    function renderUnusable(entry, screenState, hasDetails) {
+    function renderUnusable(entry, screenState, hasDetails, isStateKept) {
       var text = store.unusableText(entry);
       setSubmitBlocked(text);
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
-      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
-      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
-        webui.setScreenState(screen, 'unusable');
+      if (!isStateKept) {
+        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
+        webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
+        if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
+          webui.setScreenState(screen, 'unusable');
+        }
       }
       if (hasDetails) {
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: { state: 'unusable', entry: entry } }));
