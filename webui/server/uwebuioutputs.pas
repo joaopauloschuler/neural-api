@@ -87,6 +87,15 @@ type
   end;
   TWebUIOutputCompanions = array of TWebUIOutputCompanion;
 
+  // A corrected file of an output, for ReplaceItemFiles.
+  TWebUICorrectedFile = record
+    Name: string;        // the companion's name; '' for the main file
+    Extension, Text: string;
+  end;
+  TWebUICorrectedFiles = array of TWebUICorrectedFile;
+  // wcrStale: the output's revision is not the one asked for.
+  TWebUICorrectionResult = (wcrDone, wcrUnknownOutput, wcrStale, wcrNotSaved);
+
   // The generated files of every kind below one outputs folder.
   TWebUIOutputStore = class(TObject)
   private
@@ -148,6 +157,15 @@ type
     function SetKeptByUser(const Kind, Id: string; IsKept: boolean;
       out Item: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
+    // ItemJSON with the texts of the main file and of its companion CompanionName
+    // ('' when it has none), all of one revision.
+    function ItemWithTexts(const Kind, Id, CompanionName: string;
+      out MainText, CompanionText: string): TJSONObject;
+    // Makes Files (every file of the item) its files and Preview its info.preview, or its
+    // original ones again when Files is empty; wcrDone with the item JSON (caller frees).
+    function ReplaceItemFiles(const Kind, Id: string; Revision: integer;
+      const Files: TWebUICorrectedFiles; const Preview: string;
+      out Item: TJSONObject): TWebUICorrectionResult;
     // The most items of one kind the user can mark Keep: half the cap.
     function MaxKeptByUser(): integer;
     // Deletes every file of the item; false when no such published item or a file is left.
@@ -418,6 +436,9 @@ type
   end;
 
 function IsWebUIOutputKind(const Kind: string): boolean;
+// How often the files of an item were replaced or restored; IsCorrected: they
+// are not the original ones now.
+function OutputRevision(Item: TJSONObject; out IsCorrected: boolean): integer;
 // The 404 of a POST below /api/outputs/ that no feature answers.
 procedure SendNoSuchOutputPost(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse);
@@ -582,6 +603,9 @@ const
   csSidecarExtension = '.json';
   csTempExtension = '.tmp';
   csKeptByUserField = 'kept_by_user';
+  // {"revision", "original": {"file", "companions", "bytes", "preview"}};
+  // "original" is absent while the original files are the item's files.
+  csCorrectionField = 'correction';
 
 function IsWebUIOutputKind(const Kind: string): boolean;
 var
@@ -1297,6 +1321,164 @@ begin
     Result := ReadSidecar(Kind, Id);
   finally
     FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.ItemWithTexts(const Kind, Id, CompanionName: string;
+  out MainText, CompanionText: string): TJSONObject;
+begin
+  MainText := '';
+  CompanionText := '';
+  FLock.Enter;
+  try
+    Result := ItemJSON(Kind, Id);
+    if Result = nil then exit;
+    try
+      MainText := ReadFileBytes(KindDir(Kind) + Result.Get('file', ''));
+      // The URL is there only for a present file of this item.
+      if Result.Find(CompanionName + '_url') <> nil then
+        CompanionText := ReadFileBytes(KindDir(Kind) +
+          Result.Objects['companions'].Get(CompanionName, ''));
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+// The "original" of Sidecar's correction; nil while its files are the original ones.
+function OriginalFilesOf(Sidecar: TJSONObject): TJSONObject;
+begin
+  Result := Sidecar.Get(csCorrectionField, TJSONObject(nil));
+  if Result <> nil then Result := Result.Get('original', TJSONObject(nil));
+end;
+
+function OutputRevision(Item: TJSONObject; out IsCorrected: boolean): integer;
+var
+  Correction: TJSONObject;
+begin
+  IsCorrected := OriginalFilesOf(Item) <> nil;
+  Correction := Item.Get(csCorrectionField, TJSONObject(nil));
+  Result := 0;
+  if Correction <> nil then Result := Correction.Get('revision', 0);
+end;
+
+function TWebUIOutputStore.ReplaceItemFiles(const Kind, Id: string;
+  Revision: integer; const Files: TWebUICorrectedFiles; const Preview: string;
+  out Item: TJSONObject): TWebUICorrectionResult;
+var
+  Sidecar, Original, ItemInfo, Correction, Companions: TJSONObject;
+  OldNames, NewNames: TStringList;
+  FilePos: integer;
+  IsCorrected: boolean;
+
+  // Target's Name becomes a copy of Source's, or absent when Source has none.
+  procedure CopyField(Source, Target: TJSONObject; const Name: string);
+  begin
+    Target.Delete(Name);
+    if Source.Find(Name) <> nil then Target.Add(Name, Source.Find(Name).Clone);
+  end;
+
+  procedure DeleteNamed(Names: TStringList);
+  var
+    NamePos: integer;
+  begin
+    for NamePos := 0 to Names.Count - 1 do
+      if IsItemFileName(Id, Names[NamePos]) then
+        DeleteFile(KindDir(Kind) + Names[NamePos]);
+  end;
+
+begin
+  Item := nil;
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then
+    Exit(wcrUnknownOutput);
+  Original := nil;
+  OldNames := TStringList.Create;
+  NewNames := TStringList.Create;
+  FLock.Enter;
+  try
+    Sidecar := ReadStoredSidecar(Kind, Id);
+    if Sidecar = nil then Exit(wcrUnknownOutput);
+    try
+      if OutputRevision(Sidecar, IsCorrected) <> Revision then Exit(wcrStale);
+      if IsCorrected or (Files <> nil) then
+      begin
+        ItemInfo := Sidecar.Objects['info'];
+        if IsCorrected then
+        begin
+          Original := TJSONObject(OriginalFilesOf(Sidecar).Clone);
+          OldNames.Add(Sidecar.Get('file', ''));
+          Companions := Sidecar.Get('companions', TJSONObject(nil));
+          if Companions <> nil then
+            for FilePos := 0 to Companions.Count - 1 do
+              OldNames.Add(Companions.Items[FilePos].AsString);
+        end
+        else
+        begin
+          Original := TJSONObject.Create;
+          CopyField(Sidecar, Original, 'file');
+          CopyField(Sidecar, Original, 'companions');
+          CopyField(Sidecar, Original, 'bytes');
+          CopyField(ItemInfo, Original, 'preview');
+        end;
+        Correction := TJSONObject.Create(['revision', Revision + 1]);
+        Sidecar.Delete(csCorrectionField);
+        Sidecar.Add(csCorrectionField, Correction);
+        try
+          if Files = nil then
+          begin
+            CopyField(Original, Sidecar, 'file');
+            CopyField(Original, Sidecar, 'companions');
+            CopyField(Original, Sidecar, 'bytes');
+            CopyField(Original, ItemInfo, 'preview');
+          end
+          else
+          begin
+            Correction.Add('original', Original.Clone);
+            Companions := TJSONObject.Create;
+            Sidecar.Delete('companions');
+            Sidecar.Add('companions', Companions);
+            for FilePos := 0 to High(Files) do
+            begin
+              NewNames.Add(Format('%s.r%d.%s', [Id, Revision + 1,
+                Files[FilePos].Extension]));
+              SaveTextFile(KindDir(Kind) + NewNames[FilePos], Files[FilePos].Text);
+              if Files[FilePos].Name <> '' then
+                Companions.Add(Files[FilePos].Name, NewNames[FilePos])
+              else
+              begin
+                Sidecar.Strings['file'] := NewNames[FilePos];
+                Sidecar.Integers['bytes'] := Length(Files[FilePos].Text);
+              end;
+            end;
+            ItemInfo.Strings['preview'] := Preview;
+          end;
+          // The sidecar decides which files are the item's.
+          if not WriteFileReplacing(KindDir(Kind) + Id + csSidecarExtension,
+            Sidecar.FormatJSON()) then
+            raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
+        except
+          on E: Exception do
+          begin
+            WriteLn('[correction not saved] ', Kind, '/', Id, ': ', E.Message);
+            DeleteNamed(NewNames);
+            Exit(wcrNotSaved);
+          end;
+        end;
+        DeleteNamed(OldNames);
+      end;
+    finally
+      Sidecar.Free;
+    end;
+    Item := ReadSidecar(Kind, Id);
+    if Item = nil then Result := wcrUnknownOutput else Result := wcrDone;
+  finally
+    FLock.Leave;
+    Original.Free;
+    OldNames.Free;
+    NewNames.Free;
   end;
 end;
 

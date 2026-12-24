@@ -24,6 +24,8 @@ Coded by Claude (AI).
 // uwebuitranscribe -- the Transcribe feature of WebUIServer:
 //   POST /api/transcribe  {"upload": "<id>", "name"?, "language"?, "task"?,
 //                          "part_start_seconds"?, "recording"?, "model"?}
+//   GET, POST /api/transcribe/<id>/lines: the lines of a transcript with their
+//   times, and their correction (TWebUIOutputStore.ReplaceItemFiles)
 // The HTTP thread checks the request and takes the sound upload (POST
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
@@ -39,7 +41,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Types, Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
+  Types, Classes, SysUtils, fpjson, fphttpserver, neuralvolume, neuralnetwork, neuralpretrained,
   neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs,
   uwebuiuploads;
 
@@ -50,6 +52,8 @@ const
   csWebUIWhisperPartTokens = 224;
   // info.preview: the start of the text, in bytes.
   csWebUITranscriptPreviewBytes = 200;
+  // The most characters of one corrected line.
+  csWebUITranscriptLineMaxChars = 500;
   // openai-whisper's test of a multilingual checkpoint: n_vocab >= 51865.
   // The English-only ones have no language token.
   csWebUIWhisperMultilingualVocab = 51865;
@@ -183,10 +187,20 @@ type
     destructor Destroy; override;
   end;
 
-  // POST /api/transcribe. The catalogue and the stores are not owned.
+  // POST /api/transcribe and /api/transcribe/<id>/lines. The catalogue and the
+  // stores are not owned.
   TWebUITranscribeFeature = class(TWebUIGenerateFeature)
   private
     FUploads: TWebUIUploadStore;
+    procedure HandleGetLines(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSaveLines(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // Checks and saves the request's lines, or restores the original ones; true
+    // with the item JSON (caller frees), else false with the refusal.
+    function SaveLines(const Id: string; RequestObject: TJSONObject;
+      out Item: TJSONObject; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -196,6 +210,7 @@ type
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
+    procedure RegisterRoutes(); override;
   end;
 
 // The csWebUIWhisperLanguages position of Code; -1 when it is not one.
@@ -232,6 +247,16 @@ function GroupSubtitleCues(const Words: TWebUITimedTexts): TWebUITimedTexts;
 // Cues as the text of an .srt or a .vtt file, UTF-8 with LF line ends.
 function SrtText(const Cues: TWebUITimedTexts): string;
 function VttText(const Cues: TWebUITimedTexts): string;
+// The cues whose VttText is Text; false when there are none.
+function ParseVttText(const Text: string; out Cues: TWebUITimedTexts): boolean;
+// Gives each cue its piece of the transcript Text as one line, and the white space
+// before it; false when the cues do not hold all of Text, in order.
+function SplitTextAtCues(const Text: string; var Cues: TWebUITimedTexts;
+  out Separators: TStringArray): boolean;
+// The transcript of the lines and separators SplitTextAtCues gave. Drops the cues
+// with an empty line and wraps the others for SrtText and VttText.
+function JoinCueLines(var Cues: TWebUITimedTexts;
+  const Separators: TStringArray): string;
 
 var
   // Set only by the self test: a job then fails between its two subtitle files.
@@ -240,7 +265,7 @@ var
 implementation
 
 uses
-  Math, StrUtils, neuralaudio, uwebuihttp;
+  Math, StrUtils, neuralaudio, neuralchathttp, uwebuihttp;
 
 const
   // The values of "task" in a request and in the settings of a transcript.
@@ -606,6 +631,108 @@ begin
     Result := Result + CueTimesText(Cues[CuePos], '.') + #10 +
       StringsReplace(Cues[CuePos].Text, ['&', '<', '>'], ['&amp;', '&lt;',
       '&gt;'], [rfReplaceAll]) + #10#10;
+end;
+
+function ParseVttText(const Text: string; out Cues: TWebUITimedTexts): boolean;
+const
+  csStart = 'WEBVTT'#10#10;
+var
+  Block: string;
+  Times: TStringArray;
+  LineEnd: integer;
+
+  function SecondsAt(FirstPos: integer): double;
+  begin
+    Result := StrToIntDef(Times[FirstPos], 0) * 3600.0 +
+      StrToIntDef(Times[FirstPos + 1], 0) * 60.0 +
+      StrToIntDef(Times[FirstPos + 2], 0) +
+      StrToIntDef(Times[FirstPos + 3], 0) / 1000;
+  end;
+
+begin
+  Cues := nil;
+  for Block in Copy(Text, Length(csStart) + 1, MaxInt).Split([#10#10],
+    TStringSplitOptions.ExcludeEmpty) do
+  begin
+    LineEnd := Pos(#10, Block);
+    Times := Copy(Block, 1, LineEnd - 1).Split([':', '.', ' ', '-', '>'],
+      TStringSplitOptions.ExcludeEmpty);
+    if Length(Times) <> 8 then Exit(false);
+    AddTimedText(Cues, StringsReplace(Copy(Block, LineEnd + 1, MaxInt),
+      ['&lt;', '&gt;', '&amp;'], ['<', '>', '&'], [rfReplaceAll]),
+      SecondsAt(0), SecondsAt(4));
+  end;
+  // Whatever this did not read as VttText writes it differs here.
+  Result := (Cues <> nil) and (VttText(Cues) = Text);
+end;
+
+function SplitTextAtCues(const Text: string; var Cues: TWebUITimedTexts;
+  out Separators: TStringArray): boolean;
+var
+  CuePos, CharPos, Position, LineStart: integer;
+  CueText: string;
+
+  // The characters WebUIOneLineStart makes spaces, and the space.
+  function IsBlank(Character: char): boolean;
+  begin
+    Result := (Character <= ' ') or (Character = #127);
+  end;
+
+  // Moves Position over white space; returns where it was.
+  function SkipBlanks(): integer;
+  begin
+    Result := Position;
+    while (Position <= Length(Text)) and IsBlank(Text[Position]) do Inc(Position);
+  end;
+
+begin
+  SetLength(Separators, Length(Cues));
+  Position := 1;
+  for CuePos := 0 to High(Cues) do
+  begin
+    LineStart := SkipBlanks();
+    Separators[CuePos] := Copy(Text, LineStart, Position - LineStart);
+    LineStart := Position;
+    CueText := Cues[CuePos].Text;
+    for CharPos := 1 to Length(CueText) do
+    begin
+      if IsBlank(CueText[CharPos]) then continue;
+      SkipBlanks();
+      if (Position > Length(Text)) or (Text[Position] <> CueText[CharPos]) then
+        Exit(false);
+      Inc(Position);
+    end;
+    Cues[CuePos].Text := WebUIOneLineStart(Copy(Text, LineStart,
+      Position - LineStart), MaxInt);
+  end;
+  SkipBlanks();
+  Result := Position > Length(Text);
+end;
+
+function JoinCueLines(var Cues: TWebUITimedTexts;
+  const Separators: TStringArray): string;
+var
+  CuePos, KeptCount: integer;
+  Separator: string;
+begin
+  Result := '';
+  KeptCount := 0;
+  Separator := '';
+  for CuePos := 0 to High(Cues) do
+  begin
+    // The white space before a dropped line still parts its neighbours.
+    if Separator = '' then Separator := Separators[CuePos];
+    if Cues[CuePos].Text = '' then continue;
+    if KeptCount > 0 then Result := Result + Separator;
+    Separator := '';
+    Result := Result + Cues[CuePos].Text;
+    Cues[KeptCount] := Cues[CuePos];
+    // Single spaces: a subtitle line of spaces only would end the cue.
+    Cues[KeptCount].Text := WrapSubtitleText(DelSpace1(Cues[CuePos].Text));
+    Inc(KeptCount);
+  end;
+  SetLength(Cues, KeptCount);
+  if Result <> '' then Result := Result + #10;
 end;
 
 { TWebUIWhisperModel }
@@ -1131,6 +1258,197 @@ begin
     TJSONObject(Settings.Objects['source']).Get('name', 'sound file')),
     FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
     Handler.Options.TestStepDelayMs);
+end;
+
+procedure TWebUITranscribeFeature.RegisterRoutes();
+begin
+  inherited RegisterRoutes();
+  Handler.AddRoute('GET', csWebUITranscribePath + '/', @HandleGetLines);
+  Handler.AddRoute('POST', csWebUITranscribePath + '/', @HandleSaveLines);
+end;
+
+// The Id of "<Id>/lines"; false after it sent 404.
+function ParseLinesPath(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string;
+  out Id: string): boolean;
+var
+  Parts: TStringArray;
+begin
+  Id := '';
+  Parts := PathRest.Split(['/']);
+  Result := (Length(Parts) = 2) and (Parts[1] = 'lines');
+  if Result then Id := Parts[0]
+  else SendError(AResponse, 404, Format('No such address: %s %s.',
+    [ARequest.Method, RequestPath(ARequest)]));
+end;
+
+// The lines of a transcript, from its text and its .vtt file; false with the refusal.
+function FindTranscriptLines(const Text, SubtitleText: string;
+  out Cues: TWebUITimedTexts; out Separators: TStringArray; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := ParseVttText(SubtitleText, Cues) and
+    SplitTextAtCues(Text, Cues, Separators);
+  if not Result then
+    WebUIRefuse(409, 'transcript_not_editable', 'This transcript has no' +
+      ' subtitles that match its text, so its lines cannot be corrected here.' +
+      ' Transcribe the sound again, or save the text and correct it in another' +
+      ' program.', Status, ErrorCode, ErrorText);
+end;
+
+procedure TWebUITranscribeFeature.HandleGetLines(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Id, Text, SubtitleText, ErrorCode, ErrorText: string;
+  Item: TJSONObject;
+  Lines: TJSONArray;
+  Cues: TWebUITimedTexts;
+  Separators: TStringArray;
+  Status, Revision, CuePos: integer;
+  IsCorrected: boolean;
+begin
+  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) then exit;
+  Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
+  if Item = nil then
+  begin
+    RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  Revision := OutputRevision(Item, IsCorrected);
+  Item.Free;
+  if not FindTranscriptLines(Text, SubtitleText, Cues, Separators, Status,
+    ErrorCode, ErrorText) then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  Lines := TJSONArray.Create;
+  for CuePos := 0 to High(Cues) do
+    Lines.Add(TJSONObject.Create(['start_seconds', Cues[CuePos].StartSeconds,
+      'text', Cues[CuePos].Text]));
+  SendJSON(AResponse, 200, TJSONObject.Create(['now_ms', WebUIUnixMs(),
+    'revision', Revision, 'is_corrected', IsCorrected, 'lines', Lines]));
+end;
+
+function TWebUITranscribeFeature.SaveLines(const Id: string;
+  RequestObject: TJSONObject; out Item: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Text, SubtitleText: string;
+  RevisionNode, Node: TJSONData;
+  Revision: integer;
+  Cues: TWebUITimedTexts;
+  Separators: TStringArray;
+  Files: TWebUICorrectedFiles;
+  IsCorrected, IsStale: boolean;
+
+  procedure AddFile(const Name, Extension, FileText: string);
+  begin
+    SetLength(Files, Length(Files) + 1);
+    Files[High(Files)].Name := Name;
+    Files[High(Files)].Extension := Extension;
+    Files[High(Files)].Text := FileText;
+  end;
+
+  function RefuseLines(const Problem: string): boolean;
+  begin
+    Result := WebUIRefuse(400, 'lines_invalid', Problem, Status, ErrorCode,
+      ErrorText);
+  end;
+
+  // Puts the lines of the request into Cues.
+  function TakeLines(LinesNode: TJSONData): boolean;
+  var
+    LinePos: integer;
+    LineText: string;
+  begin
+    if not (LinesNode is TJSONArray) or (LinesNode.Count <> Length(Cues)) then
+      Exit(RefuseLines(Format('"lines" must be a list of %d texts, one for' +
+        ' each line of the transcript; an empty text removes its line.',
+        [Length(Cues)])));
+    for LinePos := 0 to High(Cues) do
+    begin
+      if not (LinesNode.Items[LinePos] is TJSONString) then
+        Exit(RefuseLines(Format('Line %d is not a text.', [LinePos + 1])));
+      LineText := Trim(LinesNode.Items[LinePos].AsString);
+      if WebUIOneLineStart(LineText, MaxInt) <> LineText then
+        Exit(RefuseLines(Format('Line %d holds a line break or another control' +
+          ' character. Remove it, then save again.', [LinePos + 1])));
+      if CodePointCount(LineText) > csWebUITranscriptLineMaxChars then
+        Exit(RefuseLines(Format('Line %d has %d characters; the limit is %d.' +
+          ' Shorten it, then save again.', [LinePos + 1,
+          CodePointCount(LineText), csWebUITranscriptLineMaxChars])));
+      Cues[LinePos].Text := LineText;
+    end;
+    Result := true;
+  end;
+
+begin
+  Item := nil;
+  Files := nil;
+  // First: later code could raise the pending error.
+  RevisionNode := FindRequestValue(RequestObject, 'revision');
+  if HasPendingMathError() or not IsWebUINumberIn(RevisionNode, 0, MaxInt, true) then
+    Exit(WebUIRefuse(400, 'revision_invalid', Format('"revision" must be the' +
+      ' number that GET %s/<id>/lines gave.', [csWebUITranscribePath]), Status,
+      ErrorCode, ErrorText));
+  Revision := RevisionNode.AsInteger;
+  Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
+  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  // Before the lines: those of another revision may differ in number.
+  IsStale := OutputRevision(Item, IsCorrected) <> Revision;
+  FreeAndNil(Item);
+  Node := FindRequestValue(RequestObject, 'restore');
+  if not IsStale and not ((Node is TJSONBoolean) and Node.AsBoolean) then
+  begin
+    if not FindTranscriptLines(Text, SubtitleText, Cues, Separators, Status,
+      ErrorCode, ErrorText) or not TakeLines(FindRequestValue(RequestObject,
+      'lines')) then Exit(false);
+    Text := JoinCueLines(Cues, Separators);
+    if Text = '' then
+      Exit(WebUIRefuse(400, 'text_empty', 'Every line is empty. Keep the text' +
+        ' of at least one line, or delete the transcript.', Status, ErrorCode,
+        ErrorText));
+    AddFile('', 'txt', Text);
+    AddFile('srt', 'srt', SrtText(Cues));
+    AddFile('vtt', 'vtt', VttText(Cues));
+  end;
+  if not IsStale then
+    case FStore.ReplaceItemFiles('transcript', Id, Revision, Files,
+      WebUIOneLineStart(Text, csWebUITranscriptPreviewBytes), Item) of
+      wcrDone: Exit(true);
+      wcrUnknownOutput: Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+      wcrNotSaved: Exit(WebUIRefuse(500, 'transcript_not_saved', Format('The' +
+        ' correction could not be saved in %s. Free some disk space or check' +
+        ' the folder''s rights, then try again.', [ExcludeTrailingPathDelimiter(
+        FStore.KindDir('transcript'))]), Status, ErrorCode, ErrorText));
+    end;
+  Result := WebUIRefuse(409, 'transcript_changed', 'This transcript was' +
+    ' corrected somewhere else since its lines were read. Read them again,' +
+    ' then make your corrections.', Status, ErrorCode, ErrorText);
+end;
+
+procedure TWebUITranscribeFeature.HandleSaveLines(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  RequestObject, Item: TJSONObject;
+  Id, ErrorCode, ErrorText: string;
+  Status: integer;
+  IsSaved: boolean;
+begin
+  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) or
+    not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    IsSaved := SaveLines(Id, RequestObject, Item, Status, ErrorCode, ErrorText);
+  finally
+    RequestObject.Free;
+  end;
+  if IsSaved then SendJSONWithTime(AResponse, 200, 'output', Item)
+  else SendError(AResponse, Status, ErrorText, ErrorCode);
 end;
 
 initialization

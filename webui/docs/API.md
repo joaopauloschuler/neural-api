@@ -2205,6 +2205,46 @@ other features.
    model, the language and the task; the sound is not kept, so the user chooses the
    file again.
 
+### `GET /api/transcribe/<id>/lines`, `POST /api/transcribe/<id>/lines`
+
+The lines of a stored transcript, one per subtitle cue, and their correction.
+`GET` answers:
+
+```json
+{"now_ms": ..., "revision": 0, "is_corrected": false,
+ "lines": [{"start_seconds": 11.64, "text": "He hoped there would be stew for dinner,"}]}
+```
+
+`start_seconds` counts from the start of the upload, as the subtitle files do
+(add `settings.part_start_seconds`). `text` is the exact piece of the `.txt`
+file on one line. `revision` is 0 for a transcript never corrected; each
+correction and each restore adds 1.
+
+`POST` takes `{"revision": 0, "lines": ["...", "..."]}`, one text for each line
+of `GET`, or `{"revision": 1, "restore": true}` for the original text (`lines` is
+then ignored). Both answer `{"now_ms", "output"}` with the item. White space at
+the ends of a line is removed. An empty text removes its line: the next `GET`
+gives only the lines left, and a restore brings all back. The times do not
+change, and a long line may take more than two subtitle lines. Restoring a
+transcript that is not corrected changes nothing and succeeds.
+
+A correction writes `<id>.r<revision>.txt`, `.srt` and `.vtt`, and the item's
+`file`, `companions`, `bytes`, `info.preview`, `url`, `srt_url` and `vtt_url`
+name them. The item then has `"correction": {"revision": 1, "original": {"file",
+"companions", "bytes", "preview"}}`; after a restore `original` is absent. The
+original files stay under their own URLs; the files of an earlier correction are
+deleted. The `result.output` of the job does not follow. Refusals:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `unknown_output` | No such transcript |
+| 409 `transcript_changed` | `revision` is not the current one: read the lines again |
+| 409 `transcript_not_editable` | The transcript has no subtitles, or its files do not match each other; `GET` too |
+| 400 `revision_invalid` | `revision` is missing or not a whole number of 0 or more |
+| 400 `lines_invalid` | Not a list with as many texts as there are lines, or a line with a control character or over 500 characters; the sentence names the line |
+| 400 `text_empty` | Every line is empty |
+| 500 `transcript_not_saved` | The files could not be written; the transcript stays as it was |
+
 ## Cut Out
 
 ### `POST /api/cutout`

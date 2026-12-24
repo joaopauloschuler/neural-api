@@ -797,6 +797,16 @@ synthetic sounds, `NarrowToSound` too, the cue grouping and both formats on made
 job's own subtitles use the shared times of `ShareTimeOverText`, since the
 WordPiece tokenizer's words do not join to its text.
 
+**Correcting a transcript**: `/api/transcribe/<id>/lines` needs no model. `ParseVttText`
+reads the cues, accepting only what `VttText` would write again byte for byte.
+`SplitTextAtCues` matches their characters other than white space with the `.txt`, which
+gives each line's exact text and the white space before it in any language; files that do
+not match are refused. `JoinCueLines` makes the new text and cues, and `SrtText` and
+`VttText` the files. `TWebUIOutputStore.ReplaceItemFiles` writes them under new names
+(`<id>.r<revision>.*`), then replaces the sidecar. The sidecar decides which files are the
+item's, so a failure before that leaves the old set. It never changes the original files,
+which a restore names again.
+
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
 /api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
