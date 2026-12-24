@@ -5742,7 +5742,8 @@ the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and
 A terminal program in Free Pascal in the manner of bpsa
 (`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
 calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
-writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+writes files with `<savetofile>`, `<appendtofile>` and `<replaceinfile>`, and
+ends a turn with
 `<final_answer></final_answer>`. A tool is an executable in the file system.
 neuralcoder does not depend on Python in any form (program, tools, tests,
 build): bpsa is a source of ideas only. All of the code lives in the folder
@@ -5765,12 +5766,6 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC23 — Edit tag `<replaceinfile filename="F">` with `<old>` and
-      `<new>`: applied only when the old text matches exactly once; the
-      approval shows the removed and added lines; the report shows the
-      changed lines with numbers. Optional `startline` and `endline`, with
-      the first old line as a check, so a stale number is refused. The code
-      is shared with `ncedit`; the web UI card shows the same.
 - [ ] NC24 — Prompt caching for the Anthropic provider: `cache_control` on
       the request, and the cached tokens counted in the usage so the context
       estimate stays right; the usage line shows the cached share.
