@@ -19775,8 +19775,8 @@ var
 begin
   LowerName := LowerCase(FileName);
   Ext := ExtractFileExt(LowerName);
-  // .bin / .pth are both plain torch.save zip archives (same restricted
-  // unpickler + ZIP storage); torchvision checkpoints are conventionally
+  // .bin / .pth are both torch.save files (same restricted unpickler for
+  // the zip and the legacy container); torchvision checkpoints are usually
   // saved as .pth. *.bin.index.json is a sharded-checkpoint weight map.
   if (Ext = '.bin') or (Ext = '.pth') or (Ext = '.pt') or
      (Copy(LowerName, Length(LowerName) - Length(BinIndexSuffix) + 1,

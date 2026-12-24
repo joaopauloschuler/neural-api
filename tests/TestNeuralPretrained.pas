@@ -5540,6 +5540,8 @@ begin
       'cposix'#10'system'#10), 'posix system');
     CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#$FF#$FF#$FF#$FF),
       'memo index');
+    CheckRefused(Patched(Intact, 'w_f16q'#14, 'w_f16r'#100#0#0#0),
+      'memo index');
   finally
     DeleteFile(TempPath);
   end;

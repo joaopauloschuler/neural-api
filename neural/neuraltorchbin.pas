@@ -206,6 +206,9 @@ const
   // Bounds the nodes RecordMetadata visits: memo-shared containers can make
   // a small pickle expand exponentially when walked as a tree.
   MaxPickleVisitCount = 1 shl 20;
+  // Bounds the memory of the dotted names: every item of a list repeats the
+  // name of the list, which a hostile pickle can make megabytes long.
+  MaxPickleNameBytes = 256 * 1024 * 1024;
   // Bounds the memory of the unpickled tree: a node takes over a hundred
   // bytes and a hostile pickle creates one per byte.
   MaxPickleNodeCount = 1 shl 22;
@@ -1010,8 +1013,8 @@ var
   procedure MemoPut(Idx: Cardinal);
   begin
     if StackTop < 0 then Fail('BINPUT/MEMOIZE on an empty stack');
-    // Every memo entry takes at least one byte of the pickle before it.
-    if Idx >= Pos - PicklePos then Fail('memo index out of range');
+    // A pickler memoizes a value once and counts from 0 (Python 2: from 1).
+    if Idx > PickleNodes.Count then Fail('memo index out of range');
     if Idx >= Cardinal(Length(Memo)) then SetLength(Memo, (Idx + 1) * 2);
     Memo[Idx] := Stack[StackTop];
     if Int64(Idx) + 1 > MemoNext then MemoNext := Idx + 1;
@@ -1405,6 +1408,7 @@ var
   RootKeysHi, NodeShapeHi: integer;
   HasNested: boolean;
   VisitCount: integer;  // nodes RecordMetadata has walked
+  NameBytes: Int64;     // total length of the names of those nodes
 
   procedure Fail(const Msg: string);
   begin
@@ -1474,6 +1478,10 @@ var
     if VisitCount > MaxPickleVisitCount then
       Fail(Format('more than %d values when walked as a tree (shared ' +
         'containers expand exponentially?)', [MaxPickleVisitCount]));
+    NameBytes := NameBytes + Length(pName);
+    if NameBytes > MaxPickleNameBytes then
+      Fail(Format('the names of the values take more than %d bytes',
+        [MaxPickleNameBytes]));
     case pNode.Kind of
       pkDict:
         begin
@@ -1533,6 +1541,7 @@ begin
       'torch.bin: the pickled object is neither a dict/state_dict nor a ' +
       'tensor: %s', [ShardPath]);
   VisitCount := 0;
+  NameBytes := 0;
   RecordMetadata(Root, '', 0);
 
   // ---- unwrap a nested checkpoint dict --------------------------------
