@@ -1474,6 +1474,7 @@ shapes in the file's header:
 | 400 `style_unsupported` | "This is a LoHa or LoKr style. WebUI reads LoRA styles only." |
 | 400 `style_unsupported` | "This is a DoRA style, which WebUI cannot use." |
 | 400 `style_unsupported` | Keys of a second text encoder, or a UNet text input 2048 wide: "This style is for Stable Diffusion XL. Choose one for Stable Diffusion 1.5." |
+| 400 `style_unsupported` | `lora_mid` keys: "This is a LoCon style with middle layers (Tucker), which WebUI cannot use." |
 | 400 `style_unsupported` | "This style is for another kind of image model." |
 | 400 `style_unsupported` | No LoRA pair: "This file holds no style (LoRA)." |
 | 400 `style_import_invalid` | A wrong name, file type, count or size, or a damaged file; `message` says which |

@@ -109,7 +109,7 @@ var
   Reader: TNNetSafeTensorsReader;
   Name: string;
   TensorPos, MarkerPos: integer;
-  IsLoHaOrLoKr, IsDoRA, IsSDXL, IsOtherModel, HasPair: boolean;
+  IsLoHaOrLoKr, IsDoRA, HasMiddleFactor, IsSDXL, IsOtherModel, HasPair: boolean;
 
   procedure RefuseWhen(Condition: boolean; const Reason: string);
   begin
@@ -120,6 +120,7 @@ var
 begin
   IsLoHaOrLoKr := false;
   IsDoRA := false;
+  HasMiddleFactor := false;
   IsSDXL := false;
   IsOtherModel := false;
   HasPair := false;
@@ -140,6 +141,7 @@ begin
         IsLoHaOrLoKr := true;
       if ContainsStr(Name, 'dora_scale') or
         ContainsStr(Name, 'lora_magnitude_vector') then IsDoRA := true;
+      if ContainsStr(Name, '.lora_mid.') then HasMiddleFactor := true;
       if StartsStr('lora_te2_', Name) or StartsStr('text_encoder_2.', Name) or
         (ContainsStr(Name, 'attn2') and ContainsStr(Name, 'to_k') and
         (Reader.DimCount(Name) = 2) and
@@ -159,6 +161,8 @@ begin
   RefuseWhen(IsDoRA, 'This is a DoRA style, which WebUI cannot use.');
   RefuseWhen(IsSDXL, 'This style is for Stable Diffusion XL. Choose one for' +
     ' Stable Diffusion 1.5.');
+  RefuseWhen(HasMiddleFactor, 'This is a LoCon style with middle layers (Tucker),' +
+    ' which WebUI cannot use.');
   RefuseWhen(IsOtherModel, 'This style is for another kind of image model.');
   RefuseWhen(not HasPair, 'This file holds no style (LoRA).');
 end;

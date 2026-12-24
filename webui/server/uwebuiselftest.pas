@@ -12578,6 +12578,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckRefusal(StyleBytesOf(['unet.x.lora_A.weight', 'unet.x.lora_B.weight',
         'unet.x.lora_magnitude_vector']),
         'style_unsupported: This is a DoRA style, which WebUI cannot use.');
+      CheckRefusal(StyleBytesOf(['lora_unet_x.lora_down.weight',
+        'lora_unet_x.lora_up.weight', 'lora_unet_x.lora_mid.weight']),
+        'style_unsupported: This is a LoCon style with middle layers (Tucker),' +
+        ' which WebUI cannot use.');
       CheckRefusal(FileBytes(FixtureDir + 'tiny_sdxl_lora/kohya.safetensors'),
         'style_unsupported: This style is for Stable Diffusion XL. Choose one' +
         ' for Stable Diffusion 1.5.');

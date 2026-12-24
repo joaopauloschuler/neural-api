@@ -1968,32 +1968,32 @@ begin
   Result := CheckImageRequest(FCatalogue, FStyles, RequestObject, Entry, Settings,
     HasSource, Status, ErrorCode, ErrorText);
   if not (Result and HasSource) then exit;
-  // Every check before the first take: a refusal leaves both uploads waiting.
-  HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
-  if HasMask then
-    try
+  try
+    // Every check before the first take: a refusal leaves both uploads waiting.
+    HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
+    if HasMask then
       Result := CheckSource({IsCheckOnly=}true) and CheckMask(RequestObject,
         Settings, Width, Height, Status, ErrorCode, ErrorText);
-    except
-      // Decoding the mask can run out of memory.
-      DropSettings();
-      raise;
-    end;
-  Result := Result and CheckSource({IsCheckOnly=}false);
-  if Result and HasMask then
-  begin
-    Result := FUploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask);
-    if Result then
+    Result := Result and CheckSource({IsCheckOnly=}false);
+    if Result and HasMask then
     begin
-      Settings.Add('mask', true);
-      Settings.Add(csMaskFileField, Mask.FileName);
-    end
-    else
-    begin
-      DeleteSourceUpload(Source);
-      WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
-        ErrorText);
+      Result := FUploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask);
+      if Result then
+      begin
+        Settings.Add('mask', true);
+        Settings.Add(csMaskFileField, Mask.FileName);
+      end
+      else
+      begin
+        DeleteSourceUpload(Source);
+        WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+          ErrorText);
+      end;
     end;
+  except
+    // Decoding the mask can run out of memory.
+    DropSettings();
+    raise;
   end;
   if not Result then DropSettings();
 end;
@@ -2001,18 +2001,27 @@ end;
 function TWebUIImageFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
 var
-  Title: string;
+  Title, StyleId: string;
   Job: TWebUIImageJob;
 begin
-  Title := WebUIJobTitle('Image', Settings.Get('prompt', ''));
-  if Settings.Find('source') <> nil then
-    Job := TWebUIImageStartJob.Create(Title, FCatalogue,
-      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-      Handler.Options.TestStepDelayMs)
-  else
-    Job := TWebUIImageJob.Create(Title, FCatalogue,
-      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-      Handler.Options.TestStepDelayMs);
+  StyleId := '';
+  if Settings.Find('style') <> nil then
+    StyleId := Settings.Objects['style'].Get('id', '');
+  try
+    Title := WebUIJobTitle('Image', Settings.Get('prompt', ''));
+    if Settings.Find('source') <> nil then
+      Job := TWebUIImageStartJob.Create(Title, FCatalogue,
+        Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+        Handler.Options.TestStepDelayMs)
+    else
+      Job := TWebUIImageJob.Create(Title, FCatalogue,
+        Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+        Handler.Options.TestStepDelayMs);
+  except
+    // No job took over the reservation.
+    FStyles.Release(StyleId);
+    raise;
+  end;
   Job.TakeStyle(FStyles);
   Result := Job;
 end;
