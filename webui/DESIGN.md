@@ -397,15 +397,18 @@ is `[]`): the Chat screen is then as above.
   4B needs to read pictures…" and Send waits; Close cancels the download. Then
   the kept picture becomes a card, and the box goes, or says "Qwen3.5 4B can
   read pictures now. It is loaded again with your next message, so that reply
-  starts later." when the model is in memory. A failure shows the server's
-  sentence with "Try again". A conversation that already has pictures opens the
-  same box with "Get it", and the line under Send says "Qwen3.5 4B needs one
+  starts later." when the model is in memory, until the next reply starts. A
+  failure shows the server's sentence with "Try again". A conversation that
+  already has pictures opens the same box with "Get it", and the line under Send says "Qwen3.5 4B needs one
   more file to read the pictures of this chat. Use the box above."; Regenerate
   says so above the box, with "Use the box below.", until that no longer holds.
   Send stays off while the box holds a picture, whether the question is typed
   before or after the picture is added: "The picture is not added. Close the box
-  above to send without it." When no file is known to be missing: "Qwen3.5 4B
-  cannot read pictures with its files on the server. Hugging Face may have a
+  above to send without it." Choosing another model keeps the picture: one that
+  reads pictures gets it as a card, one that does not says in the box "Qwen2.5
+  0.5B cannot read pictures or sounds. Choose Qwen3.5 4B in the model list to
+  ask about a picture." and Send stays off as above. When no file is known to
+  be missing: "Qwen3.5 4B cannot read pictures with its files on the server. Hugging Face may have a
   file now that it did not have before." with "Check again and add the picture";
   the line under Send then says, for a conversation that has pictures, "Qwen3.5
   4B cannot read the pictures of this chat with its files on the server. Use the

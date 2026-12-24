@@ -1522,6 +1522,10 @@
     if (data.openId === conversation.id) {
       appendMessageElement(message);
     }
+    if (missingOffer && missingOffer.isReloadNeeded) {
+      missingOffer = null;   // this reply loads the model again: the box has said so
+      renderAttachControls();
+    }
     renderConversationList();
     renderBusy();
     scrollToEndIfStuck();
@@ -1910,7 +1914,9 @@
   function renderMissingOffer() {
     var entry = selectedEntry();
     if (missingOffer && (!entry || entry.id !== missingOffer.modelId)) {
-      missingOffer = null;
+      // Another model was chosen: the kept files stay in the box, as the cards stay, until it reads them or Close.
+      missingOffer = entry && missingOffer.files.length > 0
+        ? { modelId: entry.id, kinds: missingOffer.kinds, files: missingOffer.files, isAsked: false, isSending: false } : null;
     }
     missingOffer = missingOffer || offerForConversation();
     var offer = missingOffer;
@@ -1945,6 +1951,8 @@
     var text;
     if (offer.isReloadNeeded) {
       text = entry.name + ' can read ' + kindsNoun(offer.kinds, 'and') + ' now. It is loaded again with your next message, so that reply starts later.';
+    } else if (kinds === null && !offer.isAsked && entry.state !== 'downloading') {
+      text = 'Reading what ' + entry.name + ' can take…';
     } else if (isWorking) {
       text = 'Getting what ' + entry.name + ' needs to read ' + kindsNoun(offer.kinds, 'and') + '…';
     } else if (error) {
