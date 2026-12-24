@@ -49,4 +49,4 @@ A YouTube Short was made from this experiment:
 See also [EndlessStaircaseOfSound](../EndlessStaircaseOfSound), another illusion of the ear.
 
 Reference: R. E. Remez, P. E. Rubin, D. B. Pisoni and T. D. Carrell (1981),
-[*Speech perception without traditional speech cues*](https://doi.org/10.1126/science.7233191), Science 212, 947-949.
+[*Speech perception without traditional speech cues*](https://doi.org/10.1126/science.7233191), Science 212, 947-950.
