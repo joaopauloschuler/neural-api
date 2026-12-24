@@ -1210,8 +1210,9 @@ when its job is accepted; when that job is stopped it returns to its place, unle
 were chosen meanwhile. An upload refused with `busy` (another tab sends) is tried again up to 5
 times; after that the picture can still be started again.
 
-`createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave}` (`compareView` is null without
-`#<prefix>-compare`, `jpegSave` for Classify).
+`createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave, modelStepText}` (`compareView` is null without
+`#<prefix>-compare`, `jpegSave` for Classify; `modelStepText()` says what to do before the submit button while
+the model is not on disk, else `''`).
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
 chosen picture against them, uploads it and posts `{upload, name}`; the

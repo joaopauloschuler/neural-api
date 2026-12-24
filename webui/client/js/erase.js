@@ -94,7 +94,8 @@
     takeMarked: function (file, markingFile) {
       picture.choice.takeShown(file);
       picture.choice.chosen().marking = markingFile;
-      webui.announce('The chosen objects are marked. Press Erase, or change the marking.');
+      webui.announce('The chosen objects are marked. ' +
+        (picture.modelStepText() || 'Press Erase, or change the marking.'));
     }
   };
 

@@ -422,6 +422,14 @@
         : sourceTooLargeText(output);
     }
 
+    // What the user does first while the screen's model is not on disk, or '' (also before the list of models is read).
+    function modelStepText() {
+      var modelState = webui.checkpoints.reply ? webui.checkpoints.availability(config.task).state : 'ready';
+      return modelState === 'ready' ? '' : modelState === 'downloading'
+        ? 'Press ' + words.submitLabel + ' when the download finishes.'
+        : 'Download the model first, then press ' + words.submitLabel + '.';
+    }
+
     // A result sent here: the job starts while the model is on disk; otherwise, and always with config.onOutputChosen,
     // the result waits in the drop area beside the model's download, or for a field to fill. Returns '', or why the
     // result was not taken and the screen did not change.
@@ -454,9 +462,7 @@
         several.refuseOutput();
       } else if (modelState !== 'ready') {
         choice.chooseOutput(sourceKind, output, name);
-        webui.announce('The image is in the drop area. ' + (modelState === 'downloading'
-          ? 'Press ' + words.submitLabel + ' when the download finishes.'
-          : 'Download the model first, then press ' + words.submitLabel + '.'));
+        webui.announce('The image is in the drop area. ' + modelStepText());
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
       } else if (formProblem() && isSeveral()) {
@@ -678,7 +684,8 @@
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
       webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
     }
-    return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave };
+    return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave,
+      modelStepText: modelStepText };
   }
 
   // The name of a result of kind in a drop area ("Enlarged image"), '' for another kind.
