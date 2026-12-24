@@ -5891,6 +5891,8 @@ reviewer.
 - [ ] NC19 — On Windows a save replaces a hard link by a new file, so the other
       names of the file keep the old bytes: `ReplaceByRename` (`ncfiles.pas`)
       does not read the number of links there.
+- [ ] NC20 — Two `NeuralCoder --selftest` started at the same time fail:
+      `TestInTemporaryFolder` (`nctesting.pas`) gives both the same folder.
 - [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
       shortened" also when steps were left out: `coder.js` ignores the text of
       the `reduction` event. The screenshot note of the system prompt is
