@@ -1096,7 +1096,12 @@
           if (!isAccepted) {
             throw problem;
           }
-          await cancelFolderUpload(imports + '/' + encodeURIComponent(problem.details.upload.id));
+          await cancelFolderUpload(imports + '/' + encodeURIComponent(problem.details.upload.id)).catch(function (cancelProblem) {
+            // Finished during the question: the server is free, also when the saved entry cannot be read.
+            if (cancelProblem.code !== 'upload_finished') {
+              throw cancelProblem;
+            }
+          });
           continue;
         }
         if (!isUploadRetryable(problem) || retryCount === UPLOAD_RETRY_WAITS_MS.length) {
