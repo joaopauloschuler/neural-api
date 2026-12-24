@@ -151,7 +151,8 @@ type
     function ChangeProblem(const WriteTarget: string): string; override;
   end;
 
-  // Requests a stop, then approves.
+  // Approves. Requests a stop before it approves commands, and for a file only while
+  // its target is checked.
   // Coded by Claude (AI).
   TNCStoppingApproval = class(TNCApproval)
   private
@@ -159,6 +160,7 @@ type
   public
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; override;
+    function ChangeProblem(const WriteTarget: string): string; override;
   end;
 
   // Gives input lines ('^C' is Ctrl-C) and collects what is shown.
@@ -1032,8 +1034,14 @@ end;
 function TNCStoppingApproval.Approved(const TagType, Content: string;
   const WriteTarget: string): boolean;
 begin
-  FAgentLoop.RequestStop();
+  if WriteTarget = '' then FAgentLoop.RequestStop();
   Result := true;
+end;
+
+function TNCStoppingApproval.ChangeProblem(const WriteTarget: string): string;
+begin
+  FAgentLoop.RequestStop();
+  Result := '';
 end;
 
 { TNCChangedTargetApproval }
@@ -1123,6 +1131,27 @@ begin
   try
     Check((Approval.FAgentLoop.RunTurn('the task') = ntrStopped) and
       (Length(Approval.FAgentLoop.Messages) = 3), 'stop while the approval is pending');
+  finally
+    Approval.FAgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestStopDuringTargetCheck(const Folder: string);
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCStoppingApproval;
+begin
+  Backend := TNCScriptedBackend.Create(['<savetofile filename="stopped.txt">x' +
+    '</savetofile>']);
+  Approval := TNCStoppingApproval.Create(nil, false);
+  Approval.FAgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    Approval.FAgentLoop.WorkingDirectory := ExcludeTrailingPathDelimiter(Folder);
+    Check((Approval.FAgentLoop.RunTurn('the task') = ntrStopped) and
+      (FileText(Folder + 'stopped.txt') = '(no file)'),
+      'a stop while the target is checked: the file is not written');
   finally
     Approval.FAgentLoop.Free;
     Approval.Free;
@@ -4154,6 +4183,7 @@ begin
   TestInterruptedTurn();
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
+  TestInTemporaryFolder(@TestStopDuringTargetCheck);
   TestInTemporaryFolder(@TestChangedTarget);
   TestInTemporaryFolder(@TestInspectWriteTarget);
   TestSlashCommandParser();

@@ -1958,6 +1958,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Coder: approving a file for a named pipe that no program reads makes
+      `WriteTextFile` (`neuralcoder/ncfiles.pas`) wait in the open. Stop does
+      not end the turn, and the server cannot take another task.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence

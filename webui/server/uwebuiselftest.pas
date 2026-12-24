@@ -5955,6 +5955,12 @@ function RunWebUISelfTest(): integer;
       SaveBytes(WorkFolder + '/old.txt', OldText + 'x');
       CheckTarget('savetofile', 'old.txt', Format('"exists" %d null "too_large"',
         [csMaxOldTextBytes + 1]), 'a file above that size');
+      SaveBytes(WorkFolder + '/old.txt', #$EF#$BB#$BF'"\'#13#10#1#$C3#$A9);
+      Propose('savetofile', 'old.txt');
+      OldText := Snapshot.Objects['approval'].Get('old_text', '');
+      Check((OldText = FileBytes(WorkFolder + '/old.txt')) and
+        (Finish('false') = 'not_approved'), 'coder: the old text keeps its byte' +
+        ' order mark, line ends, control characters and accents');
       SaveBytes(WorkFolder + '/old.txt', 'a'#$FF);
       CheckTarget('savetofile', 'old.txt', '"exists" 2 null "not_text"',
         'a file that is not UTF-8');

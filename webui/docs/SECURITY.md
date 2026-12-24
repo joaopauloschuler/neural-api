@@ -851,9 +851,10 @@ updated from the system's packages.
 - **A write is of the file that was shown.** The server looks at `write_target`
   when it asks and again after the yes. It does not write when the path now leads to
   another place, when a file appeared or went away, or when a file to replace has
-  other content (above 16 MB: another size or time). A file that only grew is still
-  appended to. Between this check and the write there is a very short time in which
-  another program can still change the file.
+  other content (above 16 MB: another size or time). It still appends to a file
+  whose content changed, because that loses nothing. Between this check and the
+  write there is a very short time in which another program can still change the
+  file.
 - **The old text goes to the page.** While a request to replace a file waits,
   `GET /api/coder` holds its text of up to 128 KB, whatever file the model named. It
   is not in the events and goes away with the answer. The server does not open pipes
