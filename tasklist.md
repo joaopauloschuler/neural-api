@@ -1895,13 +1895,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI. `HubCreateClient`
-      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
-      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
-      header on every redirect, to any host and scheme; the download GET in
-      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
-      client. Checked again 2026-12-14.
 - [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
       `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
       at 90% starts over). The page says so ("the file in progress starts
@@ -1958,6 +1951,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Coder: approving a file for a named pipe that no program reads makes
+      `WriteTextFile` (`neuralcoder/ncfiles.pas`) wait in the open. Stop does
+      not end the turn, and the server cannot take another task.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -1969,6 +1965,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
+- [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
+      draws all rows at once, so replacing a file of about 100,000 lines
+      freezes the page for several seconds. A line whose only change is a
+      look-alike letter (Latin and Cyrillic "a") or a differently composed
+      accent is shown as removed and added, without a mark on the letter.
+- [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
+      at 400 px width the picture is above the button, so the map can appear
+      outside the visible part of the page.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.

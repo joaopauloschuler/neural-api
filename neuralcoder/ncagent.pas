@@ -718,6 +718,7 @@ function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
   var Event: TNCAgentEvent): string;
 var
   TagName, ShownName, Problem: string;
+  IsAllowed: boolean;
 
   function Failure(const Reason: string): string;
   begin
@@ -742,12 +743,16 @@ begin
   Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
   Problem := FApproval.WriteProblem(FileTag.Content, Event.WriteTarget);
   if Problem <> '' then exit(Failure(Problem));
-  if not MayAct(TagName, FileTag.Content, Event.WriteTarget) then
+  IsAllowed := MayAct(TagName, FileTag.Content, Event.WriteTarget);
+  if IsAllowed then Problem := FApproval.ChangeProblem(Event.WriteTarget);
+  // ChangeProblem may read a large file: a stop during it counts too.
+  if not IsAllowed or StopRequested() then
   begin
     if StopRequested() then Event.WriteResult := nwrStopped
     else Event.WriteResult := nwrNotApproved;
     exit('');
   end;
+  if Problem <> '' then exit(Failure(Problem));
   try
     Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);

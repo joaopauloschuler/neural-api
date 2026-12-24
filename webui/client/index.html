@@ -3405,6 +3405,14 @@
       <span class="coder-card-path" data-field="path"></span>
       <span class="coder-card-state" data-field="state" data-show-when="waiting running"></span>
     </div>
+    <div class="coder-card-target" data-field="target" hidden>
+      <span data-field="target-text"></span>
+      <div class="btn-group btn-group-sm" role="group" aria-label="View" data-field="views" hidden>
+        <button type="button" class="btn btn-outline-secondary" data-view="changes">Changes</button>
+        <button type="button" class="btn btn-outline-secondary" data-view="whole">Whole file</button>
+      </div>
+    </div>
+    <div class="coder-diff" data-field="changes" role="group" aria-label="Changes" tabindex="-1" hidden></div>
     <pre data-field="content-block"><code data-field="content"></code></pre>
     <div class="coder-card-actions" data-show-when="waiting">
       <button type="button" class="btn btn-primary" data-action="approve"></button>

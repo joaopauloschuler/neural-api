@@ -120,7 +120,7 @@ id is never `.` or `..`, and one source never lists the same file twice
     "weights": ["unet/diffusion_pytorch_model"],   // <stem>.safetensors.index.json
                              // with its shards, else <stem>.safetensors
     "url_files": [{"url": "https://...", "file": "misaki/us_gold.json"}]
-                             // https only; a same-host redirect is followed
+                             // https only, sent without a token; redirects are followed
   }],
   "sources_from": "musicgen",   // instead of "sources": MusicGenSessionFiles
                                 // (DefaultMusicGenRepos) at run time
@@ -397,11 +397,11 @@ Limits:
 - The server builds every Hub address itself from the name it parsed; it
   never fetches an address the user typed. It sets `HF_TOKEN` (as
   `Authorization: Bearer`) only on requests to huggingface.co
-  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. But
-  `fphttpclient` keeps that header when it follows a redirect, to any host and
-  scheme: when huggingface.co sends a request on (for example a weights file
-  to its LFS or Xet download hosts), the token goes there too. The checks and
-  the downloads share this.
+  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. That
+  client drops the header when a redirect leads to another scheme, host or
+  port (for example a weights file on the Hub's LFS or Xet download hosts) and
+  does not add it back on a later redirect. The checks and the downloads share
+  this client.
 
 **Accepted names**: `owner/name`, and `https://huggingface.co/owner/name`
 (also `http://`, `www.`, `hf.co/`, without a scheme), with an optional
