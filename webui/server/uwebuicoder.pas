@@ -116,8 +116,8 @@ type
     FSession: TWebUICoderSession; // not owned
   public
     constructor Create(ASession: TWebUICoderSession);
-    function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; override;
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
     // JSON has no place for a byte that is not UTF-8: the card would hide it.
     function WriteProblem(const Content, WriteTarget: string): string; override;
   end;
@@ -167,7 +167,8 @@ type
     procedure AnswerPending(IsApproved, IsStopped: boolean);
     function StateName(): string;
     procedure TakeAgentEvent(const Event: TNCAgentEvent);
-    function WaitForApproval(const TagType, Content, WriteTarget: string): boolean;
+    function WaitForApproval(const TagType, Content, WriteTarget,
+      Change: string): boolean;
     procedure RunTask(const Task: string);
   public
     MaxEvents: integer;           // csWebUICoderMaxEvents; the selftest sets less
@@ -455,9 +456,9 @@ begin
 end;
 
 function TWebUICoderApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
-  Result := FSession.WaitForApproval(TagType, Content, WriteTarget);
+  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, Change);
 end;
 
 function TWebUICoderApproval.WriteProblem(const Content,
@@ -636,15 +637,11 @@ begin
   FAnswered.SetEvent;
 end;
 
-function TWebUICoderSession.WaitForApproval(const TagType, Content,
-  WriteTarget: string): boolean;
+function TWebUICoderSession.WaitForApproval(const TagType, Content, WriteTarget,
+  Change: string): boolean;
 var
   Fields: TJSONObject;
-  Change: string;
 begin
-  Change := '';
-  if WriteTarget <> '' then Change := WriteQuestionText(ChangeOfWrite(WriteTarget,
-    Content, TagType = csTagNames[ntkAppendToFile]));
   FLock.Enter;
   try
     if FIsStopping then exit(false);

@@ -396,6 +396,21 @@ begin
       PendingReport := WithoutOutputFiles(PendingReport, OnlyRemoved);
 end;
 
+// The Content of FileTag; of a <replaceinfile> each text is shortened by itself, so
+// that the model does not see the tag in a wrong form.
+function ShortenedContent(const FileTag: TNCFileTag): string;
+var
+  OldText, NewText, ShortOld, ShortNew: string;
+begin
+  if (FileTag.Kind <> ntkReplaceInFile) or
+    not ReadReplacedTexts(FileTag.Content, OldText, NewText) then
+    exit(Shortened(FileTag.Content, 'the file', csShortenedBytes));
+  ShortOld := Shortened(OldText, 'the old text', csShortenedBytes);
+  ShortNew := Shortened(NewText, 'the new text', csShortenedBytes);
+  if (ShortOld = OldText) and (ShortNew = NewText) then exit(FileTag.Content);
+  Result := '<old>' + ShortOld + '</old><new>' + ShortNew + '</new>';
+end;
+
 function ShortenFiles(const Reply: string): string;
 var
   FileTag: TNCFileTag;
@@ -406,7 +421,7 @@ begin
   SearchFrom := AnswerStart(Reply);
   for FileTag in ParseReply(Reply, {CutAtTokenLimit=}false).Files do
   begin
-    ShortBody := Shortened(FileTag.Content, 'the file', csShortenedBytes);
+    ShortBody := ShortenedContent(FileTag);
     if ShortBody = FileTag.Content then continue;
     BodyStart := PosEx(FileTag.Content, Result, SearchFrom);
     Result := Copy(Result, 1, BodyStart - 1) + ShortBody +

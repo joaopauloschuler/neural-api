@@ -28,214 +28,39 @@ Coded by Claude (AI).
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  {$IFDEF WINDOWS}Windows,{$ENDIF}
-  Classes, SysUtils, StrUtils, ncfiles, nctext, nctesting;
+  Classes, SysUtils, StrUtils, ncfiles, ncreplace, nctext, nctesting;
 
 const
-  csDescription = 'ncedit: replace a text that occurs exactly once in a file:' +
-    ' ncedit notes.txt --old-text "good morning" --new-text "good evening"';
+  csDescription = 'ncedit: replace a text in a file, for scripts or at every place:' +
+    ' ncedit notes.txt --old-text "morning" --new-text "evening" --all';
   csUsage = 'ncedit FILE --old-text TEXT --new-text TEXT [--all]';
   csOptions: array[0..4] of string = ('--old-text', '--new-text', '--old-file',
     '--new-file', '--all');
-  csMaxNamedLines = 20; // line numbers in a message
-
-type
-  EEditError = class(Exception);
-  TIntegers = array of integer;
-
-// Where OldText starts in Content; matches may overlap when AllowsOverlap.
-function FindMatches(const OldText, Content: string; AllowsOverlap: boolean): TIntegers;
-var
-  Position, MatchCount: integer;
-begin
-  Result := nil;
-  MatchCount := 0;
-  Position := Pos(OldText, Content);
-  while Position > 0 do
-  begin
-    if MatchCount = Length(Result) then SetLength(Result, 2 * MatchCount + 8);
-    Result[MatchCount] := Position;
-    Inc(MatchCount);
-    if not AllowsOverlap then Inc(Position, Length(OldText) - 1);
-    Position := PosEx(OldText, Content, Position + 1);
-  end;
-  SetLength(Result, MatchCount);
-end;
-
-// 'line 3' or 'lines 3, 8, ...' for the positions Matches in Content.
-function LinesText(const Matches: TIntegers; const Content: string): string;
-var
-  MatchPos, CharPos, Line: integer;
-begin
-  Result := IfThen(Length(Matches) = 1, 'line ', 'lines ');
-  Line := 1;
-  CharPos := 1;
-  for MatchPos := 0 to High(Matches) do
-  begin
-    if MatchPos > 0 then Result := Result + ', ';
-    if MatchPos = csMaxNamedLines then exit(Result + '...');
-    while CharPos < Matches[MatchPos] do
-    begin
-      if Content[CharPos] = #10 then Inc(Line);
-      Inc(CharPos);
-    end;
-    Result := Result + IntToStr(Line);
-  end;
-end;
-
-// Content with NewText in place of the OldLength bytes at each of Matches.
-function Replaced(const Content, NewText: string; const Matches: TIntegers;
-  OldLength: integer): string;
-var
-  MatchPos, SourcePos, TargetPos: integer;
-
-  procedure Append(const S: string; Start, ByteCount: integer);
-  begin
-    if ByteCount > 0 then Move(S[Start], Result[TargetPos], ByteCount);
-    Inc(TargetPos, ByteCount);
-  end;
-
-begin
-  SetLength(Result, Length(Content) + Length(Matches) * (Length(NewText) - OldLength));
-  SourcePos := 1;
-  TargetPos := 1;
-  for MatchPos := 0 to High(Matches) do
-  begin
-    Append(Content, SourcePos, Matches[MatchPos] - SourcePos);
-    Append(NewText, 1, Length(NewText));
-    SourcePos := Matches[MatchPos] + OldLength;
-  end;
-  Append(Content, SourcePos, Length(Content) - SourcePos + 1);
-end;
-
-// Every line break of a file with CRLF is a CRLF.
-function UsesCRLF(const Content: string): boolean;
-var
-  Position: integer;
-begin
-  Position := Pos(#10, Content);
-  Result := Position > 0;
-  while Result and (Position > 0) do
-  begin
-    Result := (Position > 1) and (Content[Position - 1] = #13);
-    Position := PosEx(#10, Content, Position + 1);
-  end;
-end;
-
-// Writes a new file beside Target, gives it the permissions of Target and renames
-// it to Target. Target stays as it is when a step fails.
-procedure ReplaceFile(const Target, Content: string);
-var
-  Temporary: string;
-  Handle: THandle;
-  Stream: THandleStream;
-  {$IFDEF UNIX}
-  Info: TStat;
-  {$ENDIF}
-
-  procedure FailWith(const Action, FileName: string);
-  begin
-    raise EEditError.CreateFmt('cannot %s %s: %s', [Action, FileName,
-      SysErrorMessage(GetLastOSError())]);
-  end;
-
-begin
-  Temporary := ExtractFilePath(Target) + '.ncedit' + IntToStr(GetProcessID());
-  {$IFDEF UNIX}
-  if FpStat(Target, Info) <> 0 then FailWith('read', Target);
-  // A rename would also replace a file that must not be written.
-  if FpAccess(Target, W_OK) <> 0 then FailWith('write', Target);
-  Handle := FpOpen(Temporary, O_WRONLY or O_CREAT or O_EXCL, &600);
-  {$ELSE}
-  if FileIsReadOnly(Target) then
-    raise EEditError.CreateFmt('cannot write %s: it is read-only', [Target]);
-  Handle := FileCreate(Temporary);
-  {$ENDIF}
-  if Handle = feInvalidHandle then FailWith('create', Temporary);
-  try
-    Stream := THandleStream.Create(Handle);
-    try
-      if Content <> '' then Stream.WriteBuffer(Content[1], Length(Content));
-    finally
-      Stream.Free;
-      FileClose(Handle);
-    end;
-    {$IFDEF UNIX}
-    // Only root may give a file away; the mode comes last, as chown clears bits.
-    if FpChown(Temporary, Info.st_uid, Info.st_gid) <> 0 then
-    begin
-      // The file gets a new owner, for whom a setuid bit was not meant.
-      FpChown(Temporary, TUid(-1), Info.st_gid);
-      Info.st_mode := Info.st_mode and &777;
-    end;
-    if FpChmod(Temporary, Info.st_mode and &7777) <> 0 then
-      FailWith('set the permissions of', Temporary);
-    if FpRename(Temporary, Target) <> 0 then FailWith('replace', Target);
-    {$ELSE}
-    if not MoveFileExW(PWideChar(UnicodeString(Temporary)),
-      PWideChar(UnicodeString(Target)), MOVEFILE_REPLACE_EXISTING) then
-      FailWith('replace', Target);
-    {$ENDIF}
-  except
-    SysUtils.DeleteFile(Temporary);
-    raise;
-  end;
-end;
 
 // Replaces OldText in the file and returns the line that reports it. Raises an
 // exception, the file untouched, when it cannot be done.
-function EditFile(const FileName: string; OldText, NewText: string;
+function EditFile(const FileName, OldText, NewText: string;
   ReplacesAll: boolean): string;
 var
-  Content, NewContent, Hint, InnerText: string;
-  Matches: TIntegers;
-  {$IFDEF UNIX}
-  Info: TStat;
-  {$ENDIF}
-
-  function WithCRLF(const S: string): string;
-  begin
-    Result := StringReplace(StringReplace(S, #13#10, #10, [rfReplaceAll]), #10,
-      #13#10, [rfReplaceAll]);
-  end;
-
+  Request: TNCReplaceRequest;
+  Replacement: TNCReplacement;
+  Content: string;
 begin
-  if OldText = '' then raise EEditError.Create('the old text is empty');
-  if not FileExists(FileName) then
-    raise EEditError.CreateFmt('there is no file %s', [FileName]);
-  {$IFDEF UNIX}
-  // Reading a pipe or a device might not end, and the rename would replace it.
-  if (FpStat(FileName, Info) = 0) and not FpS_ISREG(Info.st_mode) then
-    raise EEditError.CreateFmt('%s is not a regular file', [FileName]);
-  {$ENDIF}
-  Content := ReadTextFile(FileName);
-  if UsesCRLF(Content) then
-  begin
-    OldText := WithCRLF(OldText);
-    NewText := WithCRLF(NewText);
+  Request := Default(TNCReplaceRequest);
+  Request.OldText := OldText;
+  Request.NewText := NewText;
+  Request.ReplacesAll := ReplacesAll;
+  Request.Advice := ', or --all';
+  Content := ReadEditedFile(FileName);
+  try
+    Replacement := PlanReplacement(Content, Request);
+  except
+    on E: EEditError do raise EEditError.Create(FileName + ': ' + E.Message);
   end;
-  if OldText = NewText then
-    raise EEditError.Create('the old text and the new text are the same');
-  Matches := FindMatches(OldText, Content, not ReplacesAll);
-  if Length(Matches) = 0 then
-  begin
-    Hint := '';
-    InnerText := TrimSet(OldText, [#13, #10]);
-    if (InnerText <> '') and (InnerText <> OldText) and (Pos(InnerText, Content) > 0) then
-      Hint := '. Without the line breaks at its start and end it occurs';
-    raise EEditError.CreateFmt('the old text occurs 0 times in %s; the file is' +
-      ' unchanged%s', [FileName, Hint]);
-  end;
-  if (Length(Matches) > 1) and not ReplacesAll then
-    raise EEditError.CreateFmt('the old text occurs %d times in %s, at %s; the file is' +
-      ' unchanged. Give a longer old text, or --all', [Length(Matches), FileName,
-      LinesText(Matches, Content)]);
-  if Length(Content) + Int64(Length(Matches)) * (Length(NewText) - Length(OldText)) >=
-    High(longint) then raise EEditError.Create('the new content is too large (2 GB or more)');
-  NewContent := Replaced(Content, NewText, Matches, Length(OldText));
-  ReplaceFile(ResolveWriteTarget(FileName, GetCurrentDir()), NewContent);
+  ReplaceFile(ResolveWriteTarget(FileName, GetCurrentDir()), Replacement.NewContent);
   Result := Format('%s: replaced at %s; the file had %d lines and has %d now',
-    [FileName, LinesText(Matches, Content), LineCount(Content), LineCount(NewContent)]);
+    [FileName, Replacement.Places, LineCount(Replacement.OldContent),
+    LineCount(Replacement.NewContent)]);
 end;
 
 procedure PrintUsage();
@@ -385,8 +210,21 @@ begin
   CheckFailure('abc', 'x', 'y', 'occurs 0 times');
   CheckFailure('a b'#10'c', 'b'#10#10, 'y', 'Without the line breaks');
   CheckFailure('a b'#10'c', #10'a b'#10, 'y', 'Without the line breaks');
-  CheckFailure('b'#10'a'#10'b b', 'b', 'y', 'occurs 3 times in ' + FileName +
-    ', at lines 1, 3, 3;');
+  CheckFailure('b'#10'a'#10'b b', 'b', 'y', FileName + ': the old text occurs 3 times,' +
+    ' at lines 1, 3, 3; the file is unchanged. Give a longer old text, or --all');
+  CheckFailure('x'#10#9'begin'#10'  a := 1;'#10, '  begin'#10'  a := 1;', 'y',
+    'Only blanks differ: line 2 of the file is ''\tbegin'', line 1 of the old text is' +
+    ' ''  begin''');
+  CheckFailure('begin'#10'  a := 1;'#10'  b := 2;'#10'end'#10, 'begin'#10'  a := 1;'#10 +
+    '  b := 3;'#10, 'y', 'The closest place: line 3 of the file is ''  b := 2;'',' +
+    ' line 3 of the old text is ''  b := 3;''');
+  CheckFailure('one'#10'  Count: integer;'#10, 'Count: Integer;', 'y',
+    'line 2 of the file is ''  Count: integer;''');
+  CheckFailure('a'#10'b'#10, 'b'#10'c'#10'd', 'y', 'line 3 of the file is ''''');
+  CheckFailure('a'#10'b', 'a'#10'b'#10'c', 'y', 'closest place is at line 1, but the file' +
+    ' ends');
+  CheckFailure('a'#13#10'b'#10, 'a'#10'b', 'y', 'line 1 of the file is ''a\x0d''');
+  CheckFailure('abc', 'xyz', 'y', 'occurs 0 times; the file is unchanged');
   CheckFailure('aaa', 'aa', 'b', 'occurs 2 times');
   CheckFailure('abc', '', 'y', 'is empty');
   CheckFailure('abc', 'b', 'b', 'are the same');

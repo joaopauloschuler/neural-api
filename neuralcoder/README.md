@@ -39,7 +39,23 @@ starts. `--help` lists all options.
 | `<runcode>` | runs shell commands in the working directory |
 | `<savetofile filename="...">` | writes a file |
 | `<appendtofile filename="...">` | appends to a file |
+| `<replaceinfile filename="..."><old>...</old><new>...</new>` | replaces one text of a file |
 | `<final_answer>` | ends the turn with the answer |
+
+The texts between the tags are taken as they are, line breaks included, up to the first
+closing tag. A reply runs its `<savetofile>` tags first, then the other file tags in
+their order, then the commands. After a file tag that fails, nothing else of the reply
+runs; what was written before it stays.
+
+`<replaceinfile>` changes a file only when the old text occurs in it exactly once. The
+match is exact; only in a file with CRLF line breaks, those of both texts count as CRLF.
+Otherwise the model is told how often and at which lines the text occurs, or which line
+comes closest. `startline="N"` says in which line the old text starts, and `endline="N"`
+which line it may not pass: a match elsewhere does not count. The lines are those of the
+file when the tag runs, after the tags before it. An empty `<new></new>`
+deletes. The tag refuses a file with a NUL byte or more than 64 MB, and texts that would
+join two lines only because a line break is missing in the new one. A text that holds
+`</old>`, `</new>` or `</replaceinfile>` itself needs a command instead.
 
 When a reply without a tag follows a step, the model may confirm with
 `<previous_reply_is_final_answer/>` that this reply was the answer, instead of writing
@@ -51,7 +67,9 @@ without a tag three times in a row.
 ## Approval
 
 NeuralCoder shows each command block and each file write and asks before it
-acts. For a file it says whether it is created or replaced, with the line counts.
+acts. For a file it says whether it is created or replaced, with the line counts. For a
+`<replaceinfile>` it shows the removed (`-`) and added (`+`) lines, up to 40 before `f`
+shows all; when the file changes before the answer, nothing is written.
 `--auto-approve on` or `/auto-approve on` stops the questions.
 
 ## Interactive session
@@ -106,7 +124,8 @@ end of NeuralCoder, also by Ctrl-C or SIGTERM, remove the files; SIGKILL leaves 
 - `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory
   tree with line counts; `-s` adds the signatures of Pascal files
 - `ncedit FILE --old-text TEXT --new-text TEXT [--all]`: replaces one exact text;
-  `--old-file` and `--new-file` name files that hold the texts
+  `--old-file` and `--new-file` name files that hold the texts. For scripts; the model
+  changes a file with `<replaceinfile>`
 
 To add a tool, put an executable in a directory named in `NEURALCODER_TOOLS`. It
 answers `--describe` with one line (its name and what it does) and `--help` with

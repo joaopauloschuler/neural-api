@@ -71,11 +71,15 @@ const
     'Write a long file in parts: the first part with <savetofile>, each other' +
     ' part with <appendtofile> in a later step.';
 
+  // The same for <replaceinfile>.
+  csLongReplacementAdvice =
+    'Make a long change in parts, with several <replaceinfile> tags or steps.';
+
   // Follows the outcomes of the file tags when a write failed.
   csWriteFailedMessage =
     'Because of this error, any <runcode> block or final answer in your' +
-    ' previous response was not processed. Do not repeat an <appendtofile> that' +
-    ' was already appended.';
+    ' previous response was not processed. Do not repeat an <appendtofile> or' +
+    ' <replaceinfile> that was already done.';
 
   csNoOutputMessage =
     '# The commands did not produce any output. Remember that you need to' +
@@ -223,7 +227,18 @@ const
     'header1,header2' + LineEnding +
     'value1,value2' + LineEnding +
     'value3,value4' + LineEnding +
-    'All savetofile tags will be run before the appendtofile tags.' + LineEnding +
+    '' + LineEnding +
+    'To change a part of an existing file, replace its exact text:' + LineEnding +
+    '<example>' + LineEnding +
+    '<replaceinfile filename="hello.sh"><old>echo "hello"' + LineEnding +
+    '</old><new>echo "good morning"' + LineEnding +
+    'echo ''how are you''' + LineEnding +
+    '</new></replaceinfile>' + LineEnding +
+    '</example>' + LineEnding +
+    'The old text has to occur exactly once in the file. If it occurs more often, give' + LineEnding +
+    'more lines of it, or add startline="N" to the tag, the line where it starts. An' + LineEnding +
+    'empty <new></new> deletes. Use savetofile only for new or fully rewritten files.' + LineEnding +
+    'All savetofile tags will be run before the other file tags.' + LineEnding +
     '' + LineEnding +
     'In the case that you intend to say' + LineEnding +
     '- "I have completed the task",' + LineEnding +
@@ -252,7 +267,7 @@ const
     '7. When reading files, try to not read more than 50 lines at once, unless' + LineEnding +
     'necessary. Avoid printing anything that you do not need. This is to avoid' + LineEnding +
     'overloading your context window.' + LineEnding +
-    '8. If you need to modify just a portion of an existing file, update the portion' + LineEnding +
+    '8. If you need to modify just a portion of an existing file, use replaceinfile' + LineEnding +
     'instead of saving a new file in full.' + LineEnding +
     '9. Before creating any function, file or folder: search the existing code for' + LineEnding +
     'something that already does the job and reuse or extend it.' + LineEnding +
@@ -270,7 +285,6 @@ type
   end;
 
 const
-  csEditToolName = 'ncedit';
   csKnownPrograms: array[0..9] of TKnownProgram = (
     (Purpose: 1; NeedsDisplay: false; Name: 'tmux';
      Description: 'long-running or interactive programs in a detached session'),
@@ -324,29 +338,20 @@ function ProgramNotes(const Tools: TNCTools): string;
 var
   Tool: TNCTool;
   Known: TKnownProgram;
-  HasEditTool, HasShowTool: boolean;
+  HasShowTool: boolean;
   NamedPurpose: integer;
   KnownLines, ScreenshotFile: string;
 begin
   Result := '';
-  HasEditTool := false;
   HasShowTool := false;
   for Tool in Tools do
   begin
     Result := Result + '- ' + Tool.Name + ': ' + Tool.Description + LineEnding;
-    if Tool.Name = csEditToolName then HasEditTool := true;
     if Tool.Name = csShowToolName then HasShowTool := true;
   end;
   if Result <> '' then
     Result := 'Your commands can call these programs. PROGRAM --help shows the full' +
       ' usage:' + LineEnding + Result;
-  if HasEditTool then
-    Result := Result + 'Create a file with <savetofile>. To change several lines of a' +
-      ' file, save the old text' + LineEnding + 'and the new text to two temporary files' +
-      ' with <savetofile>, and after these tags write:' + LineEnding + '<runcode>' +
-      csEditToolName + ' FILE --old-file OLDFILE --new-file NEWFILE</runcode>' + LineEnding +
-      'In both files, start the text right after the opening tag and end it with a line' +
-      ' break.' + LineEnding;
   if HasShowTool then
   begin
     Result := Result + 'To see a picture, call ' + csShowToolName + ' in a <runcode>' +

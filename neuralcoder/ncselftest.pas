@@ -150,8 +150,8 @@ type
   private
     FAgentLoop: TNCAgentLoop;
   public
-    function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; override;
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
   end;
 
   // Gives input lines ('^C' is Ctrl-C) and collects what is shown.
@@ -392,12 +392,51 @@ begin
     'file tags without a valid filename');
   CheckFiles('Now:'#10' <savetofile><runcode>rm</runcode>', 'savetofile||' +
     '<runcode>rm</runcode>|cut;', nrkNoTag, '', 'file without a filename is no mention');
+  CheckFiles('<ReplaceInFile startline="3" filename="a>b" endline = ''12''><old>x</old>' +
+    '<new><runcode>rm</runcode></new></replaceinfile><replaceinfile' +
+    ' filename="c"></replaceinfile><runcode>ls</runcode>', 'replaceinfile|a>b|<old>x' +
+    '</old><new><runcode>rm</runcode></new>|closed;replaceinfile|c||closed;', nrkRunCode,
+    'ls', 'attributes of <replaceinfile> in any order');
+  with ParseReply('<replaceinfile startline="3" filename="a" endline="12">', false) do
+    Check((Files[0].StartLine = 3) and (Files[0].EndLine = 12), 'line numbers of a tag');
+  CheckFiles('<replaceinfile filename="a" startline="0"></replaceinfile>' +
+    '<replaceinfile filename="a" startline="x"></replaceinfile>' +
+    '<replaceinfile filename="a" line="1"></replaceinfile>' +
+    '<replaceinfile startline="1"></replaceinfile>' +
+    '<savetofile filename="a" startline="1"></savetofile>', 'replaceinfile|||closed;' +
+    'replaceinfile|||closed;replaceinfile|||closed;replaceinfile|||closed;' +
+    'savetofile|||closed;', nrkNoTag, '', 'wrong attributes of a file tag');
+end;
+
+procedure CheckReplacedTexts(const Content, Expected, Name: string);
+var
+  OldText, NewText, Found: string;
+begin
+  Found := 'refused';
+  if ReadReplacedTexts(Content, OldText, NewText) then Found := OldText + '|' + NewText;
+  Check(Found = Expected, Name + ': ' + Found);
+end;
+
+procedure TestReplacedTexts();
+begin
+  CheckReplacedTexts('<old>a'#10'</old>'#10' <new>&lt;b>'#10'</new>'#10, 'a'#10'|&lt;b>'#10,
+    'both texts exactly as they are');
+  CheckReplacedTexts('<old>a<new></old><new></new>', 'a<new>|', 'an opening tag is text');
+  CheckReplacedTexts('<old>a</old>b</old><new>c</new>', 'refused', '</old> in the old text');
+  CheckReplacedTexts('<old>a</old><new>b</new>c</new>', 'refused', '</new> in the new text');
+  CheckReplacedTexts('<old>a</old><new>b</new><old>c</old><new>d</new>', 'refused',
+    'two pairs');
+  CheckReplacedTexts('<new>b</new><old>a</old>', 'refused', 'the wrong order');
+  CheckReplacedTexts('<old>a</old><new>b', 'refused', 'no </new>');
+  CheckReplacedTexts('a', 'refused', 'no texts');
 end;
 
 procedure TestStopScanner();
 const
   csFileReply = '<savetofile filename="a>b">x</runcode></final_answer>' +
     '</savetofile>b<appendtofile filename=''c''></runcode></appendtofile>' +
+    '<replaceinfile filename="d>e" startline="3"><old></runcode></old><new>' +
+    '</final_answer></new></replaceinfile>' +
     '<runcode><savetofile filename="d">ls</runcode>';
   csMentionReply = 'With <savetofile> or `<savetofile filename="x">`:' +
     '<runcode>ls</runcode>';
@@ -1444,7 +1483,7 @@ end;
 { TNCStoppingApproval }
 
 function TNCStoppingApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
   FAgentLoop.RequestStop();
   Result := true;
@@ -1768,6 +1807,201 @@ begin
     'write target behind a symbolic link');
   Check(ResolveWriteTarget(Folder + 'loop', '/') = Folder + 'loop', 'link to itself');
   {$ENDIF}
+end;
+
+function LongConversation(ReplyCount: integer; TaskPos: integer = 0;
+  IsNewMessage: boolean = false): TNCConversation; forward;
+
+procedure TestReplaceInFile(const Folder: string);
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed, Report: string;
+
+  function ReplaceTag(const OldText, NewText: string; const Attributes: string = '';
+    const Name: string = 'a.txt'): string;
+  begin
+    Result := '<replaceinfile filename="' + Folder + Name + '"' + Attributes + '><old>' +
+      OldText + '</old><new>' + NewText + '</new></replaceinfile>';
+  end;
+
+  // Runs Reply on a.txt with Content; '' for Keys approves everything.
+  procedure Run(const Content, Reply: string; const Keys: string = '');
+  begin
+    WriteTextFile(Folder + 'a.txt', Content, false);
+    AgentLoop := RunScriptedTurn([Reply, '<final_answer>ok</final_answer>'], Keys = '',
+      TurnResult, Printed, nsrEndOfReply, Keys);
+    Report := '';
+    if Length(AgentLoop.Messages) > 3 then
+      Report := StringReplace(AgentLoop.Messages[3].Content, Folder, '', [rfReplaceAll]);
+    AgentLoop.Free;
+  end;
+
+  procedure CheckChange(const Content, Reply, Expected, ExpectedReport: string);
+  begin
+    Run(Content, Reply);
+    Check((FileText(Folder + 'a.txt') = Expected) and (Report = ExpectedReport),
+      'change: ' + ExpectedReport + ': ' + Report);
+  end;
+
+  procedure CheckRefusal(const Content, Reply, Reason: string);
+  begin
+    Run(Content, Reply + '<runcode>echo ran</runcode>');
+    Check((FileText(Folder + 'a.txt') = Content) and
+      (Pos('Could not write file ''', Report) = 1) and (Pos(Reason, Report) > 0) and
+      AnsiEndsStr(csWriteFailedMessage, Report) and (Pos('Execution logs', Printed) = 0),
+      'refusal: ' + Reason + ': ' + Report);
+  end;
+
+begin
+  CheckChange('1'#10'a "$x"'#10'b'#10'4'#10, ReplaceTag('a "$x"'#10'b'#10, '&lt;'#10#10'c'#10),
+    '1'#10'&lt;'#10#10'c'#10'4'#10,
+    'Replaced lines 2-3 of ''a.txt'' with 3 lines: it had 4 lines and has 5 now.');
+  CheckChange('a'#10'b'#10'c', ReplaceTag('b'#10, ''), 'a'#10'c',
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'x = 1;'#10, ReplaceTag(' = 1', ''), 'a'#10'x;'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, #10'x'#10), 'a'#10'x'#10'c'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('a'#13#10'b'#13#10'c'#13#10, ReplaceTag('a'#10'b'#10, 'x'#10'y'#10'z'#10),
+    'x'#13#10'y'#13#10'z'#13#10'c'#13#10,
+    'Replaced lines 1-2 of ''a.txt'' with 3 lines: it had 3 lines and has 4 now.');
+  CheckChange('end;'#10'b'#10'end;'#10, ReplaceTag('end;', 'x', ' startline="3"'),
+    'end;'#10'b'#10'x'#10,
+    'Replaced line 3 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('end;'#10'b'#10'end;'#10, ReplaceTag('end;', 'x', ' endline="2"'),
+    'x'#10'b'#10'end;'#10,
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+
+  CheckRefusal('a'#10'b'#10'a'#10, ReplaceTag('a', 'x'), 'the old text occurs 2 times,' +
+    ' at lines 1, 3; the file is unchanged. Give a longer old text, or add startline="N"');
+  CheckRefusal('aa'#10, ReplaceTag('a', 'x', ' startline="1"'), 'occurs 2 times');
+  CheckRefusal('a'#10#9'b'#10, ReplaceTag('a'#10'  b', 'x'), 'occurs 0 times; the file is' +
+    ' unchanged. Only blanks differ: line 2 of the file is ''\tb'', line 2 of the old' +
+    ' text is ''  b''');
+  CheckRefusal('a'#10'b'#10, ReplaceTag('b', 'x', ' startline="1"'),
+    'the old text starts at line 2, not at startline 1; the file is unchanged');
+  CheckRefusal('a'#10'b'#10'c'#10, ReplaceTag('a'#10'b', 'x', ' startline="1" endline="1"'),
+    'the old text at line 1 ends at line 2, behind endline 1');
+  CheckRefusal('a'#10, ReplaceTag('', 'x'), 'the old text is empty');
+  CheckRefusal('a'#10, ReplaceTag('a', 'a'), 'are the same');
+  CheckRefusal('a'#10'b'#10, ReplaceTag('a'#10, 'x'), 'would join two lines');
+  CheckRefusal('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, ''), 'would join two lines');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x</new>'), 'once each and nothing else');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x</replaceinfile>'), 'once each and nothing else');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', ' startline="one"'), 'startline="N"');
+  CheckRefusal('a'#10, '<replaceinfile filename="' + Folder + 'a.txt"><old>a</old>',
+    csLongReplacementAdvice);
+  CheckRefusal('a'#0#10, ReplaceTag('a', 'x'), 'the file is not text');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x'#0), 'the new text holds a NUL byte');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', 'none.txt'), 'there is no file');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', 'a.txt'#0'b'), 'Could not write');
+  {$IFDEF UNIX}
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', '../' + ExtractFileName(
+    ExcludeTrailingPathDelimiter(Folder))), 'is not a regular file');
+  FpSymlink('a.txt', PChar(Folder + 'link'));
+  FpChmod(Folder + 'a.txt', &751);
+  CheckChange('a'#10, ReplaceTag('a', 'x', '', 'link'), 'x'#10,
+    'Replaced line 1 of ''link'' with 1 line: it had 1 line and has 1 now.');
+  Check(FpReadLink(Folder + 'link') = 'a.txt', 'a symbolic link stays one');
+  {$ENDIF}
+
+  // In the order of the reply, but behind <savetofile>.
+  CheckChange('a'#10, ReplaceTag('a', 'b') + '<appendtofile filename="' + Folder +
+    'a.txt">a'#10'</appendtofile>' + ReplaceTag('a', 'c') + ReplaceTag('d', 'e', '',
+    'b.txt') + '<savetofile filename="' + Folder + 'b.txt">d</savetofile>' +
+    '<runcode>cat "' + Folder + 'b.txt"</runcode>', 'b'#10'c'#10,
+    'Created ''b.txt'' (1 line).'#10 +
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 1 line and has 1 now.'#10 +
+    'Appended to ''a.txt'': it had 1 line and has 2 now.'#10 +
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.'#10 +
+    'Replaced line 1 of ''b.txt'' with 1 line: it had 1 line and has 1 now.'#10 +
+    'Execution logs:'#10'e'#10'Exit code: 0');
+  Run('a'#10'b'#10, ReplaceTag('a', 'x') + ReplaceTag('a', 'y') + ReplaceTag('b', 'z') +
+    '<final_answer>early</final_answer>');
+  Check((FileText(Folder + 'a.txt') = 'x'#10'b'#10) and (Pos('Replaced line 1', Report) = 1)
+    and (Pos(#10'Could not write file ''a.txt'' from <replaceinfile>: the old text' +
+    ' occurs 0 times', Report) > 0) and
+    (Pos(#10'Not attempted: <replaceinfile> ''a.txt''.'#10, Report) > 0),
+    'nothing runs after a failed replacement: ' + Report);
+
+  Run('1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10, ReplaceTag('3'#10'4'#10'5'#10,
+    '3'#10'x'#27#10'y'#10'5'#10), 'y');
+  Check((Pos('Approval required: REPLACEINFILE', Printed) > 0) and
+    (Pos(LineEnding + ' 2'#10' 3'#10'-4'#10'+x\x1b'#10'+y'#10' 5'#10' 6' + LineEnding +
+    'Note: the whole content holds 1 real', Printed) > 0) and (Pos('Write target: ' +
+    Folder + 'a.txt' + LineEnding + 'Replaces lines 3-5 with 4 lines: the file has 7' +
+    ' lines and will have 8' + LineEnding, Printed) > 0), 'approval of a change: ' + Printed);
+  Run('a'#13#10'b', ReplaceTag('b', 'c'#10), 'n');
+  Check((FileText(Folder + 'a.txt') = 'a'#13#10'b') and (TurnResult = ntrNotApproved) and
+    (Pos(LineEnding + ' a'#10'-b'#10'\ no line break at the end of the file'#10'+c' +
+    LineEnding, Printed) > 0) and (Pos('will have 2, with CRLF line breaks', Printed) > 0),
+    'a rejected change of a file with CRLF: ' + Printed);
+  Run('a'#10, ReplaceTag('a'#10, DupeString('b'#10, 50)), 'fy');
+  Check((Pos('+b' + LineEnding + '... (hidden: 32 characters, 11 more lines, press ''f''',
+    Printed) > 0) and (Pos('Replaces line 1 with 50 lines:', Printed) > 0),
+    'a long change is cut after 40 lines: ' + Printed);
+end;
+
+// Writes Content into FileName, then approves.
+type
+  TNCChangingApproval = class(TNCApproval)
+  private
+    FFileName, FContent: string;
+  public
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
+  end;
+
+function TNCChangingApproval.Approved(const TagType, Content: string;
+  const WriteTarget, Change: string): boolean;
+begin
+  WriteTextFile(FFileName, FContent, false);
+  Result := true;
+end;
+
+procedure TestChangeDuringApproval(const Folder: string);
+var
+  Approval: TNCChangingApproval;
+  Backend: TNCScriptedBackend;
+  AgentLoop: TNCAgentLoop;
+begin
+  WriteTextFile(Folder + 'a', 'a'#10, false);
+  Backend := TNCScriptedBackend.Create(['<replaceinfile filename="a"><old>a</old><new>b' +
+    '</new></replaceinfile>', '<final_answer>ok</final_answer>']);
+  Approval := TNCChangingApproval.Create(nil, false);
+  Approval.FFileName := Folder + 'a';
+  Approval.FContent := 'a'#10'other'#10;
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    AgentLoop.WorkingDirectory := Folder;
+    AgentLoop.RunTurn('x');
+    Check((FileText(Folder + 'a') = 'a'#10'other'#10) and (Pos('changed by something else',
+      AgentLoop.Messages[3].Content) > 0), 'a file changed before the approval is not' +
+      ' written: ' + AgentLoop.Messages[3].Content);
+  finally
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+// A <replaceinfile> that was shortened still has its two texts.
+procedure TestShortenedReplacement();
+var
+  Long: TNCConversation;
+  OldText, NewText: string;
+  Reply: string;
+begin
+  Long := LongConversation(3);
+  Long.Messages[2].Content := '<replaceinfile filename="a"><old>' +
+    StringOfChar('o', 3000) + '</old><new>n</new></replaceinfile><runcode>ls</runcode>';
+  ShortenSteps(Long, 3, 0, 0);
+  Reply := Long.Messages[2].Content;
+  Check((Length(Reply) < 1000) and ReadReplacedTexts(ParseReply(Reply, false).Files[0].Content,
+    OldText, NewText) and (Pos('bytes of the old text left out', OldText) > 0) and
+    (NewText = 'n') and AnsiEndsStr('</replaceinfile><runcode>ls</runcode>', Reply),
+    'a shortened replacement: ' + Reply);
 end;
 
 {$IFDEF UNIX}
@@ -4076,10 +4310,6 @@ begin
   finally
     Session.Free;
   end;
-  Check(Pos('ncedit FILE --old', ProgramNotes(FindTools('', [], Notice))) = 0,
-    'no advice on ncedit without it');
-  Tools[0].Name := 'ncedit';
-  Check(Pos('ncedit FILE --old', ProgramNotes(Tools)) > 0, 'advice on ncedit');
   SaveTool(UserFolder + 'import', 'true');
   for Variable in TStringArray.Create('DISPLAY', 'WAYLAND_DISPLAY') do
   begin
@@ -4093,7 +4323,7 @@ begin
     csShowToolName);
   Check((Pos('import', Prompt) = 0) and (Pos(#10'ncshow picture.png'#10, Prompt) > 0),
     'no screenshot note without a display: ' + Prompt);
-  Check(Pos('--old-text "good morning" --new-text "good evening"',
+  Check(Pos('--old-text "morning" --new-text "evening" --all',
     CommandOutput('ncedit --describe')) > 0, 'ncedit describes itself with an example');
 end;
 {$ENDIF}
@@ -4514,6 +4744,7 @@ function RunSelfTest(): boolean;
 begin
   TestTagParser();
   TestFileTagParser();
+  TestReplacedTexts();
   TestStopScanner();
   TestOutputCut();
   TestFailureLines();
@@ -4549,6 +4780,9 @@ begin
   TestInterruptedTurn();
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
+  TestInTemporaryFolder(@TestReplaceInFile);
+  TestInTemporaryFolder(@TestChangeDuringApproval);
+  TestShortenedReplacement();
   TestSlashCommandParser();
   TestReplInput();
   TestInTemporaryFolder(@TestReplCommands);

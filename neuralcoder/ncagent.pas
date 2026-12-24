@@ -34,6 +34,7 @@ uses
 const
   csDefaultMaxSteps = 50;
   csMaxSameReplies = 3; // in a row and without a tag; then the turn ends
+  csMaxEditedBytes = 64 * 1024 * 1024; // of a file that <replaceinfile> changes
 
 type
   TNCTurnResult = (
@@ -174,7 +175,7 @@ type
     procedure DropRemovedOutputs();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean;
+      const WriteTarget: string = ''; const Change: string = ''): boolean;
     // Fills the file fields of Event; returns the line about the file for the model.
     function WriteFile(const FileTag: TNCFileTag; var Event: TNCAgentEvent): string;
     // A reminder when Prose names a program as a tag, else ''. OnlyTools leaves the
@@ -184,8 +185,9 @@ type
     // Report is what the model has to know of the stopped step.
     function StopTurn(const Report: string): TNCTurnResult;
   protected
-    // Writes the <savetofile> tags, then the <appendtofile> tags, asking for each,
-    // up to the first failure, rejection or stop. Report holds the outcomes.
+    // Writes the <savetofile> tags, then the other ones, each group in the order of
+    // the reply, asking for each, up to the first failure, rejection or stop. Report
+    // holds the outcomes.
     function WriteFiles(const Files: TNCFileTags; out Report: string): TNCWriteResult;
     // Runs an approved block; returns the user message that reports it, and the
     // pictures that go with it.
@@ -272,7 +274,7 @@ function CommandReport(const Commands: string; const CommandResult: TNCCommandRe
 implementation
 
 uses
-  SysUtils, StrUtils, Math, ncprompt, ncfiles, ncstartrequest;
+  SysUtils, StrUtils, Math, ncprompt, ncfiles, ncreplace, ncstartrequest;
 
 function CommandReport(const Commands: string; const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
@@ -754,17 +756,50 @@ begin
 end;
 
 function TNCAgentLoop.MayAct(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
   Result := not StopRequested() and
-    FApproval.Approved(TagType, Content, WriteTarget) and not StopRequested();
+    FApproval.Approved(TagType, Content, WriteTarget, Change) and not StopRequested();
+end;
+
+// The change of a <replaceinfile>, which is not written yet. Raises an exception with
+// the reason when there is none.
+function PlanReplaceTag(const FileTag: TNCFileTag;
+  const WriteTarget: string): TNCReplacement;
+var
+  Request: TNCReplaceRequest;
+  Content: string;
+begin
+  Request := Default(TNCReplaceRequest);
+  if not ReadReplacedTexts(FileTag.Content, Request.OldText, Request.NewText) then
+    raise EEditError.Create('write <old>the old text</old><new>the new text</new>' +
+      ' between its tags, once each and nothing else. A text that holds one of these' +
+      ' closing tags itself needs a command instead.');
+  if Request.OldText = '' then
+    raise EEditError.Create('the old text is empty. Use <appendtofile> to add to the' +
+      ' end of a file.');
+  if JoinsLines(Request.OldText, Request.NewText) then
+    raise EEditError.Create('the old text starts or ends with a line break and the new' +
+      ' text does not, which would join two lines. Start both texts right after their' +
+      ' opening tags, and end both with a line break or neither.');
+  if Pos(#0, Request.NewText) > 0 then
+    raise EEditError.Create('the new text holds a NUL byte.');
+  Request.StartLine := FileTag.StartLine;
+  Request.EndLine := FileTag.EndLine;
+  if FileTag.StartLine = 0 then Request.Advice := ', or add startline="N" to the tag';
+  Content := ReadEditedFile(WriteTarget, csMaxEditedBytes);
+  if Pos(#0, Content) > 0 then
+    raise EEditError.Create('the file is not text: it holds a NUL byte.');
+  Result := PlanReplacement(Content, Request);
 end;
 
 function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
   var Event: TNCAgentEvent): string;
 var
-  TagName, ShownName, Problem: string;
+  TagName, ShownName, ShownContent, Question, Problem: string;
   Change: TNCWriteChange;
+  Replacement: TNCReplacement;
+  IsReplacement: boolean;
 
   function Failure(const Reason: string): string;
   begin
@@ -776,26 +811,54 @@ var
 
 begin
   TagName := csTagNames[FileTag.Kind];
+  IsReplacement := FileTag.Kind = ntkReplaceInFile;
   ShownName := MarkControlCharacters(FileTag.FileName, false);
   if FileTag.FileName = '' then
     exit(Failure('the opening tag has to be <' + TagName +
-      ' filename="path">, with the path on one line.'));
+      ' filename="path">, with the path on one line' + IfThen(IsReplacement,
+      '; startline="N" and endline="N", line numbers from 1, may follow') + '.'));
   if not FileTag.HasClosingTag then
     exit(Failure('the response has no ' + ClosingTag(FileTag.Kind) + ' for it.' +
-      ' ' + csLongFileAdvice));
+      ' ' + IfThen(IsReplacement, csLongReplacementAdvice, csLongFileAdvice)));
   if (ExtractFileName(FileTag.FileName) = '') or
     (ExtractFileName(FileTag.FileName) = '.') then
     exit(Failure('the path names a directory.'));
   Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
-  Problem := FApproval.WriteProblem(FileTag.Content, Event.WriteTarget);
+  if IsReplacement then
+  begin
+    try
+      Replacement := PlanReplaceTag(FileTag, Event.WriteTarget);
+    except
+      on E: Exception do exit(Failure(E.Message));
+    end;
+    ShownContent := ReplacementDiff(Replacement);
+    Question := ReplacementQuestionText(Replacement);
+  end
+  else
+  begin
+    ShownContent := FileTag.Content;
+    Question := WriteQuestionText(ChangeOfWrite(Event.WriteTarget, FileTag.Content,
+      FileTag.Kind = ntkAppendToFile));
+  end;
+  Problem := FApproval.WriteProblem(ShownContent, Event.WriteTarget);
   if Problem <> '' then exit(Failure(Problem));
-  if not MayAct(TagName, FileTag.Content, Event.WriteTarget) then
+  if not MayAct(TagName, ShownContent, Event.WriteTarget, Question) then
   begin
     if StopRequested() then Event.WriteResult := nwrStopped
     else Event.WriteResult := nwrNotApproved;
     exit('');
   end;
   try
+    if IsReplacement then
+    begin
+      if ReadEditedFile(Event.WriteTarget, csMaxEditedBytes) <>
+        Replacement.OldContent then raise EEditError.Create('the file was changed by' +
+        ' something else before this change was approved. Look at it again.');
+      ReplaceFile(Event.WriteTarget, Replacement.NewContent);
+      Event.FileSize := Length(Replacement.NewContent);
+      Event.WriteResult := nwrDone;
+      exit(ReplacementOutcomeText(Replacement, ShownName));
+    end;
     // Not the change that was asked for: the file may be another one by now.
     Change := ChangeOfWrite(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
@@ -811,24 +874,24 @@ end;
 function TNCAgentLoop.WriteFiles(const Files: TNCFileTags;
   out Report: string): TNCWriteResult;
 var
-  Kind: TNCFileTagKind;
+  IsAfterSaving: boolean;
   FilePos: integer;
   Outcome: string;
   Event: TNCAgentEvent;
 begin
   Result := nwrDone;
   Report := '';
-  for Kind := Low(TNCFileTagKind) to High(TNCFileTagKind) do
+  for IsAfterSaving := false to true do
     for FilePos := 0 to High(Files) do
     begin
-      if Files[FilePos].Kind <> Kind then continue;
+      if (Files[FilePos].Kind <> ntkSaveToFile) <> IsAfterSaving then continue;
       Event := NewEvent(nakFileOutcome);
-      Event.FileTagKind := Kind;
+      Event.FileTagKind := Files[FilePos].Kind;
       Event.FileName := Files[FilePos].FileName;
       if Result = nwrFailed then
       begin
         Event.WriteResult := nwrNotAttempted;
-        Outcome := 'Not attempted: <' + csTagNames[Kind] + '> ''' +
+        Outcome := 'Not attempted: <' + csTagNames[Files[FilePos].Kind] + '> ''' +
           MarkControlCharacters(Files[FilePos].FileName, false) + '''.';
       end
       else

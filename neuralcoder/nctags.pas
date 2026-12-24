@@ -2,7 +2,7 @@ unit nctags;
 
 (*
 nctags: reads the tags of a model reply: <runcode>, <final_answer>,
-<savetofile> and <appendtofile>.
+<savetofile>, <appendtofile> and <replaceinfile>.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
 
@@ -36,12 +36,13 @@ const
   csReasoningClose = '</think>';
 
 type
-  TNCTagKind = (ntkRunCode, ntkFinalAnswer, ntkSaveToFile, ntkAppendToFile);
-  TNCFileTagKind = ntkSaveToFile..ntkAppendToFile;
+  TNCTagKind = (ntkRunCode, ntkFinalAnswer, ntkSaveToFile, ntkAppendToFile,
+    ntkReplaceInFile);
+  TNCFileTagKind = ntkSaveToFile..ntkReplaceInFile;
 
 const
   csTagNames: array[TNCTagKind] of string =
-    ('runcode', 'final_answer', 'savetofile', 'appendtofile');
+    ('runcode', 'final_answer', 'savetofile', 'appendtofile', 'replaceinfile');
 
 type
   TNCOpeningTagState = (
@@ -53,13 +54,15 @@ type
   TNCOpeningTag = record
     Kind: TNCTagKind;
     TagStart, BodyStart: integer;
-    FileName: string;  // '' when a file tag has no valid filename attribute
+    FileName: string;  // '' when a file tag has no filename or another wrong attribute
+    StartLine, EndLine: integer; // of <replaceinfile>, 0 when not given
     MayBeMention: boolean; // a file tag without attributes, inside a line
   end;
 
   TNCFileTag = record
     Kind: TNCFileTagKind;
-    FileName: string;  // '' when the tag has no valid filename attribute
+    FileName: string;  // as in TNCOpeningTag, like the next two
+    StartLine, EndLine: integer;
     Content: string;   // exactly the text between the tags
     HasClosingTag: boolean;
   end;
@@ -91,6 +94,9 @@ function ClosingTag(Kind: TNCTagKind): string;
 // 0 when there is none. The names of the file tags match in any case.
 function FindClosingTag(Kind: TNCTagKind; const Reply: string;
   FromPos: integer): integer;
+// The two texts in the Content of a <replaceinfile>, exactly as between their tags.
+// Each ends at its first closing tag. False when anything but blanks is beside them.
+function ReadReplacedTexts(const Content: string; out OldText, NewText: string): boolean;
 // The first <runcode> or <final_answer> outside the file tags decides the kind.
 // Text inside a tag, or after an unclosed file tag, is never read as tags.
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
@@ -124,13 +130,12 @@ begin
 end;
 
 // Reads what follows the name of a file tag, from Position on.
-function ReadFileNameAttribute(const Reply: string; Position: integer;
+function ReadFileAttributes(const Reply: string; Position: integer;
   MayContinue: boolean; var Tag: TNCOpeningTag): TNCOpeningTagState;
-const
-  csAttribute = 'filename';
 var
-  NameEnd, NameStart: integer;
-  Quote: char;
+  AttributesEnd: integer; // behind the last valid attribute
+  Value: string;
+  IsCut: boolean;         // the text ends inside a value
 
   procedure SkipBlanks();
   begin
@@ -144,8 +149,35 @@ var
     if Result then Inc(Position, Length(Expected));
   end;
 
+  // Takes Name="..." with either quote, on one line, into Value.
+  function TakeAttribute(const Name: string): boolean;
+  var
+    ValueStart: integer;
+    Quote: char;
+  begin
+    Result := false;
+    if not Take(Name) then exit;
+    SkipBlanks();
+    if not Take('=') then exit;
+    SkipBlanks();
+    if (Position > Length(Reply)) or not (Reply[Position] in ['"', '''']) then exit;
+    Quote := Reply[Position];
+    Inc(Position);
+    ValueStart := Position;
+    while (Position <= Length(Reply)) and (Reply[Position] <> Quote) and
+      (Reply[Position] >= ' ') do Inc(Position);
+    IsCut := Position > Length(Reply);
+    Value := Copy(Reply, ValueStart, Position - ValueStart);
+    Result := Take(Quote);
+  end;
+
+  function TakeLineNumber(const Name: string; var Line: integer): boolean;
+  begin
+    Result := (Tag.Kind = ntkReplaceInFile) and TakeAttribute(Name) and
+      TryStrToInt(Value, Line) and (Line > 0);
+  end;
+
 begin
-  NameEnd := Position;
   if Take('>') then
   begin
     // At the start of a line it is a file without its filename: were it taken
@@ -155,35 +187,23 @@ begin
     exit(otsWhole);
   end;
   if not (Reply[Position] in csBlanks) then exit(otsNone);
-  SkipBlanks();
-  if Take(csAttribute) then
-  begin
+  IsCut := false;
+  repeat
     SkipBlanks();
-    if Take('=') then
+    AttributesEnd := Position;
+    if (Tag.FileName <> '') and Take('>') then
     begin
-      SkipBlanks();
-      if (Position <= Length(Reply)) and (Reply[Position] in ['"', '''']) then
-      begin
-        Quote := Reply[Position];
-        Inc(Position);
-        NameStart := Position;
-        while (Position <= Length(Reply)) and (Reply[Position] <> Quote) and
-          (Reply[Position] >= ' ') do Inc(Position);
-        if (Position > Length(Reply)) and MayContinue then exit(otsCut);
-        if Take(Quote) then
-        begin
-          Tag.FileName := Copy(Reply, NameStart, Position - 1 - NameStart);
-          SkipBlanks();
-          Tag.BodyStart := Position + 1;
-          if Take('>') then exit(otsWhole);
-          if (Position > Length(Reply)) and MayContinue then exit(otsCut);
-          Tag.FileName := '';
-        end;
-      end;
+      Tag.BodyStart := Position;
+      exit(otsWhole);
     end;
-  end;
+    if TakeAttribute('filename') then Tag.FileName := Value
+    else if not TakeLineNumber('startline', Tag.StartLine) and
+      not TakeLineNumber('endline', Tag.EndLine) then break;
+  until false;
+  if IsCut and MayContinue then exit(otsCut);
   // Not a valid attribute; it is still an opening tag when a > ends it.
-  Position := NameEnd;
+  Tag.FileName := '';
+  Position := AttributesEnd;
   while (Position <= Length(Reply)) and not (Reply[Position] in ['<', '>']) do
     Inc(Position);
   Tag.BodyStart := Position + 1;
@@ -202,6 +222,8 @@ begin
   Result := otsNone;
   Tag.TagStart := TagStart;
   Tag.FileName := '';
+  Tag.StartLine := 0;
+  Tag.EndLine := 0;
   Tag.MayBeMention := false;
   for Kind := Low(TNCTagKind) to High(TNCTagKind) do
   begin
@@ -216,7 +238,7 @@ begin
     if Kind in [Low(TNCFileTagKind)..High(TNCFileTagKind)] then
     begin
       if AnsiStartsStr('<' + csTagNames[Kind], Candidate) then
-        exit(ReadFileNameAttribute(Reply, Tag.BodyStart - 1, MayContinue, Tag));
+        exit(ReadFileAttributes(Reply, Tag.BodyStart - 1, MayContinue, Tag));
     end
     else if Candidate = WholeTag then exit(otsWhole);
   end;
@@ -261,6 +283,37 @@ begin
     Result := PosEx('</', Reply, Result + 1);
 end;
 
+function ReadReplacedTexts(const Content: string; out OldText, NewText: string): boolean;
+var
+  Position: integer;
+
+  // Takes the text between the tags of Name, at Position but for blanks.
+  function TakeText(const Name: string; out Text: string): boolean;
+  var
+    OpenTag, CloseTag: string;
+    ClosePos: integer;
+  begin
+    OpenTag := '<' + Name + '>';
+    CloseTag := '</' + Name + '>';
+    Text := '';
+    while (Position <= Length(Content)) and (Content[Position] in csBlanks) do
+      Inc(Position);
+    if Copy(Content, Position, Length(OpenTag)) <> OpenTag then exit(false);
+    Inc(Position, Length(OpenTag));
+    ClosePos := PosEx(CloseTag, Content, Position);
+    if ClosePos = 0 then exit(false);
+    Text := Copy(Content, Position, ClosePos - Position);
+    Position := ClosePos + Length(CloseTag);
+    Result := true;
+  end;
+
+begin
+  Position := 1;
+  NewText := '';
+  Result := TakeText('old', OldText) and TakeText('new', NewText) and
+    (Trim(Copy(Content, Position, MaxInt)) = '');
+end;
+
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
 var
   Position, ClosePos: integer;
@@ -282,6 +335,8 @@ var
     begin
       Kind := Tag.Kind;
       FileName := Tag.FileName;
+      StartLine := Tag.StartLine;
+      EndLine := Tag.EndLine;
       Content := TagBody;
       HasClosingTag := IsClosed;
     end;
