@@ -148,6 +148,7 @@ begin
     gy := (Heights[k + CORNERS] - Heights[k] + Heights[k + CORNERS + 1] - Heights[k + 1]) / (2 * Step);
     // Snell at the shaped top, where the glass has the slope s, and at the flat underside: the ray leaves with the sine
     // s * b(u), u = s * s, and had s * b / INDEX inside the glass. Together that shifts it by s * f(u).
+    // The relief is small against the way to the table, so THICK and TABLE count as the same for every ray.
     u := gx * gx + gy * gy;
     q := Sqrt(INDEX * INDEX + (INDEX * INDEX - 1) * u);
     b := (q - 1) / (1 + u); db := ((INDEX * INDEX - 1) / (2 * q) - b) / (1 + u);

@@ -5,6 +5,7 @@ pool on the pool's floor, and on the table the light becomes a cat. A small netw
 where the light lands.
 
 - **The pane**: 100 x 100 mm of acrylic glass (refractive index 1.49), 5 mm thick, 250 mm above the table, shaped top, flat underside.
+  The rays bend by its slopes; that its thickness also varies by up to 3 mm is left out of their path.
 - **The network**: a place on the pane goes in, as sines and cosines of 80 random waves; the height of the glass there comes out. Two
   layers of 48 tanh units, 10,032 weights, as 1x1 convolutions over a grid of places.
 - **One step**: 16,384 parallel rays bend at both faces by Snell's law, and each leaves its light on four pixels of the table. The

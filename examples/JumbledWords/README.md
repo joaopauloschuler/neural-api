@@ -8,6 +8,8 @@ neither has ever seen. One fails, the other reads nearly all of them, and the on
 - **Blurred**: every inner letter is smeared over the slots around it by a fixed Gaussian, one slot wide.
 - **Everything else is the same**: one hidden layer of 256, one output for each word, cross-entropy, 30 rounds through the list, starting
   weights, order of the words, noise.
+- **The test**: a jumble of every word. Words whose inside cannot change, such as *boot*, are left out, and so are jumbles that spell
+  another word of the list.
 
 Right answers in percent:
 
