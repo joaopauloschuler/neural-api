@@ -1642,6 +1642,7 @@ h4[tabindex="-1"]:focus {
   text-align: left;
 }
 
+.chat-answer-format-note,
 .chat-context-use {
   margin: 0.5rem 0 0;
   color: var(--bs-secondary-color);
@@ -1853,6 +1854,7 @@ h4[tabindex="-1"]:focus {
 /* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
 .coder-card-path,
 .coder-card-pictures,
+.coder-diff-text,
 .coder-card [data-field="content"] {
   direction: ltr;
   unicode-bidi: bidi-override;
@@ -1882,6 +1884,60 @@ h4[tabindex="-1"]:focus {
 .coder-card-failure,
 .coder-note.coder-card-failure {
   color: var(--bs-danger-text-emphasis);
+}
+
+.coder-card-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.875rem;
+}
+
+.coder-diff {
+  padding: 0.5rem 0;
+  font-family: var(--bs-font-monospace);
+  font-size: 0.875rem;
+}
+
+.coder-diff-row {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  padding: 0 1rem;
+}
+
+.coder-diff-row[data-change="removed"] {
+  background: var(--bs-danger-bg-subtle);
+}
+
+.coder-diff-row[data-change="added"] {
+  background: var(--bs-success-bg-subtle);
+}
+
+.coder-diff-sign {
+  white-space: pre;
+}
+
+/* Blanks at the end of a wrapped line go on in the next one instead of past the edge. */
+.coder-diff-text {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+
+.coder-diff-note {
+  grid-column: 2;
+  color: var(--bs-secondary-color);
+  font-family: var(--bs-body-font-family);
+  font-style: italic;
+}
+
+.coder-diff-show {
+  margin: 0.25rem 0.5rem;
+  color: var(--bs-link-color);
+  font-family: var(--bs-body-font-family);
 }
 
 /* A control or invisible character, written as its code. */
@@ -2067,7 +2123,46 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.5rem;
 }
 
-/* The reason an Advanced box of Chat settings holds no usable number. */
+/* A field of the answer format "Fields". */
+.chat-answer-field {
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.chat-answer-field-title {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+.chat-answer-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.chat-answer-field .form-label {
+  margin-bottom: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.chat-answer-field-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.5rem;
+}
+
+.chat-answer-field-foot .form-check {
+  margin-bottom: 0;
+}
+
+.chat-answer-field-foot .text-button {
+  margin-right: -0.5rem;
+}
+
+/* Why a box of Chat settings, or the answer format, cannot be sent. */
 .settings-invalid {
   margin: 0.75rem 0 0;
   color: var(--bs-form-invalid-color);
@@ -3104,6 +3199,89 @@ button.transcript-cue .transcript-cue-time {
 .crop-handle[data-crop-edges="top right"],
 .crop-handle[data-crop-edges="bottom left"] {
   cursor: nesw-resize;
+}
+
+/* The marking dialog ("Change only a part") shows its picture in the crop dialog's frame and shade. */
+.mask-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+}
+
+.mask-size {
+  flex: 1 1 10rem;
+  max-width: 20rem;
+}
+
+.mask-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.mask-stage {
+  height: max(12rem, 100vh - 20rem);
+  padding: 0.75rem 0;
+}
+
+.mask-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.6;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.mask-canvas:focus-visible {
+  outline: none;
+}
+
+/* On the frame, because the canvas is see-through. */
+.crop-frame:has(.mask-canvas:focus-visible) {
+  outline: 3px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.mask-shade {
+  pointer-events: none;
+}
+
+/* The brush, a black and white ring that shows on any picture. */
+.mask-cursor {
+  position: absolute;
+  display: none;
+  border-radius: 50%;
+  outline: 1px solid #000;
+  box-shadow: inset 0 0 0 1px #fff;
+  transform: translate(-50%, -50%);
+}
+
+.mask-canvas:hover ~ .mask-shade .mask-cursor,
+.mask-canvas:focus ~ .mask-shade .mask-cursor {
+  display: block;
+}
+
+.image-mask-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.5rem;
+  font-size: 0.875rem;
+}
+
+/* The two stay together when the line wraps. */
+.image-mask-buttons {
+  white-space: nowrap;
+}
+
+/* A touch screen has no use for the keys; the canvas still names them for screen readers. */
+@media (hover: none) {
+  .mask-keys {
+    display: none;
+  }
 }
 
 .picture-card-size {

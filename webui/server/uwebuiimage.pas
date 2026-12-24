@@ -27,7 +27,7 @@ Coded by Claude (AI).
 //                     "sampler"?, "karras_sigmas"?, "highres_fix"?: {"scale",
 //                     "strength"?}}  -> the job
 //                     and to start from a picture: {"upload", "name"? |
-//                     "output"}, "strength"?
+//                     "output"}, "strength"?, "mask_upload"?
 //   POST /api/image-edit  {"upload": "<id>", "name"? | "output": {"kind",
 //                     "id"}, "prompt", "model"?, "negative_prompt"?,
 //                     "steps"?, "guidance"?, "seed"?}  -> the job
@@ -39,7 +39,8 @@ Coded by Claude (AI).
 // the weights in memory). A TWebUIImageWithInputJob has a source image (an
 // upload or an output) and makes an "image" output with the input beside it
 // (<id>.input.png, "input_url"): TWebUIImageEditJob changes the source by the
-// prompt, TWebUIImageStartJob starts the denoising from it.
+// prompt, TWebUIImageStartJob starts the denoising from it, or changes only
+// the part a mask upload marks (<id>.mask.png, "mask_url").
 
 {$mode objfpc}{$H+}
 
@@ -100,6 +101,11 @@ type
     procedure GenerateFromImage(const Prompt, NegativePrompt: string;
       Source: TNNetVolume; Strength: double; StepCount: integer;
       Guidance: double; Seed: cardinal; Image: TNNetVolume); virtual;
+    // GenerateFromImage redrawing where Mask (Source's size, RGB of 0 or 255)
+    // is white; the rest is near Source, not equal to it. Base: raises.
+    procedure GenerateInpaint(const Prompt, NegativePrompt: string;
+      Source, Mask: TNNetVolume; Strength: double; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume); virtual;
     // The guidance scale the last image ran (1: none).
     property AppliedGuidance: double read FAppliedGuidance;
     // The scheduler the checkpoint configures; '' when the pipeline names none.
@@ -137,7 +143,19 @@ type
     FModelSampler: TNNetSamplerMethod;
     FModelAlgorithm: TNNetDPMSolverAlgorithm;
     FIsModelKarras: boolean;
+    // Restarts the global RNG at the first denoise: the step noise's seed.
+    FStepNoiseSeed: cardinal;
+    // Gives Conditioner the image sample noise of FStepNoiseSeed, then sets
+    // FStepNoiseSeed to a seed drawn after that noise.
+    procedure SetSampleNoise(Conditioner: TStableDiffusionImg2Img; Width,
+      Height: integer);
     procedure PipelinePhase(Phase: TStableDiffusionPipelinePhase);
+    // Generate at Source's size with Conditioner, given Source and Strength,
+    // as the pipeline's Conditioner; the caller frees Conditioner.
+    procedure GenerateWithConditioner(Conditioner: TStableDiffusionImg2Img;
+      const Prompt, NegativePrompt: string; Source: TNNetVolume;
+      Strength: double; StepCount: integer; Guidance: double; Seed: cardinal;
+      Image: TNNetVolume);
   public
     constructor Create(const Folder: string;
       const Options: TWebUIOpenCLChoice); override;
@@ -149,6 +167,10 @@ type
     // Generate with a TStableDiffusionImg2Img as the pipeline's Conditioner.
     procedure GenerateFromImage(const Prompt, NegativePrompt: string;
       Source: TNNetVolume; Strength: double; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume); override;
+    // Generate with a TStableDiffusionInpainter as the pipeline's Conditioner.
+    procedure GenerateInpaint(const Prompt, NegativePrompt: string;
+      Source, Mask: TNNetVolume; Strength: double; StepCount: integer;
       Guidance: double; Seed: cardinal; Image: TNNetVolume); override;
     function SchedulerName(): string; override;
     // Sets the pipeline's Sampler and KarrasSigmas; no file is read.
@@ -271,8 +293,12 @@ type
 
   // Draws Settings.prompt starting from the source image, which Settings.strength
   // changes; the input becomes the picture used: cropped, at the output's size.
+  // With a mask only the marked part changes, and the mask is kept beside it.
   TWebUIImageStartJob = class(TWebUIImageWithInputJob)
+  private
+    FMask: TWebUISourceFile;  // FileName '': the whole picture changes
   protected
+    procedure Finished(); override;
     // The steps that Settings.strength leaves.
     function PlannedStepCount(Pipeline: TWebUIImagePipeline;
       StepCount: integer): integer; override;
@@ -284,6 +310,7 @@ type
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer);
+    destructor Destroy; override;
   end;
 
   // Changes the source image by Settings.prompt.
@@ -306,6 +333,11 @@ type
   TWebUIImageFeature = class(TWebUIGenerateFeature)
   private
     FUploads: TWebUIUploadStore;
+    // "mask_upload" for a source of SourceWidth x SourceHeight and the image
+    // size of Settings, without taking it; false with the refusal.
+    function CheckMask(RequestObject, Settings: TJSONObject; SourceWidth,
+      SourceHeight: int64; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -393,6 +425,73 @@ implementation
 uses
   Math, neuraldatasets, neuralhftokenizer, neuralimageresize
   {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
+
+const
+  // The mask's file in the settings of a new TWebUIImageStartJob, which takes
+  // it out again (as TakeSourceFileSettings does the source's).
+  csMaskFileField = '_mask_file';
+  csMaskGoneText = 'The marking is no longer on the server. Mark the part' +
+    ' again.';
+
+function RefuseMaskNotOffered(Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := WebUIRefuse(400, 'mask_not_offered', Format('%s cannot change only' +
+    ' a part of an image here.', [Entry.Name]), Status, ErrorCode, ErrorText);
+end;
+
+// The largest centred part of a SourceWidth x SourceHeight picture with the
+// shape of Width x Height.
+procedure CentredCrop(SourceWidth, SourceHeight, Width, Height: integer;
+  out CropX, CropY, CropWidth, CropHeight: integer);
+begin
+  CropWidth := EnsureRange(Round(SourceHeight * Width / Height), 1, SourceWidth);
+  CropHeight := EnsureRange(Round(SourceWidth * Height / Width), 1,
+    SourceHeight);
+  CropX := (SourceWidth - CropWidth) div 2;
+  CropY := (SourceHeight - CropHeight) div 2;
+end;
+
+// Fitted := Mask's CentredCrop at Width x Height, RGB of 0 or 255: white where
+// any pixel it covers is (128 up), so thin strokes stay. False: nothing white.
+function FitMask(Mask, Fitted: TNNetVolume; Width, Height: integer): boolean;
+var
+  CropX, CropY, CropWidth, CropHeight, X, Y, MaxX, MaxY, SourceY, LastSourceY,
+    PixelPos, LastPixelPos, FittedPos: integer;
+  IsMarked: boolean;
+begin
+  CentredCrop(Mask.SizeX, Mask.SizeY, Width, Height, CropX, CropY, CropWidth,
+    CropHeight);
+  Fitted.ReSize(Width, Height, 3);
+  Result := false;
+  FittedPos := 0;
+  MaxX := Width - 1;
+  MaxY := Height - 1;
+  for Y := 0 to MaxY do
+    for X := 0 to MaxX do
+    begin
+      IsMarked := false;
+      SourceY := CropY + Y * CropHeight div Height;
+      LastSourceY := CropY + ((Y + 1) * CropHeight - 1) div Height;
+      while (SourceY <= LastSourceY) and not IsMarked do
+      begin
+        PixelPos := SourceY * Mask.SizeX + CropX + X * CropWidth div Width;
+        LastPixelPos := SourceY * Mask.SizeX + CropX +
+          ((X + 1) * CropWidth - 1) div Width;
+        while (PixelPos <= LastPixelPos) and not IsMarked do
+        begin
+          IsMarked := MaskPixelLuma(Mask, PixelPos) >= 128;
+          Inc(PixelPos);
+        end;
+        Inc(SourceY);
+      end;
+      Fitted.FData[FittedPos] := 255 * Ord(IsMarked);
+      Fitted.FData[FittedPos + 1] := Fitted.FData[FittedPos];
+      Fitted.FData[FittedPos + 2] := Fitted.FData[FittedPos];
+      Inc(FittedPos, 3);
+      if IsMarked then Result := true;
+    end;
+end;
 
 // glibc keeps what the compute thread freed (the read weights, the nets of the
 // last size) in its arena; malloc_trim, looked up so musl libc still links.
@@ -503,6 +602,7 @@ var
   Family: TWebUIImageFamilyInfo;
   Facts: TWebUIImageConfigFacts;
   Fields: TJSONObject;
+  HasMask: boolean;
 
   // "sampler" and "karras_sigmas", copied into Fields when given.
   function CheckSampler(Fields: TJSONObject): boolean;
@@ -535,6 +635,11 @@ var
           ErrorCode, ErrorText));
       Fields.Add('karras_sigmas', KarrasNode.AsBoolean);
     end;
+    if HasMask and (KarrasNode <> nil) and KarrasNode.AsBoolean then
+      Exit(WebUIRefuse(400, 'karras_sigmas_unused', 'Changing only a part of' +
+        ' an image does not use the Karras schedule. Turn "Karras schedule"' +
+        ' off under Advanced, or remove the marking.', Status, ErrorCode,
+        ErrorText));
     ImageSamplerChoice(Entry, Fields, SamplerPos, KarrasChoice);
     if (KarrasNode <> nil) and (KarrasChoice = 1) and
       not ImageSamplerUsesKarras(Facts, SamplerPos) then
@@ -678,10 +783,17 @@ begin
   Settings := nil;
   HasSource := (FindRequestValue(RequestObject, 'upload') <> nil) or
     (FindRequestValue(RequestObject, 'output') <> nil);
+  HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
   if not FindGenerateEntry(Catalogue, RequestObject, 'image', 'image model',
     Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
   FindWebUIImageFamily(Entry.Family, Family);
+  if HasMask and not Family.HasStartImage then
+    Exit(RefuseMaskNotOffered(Entry, Status, ErrorCode, ErrorText));
+  if HasMask and not HasSource then
+    Exit(WebUIRefuse(400, 'mask_without_image', 'A marked part needs an image' +
+      ' to start from. Choose an image, or remove the marking.', Status,
+      ErrorCode, ErrorText));
   if not CheckImagePrompts(RequestObject, DescriptionEmptyText('image'),
     DescriptionTooLongFormat(), Prompt, NegativePrompt, Status, ErrorCode,
     ErrorText) then
@@ -732,6 +844,9 @@ begin
       ErrorText) then
       Exit(false);
     if not CheckSampler(Fields) then Exit(false);
+    // TStableDiffusionInpainter refuses continuous sigmas, so a default Karras
+    // schedule would be dropped without a word.
+    if HasMask then Fields.Booleans['karras_sigmas'] := false;
     if not CheckStartImage(Fields) then Exit(false);
     if not CheckHighResFix(Fields) then Exit(false);
     Settings := Fields;
@@ -858,6 +973,13 @@ begin
   raise Exception.Create('this model family cannot start from an image');
 end;
 
+procedure TWebUIImagePipeline.GenerateInpaint(const Prompt,
+  NegativePrompt: string; Source, Mask: TNNetVolume; Strength: double;
+  StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
+begin
+  raise Exception.Create('this model family cannot change a part of an image');
+end;
+
 function TWebUIImagePipeline.SchedulerName(): string;
 begin
   Result := '';
@@ -933,7 +1055,13 @@ begin
   case Phase of
     sdphLoadTextEncoder: DoStage(wisReadTextEncoder);
     sdphEncodePrompt: DoStage(wisEncodePrompt);
-    sdphDenoise: FIsEncodingImage := false;
+    sdphDenoise:
+      begin
+        FIsEncodingImage := false;
+        // The tokenizer load and the UNet build before it draw from the global
+        // RNG. The library seeds the high res fix's second pass itself.
+        if FPipeline.GeneratePassIndex = 0 then RestartRandSeed(FStepNoiseSeed);
+      end;
     // A start image is encoded in the load phases, also when no net is rebuilt.
     sdphLoadUNet:
       if FIsEncodingImage then DoStage(wisEncodeImage)
@@ -953,6 +1081,33 @@ begin
   FIsLoaded := true;
 end;
 
+procedure TWebUIStableDiffusionPipeline.SetSampleNoise(
+  Conditioner: TStableDiffusionImg2Img; Width, Height: integer);
+var
+  ImageNoise, MaskedImageNoise: TNNetVolume;
+begin
+  ImageNoise := TNNetVolume.Create();
+  MaskedImageNoise := TNNetVolume.Create();
+  try
+    // For the latent size only; the draws below replace the values.
+    FPipeline.MakeInitialLatents(Width, Height, FStepNoiseSeed, ImageNoise);
+    MaskedImageNoise.ReSize(ImageNoise);
+    RestartRandSeed(FStepNoiseSeed);
+    ImageNoise.RandomizeGaussian(1.0);
+    if Conditioner is TStableDiffusionInpainter then
+    begin
+      MaskedImageNoise.RandomizeGaussian(1.0);
+      TStableDiffusionInpainter(Conditioner).SetSampleNoise(ImageNoise,
+        MaskedImageNoise);
+    end
+    else Conditioner.SetSampleNoise(ImageNoise);
+    FStepNoiseSeed := cardinal(Random(High(integer)));
+  finally
+    MaskedImageNoise.Free;
+    ImageNoise.Free;
+  end;
+end;
+
 procedure TWebUIStableDiffusionPipeline.Generate(const Prompt,
   NegativePrompt: string; Width, Height, StepCount: integer; Guidance: double;
   Seed: cardinal; Image: TNNetVolume);
@@ -961,10 +1116,31 @@ begin
   FPipeline.NegativePrompt := NegativePrompt;
   // As examples/StableDiffusion: the samplers that add noise each step (Euler
   // a, DPM++ 2M SDE, LCM) draw it from the global RNG, the latents from Seed.
-  RandSeed := Seed xor $9E3779B9;
+  FStepNoiseSeed := Seed xor $9E3779B9;
+  if FPipeline.Conditioner is TStableDiffusionImg2Img then
+    SetSampleNoise(TStableDiffusionImg2Img(FPipeline.Conditioner), Width,
+      Height);
   FPipeline.Generate(Prompt, Width, Height, StepCount, Seed, Image);
   // CFG runs when the scale is above 1 (an LCM UNet: never).
   FAppliedGuidance := Max(1, FPipeline.CFGGuidanceScale);
+end;
+
+procedure TWebUIStableDiffusionPipeline.GenerateWithConditioner(
+  Conditioner: TStableDiffusionImg2Img; const Prompt, NegativePrompt: string;
+  Source: TNNetVolume; Strength: double; StepCount: integer; Guidance: double;
+  Seed: cardinal; Image: TNNetVolume);
+begin
+  try
+    Conditioner.SetImage(Source);
+    Conditioner.Strength := Strength;
+    FPipeline.Conditioner := Conditioner;
+    FIsEncodingImage := true;
+    Generate(Prompt, NegativePrompt, Source.SizeX, Source.SizeY, StepCount,
+      Guidance, Seed, Image);
+  finally
+    FIsEncodingImage := false;
+    FPipeline.Conditioner := nil;
+  end;
 end;
 
 procedure TWebUIStableDiffusionPipeline.GenerateFromImage(const Prompt,
@@ -975,16 +1151,36 @@ var
 begin
   Img2Img := TStableDiffusionImg2Img.Create();
   try
-    Img2Img.SetImage(Source);
-    Img2Img.Strength := Strength;
-    FPipeline.Conditioner := Img2Img;
-    FIsEncodingImage := true;
-    Generate(Prompt, NegativePrompt, Source.SizeX, Source.SizeY, StepCount,
-      Guidance, Seed, Image);
+    GenerateWithConditioner(Img2Img, Prompt, NegativePrompt, Source, Strength,
+      StepCount, Guidance, Seed, Image);
   finally
-    FIsEncodingImage := false;
-    FPipeline.Conditioner := nil;
     Img2Img.Free;
+  end;
+end;
+
+procedure TWebUIStableDiffusionPipeline.GenerateInpaint(const Prompt,
+  NegativePrompt: string; Source, Mask: TNNetVolume; Strength: double;
+  StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
+var
+  Inpainter: TStableDiffusionInpainter;
+  CellMask, WholeCellMask: TNNetVolume;
+begin
+  // DiffusersMaskToLatentGrid reads only the top-left pixel of a latent cell:
+  // a cell with any marked pixel is marked whole.
+  CellMask := TNNetVolume.Create();
+  WholeCellMask := TNNetVolume.Create();
+  Inpainter := TStableDiffusionInpainter.Create();
+  try
+    FitMask(Mask, CellMask, Mask.SizeX div FPipeline.VaeScaleFactor,
+      Mask.SizeY div FPipeline.VaeScaleFactor);
+    FitMask(CellMask, WholeCellMask, Mask.SizeX, Mask.SizeY);
+    Inpainter.SetMask(WholeCellMask);
+    GenerateWithConditioner(Inpainter, Prompt, NegativePrompt, Source, Strength,
+      StepCount, Guidance, Seed, Image);
+  finally
+    Inpainter.Free;
+    WholeCellMask.Free;
+    CellMask.Free;
   end;
 end;
 
@@ -1507,21 +1703,104 @@ begin
   FUploads := AUploads;
 end;
 
+function TWebUIImageFeature.CheckMask(RequestObject, Settings: TJSONObject;
+  SourceWidth, SourceHeight: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  MaskNode, SourceNode: TJSONData;
+  Upload: TWebUIUpload;
+  MaskFile: TWebUISourceFile;
+  Mask, Fitted: TNNetVolume;
+  IsMarked: boolean;
+begin
+  MaskNode := FindRequestValue(RequestObject, 'mask_upload');
+  SourceNode := FindRequestValue(RequestObject, 'upload');
+  if not (MaskNode is TJSONString) or ((SourceNode is TJSONString) and
+    (SourceNode.AsString = MaskNode.AsString)) then
+    Exit(WebUIRefuse(400, 'mask_invalid', '"mask_upload" must be the id that' +
+      ' POST /api/uploads gave for the marking, not that of the image. Mark' +
+      ' the part again.', Status, ErrorCode, ErrorText));
+  if not FUploads.Find(MaskNode.AsString, Upload) or (Upload.Kind <> wukImage)
+  then
+    Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+      ErrorText));
+  if (Upload.Width <> SourceWidth) or (Upload.Height <> SourceHeight) then
+    Exit(WebUIRefuse(400, 'mask_size_mismatch', Format('The marking is %d × %d' +
+      ' pixels and the image is %d × %d. Mark the part again.', [Upload.Width,
+      Upload.Height, SourceWidth, SourceHeight]), Status, ErrorCode, ErrorText));
+  MaskFile := Default(TWebUISourceFile);
+  MaskFile.FileName := Upload.FileName;
+  Mask := TNNetVolume.Create();
+  Fitted := TNNetVolume.Create();
+  try
+    try
+      LoadImageSource(MaskFile, Mask);
+    except
+      // The upload went away since Find (DELETE, or ten newer ones).
+      on E: EWebUIOutputError do
+        Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+          ErrorText));
+    end;
+    IsMarked := FitMask(Mask, Fitted, Settings.Get('width', 0),
+      Settings.Get('height', 0));
+  finally
+    Fitted.Free;
+    Mask.Free;
+  end;
+  if not IsMarked then
+    Exit(WebUIRefuse(400, 'mask_empty', 'Nothing is marked in the part of the' +
+      ' image that is used. Mark what to change.', Status, ErrorCode,
+      ErrorText));
+  Result := true;
+end;
+
 function TWebUIImageFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  HasSource: boolean;
+  HasSource, HasMask: boolean;
   Source: TWebUISourceFile;
+  Mask: TWebUIUpload;
   Width, Height: int64;
+
+  function CheckSource(IsCheckOnly: boolean): boolean;
+  begin
+    Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
+      'start from', 'Generate', Settings, Source, Width, Height, Status,
+      ErrorCode, ErrorText, IsCheckOnly);
+  end;
+
 begin
   Result := CheckImageRequest(FCatalogue, RequestObject, Entry, Settings,
     HasSource, Status, ErrorCode, ErrorText);
   if not (Result and HasSource) then exit;
-  // Last: it takes the upload.
-  Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
-    'start from', 'Generate', Settings, Source, Width, Height, Status,
-    ErrorCode, ErrorText);
+  // Every check before the first take: a refusal leaves both uploads waiting.
+  HasMask := FindRequestValue(RequestObject, 'mask_upload') <> nil;
+  if HasMask then
+    try
+      Result := CheckSource({IsCheckOnly=}true) and CheckMask(RequestObject,
+        Settings, Width, Height, Status, ErrorCode, ErrorText);
+    except
+      // Decoding the mask can run out of memory.
+      FreeAndNil(Settings);
+      raise;
+    end;
+  Result := Result and CheckSource({IsCheckOnly=}false);
+  if Result and HasMask then
+  begin
+    Result := FUploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask);
+    if Result then
+    begin
+      Settings.Add('mask', true);
+      Settings.Add(csMaskFileField, Mask.FileName);
+    end
+    else
+    begin
+      DeleteSourceUpload(Source);
+      WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+        ErrorText);
+    end;
+  end;
   if not Result then FreeAndNil(Settings);
 end;
 
@@ -1582,16 +1861,13 @@ end;
 procedure FitStartImage(Source: TNNetVolume; Width, Height: integer);
 var
   Cropped: TNNetVolume;
-  CropWidth, CropHeight: integer;
+  CropX, CropY, CropWidth, CropHeight: integer;
 begin
-  CropWidth := EnsureRange(Round(Source.SizeY * Width / Height), 1,
-    Source.SizeX);
-  CropHeight := EnsureRange(Round(Source.SizeX * Height / Width), 1,
-    Source.SizeY);
+  CentredCrop(Source.SizeX, Source.SizeY, Width, Height, CropX, CropY,
+    CropWidth, CropHeight);
   Cropped := TNNetVolume.Create();
   try
-    Cropped.CopyCropping(Source, (Source.SizeX - CropWidth) div 2,
-      (Source.SizeY - CropHeight) div 2, CropWidth, CropHeight);
+    Cropped.CopyCropping(Source, CropX, CropY, CropWidth, CropHeight);
     if Cropped.Depth = 4 then LayImageOverWhite(Cropped);
     ResizeImagePIL(Cropped, Source, Width, Height, irfLanczos,
       {RoundToBytes=}true);
@@ -1605,9 +1881,26 @@ constructor TWebUIImageStartJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
+  FMask := Default(TWebUISourceFile);
+  FMask.FileName := ASettings.Get(csMaskFileField, '');
+  FMask.IsUpload := true;
+  ASettings.Delete(csMaskFileField);
   inherited Create(ATitle, ACatalogue, ASlot, AStore, AEntry, ASettings,
     AStepDelayMs);
+  if FMask.FileName <> '' then AddCompanion('mask', 'mask.png');
   FEncodingSourceText := csWebUIImageReadingSourceText;
+end;
+
+destructor TWebUIImageStartJob.Destroy;
+begin
+  DeleteSourceUpload(FMask);
+  inherited Destroy;
+end;
+
+procedure TWebUIImageStartJob.Finished();
+begin
+  DeleteSourceUpload(FMask);
+  inherited Finished();
 end;
 
 function TWebUIImageStartJob.PlannedStepCount(Pipeline: TWebUIImagePipeline;
@@ -1620,18 +1913,40 @@ procedure TWebUIImageStartJob.RunPipeline(Pipeline: TWebUIImagePipeline;
   StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume;
   Info: TJSONObject);
 var
-  Source: TNNetVolume;
+  Source, SentMask, Mask: TNNetVolume;
 begin
   Source := TNNetVolume.Create();
+  SentMask := TNNetVolume.Create();
+  Mask := TNNetVolume.Create();
   try
     ReadSource(Source, Info);
     FitStartImage(Source, Settings.Get('width', 0), Settings.Get('height', 0));
     // The input is what the image started from, so before and after line up.
     SaveImageFromVolumeIntoPNGFile(Source, CompanionTempName('input.png'));
-    Pipeline.GenerateFromImage(Settings.Get('prompt', ''),
-      Settings.Get('negative_prompt', ''), Source, Settings.Get('strength', 1.0),
-      StepCount, Guidance, Seed, Image);
+    if FMask.FileName = '' then
+    begin
+      Pipeline.GenerateFromImage(Settings.Get('prompt', ''),
+        Settings.Get('negative_prompt', ''), Source,
+        Settings.Get('strength', 1.0), StepCount, Guidance, Seed, Image);
+      exit;
+    end;
+    LoadImageSource(FMask, SentMask);
+    FitMask(SentMask, Mask, Source.SizeX, Source.SizeY);
+    SentMask.ReSize(1, 1, 1);
+    SaveImageFromVolumeIntoPNGFile(Mask, CompanionTempName('mask.png'),
+      {pByteSamples=}true);
+    Pipeline.GenerateInpaint(Settings.Get('prompt', ''),
+      Settings.Get('negative_prompt', ''), Source, Mask,
+      Settings.Get('strength', 1.0), StepCount, Guidance, Seed, Image);
+    // The decoder redraws every pixel: outside the marking the source's own
+    // come back. Image is 0..1, Source 0..255.
+    Image.Mul(255);
+    PasteInpaintCrop(Image, Source, Mask, 0, 0, Source.SizeX, Source.SizeY,
+      irfLanczos, Image);
+    Image.Mul(1 / 255);
   finally
+    Mask.Free;
+    SentMask.Free;
     Source.Free;
   end;
 end;
@@ -1710,6 +2025,8 @@ begin
       ' the Models screen, then press Edit again.', [Entry.Name, Reason]),
       Status, ErrorCode, ErrorText));
   FindWebUIImageFamily(Entry.Family, Family);
+  if FindRequestValue(RequestObject, 'mask_upload') <> nil then
+    Exit(RefuseMaskNotOffered(Entry, Status, ErrorCode, ErrorText));
   if not CheckImagePrompts(RequestObject, 'There is no instruction. Say what' +
     ' to change in the image, then press Edit.', 'The instruction has %d' +
     ' characters; the limit is %d. Shorten it and press Edit again.', Prompt,

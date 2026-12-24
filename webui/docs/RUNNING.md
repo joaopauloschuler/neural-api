@@ -50,6 +50,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
+| `--selftest=NAME,NAME` | Only these sections of the checks, for example `--selftest=models,chat`; an unknown name prints the list (`csWebUISelfTestSections`) |
 | `--help` | Usage |
 
 **ffmpeg.** The server runs ffmpeg for MP3 downloads in Speak, Music,
@@ -184,7 +185,7 @@ a browser that closes a connection mid-file cannot end the program.
 | Path | Holds |
 | --- | --- |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`; an image whose marked part changed also has `<id>.mask.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound` and `synth_render`), time, size and the numbers the client shows |
 | `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |

@@ -31,9 +31,9 @@ Coded by Claude (AI).
 
 interface
 
-// Runs every check, prints PASS/FAIL/SKIP lines, then SELFTEST OK or SELFTEST
-// FAILED; returns the number of failed checks.
-function RunWebUISelfTest(): integer;
+// Runs the checks of Sections (csWebUISelfTestSections; none: all), prints PASS/
+// FAIL/SKIP lines, then SELFTEST OK or FAILED; returns the number of failures.
+function RunWebUISelfTest(const Sections: array of string): integer;
 
 implementation
 
@@ -44,16 +44,28 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
-  uwebuinetworks, uwebuicoder, ncbackend, neuralthread, md5,
-  neuralvolume, neuralnetwork, neuraldatasets, FPImage,
+  uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
+  neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
 
 type
+  // Hands out the engine of the loaded chat checkpoint, which only the compute
+  // lane may ask for. The caller uses it while no job runs.
+  TChatEngineProbeJob = class(TWebUIJob)
+  private
+    FSlot: TWebUICheckpointSlot;
+  protected
+    procedure Execute(); override;
+  public
+    Engine: TChatEngine;
+    constructor Create(ASlot: TWebUICheckpointSlot);
+  end;
+
   // Records how many probe jobs of each lane run at the same moment.
   TProbeJob = class(TWebUIJob)
   private
@@ -143,6 +155,8 @@ type
     FServedPaths: TStringList;
     FWaitingPictures: integer;
     FBatchReady: TEvent;
+    procedure SendCutFile(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse);
     procedure ServerIdle(Sender: TObject);
     procedure ServerRequest(Sender: TObject;
       var ARequest: TFPHTTPConnectionRequest;
@@ -155,6 +169,10 @@ type
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
     InspectGate, DownloadGate: TEvent;
+    // Holds the second half of cut.bin, the file with an ETag.
+    CutGate: TEvent;
+    // 'Range|If-Range' of each GET of cut.bin; read it while none runs.
+    CutRanges: TStringList;
     // Where hubtest/unreachable redirects: a port nothing listens on.
     ClosedURL: string;
     constructor Create(APort: word);
@@ -235,6 +253,17 @@ begin
   {$IFDEF UNIX}
   fpChmod(Path, Mode);
   {$ENDIF}
+end;
+
+constructor TChatEngineProbeJob.Create(ASlot: TWebUICheckpointSlot);
+begin
+  inherited Create('probe', 'Engine probe', wjlCompute);
+  FSlot := ASlot;
+end;
+
+procedure TChatEngineProbeJob.Execute();
+begin
+  Engine := (FSlot.Current as TWebUIChatCheckpoint).Engine;
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -402,12 +431,15 @@ end;
 const
   csFakeHubPrefix = '/test/fake/resolve/main/';
   csFakeHubSlowFile = 'slow.bin';
+  csFakeHubCutPath = '/test/cut/resolve/main/cut.bin';
+  csFakeHubCutBytes = 200000;
 
 // The body the fake Hub serves for a URL path; '' = 404.
 function FakeHubBody(const Path: string): string;
 begin
   if (Path = csFakeHubPrefix + 'config.json') or
-    (Path = '/test/fake2/resolve/main/config.json') then Result := '{}'
+    (Path = '/test/fake2/resolve/main/config.json') or
+    (Path = '/test/cut/resolve/main/config.json') then Result := '{}'
   else if Path = csFakeHubPrefix + 'a.bin' then Result := StringOfChar('a', 100000)
   else if Path = csFakeHubPrefix + csFakeHubSlowFile then
     Result := StringOfChar('s', 200000)
@@ -873,6 +905,8 @@ begin
   SlowGate := TEvent.Create(nil, true, false, '');
   InspectGate := TEvent.Create(nil, true, false, '');
   DownloadGate := TEvent.Create(nil, true, true, '');
+  CutGate := TEvent.Create(nil, true, false, '');
+  CutRanges := TStringList.Create;
   FServer := TChatHTTPServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
@@ -890,6 +924,8 @@ begin
   SlowGate.Free;
   InspectGate.Free;
   DownloadGate.Free;
+  CutGate.Free;
+  CutRanges.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -914,6 +950,59 @@ begin
   WaitFor;
 end;
 
+// The body of cut.bin: each block of 4 bytes differs from the others.
+function FakeHubCutBody(): string;
+var
+  BlockPos: integer;
+begin
+  SetLength(Result, csFakeHubCutBytes);
+  for BlockPos := 0 to csFakeHubCutBytes div 4 - 1 do
+    PLongWord(@Result[1 + BlockPos * 4])^ := BlockPos;
+end;
+
+// A whole file stops at its half until CutGate opens; a range comes at once.
+procedure TFakeHubThread.SendCutFile(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse);
+const
+  csHalfBytes = csFakeHubCutBytes div 2;
+var
+  Body, RangeText: string;
+  RangeStart: integer;
+begin
+  Body := FakeHubCutBody();
+  RangeText := ARequest.GetFieldByName('Range');
+  FLock.Enter;
+  try
+    CutRanges.Add(RangeText + '|' + ARequest.GetFieldByName('If-Range'));
+  finally
+    FLock.Leave;
+  end;
+  AResponse.ETag := '"v1"';
+  AResponse.FreeContentStream := true;
+  if RangeText <> '' then
+  begin
+    // 'bytes=N-'
+    RangeStart := StrToInt(Copy(RangeText, 7, Length(RangeText) - 7));
+    AResponse.Code := 206;
+    AResponse.SetCustomHeader('Content-Range', Format('bytes %d-%d/%d',
+      [RangeStart, csFakeHubCutBytes - 1, csFakeHubCutBytes]));
+    AResponse.ContentStream := TStringStream.Create(Copy(Body, RangeStart + 1,
+      csFakeHubCutBytes));
+    exit;
+  end;
+  AResponse.Code := 200;
+  AResponse.ContentStream := TStringStream.Create(Copy(Body, 1, csHalfBytes));
+  AResponse.ContentLength := csFakeHubCutBytes;
+  AResponse.SendContent;
+  CutGate.WaitFor(10000);
+  try
+    TStreamableResponse(AResponse).Connection.Socket.WriteBuffer(Body[csHalfBytes + 1],
+      csFakeHubCutBytes - csHalfBytes);
+  except
+    on EStreamError do ; // the client left after its cancel
+  end;
+end;
+
 procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
@@ -929,6 +1018,11 @@ begin
   end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
+  if ARequest.URI = csFakeHubCutPath then
+  begin
+    SendCutFile(ARequest, AResponse);
+    exit;
+  end;
   Path := ARequest.URI;
   if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
   if Path = '/api/models/hubtest/slow' then InspectGate.WaitFor(10000);
@@ -1650,7 +1744,33 @@ begin
   end;
 end;
 
-function RunWebUISelfTest(): integer;
+// A W x H PNG, black, with white columns Left..Right in rows Top..Bottom.
+function MaskPng(W, H, Left, Top, Right, Bottom: integer): string;
+var
+  Picture: TFPMemoryImage;
+  Stream: TMemoryStream;
+  Writer: TFPWriterPNG;
+  X, Y: integer;
+begin
+  Picture := TFPMemoryImage.Create(W, H);
+  Writer := TFPWriterPNG.Create;
+  Stream := TMemoryStream.Create;
+  try
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        if (X >= Left) and (X <= Right) and (Y >= Top) and (Y <= Bottom) then
+          Picture.Colors[X, Y] := colWhite
+        else Picture.Colors[X, Y] := colBlack;
+    Picture.SaveToStream(Stream, Writer);
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+    Writer.Free;
+    Picture.Free;
+  end;
+end;
+
+function RunWebUISelfTest(const Sections: array of string): integer;
 
   // Parses ArgList, plus --client-dir ClientDir when ClientDir is not '' and
   // --selftest (no client folder lookup) when it is '*' without a folder.
@@ -1732,6 +1852,15 @@ function RunWebUISelfTest(): integer;
       (Pos('index.html', Opt.ErrorMsg) > 0),
       'options: --client-dir without index.html is rejected');
     Check(ParseArgs(['--help'], '', Opt) and Opt.ShowHelp, 'options: --help');
+    Check(ParseArgs(['--selftest=models,chat'], '', Opt) and Opt.SelfTest and
+      (string.Join('|', Opt.SelfTestSections) = 'models|chat') and
+      ParseArgs(['--selftest'], '', Opt) and Opt.SelfTest and
+      (Opt.SelfTestSections = nil),
+      'options: --selftest=models,chat names sections, --selftest none');
+    Check(not ParseArgs(['--selftest=models,modles'], '', Opt) and
+      (Pos('"modles"', Opt.ErrorMsg) > 0) and
+      not ParseArgs(['--selftest='], '', Opt),
+      'options: an unknown or empty --selftest section is rejected');
     Check(ParseArgs([], ClientDir, Opt) and
       (LaunchOf(Opt).WeightMode = cwmInt4) and LaunchOf(Opt).KVInt8 and
       (LaunchOf(Opt).DefaultKVSlots = csChatServerDefaultKVSlots) and
@@ -3120,6 +3249,8 @@ function RunWebUISelfTest(): integer;
     BytesOnDisk: int64;
     Local: TWebUICheckpointLocal;
     IsSeen: boolean;
+    CutFile: string;
+    PartBytes, InfoBytes, FolderBytes, FolderBytesAfter, ScannedMs: int64;
 
     function FakePath(const Repo, FileName: string): string;
     begin
@@ -3210,6 +3341,33 @@ function RunWebUISelfTest(): integer;
       PostReply.Free;
     end;
 
+    // Cancels a download of cut-a inside cut.bin; the size of the part it
+    // leaves, 0 when the download did not go so.
+    function CancelInsideCutFile(): int64;
+    var
+      Snapshot: TJSONObject;
+      CutJobId: integer;
+      BytesDone: int64;
+    begin
+      Result := 0;
+      FakeHub.CutGate.ResetEvent;
+      CutJobId := PostDownload('cut-a');
+      StartTick := GetTickCount64();
+      repeat
+        BytesDone := 0;
+        Snapshot := JobSnapshot(CutJobId);
+        // config.json has 2 bytes.
+        if Snapshot <> nil then BytesDone := Snapshot.Get('bytes_done', int64(0));
+        Snapshot.Free;
+        if BytesDone <= 2 then Sleep(10);
+      until (BytesDone > 2) or (GetTickCount64() - StartTick > 5000);
+      HttpCall('POST', BaseURL + '/api/jobs/' + IntToStr(CutJobId) + '/cancel',
+        '', Code, Headers);
+      FakeHub.CutGate.SetEvent;
+      if WaitJob(CutJobId, 'cancelled', 5000) and FileExists(CutFile + '.part') then
+        Result := FileByteCount(CutFile + '.part');
+    end;
+
   begin
     Reply := nil;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
@@ -3220,7 +3378,14 @@ function RunWebUISelfTest(): integer;
     ForceDirectories(CacheRoot);
     ForceDirectories(OutsideDir);
     Catalogue := TWebUICheckpointCatalogue.Create;
-    Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+    Catalogue.LoadFromJSONText(TestCatalogueText(',{"id": "cut-a", "name":' +
+      ' "Cut A", "task": "chat", "family": "chat-engine", "description": "d",' +
+      ' "recommended": false, "size_bytes": 200002, "sources": [{"repo":' +
+      ' "test/cut", "files": ["config.json", "cut.bin"]}]},{"id": "cut-b",' +
+      ' "name": "Cut B", "task": "chat", "family": "chat-engine",' +
+      ' "description": "d", "recommended": false, "size_bytes": 200000,' +
+      ' "sources": [{"repo": "test/cut", "files": ["cut.bin"]}]}', '', ''),
+      'test.json');
     SlotEventLog := TStringList.Create;
     Loader := TBlockingLoader.Create;
     Port := FindFreeLoopbackPort();
@@ -3269,7 +3434,7 @@ function RunWebUISelfTest(): integer;
       WriteTextFile(FakePath('test/fake', 'a.bin') + '.part', 'partial');
       Check((EntryState('fake-a') = 'missing') and
         (EntryObject.Get('bytes_on_disk', int64(-1)) = 0),
-        'models: a .part file does not count');
+        'models: a .part file without its .part.info file does not count');
       WriteTextFile(FakePath('test/fake', 'config.json'), '{}');
       Check(StatesText() = '', 'models: GET /api/checkpoint-states without' +
         ' ?rescan=1 does not show a file another program wrote (stored states);' +
@@ -3334,7 +3499,8 @@ function RunWebUISelfTest(): integer;
         not FileExists(FakePath('test/fake', csFakeHubSlowFile)) and
         not FileExists(FakePath('test/fake', csFakeHubSlowFile) + '.part') and
         (EntryState('fake-a') = 'partial'),
-        'models: cancel in the middle keeps finished files, leaves no part file');
+        'models: cancel in the middle keeps finished files, leaves no part' +
+        ' file when the server sends no ETag');
 
       // Retry resumes after the kept files; optional 404 is skipped.
       JobId := PostDownload('fake-a');
@@ -3365,6 +3531,47 @@ function RunWebUISelfTest(): integer;
       Check(Catalogue.ResolveLocal('fake-a', Local, ErrorText) and
         (Local.SourceDirs[0] = ExtractFileDir(FakePath('test/fake', 'config.json'))),
         'models: ResolveLocal gives the snapshot folder of an on-disk entry');
+
+      // A server with an ETag: the file in progress resumes.
+      CutFile := FakePath('test/cut', 'cut.bin');
+      PartBytes := CancelInsideCutFile();
+      Body := StatesText();
+      IsSeen := (EntryState('cut-a') = 'partial') and
+        (EntryObject.Get('bytes_on_disk', int64(0)) = 2 + PartBytes) and
+        (EntryState('cut-b') = 'partial') and
+        (EntryObject.Get('bytes_on_disk', int64(0)) = PartBytes);
+      Check(IsSeen and (PartBytes > 0) and (PartBytes < csFakeHubCutBytes) and
+        FileExists(CutFile + '.part.info') and (Pos('cut-a=partial=;', Body) > 0)
+        and (Pos('cut-b=partial=;', Body) > 0), Format('models: a cancel inside a' +
+        ' file keeps a part of %d bytes that counts for both entries of the' +
+        ' file: %s', [PartBytes, Body]));
+      Check(not Catalogue.ResolveLocal('cut-b', Local, ErrorText) and
+        (Pos('only partly downloaded', ErrorText) > 0),
+        'models: ResolveLocal refuses an entry that has only a part');
+      Catalogue.ReadScanTotals(FolderBytes, ScannedMs);
+      InfoBytes := FileByteCount(CutFile + '.part.info');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCall('DELETE', BaseURL +
+        '/api/checkpoints/cut-b', '', Code, Headers));
+      Catalogue.ReadScanTotals(FolderBytesAfter, ScannedMs);
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Get('freed_bytes', int64(0)) = PartBytes) and
+        (FolderBytes - FolderBytesAfter = PartBytes + InfoBytes) and
+        not FileExists(CutFile + '.part') and
+        not FileExists(CutFile + '.part.info') and
+        FileExists(FakePath('test/cut', 'config.json')) and
+        (EntryState('cut-b') = 'missing') and (EntryState('cut-a') = 'partial'),
+        'models: DELETE of one entry deletes the part and its .part.info file,' +
+        ' and freed_bytes and folder_bytes count it');
+      PartBytes := CancelInsideCutFile();
+      JobId := PostDownload('cut-a');
+      Check(WaitJob(JobId, 'done', 5000) and (EntryState('cut-a') = 'on_disk') and
+        (FakeHub.CutRanges.Count = 3) and (FakeHub.CutRanges[2] =
+        Format('bytes=%d-|"v1"', [PartBytes])) and
+        (FileBytes(CutFile) = FakeHubCutBody()) and
+        not FileExists(CutFile + '.part') and
+        not FileExists(CutFile + '.part.info'), 'models: the retry asks for the' +
+        ' rest of the file only and completes it: ' + FakeHub.CutRanges.CommaText);
 
       JobId := PostDownload('fake-c');
       Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-c') = 'on_disk') and
@@ -4615,6 +4822,183 @@ function RunWebUISelfTest(): integer;
       ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
       ' "height": 512}]}';
 
+  // The grammars of the answer formats, on whole texts, without a model.
+  procedure AnswerFormatChecks();
+  const
+    csObjectFormat = '"response_format": {"type": "json_object"}';
+    // The names é "\ and b, the second one optional.
+    csTwoFields = '"answer_format": "fields", "answer_fields": [{"name":' +
+      ' "'#$C3#$A9' \"\\", "type": "number", "required": true}, {"name": "b",' +
+      ' "type": "text", "required": false}]';
+    csSchema = '{"type": "object", "properties": {"'#$C3#$A9' \"\\":' +
+      ' {"type": "integer", "description": "d"}, "b": {"type": "string"}},' +
+      ' "required": ["'#$C3#$A9' \"\\"]}';
+  var
+    AcceptedText: string;     // of the choice under test, for the report
+
+    // Whether the grammar that ReadAnswerFormat makes of Fields takes all of Text.
+    function Accepts(const Fields, Text: string): boolean;
+    var
+      RequestObject: TJSONObject;
+      GBNFText, ErrorCode, ErrMsg: string;
+      Grammar: TNNetGrammar;
+      Machine: TNNetGrammarMachine;
+    begin
+      Result := false;
+      RequestObject := TJSONObject(GetJSON('{' + Fields + '}'));
+      Grammar := nil;
+      Machine := nil;
+      try
+        if not ReadAnswerFormat(RequestObject, GBNFText, ErrorCode, ErrMsg) then
+          raise Exception.Create(ErrMsg);
+        Grammar := TNNetGrammar.Create(GBNFText);
+        Machine := TNNetGrammarMachine.Create(Grammar);
+        Result := Machine.FeedString(Text) and Machine.IsComplete();
+      finally
+        Machine.Free;
+        Grammar.Free;
+        RequestObject.Free;
+      end;
+    end;
+
+    function AcceptsJSON(const Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "json"', Text);
+    end;
+
+    function AcceptsList(const Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "list"', Text);
+    end;
+
+    // "response_format" with Schema.
+    function SchemaFormat(const Schema: string): string;
+    begin
+      Result := '"response_format": {"type": "json_schema", "json_schema":' +
+        ' {"name": "Test-1_a", "strict": false, "schema": ' + Schema + '}}';
+    end;
+
+    // One required field of FieldType that is named a.
+    function AcceptsField(const FieldType, Text: string): boolean;
+    begin
+      Result := Accepts('"answer_format": "fields", "answer_fields":' +
+        ' [{"name": "a", "type": "' + FieldType + '"}]', '{"a": ' + Text + '}');
+    end;
+
+    // The most fields, each a list of texts that may be left out: f1 to f20.
+    function TwentyListFields(): string;
+    var
+      FieldPos: integer;
+    begin
+      Result := '';
+      for FieldPos := 1 to 20 do
+      begin
+        if FieldPos > 1 then Result := Result + ', ';
+        Result := Result + Format('{"name": "f%d", "type": "text_list",' +
+          ' "required": false}', [FieldPos]);
+      end;
+      Result := '"answer_format": "fields", "answer_fields": [' + Result + ']';
+    end;
+
+    // Each printable ASCII character and some longer ones, alone and in a
+    // text, as one of two choices: exactly the choices are accepted.
+    function AreChoicesExact(): boolean;
+    const
+      csTexts: array[0..5] of string = ('root ::= "a" | [b]* # c',
+        '\\"\n', '# x', #$E6#$97#$A5#$E6#$9C#$AC, #$F0#$9F#$98#$80'"',
+        '::= {2} (.)?');
+    var
+      CharCode: integer;
+      Choice: string;
+      Choices: TJSONArray;
+      Fields: string;
+    begin
+      Result := true;
+      for CharCode := 33 to 126 + Length(csTexts) do
+      begin
+        if CharCode <= 126 then Choice := Chr(CharCode)
+        else Choice := csTexts[CharCode - 127];
+        AcceptedText := Choice;
+        Choices := TJSONArray.Create([Choice, 'a' + Choice + ' b']);
+        try
+          Fields := '"answer_format": "choices", "answer_choices": ' +
+            Choices.AsJSON;
+        finally
+          Choices.Free;
+        end;
+        Result := Accepts(Fields, Choice) and
+          Accepts(Fields, 'a' + Choice + ' b') and
+          not Accepts(Fields, 'a' + Choice) and
+          not Accepts(Fields, Choice + 'b') and not Accepts(Fields, '');
+        if not Result then exit;
+      end;
+    end;
+
+  begin
+    Check(AreChoicesExact(), 'chat: the grammar of "answer_choices" accepts' +
+      ' exactly the choices, whatever characters they hold: ' + AcceptedText);
+    Check(Accepts('"answer_format": "yes_no"', 'Yes') and
+      Accepts('"answer_format": "yes_no"', 'No') and
+      not Accepts('"answer_format": "yes_no"', 'yes') and
+      not Accepts('"answer_format": "yes_no"', 'Yes.'),
+      'chat: the yes_no grammar accepts Yes and No only');
+    Check(AcceptsList('- a') and AcceptsList('- a b'#10'- '#$C3#$A9' # "x"') and
+      AcceptsList(DupeString('- a'#10, 49) + '- a') and
+      not AcceptsList(DupeString('- a'#10, 50) + '- a') and
+      not AcceptsList('- ') and not AcceptsList('- a'#10) and
+      not AcceptsList('a') and not AcceptsList('- a'#9'b') and
+      not AcceptsList('- '#$C3),
+      'chat: the list grammar accepts 1 to 50 "- " lines');
+    Check(AcceptsJSON('{}') and AcceptsJSON('[]') and
+      AcceptsJSON('{"a": [1, -0.5e+10, true, false, null], "'#$C3#$A9'": {'#10 +
+      '  "#[\\\"\u00e9\n]": "'#$F0#$9F#$98#$80'"'#10'}}') and
+      not AcceptsJSON('1') and not AcceptsJSON('{"a": 01}') and
+      not AcceptsJSON('{"a"}') and not AcceptsJSON('[1,]') and
+      not AcceptsJSON('["'#10'"]') and not AcceptsJSON('["'#0'"]') and
+      not AcceptsJSON('["'#127'"]') and not AcceptsJSON('["\x"]') and
+      not AcceptsJSON('["\u12"]') and not AcceptsJSON('["'#$FF'"]') and
+      not AcceptsJSON('["'#$C3'"]') and not AcceptsJSON('[] ') and
+      not AcceptsJSON('[' + StringOfChar(' ', 17) + ']'),
+      'chat: the JSON grammar accepts an object or a list and refuses control' +
+      ' characters, bytes that are not UTF-8, bad escapes and loose commas');
+    Check(AcceptsField('text', '"x \" '#$C3#$A9'"') and
+      AcceptsField('text', '""') and not AcceptsField('text', '1') and
+      not AcceptsField('text', '"'#10'"') and
+      AcceptsField('number', '-1.5') and not AcceptsField('number', '"1"') and
+      AcceptsField('yes_no', 'true') and AcceptsField('yes_no', 'false') and
+      not AcceptsField('yes_no', '"Yes"') and not AcceptsField('yes_no', 'null'),
+      'chat: a text, number or yes_no field accepts its type only');
+    Check(AcceptsField('text_list', '[]') and
+      AcceptsField('text_list', '["x", "y"]') and
+      AcceptsField('text_list', '["x"' + DupeString(', "x"', 49) + ']') and
+      not AcceptsField('text_list', '["x"' + DupeString(', "x"', 50) + ']') and
+      not AcceptsField('text_list', '[1]') and
+      not AcceptsField('text_list', '"x"'),
+      'chat: a text_list field accepts 0 to 50 texts');
+    Check(Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7, "b": "x"}') and
+      Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7}') and
+      not Accepts(csTwoFields, '{"b": "x"}') and
+      not Accepts(csTwoFields, '{"'#$C3#$A9' \"\\": 7, "c": "x"}') and
+      not Accepts(csTwoFields, '{}'),
+      'chat: only a field that is not required may be left out');
+    Check(Accepts(TwentyListFields(), '{}') and
+      Accepts(TwentyListFields(), '{"f1": ["x"], "f20": []}') and
+      not Accepts(TwentyListFields(), '{"f20": [], "f1": []}'),
+      'chat: 20 fields that may all be left out keep their order');
+    Check(Accepts('"response_format": null, "answer_format": "yes_no"', 'Yes'),
+      'chat: "response_format": null counts as absent');
+    Check(Accepts(csObjectFormat, '{"a": [1]}') and Accepts(csObjectFormat, '{}')
+      and not Accepts(csObjectFormat, '[]') and
+      not Accepts(csObjectFormat, '{} '),
+      'chat: the json_object format accepts one object only');
+    Check(Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\": 7}') and
+      Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":7,"b":"x"}') and
+      not Accepts(SchemaFormat(csSchema), '{"b":"x"}') and
+      not Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":7,"c":1}') and
+      not Accepts(SchemaFormat(csSchema), '{"'#$C3#$A9' \"\\":"7"}'),
+      'chat: a json_schema format accepts the objects of its schema only');
+  end;
+
   // The chat feature end to end on tests/fixtures' tiny random-weight
   // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
   procedure ChatLoopbackChecks(const ClientDir: string);
@@ -4834,6 +5218,21 @@ function RunWebUISelfTest(): integer;
       Result := false;
     end;
 
+    function ReplyFinishReason(const ReplyBody: string): string;
+    var
+      ReplyObject: TJSONObject;
+    begin
+      Result := '';
+      ReplyObject := ParseJSONObject(ReplyBody);
+      try
+        if (ReplyObject <> nil) and (ReplyObject.Find('choices') is TJSONArray) then
+          Result := ReplyObject.Arrays['choices'].Objects[0].Get(
+            'finish_reason', '');
+      finally
+        ReplyObject.Free;
+      end;
+    end;
+
     // The message content of a non-streamed chat reply, or '' on failure.
     function ReplyContent(const ReplyBody: string): string;
     var
@@ -4892,6 +5291,281 @@ function RunWebUISelfTest(): integer;
         ReplyCall.Free;
         FreeAndNil(JobObject);
       end;
+    end;
+
+    function LoadedEngine(): TChatEngine;
+    var
+      EngineJob: TChatEngineProbeJob;
+    begin
+      EngineJob := TChatEngineProbeJob.Create(JobSystem.CheckpointSlot);
+      JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Result := EngineJob.Engine;
+      EngineJob.Release();
+    end;
+
+    // The engine is as it was loaded, and a free greedy reply too.
+    procedure CheckFreeAfterFormat(const Event: string);
+    var
+      Engine: TChatEngine;
+    begin
+      Engine := LoadedEngine();
+      Check((Engine.Grammar = nil) and
+        (Engine.Opt.ReasoningEffort = reDefault) and
+        (Engine.OnDecodeStep = nil),
+        'chat: ' + Event + ' leaves no grammar or reasoning choice in the engine');
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      Check((Code = 200) and (ReplyContent(Body) = FreshReply),
+        'chat: after ' + Event + ' the greedy reply equals the fresh engine''s: ' +
+        Body);
+    end;
+
+    // One reply under Fields is Expected, or OtherExpected, and ends by itself.
+    procedure CheckChoiceReply(const Fields, Expected, OtherExpected: string);
+    begin
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 100, ' + Fields, 'Is it so?'));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+        ((ReplyContent(Body) = Expected) or (ReplyContent(Body) = OtherExpected)),
+        'chat: the reply is one of the allowed texts with ' + Fields + ' ' + Body);
+    end;
+
+    procedure CheckBadFormat(const Path, Fields, ErrorCode: string);
+    var
+      JobCount: integer;
+      Extra: string;
+    begin
+      JobCount := JobSystem.Jobs.Count();
+      Extra := '"model": "tiny-chat",' + Fields + ', "max_tokens": 2,';
+      if Path = '/v1/completions' then Body := '{' + Extra + '"prompt": "a"}'
+      else Body := ChatBody(Extra, 'Hi');
+      Body := PostJSON(Path, Body);
+      Check((Code = 400) and (JobCount = JobSystem.Jobs.Count()) and
+        (Pos('"code" : "' + ErrorCode + '"', Body) > 0),
+        'chat: ' + Path + ' with ' + Fields + ' is 400 ' + ErrorCode +
+        ' without a job: ' + Body);
+    end;
+
+    // ErrorCode for a json_schema format whose "json_schema" object is Fields.
+    procedure CheckBadSchema(const Fields, ErrorCode: string);
+    begin
+      CheckBadFormat('/v1/chat/completions', '"response_format": {"type":' +
+        ' "json_schema", "json_schema": {' + Fields + '}}', ErrorCode);
+    end;
+
+    // Replies under a schema without free text end by themselves and match it.
+    procedure SchemaReplyChecks();
+    const
+      csFields = '"model": "tiny-chat", "max_tokens": 300, "response_format":' +
+        ' {"type": "json_schema", "json_schema": {"name": "weather",' +
+        ' "schema": {"type": "object", "properties": {' +
+        '"windy": {"type": "boolean"}, "unit \"'#$C3#$A9'\"": {"enum":' +
+        ' ["C", "F"]}, "days": {"type": "array", "items": {"type":' +
+        ' ["integer", "null"]}, "minItems": 1, "maxItems": 3}},' +
+        ' "required": ["unit \"'#$C3#$A9'\"", "days"]}}},';
+    var
+      ReplyPos, MemberPos: integer;
+      Answer: TJSONObject;
+      TemperatureUnit, Days: TJSONData;
+      IsMatch: boolean;
+    begin
+      for ReplyPos := 1 to 6 do
+      begin
+        Body := PostJSON('/v1/chat/completions', ChatBody(csFields,
+          'The weather, please'));
+        Answer := ParseJSONObject(ReplyContent(Body));
+        try
+          IsMatch := (Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+            (Answer <> nil);
+          if IsMatch then
+          begin
+            TemperatureUnit := Answer.Find('unit "'#$C3#$A9'"');
+            Days := Answer.Find('days');
+            IsMatch := (TemperatureUnit is TJSONString) and
+              ((TemperatureUnit.AsString = 'C') or (TemperatureUnit.AsString = 'F')) and
+              (Days is TJSONArray) and (Days.Count in [1..3]);
+            for MemberPos := 0 to Answer.Count - 1 do
+              IsMatch := IsMatch and ((Answer.Items[MemberPos] = TemperatureUnit) or
+                (Answer.Items[MemberPos] = Days) or
+                ((Answer.Names[MemberPos] = 'windy') and
+                (Answer.Items[MemberPos] is TJSONBoolean)));
+          end;
+          Check(IsMatch, 'chat: a json_schema answer ends and matches its' +
+            ' schema: ' + Body);
+        finally
+          Answer.Free;
+        end;
+      end;
+      CheckFreeAfterFormat('a json_schema answer');
+    end;
+
+    procedure AnswerFormatReplyChecks();
+    const
+      csChatPath = '/v1/chat/completions';
+      csFieldsFormat = '"answer_format": "fields"';
+      csNumberField = '{"name": "a", "type": "number"}';
+      csChoicesFormat = '"answer_format": "choices"';
+      // As JSON: a quote and backslash, and two characters above ASCII.
+      csOddChoices = csChoicesFormat + ', "answer_choices":' +
+        ' ["C# \"x\\y\" [z]", "'#$C3#$A9#$E6#$97#$A5'"],';
+      csGreedy = ' "top_k": 1,';
+      // The random tiny model writes on: these are the longest free parts.
+      csListStream = '"model": "tiny-chat", "stream": true,' +
+        ' "answer_format": "list",';
+    var
+      Finish, Content: string;
+      Parsed: TJSONData;
+      ReplyPos, StopCount: integer;
+
+      procedure CheckBadFields(const FieldsText, ErrorCode: string);
+      begin
+        CheckBadFormat(csChatPath, csFieldsFormat + ', "answer_fields": [' +
+          FieldsText + ']', ErrorCode);
+      end;
+
+    begin
+      CheckChoiceReply('"answer_format": "yes_no",' + csGreedy, 'Yes', 'No');
+      CheckChoiceReply('"answer_format": "yes_no",', 'Yes', 'No');
+      CheckChoiceReply(csOddChoices + csGreedy, 'C# "x\y" [z]',
+        #$C3#$A9#$E6#$97#$A5);
+      CheckChoiceReply(csOddChoices + ' "repetition_penalty": 1.5,',
+        'C# "x\y" [z]', #$C3#$A9#$E6#$97#$A5);
+      CheckChoiceReply(csChoicesFormat + ', "answer_choices": ["'#$C3#$A9 +
+        '", "'#$E6#$97#$A5'"],', #$C3#$A9, #$E6#$97#$A5);
+      CheckFreeAfterFormat('an answer that ended');
+
+      StopCount := 0;
+      for ReplyPos := 1 to 6 do
+      begin
+        Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+          ' "max_tokens": 40, "answer_format": "json",', 'A record, please'));
+        Finish := ReplyFinishReason(Body);
+        Content := ReplyContent(Body);
+        Parsed := nil;
+        if Finish = 'stop' then
+        try
+          Inc(StopCount);
+          Parsed := GetJSON(Content);
+        except
+          on E: Exception do Finish := E.Message;
+        end;
+        Check((Code = 200) and (Content <> '') and (Content[1] in ['{', '[']) and
+          ((Finish = 'length') or ((Finish = 'stop') and (Parsed <> nil))),
+          'chat: a JSON answer that ends by itself parses: ' + Body);
+        Parsed.Free;
+      end;
+      WriteLn(Format('chat: %d of 6 JSON answers ended by themselves', [StopCount]));
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 2, "answer_format": "json",' + csGreedy, 'Cut'));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'length'),
+        'chat: "max_tokens" cuts a JSON answer: ' + Body);
+      CheckFreeAfterFormat('an answer cut by its length');
+
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 200, ' + csFieldsFormat + ', "answer_fields": [{"name":' +
+        ' "'#$C3#$A9'", "type": "yes_no"}],', 'Fields, please'));
+      Parsed := ParseJSONObject(ReplyContent(Body));
+      Check((Code = 200) and (ReplyFinishReason(Body) = 'stop') and
+        (Parsed <> nil) and (Parsed.Count = 1) and
+        (TJSONObject(Parsed).Find(#$C3#$A9) is TJSONBoolean),
+        'chat: a fields answer ends and holds its field: ' + Body);
+      Parsed.Free;
+
+      SchemaReplyChecks();
+      CheckReplyStop(csListStream, 'Tell me a story', 'EWebUIJobCancelled', 200);
+      CheckFreeAfterFormat('a stopped answer');
+
+      ReadCount := 0;
+      RequestText := RawPostText(Port, csChatPath, ChatBody(csListStream +
+        ' "max_tokens": 400,' + csGreedy, 'Leaving'));
+      Socket := TInetSocket.Create('127.0.0.1', Port);
+      try
+        Socket.IOTimeout := 5000;
+        Socket.WriteBuffer(RequestText[1], Length(RequestText));
+        ReadCount := Socket.Read(Buffer, SizeOf(Buffer));
+      finally
+        Socket.Free;
+      end;
+      Check((ReadCount > 0) and WaitChatJob('Leaving', 'done', '', 1, 5000) and
+        (DetailTokens(JobObject) < 400),
+        'chat: a client that leaves ends its list answer early');
+      FreeAndNil(JobObject);
+      CheckFreeAfterFormat('a client that left');
+
+      Body := PostJSON(csChatPath, ChatBody('"model": "tiny-chat",' +
+        ' "answer_format": "yes_no",', LongText));
+      Check((Code = 400) and (Pos('context_length_exceeded', Body) > 0),
+        'chat: a too long conversation with a format is refused: ' + Body);
+      CheckFreeAfterFormat('a refused answer');
+
+      CheckBadFormat(csChatPath, '"answer_format": "xml"', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_format": null', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_format": ""', 'answer_format_unknown');
+      CheckBadFormat(csChatPath, '"answer_choices": ["a", "b"]',
+        'answer_choices_unused');
+      CheckBadFormat(csChatPath, csChoicesFormat, 'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a"]',
+        'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["0"' +
+        DupeString(', "x"', 20) + ']', 'answer_choices_count');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a", 1]',
+        'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", "b\n"]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", ""]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat + ', "answer_choices": ["a", "' +
+        StringOfChar('b', 101) + '"]', 'answer_choice_invalid');
+      CheckBadFormat(csChatPath, csChoicesFormat +
+        ', "answer_choices": ["a", "b", "a"]', 'answer_choice_repeated');
+      CheckBadFormat(csChatPath, '"answer_fields": [' + csNumberField + ']',
+        'answer_fields_unused');
+      CheckBadFormat(csChatPath, csFieldsFormat, 'answer_fields_count');
+      CheckBadFields('', 'answer_fields_count');
+      CheckBadFields(csNumberField + DupeString(', ' + csNumberField, 20),
+        'answer_fields_count');
+      CheckBadFields('"a"', 'answer_field_invalid');
+      CheckBadFields('{"name": " a", "type": "text"}', 'answer_field_invalid');
+      CheckBadFields('{"name": "' + StringOfChar('a', 101) +
+        '", "type": "text"}', 'answer_field_invalid');
+      CheckBadFields('{"name": "a"}', 'answer_field_invalid');
+      CheckBadFields(csNumberField + ', {"name": "b", "type": "date"}',
+        'answer_field_invalid');
+      Check(Pos('field 2', Body) > 0,
+        'chat: a refused field is named by its number: ' + Body);
+      CheckBadFields('{"name": "a", "type": "text", "required": 1}',
+        'answer_field_invalid');
+      CheckBadFields(csNumberField + ', ' + csNumberField,
+        'answer_field_repeated');
+      CheckBadFormat('/v1/completions', '"answer_fields": []',
+        'answer_format_not_supported');
+      CheckBadFormat('/v1/completions', '"answer_format": "yes_no"',
+        'answer_format_not_supported');
+      CheckBadFormat('/v1/completions', '"response_format": {"type": "text"}',
+        'answer_format_not_supported');
+      CheckBadFormat(csChatPath, '"answer_format": "json", "response_format":' +
+        ' {"type": "text"}', 'answer_format_conflict');
+      CheckBadFormat(csChatPath, '"response_format": "json_object"',
+        'response_format_invalid');
+      CheckBadFormat(csChatPath, '"response_format": {"type": "xml"}',
+        'response_format_invalid');
+      CheckBadFormat(csChatPath, '"response_format": {"type": "json_schema"}',
+        'response_format_invalid');
+      CheckBadSchema('"schema": {"type": "object"}', 'response_format_invalid');
+      CheckBadSchema('"name": "a b", "schema": {"type": "object"}',
+        'response_format_invalid');
+      CheckBadSchema('"name": "' + StringOfChar('a', 65) +
+        '", "schema": {"type": "object"}', 'response_format_invalid');
+      CheckBadSchema('"name": "a", "schema": true', 'response_format_invalid');
+      CheckBadSchema('"name": "a", "schema": {"type": "array"}',
+        'response_schema_not_supported');
+      CheckBadSchema('"name": "a", "schema": {"type": "object",' +
+        ' "properties": {"b": {"type": "string", "pattern": "x"}}}',
+        'response_schema_not_supported');
+      Check(Pos('#/properties/b: \"pattern\"', Body) > 0,
+        'chat: the refusal of a schema names the place and the keyword: ' + Body);
+      CheckBadSchema('"name": "a", "schema": {"type": "object", "title": "' +
+        StringOfChar('a', 16384) + '"}', 'response_schema_not_supported');
     end;
 
     // The probe holds the lane while a model switch waits ahead of this
@@ -5585,6 +6259,7 @@ function RunWebUISelfTest(): integer;
       Check((Code = 200) and (ReplyContent(Body) = FreshReply),
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
         ReplyContent(Body) + '" vs "' + FreshReply + '"');
+      AnswerFormatReplyChecks();
 
       // A changed engine setting: the model in memory loads again before
       // the next job, through the same unload/load path.
@@ -5888,6 +6563,151 @@ function RunWebUISelfTest(): integer;
       Server.Start('speech');
     end;
 
+    {$IFDEF UNIX}
+    // What a file request says about its target, and what it does when that changed.
+    procedure TargetChecks();
+    const
+      csChangedText = 'the file changed while this waited for approval. Read it' +
+        ' again, then save.';
+
+      // Asks for 'new' in FileName; the four target fields, or the state on failure.
+      function Propose(const Tag, FileName: string): string;
+      var
+        Approval: TJSONObject;
+      begin
+        if not RunScript(['<' + Tag + ' filename="' + FileName + '">new</' + Tag +
+          '>', csAnswerReply], 'waiting_for_approval') then
+          exit('no request');
+        Approval := Snapshot.Objects['approval'];
+        Result := Approval.Find('target_state').AsJSON + ' ' +
+          Approval.Find('target_size').AsJSON + ' ' +
+          Approval.Find('old_text').AsJSON + ' ' +
+          Approval.Find('old_text_problem').AsJSON;
+      end;
+
+      // Answers the request; the result of the file event and its error.
+      function Finish(const Approve: string): string;
+      begin
+        if (Answer(PendingId(), Approve) <> '200') or not WaitForCoder('idle') then
+          exit('no end');
+        Result := LastEvent('file').Get('result', '');
+        if Result = 'failed' then
+          Result := LastEvent('file').Get('error', '') + '|' +
+            LastEvent('ended').Get('result', '');
+      end;
+
+      procedure CheckTarget(const Tag, FileName, Expected, Name: string);
+      var
+        Fields: string;
+      begin
+        Fields := Propose(Tag, FileName);
+        Check((Fields = Expected) and (Finish('false') = 'not_approved'),
+          'coder: a request for ' + Name + ' says so: ' + Copy(Fields, 1, 200));
+      end;
+
+    var
+      Fields, OldText: string;
+    begin
+      CheckTarget('savetofile', 'none/new.txt', '"new" null null null',
+        'a file in a folder that does not exist');
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      Fields := Propose('savetofile', 'old.txt');
+      Check((Fields = '"exists" 3 "old" null') and
+        (LastEvent('approval').Find('content') <> nil) and
+        (LastEvent('approval').Find('old_text') = nil) and
+        (LastEvent('approval').Find('target_state') = nil) and
+        (Finish('true') = 'done') and (FileBytes(WorkFolder + '/old.txt') = 'new'),
+        'coder: a save shows the old text, but not in the event log, and is' +
+        ' written: ' + Fields);
+      CheckTarget('appendtofile', 'old.txt', '"exists" 3 null null',
+        'adding to a file');
+      SaveBytes(WorkFolder + '/old.txt', '');
+      CheckTarget('savetofile', 'old.txt', '"exists" 0 "" null', 'an empty file');
+      OldText := StringOfChar('x', csMaxOldTextBytes);
+      SaveBytes(WorkFolder + '/old.txt', OldText);
+      CheckTarget('savetofile', 'old.txt', Format('"exists" %d "%s" null',
+        [csMaxOldTextBytes, OldText]), 'the largest file it shows');
+      SaveBytes(WorkFolder + '/old.txt', OldText + 'x');
+      CheckTarget('savetofile', 'old.txt', Format('"exists" %d null "too_large"',
+        [csMaxOldTextBytes + 1]), 'a file above that size');
+      SaveBytes(WorkFolder + '/old.txt', #$EF#$BB#$BF'"\'#13#10#1#$C3#$A9);
+      Propose('savetofile', 'old.txt');
+      OldText := Snapshot.Objects['approval'].Get('old_text', '');
+      Check((OldText = FileBytes(WorkFolder + '/old.txt')) and
+        (Finish('false') = 'not_approved'), 'coder: the old text keeps its byte' +
+        ' order mark, line ends, control characters and accents');
+      SaveBytes(WorkFolder + '/old.txt', 'a'#$FF);
+      CheckTarget('savetofile', 'old.txt', '"exists" 2 null "not_text"',
+        'a file that is not UTF-8');
+      SaveBytes(WorkFolder + '/old.txt', 'a'#0);
+      CheckTarget('savetofile', 'old.txt', '"exists" 2 null "not_text"',
+        'a file with a NUL byte');
+      ForceDirectories(WorkFolder + '/folder');
+      CheckTarget('savetofile', 'folder', '"unreadable" null null "unreadable"',
+        'a folder');
+      CheckTarget('savetofile', '/dev/zero', '"unreadable" null null "unreadable"',
+        'a device');
+      Check(FpMkfifo(WorkFolder + '/pipe', &600) = 0, 'coder: makes a pipe');
+      CheckTarget('savetofile', 'pipe', '"unreadable" null null "unreadable"',
+        'a pipe without a writer');
+      CheckTarget('appendtofile', 'pipe', '"unreadable" null null null',
+        'adding to a pipe');
+
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      fpSymlink('old.txt', PChar(WorkFolder + '/link'));
+      Fields := Propose('savetofile', 'link');
+      Check((Fields = '"exists" 3 "old" null') and
+        (Snapshot.Objects['approval'].Get('write_target', '') =
+        ExpandFileName(WorkFolder + '/old.txt')) and (Finish('true') = 'done') and
+        (FileBytes(WorkFolder + '/old.txt') = 'new'),
+        'coder: behind a symbolic link the request is about the file it leads to: ' +
+        Fields);
+
+      Propose('savetofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'two');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        (FileBytes(WorkFolder + '/old.txt') = 'two'), 'coder: a file that changed' +
+        ' is not replaced, and the turn goes on: ' + Fields);
+      Propose('savetofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        not FileExists(WorkFolder + '/old.txt'),
+        'coder: a file that was deleted is not written: ' + Fields);
+      Propose('savetofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'one');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        (FileBytes(WorkFolder + '/old.txt') = 'one'),
+        'coder: a file that appeared is not replaced: ' + Fields);
+
+      Propose('appendtofile', 'old.txt');
+      SaveBytes(WorkFolder + '/old.txt', 'one two ');
+      Fields := Finish('true');
+      Check((Fields = 'done') and
+        (FileBytes(WorkFolder + '/old.txt') = 'one two new'),
+        'coder: a file that grew is still added to: ' + Fields);
+      Propose('appendtofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      Fields := Finish('true');
+      Check((Fields = csChangedText + '|answered') and
+        not FileExists(WorkFolder + '/old.txt'),
+        'coder: a deleted file is not added to: ' + Fields);
+
+      // The link leads to the same bytes: only the path tells.
+      SaveBytes(WorkFolder + '/old.txt', 'old');
+      SaveBytes(WorkFolder + '/other.txt', 'old');
+      Propose('savetofile', 'old.txt');
+      DeleteFile(WorkFolder + '/old.txt');
+      fpSymlink('other.txt', PChar(WorkFolder + '/old.txt'));
+      Fields := Finish('true');
+      Check((Pos('the path leads to another place', Fields) = 1) and
+        (FileBytes(WorkFolder + '/other.txt') = 'old'), 'coder: a symbolic link in' +
+        ' the place of the file is not followed: ' + Fields);
+    end;
+    {$ENDIF}
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -6089,6 +6909,8 @@ function RunWebUISelfTest(): integer;
       Check(IsSeen and (LastEvent('file').Get('result', '') = 'done') and
         (LastEvent('file').Get('file_size', 0) = 3), 'coder: a file with a NUL' +
         ' byte is asked for and written');
+
+      TargetChecks();
 
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
@@ -6721,6 +7543,169 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // JoinSeries on a store that keeps 5 clips, over clips of known samples.
+  procedure SpeechSeriesChecks();
+  var
+    Store: TWebUIOutputStore;
+    Feature: TWebUISpeechFeature;
+    Ffmpeg: TWebUIFfmpeg;
+    FfmpegFeature: TWebUIFfmpegFeature;
+    TempRoot, SpeechDir, Outcomes, ErrorText, Pause, JoinedId, Mp3Name, Wav: string;
+    PartIds: array[1..5] of string;
+    Joined: TJSONObject;
+    Status: integer;
+    IsMade, IsMp3Made: boolean;
+
+    // The samples of clip PartIndex, 16-bit, FrameCount frames.
+    function PartSamples(PartIndex, FrameCount: integer): string;
+    begin
+      Result := StringOfChar(Chr(Ord('a') + PartIndex), 2 * FrameCount);
+    end;
+
+    // A stored clip of a series; returns its id.
+    function PublishPart(const SeriesId: string; PartIndex, PartCount,
+      SampleRate: integer; const Samples: string): string;
+    var
+      Wave: TFileStream;
+      Settings, Info: TJSONObject;
+    begin
+      Result := Store.AllocateId('speech');
+      Wave := TFileStream.Create(Store.TempFileName('speech', Result, 'wav'), fmCreate);
+      WriteWav16Header(Wave, 1, SampleRate, Length(Samples) div 2);
+      if Samples <> '' then Wave.WriteBuffer(Samples[1], Length(Samples));
+      Wave.Free;
+      Settings := TJSONObject.Create(['text', Format('Text %d.', [PartIndex]),
+        'voice', 'bf_emma', 'speed', 1.25, 'series', TJSONObject.Create(['id',
+        SeriesId, 'part', PartIndex, 'part_count', PartCount])]);
+      Info := TJSONObject.Create(['part_count', PartIndex, 'voice_name', 'Emma',
+        'truncated', PartIndex = 2, 'skipped_symbols', IntToStr(PartIndex),
+        'unknown_word_count', PartIndex]);
+      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info).Free;
+      Settings.Free;
+      Info.Free;
+    end;
+
+    // "<status> <error.code>"; Joined and IsMade are set on 200.
+    function Join(const SeriesId: string): string;
+    var
+      ErrorCode: string;
+    begin
+      FreeAndNil(Joined);
+      Feature.JoinSeries(SeriesId, Joined, IsMade, Status, ErrorCode, ErrorText);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-series-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot, 5);
+    Feature := TWebUISpeechFeature.Create(nil, Store);
+    Joined := nil;
+    SpeechDir := Store.KindDir('speech');
+    try
+      Outcomes := Join('') + ', ' + Join('Up/../x') + ', ' + Join('series-none');
+      Check(Outcomes = '400 series_invalid, 400 series_invalid, 404 series_unknown',
+        'speech series: a bad or unknown series_id is refused: ' + Outcomes);
+
+      // Five parts, stored out of order, fill the store; one is longer than the copy buffer.
+      PartIds[4] := PublishPart('series-a', 4, 5, 24000, PartSamples(4, 40000));
+      PartIds[1] := PublishPart('series-a', 1, 5, 24000, PartSamples(1, 100));
+      PartIds[3] := PublishPart('series-a', 3, 5, 24000, '');
+      PartIds[5] := PublishPart('series-a', 5, 5, 24000, PartSamples(5, 1));
+      Outcomes := Join('series-a');
+      Check((Outcomes = '409 series_incomplete') and (ErrorText = 'Clip 2 of 5 is' +
+        ' not on the server. Speak the text again to get all clips.'),
+        'speech series: a missing clip is named: ' + ErrorText);
+      PartIds[2] := PublishPart('series-a', 2, 5, 24000, PartSamples(2, 200));
+      Outcomes := Join('series-a');
+      Pause := StringOfChar(#0, 2 * 7200);
+      Check((Outcomes = '200 ') and IsMade and (Joined <> nil),
+        'speech series: the clips of a full store are joined: ' + Outcomes + ' ' + ErrorText);
+      if Joined = nil then exit;
+      JoinedId := Joined.Get('id', '');
+      Wav := ReadFileBytes(SpeechDir + Joined.Get('file', ''));
+      Check(Copy(Wav, 45, MaxInt) = PartSamples(1, 100) + Pause +
+        PartSamples(2, 200) + Pause + Pause + PartSamples(4, 40000) + Pause +
+        PartSamples(5, 1), 'speech series: the file holds the samples of the' +
+        ' clips in their order, with 300 ms of silence between two');
+      Check((LEtoN(PLongWord(@Wav[41])^) = longword(Length(Wav) - 44)) and
+        (LEtoN(PLongWord(@Wav[25])^) = 24000) and
+        (FilesIn(SpeechDir, '.tmp') = ''),
+        'speech series: the header gives the size and the rate; no .tmp file stays');
+      Check((Joined.Objects['settings'].AsJSON = '{ "text" : "Text 1.\nText 2.' +
+        '\nText 3.\nText 4.\nText 5.", "voice" : "bf_emma", "speed" :' +
+        ' 1.2500000000000000E+000, "joined" : { "series_id" : "series-a",' +
+        ' "part_count" : 5 } }') and
+        (Joined.Objects['checkpoint'].Get('id', '') = 'ck') and
+        (Joined.Objects['checkpoint'].Get('name', '') = 'Ck Name'),
+        'speech series: settings and checkpoint of the joined clip: ' +
+        Joined.Objects['settings'].AsJSON);
+      Check((Abs(Joined.Objects['info'].Get('duration_seconds', 0.0) -
+        (Length(Wav) - 44) / 48000) < 1E-9) and
+        (Joined.Objects['info'].Get('sample_rate', 0) = 24000) and
+        (Joined.Objects['info'].Get('part_count', 0) = 15) and
+        (Joined.Objects['info'].Get('voice_name', '') = 'Emma') and
+        Joined.Objects['info'].Get('truncated', false) and
+        (Joined.Objects['info'].Get('skipped_symbols', '') = '12345') and
+        (Joined.Objects['info'].Get('unknown_word_count', 0) = 15),
+        'speech series: info of the joined clip: ' + Joined.Objects['info'].AsJSON);
+
+      Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+      FfmpegFeature := TWebUIFfmpegFeature.Create(Store, Ffmpeg, nil);
+      try
+        if Ffmpeg.HasMp3Encoder then
+          Check(FfmpegFeature.MakeMp3('speech', JoinedId, Mp3Name, IsMp3Made,
+            Status, Outcomes, ErrorText) and IsMp3Made,
+            'speech series: the joined clip is saved as MP3 ' + ErrorText)
+        else Skip('speech series: the joined clip is saved as MP3',
+          Ffmpeg.Mp3UnavailableText);
+      finally
+        FfmpegFeature.Free;
+        Ffmpeg.Free;
+      end;
+
+      // The cap deleted the oldest clip (part 4) when the joined one was stored.
+      Store.Delete('speech', PartIds[2]);
+      Outcomes := Join('series-a');
+      Check((Outcomes = '200 ') and not IsMade and (Joined.Get('id', '') = JoinedId) and
+        not FileExists(SpeechDir + PartIds[4] + '.wav'),
+        'speech series: a repeat gives the same clip, also when parts are gone');
+      Store.Delete('speech', JoinedId);
+      Outcomes := Join('series-a');
+      Check((Outcomes = '409 series_incomplete') and (Pos('Clips 2 and 4 of 5 are' +
+        ' not on the server.', ErrorText) = 1),
+        'speech series: two missing clips are named: ' + ErrorText);
+
+      PublishPart('series-b', 1, 2, 24000, PartSamples(1, 10));
+      PublishPart('series-b', 2, 3, 24000, PartSamples(2, 10));
+      Outcomes := Join('series-b');
+      PublishPart('series-c', 1, 2, 24000, PartSamples(1, 10));
+      PublishPart('series-c', 2, 2, 16000, PartSamples(2, 10));
+      Outcomes := Outcomes + ', ' + Join('series-c');
+      // The newest clip of a part counts.
+      PublishPart('series-c', 2, 2, 24000, PartSamples(3, 10));
+      Outcomes := Outcomes + ', ' + Join('series-c');
+      Check((Outcomes = '409 series_mismatch, 409 series_mismatch, 200 ') and
+        (Joined <> nil) and (Copy(ReadFileBytes(SpeechDir + Joined.Get('file', '')),
+        45, MaxInt) = PartSamples(1, 10) + Pause + PartSamples(3, 10)),
+        'speech series: other part counts and sample rates do not fit; the' +
+        ' newest clip of a part counts: ' + Outcomes);
+
+      PublishPart('series-d', 1, 2, 24000, PartSamples(1, 10));
+      PartIds[2] := PublishPart('series-d', 2, 2, 24000, PartSamples(2, 10));
+      WriteTextFile(SpeechDir + PartIds[2] + '.wav', 'no sound');
+      Outcomes := Join('series-d');
+      Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = '') and
+        (Pos('Wav16', ErrorText) = 0),
+        'speech series: a damaged clip fails the join with a plain sentence: ' + ErrorText);
+    finally
+      Joined.Free;
+      Feature.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure SpeechChecks(const ClientDir: string);
   const
     csKokoroFiles: array[0..6, 0..1] of string = (
@@ -6737,7 +7722,10 @@ function RunWebUISelfTest(): integer;
     FixtureDir, TempRoot, OldCacheDir, Body,
       FirstId, SecondId, SpeechDir, Url, ErrorCodes: string;
     FilePos, JobId: integer;
-    Output: TJSONObject;
+    Output, Joined: TJSONObject;
+    Feature: TWebUISpeechFeature;
+    Status: integer;
+    ErrorCode, ErrorText: string;
     Voices: TJSONArray;
     StartTick: QWord;
     IsFixturePresent, IsDone, AreAnswersRight: boolean;
@@ -6780,7 +7768,8 @@ function RunWebUISelfTest(): integer;
     Voices.Free;
     Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
-      Server.Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, Server.Store));
+      Feature := TWebUISpeechFeature.Create(Catalogue, Server.Store);
+      Server.Handler.AddFeature(Feature);
       SpeechDir := Server.Store.KindDir('speech');
       Body := Server.Start('speech');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
@@ -6811,6 +7800,18 @@ function RunWebUISelfTest(): integer;
       Check(Pos('The text has 2001 characters; this voice model reads at most 2000' +
         ' in one go. Shorten the text and press Speak again.', Body) > 0,
         'speech: the too-long sentence names the limit and the next step');
+      ErrorCodes := '';
+      for Body in TStringArray.Create('5', '{}', '{"id": "A", "part": 1, "part_count": 2}',
+        '{"id": "s-1", "part": 1, "part_count": 1}', '{"id": "s-1", "part": 1, "part_count": 11}',
+        '{"id": "s-1", "part": 0, "part_count": 2}', '{"id": "s-1", "part": 3, "part_count": 2}',
+        '{"id": "s-1", "part": "1", "part_count": 2}') do
+        if Server.Refusal('/api/speech', '{"text": "Hi.", "series": ' + Body + '}') <>
+          '400 series_invalid' then ErrorCodes := ErrorCodes + Body;
+      Check((ErrorCodes = '') and (Server.Refusal('/api/speech/join', '{}') =
+        '400 series_invalid') and (Server.Refusal('/api/speech/join',
+        '{"series_id": 5}') = '400 series_invalid') and
+        (Server.Refusal('/api/speech/join', '{"series_id": "s-1"}') = '404 series_unknown'),
+        'speech: a bad "series" and a bad or unknown "series_id" are refused ' + ErrorCodes);
       Check(Server.JobSystem.Jobs.Count() = 0, 'speech: no refused request made a job');
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "voice": "af_heart",' +
@@ -6947,6 +7948,28 @@ function RunWebUISelfTest(): integer;
         FileExists(SpeechDir + SecondId + '.wav');
       Check(AreAnswersRight, 'speech: DELETE removes the clip (its URL is then 404), a' +
         ' second DELETE, an unsafe id and an unknown kind are 404');
+
+      JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "series":' +
+        ' {"id": "s-1", "part": 1, "part_count": 2}}');
+      IsDone := Server.WaitJob(JobId, 'done', 120000) and (Server.OutputOfJob() <> nil) and
+        (Server.OutputOfJob().Objects['settings'].Objects['series'].AsJSON =
+        '{ "id" : "s-1", "part" : 1, "part_count" : 2 }');
+      JobId := Server.Submit('/api/speech', '{"text": "The lazy dog.", "series":' +
+        ' {"id": "s-1", "part": 2, "part_count": 2}}');
+      IsDone := IsDone and Server.WaitJob(JobId, 'done', 120000);
+      Body := Server.Call('POST', '/api/speech/join', '{"series_id": "s-1"}');
+      FreeAndNil(Server.Reply);
+      Server.Reply := ParseJSONObject(Body);
+      Check(IsDone and (Server.Code = 200) and (Server.Reply <> nil) and
+        Server.Reply.Get('made', false) and (Server.Reply.Get('now_ms', int64(0)) > 0) and
+        (Server.Reply.Objects['output'].Objects['settings'].Get('text', '') =
+        'The quick brown fox.'#10'The lazy dog.'),
+        'speech: "series" is stored with the clip and POST /api/speech/join joins the clips: ' +
+        Body);
+      Server.Handler.RequestStop();
+      Feature.JoinSeries('s-2', Joined, AreAnswersRight, Status, ErrorCode, ErrorText);
+      Check((Joined = nil) and (Status = 503) and (ErrorCode = 'stopping'),
+        'speech: a join while the program stops is 503 stopping');
     finally
       Server.Free;
       Catalogue.Free;
@@ -9351,6 +10374,14 @@ function RunWebUISelfTest(): integer;
       ' "stable-diffusion", "description": "d", "recommended": false,' +
       ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-odd", "files":' +
       ' ["model_index.json"]}]},' +
+      '{"id": "pico-sd-inpaint", "name": "Pico SD Inpaint", "task": "image",' +
+      ' "family": "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-inpaint",' +
+      ' "files": ["model_index.json"]}], "sizes": ' + SdSizes + '},' +
+      '{"id": "pico-sd-euler-a", "name": "Pico SD Euler a", "task": "image",' +
+      ' "family": "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-euler-a",' +
+      ' "files": ["model_index.json"]}], "sizes": ' + SdSizes + '},' +
       '{"id": "absent-sd", "name": "Absent SD", "task": "image", "family":' +
       ' "stable-diffusion", "description": "d", "recommended": false,' +
       ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
@@ -9545,6 +10576,197 @@ function RunWebUISelfTest(): integer;
         end;
       end;
 
+      function MaskField(const Id: string): string;
+      begin
+        Result := '"mask_upload": "' + Id + '"';
+      end;
+
+      // The last output against its input: "<marked pixels> marked, <changed>
+      // changed, <changed> outside", the last two of the marked and the others.
+      function PartOfOutput(): string;
+      var
+        Pictures: array[0..2] of TFPMemoryImage;
+        PicturePos, X, Y, MarkedCount, ChangedCount, OutsideCount: integer;
+        Id: string;
+        IsChanged: boolean;
+      begin
+        Result := '';
+        if Server.OutputOfJob() = nil then exit;
+        Id := Server.OutputOfJob().Get('id', '');
+        MarkedCount := 0;
+        ChangedCount := 0;
+        OutsideCount := 0;
+        for PicturePos := 0 to 2 do
+          Pictures[PicturePos] := TFPMemoryImage.Create(0, 0);
+        try
+          Pictures[0].LoadFromFile(ImageDir + Id + '.png');
+          Pictures[1].LoadFromFile(ImageDir + Id + '.input.png');
+          Pictures[2].LoadFromFile(ImageDir + Id + '.mask.png');
+          for Y := 0 to Pictures[2].Height - 1 do
+            for X := 0 to Pictures[2].Width - 1 do
+            begin
+              IsChanged := Pictures[0].Colors[X, Y] <> Pictures[1].Colors[X, Y];
+              if Pictures[2].Colors[X, Y].Red > $8000 then
+              begin
+                Inc(MarkedCount);
+                Inc(ChangedCount, Ord(IsChanged));
+              end
+              else Inc(OutsideCount, Ord(IsChanged));
+            end;
+        finally
+          for PicturePos := 0 to 2 do Pictures[PicturePos].Free;
+        end;
+        Result := Format('%d marked, %d changed, %d outside', [MarkedCount,
+          ChangedCount, OutsideCount]);
+      end;
+
+      // PartOfOutput of a W x H picture with that MaskPng, and "by the prompt"
+      // when another prompt draws other pixels: the sampler saw the mask.
+      function StrokePart(W, H, Left, Top, Right, Bottom: integer): string;
+      var
+        RequestBody, StrokeBytes: string;
+
+        function MakeStroke(const Prompt: string): boolean;
+        begin
+          RequestBody := StringReplace(StartBody('"strength": 1, ' + UploadField(
+            Server.PostUpload(SamplePng(W, H, false))) + ', ' + MaskField(
+            Server.PostUpload(MaskPng(W, H, Left, Top, Right, Bottom)))),
+            'a red cat', Prompt, []);
+          Result := GenerateImage(RequestBody, 'done');
+        end;
+
+      begin
+        if not MakeStroke('a red cat') then Exit(Phases);
+        Result := PartOfOutput();
+        StrokeBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+        if MakeStroke('a blue house on a hill') and (StrokeBytes <> '') and
+          (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> StrokeBytes)
+          then Result := Result + ', by the prompt';
+      end;
+
+      // "mask_upload": the refusals, the pixels changed and kept, thin strokes,
+      // the steps of each sampler, Stop, the saved files used again.
+      procedure MaskChecks();
+      var
+        MaskId, OffCropId, SmallId, Id, PartBytes, StepCounts, Part: string;
+        SamplerId, StrengthText: string;
+        AreStepsRight: boolean;
+      begin
+        UploadId := Server.PostUpload(SamplePng(48, 16, false));
+        // Columns 20 to 27 are 4 to 11 of the centred 16 x 16 part.
+        MaskId := Server.PostUpload(MaskPng(48, 16, 20, 4, 27, 9));
+        OffCropId := Server.PostUpload(MaskPng(48, 16, 0, 0, 15, 15));
+        SmallId := Server.PostUpload(MaskPng(16, 16, 0, 0, 15, 15));
+        ErrorCodes := Server.Refusal('/api/image', StartBody(MaskField(MaskId))) +
+          ', ' + Server.Refusal('/api/image', '{"prompt": "x", "model":' +
+          ' "pico-qwen", ' + UploadField(UploadId) + ', ' + MaskField(MaskId) +
+          '}') + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(SmallId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(OffCropId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField('nope'))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) + ', ' +
+          MaskField(UploadId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "mask_upload": 5')) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "karras_sigmas": true, ' + MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField(UploadId) +
+          ', "highres_fix": {"scale": 2}, ' + MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody(UploadField('nope') + ', ' +
+          MaskField(MaskId))) + ', ' +
+          Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+          ' "id": "20200101-000000-000"}, ' + MaskField(MaskId)));
+        Check((ErrorCodes = '400 mask_without_image, 400 mask_not_offered, 400' +
+          ' mask_size_mismatch, 400 mask_empty, 404 mask_unknown, 400' +
+          ' mask_invalid, 400 mask_invalid, 400 karras_sigmas_unused, 400' +
+          ' start_image_highres_fix, 404 upload_unknown, 404 source_unknown')
+          and IsWaiting(UploadId) and IsWaiting(MaskId) and
+          IsWaiting(OffCropId) and IsWaiting(SmallId), 'image: the refusals of' +
+          ' a mask, also of one the centred crop cuts off, leave the picture' +
+          ' and the mask waiting: ' + ErrorCodes);
+        Uploads.Discard(OffCropId);
+        Uploads.Discard(SmallId);
+
+        IsDone := GenerateImage(StartBody(UploadField(UploadId) + ', ' +
+          MaskField(MaskId)), 'done');
+        Output := Server.OutputOfJob();
+        if not (IsDone and (Output <> nil)) then
+        begin
+          Check(false, 'image: a mask makes an image: ' + Phases);
+          exit;
+        end;
+        Id := Output.Get('id', '');
+        PartBytes := ServedPng(Output, PngWidth, PngHeight);
+        Part := PartOfOutput();
+        Check((Part = '48 marked, 48 changed, 0 outside') and
+          (InputPixel(0, 1) = '16x16 91,103,16'), 'image: a mask changes the' +
+          ' marked pixels, and every other pixel is the input''s: ' + Part);
+        Check((Output.Get('mask_url', '') = '/files/image/' + Id + '.mask.png')
+          and Output.Objects['settings'].Get('mask', false) and
+          not Output.Objects['settings'].Get('karras_sigmas', true) and
+          (Output.Objects['settings'].Find('_mask_file') = nil) and
+          (Output.Objects['info'].Get('sampler', '') = 'dpm++2m') and
+          not Output.Objects['info'].Get('karras_sigmas', true) and
+          not IsWaiting(UploadId) and not IsWaiting(MaskId), 'image: the record' +
+          ' of a mask has mask_url, "mask" and the default Karras schedule' +
+          ' turned off; both uploads are gone: ' + Output.AsJSON);
+        IsDone := GenerateImage(StartBody(UploadField(Server.PostUpload(
+          FileBytes(ImageDir + Id + '.input.png'))) + ', ' + MaskField(
+          Server.PostUpload(FileBytes(ImageDir + Id + '.mask.png')))), 'done');
+        Check(IsDone and (PartBytes <> '') and (ServedPng(Server.OutputOfJob(),
+          PngWidth, PngHeight) = PartBytes), 'image: the saved input and mask,' +
+          ' sent again, make the same PNG bytes ' + Phases);
+
+        // Pixel (5, 5) of the image: not the first pixel of its latent cell.
+        Part := StrokePart(16, 16, 5, 5, 5, 5);
+        // Column (200 - 120) * 16 div 240 = 5, rows 2 to 13.
+        Part := Part + '; ' + StrokePart(480, 240, 200, 30, 201, 209);
+        Check(Part = '1 marked, 1 changed, 0 outside, by the prompt; 12 marked,' +
+          ' 12 changed, 0 outside, by the prompt', 'image: one marked pixel, and' +
+          ' a 2-pixel stroke on a 480 x 240 picture, are redrawn by the' +
+          ' prompt: ' + Part);
+
+        StepCounts := '';
+        AreStepsRight := true;
+        for SamplerId in csWebUIOfferedSamplerIds do
+          for StrengthText in TStringArray.Create('0.5', '1') do
+          begin
+            IsDone := GenerateImage(StartBody('"sampler": "' + SamplerId +
+              '", "strength": ' + StrengthText + ', "output": {"kind": "image",' +
+              ' "id": "' + PlainId + '"}, ' + MaskField(Server.PostUpload(
+              MaskPng(16, 16, 4, 4, 9, 9)))), 'done');
+            AreStepsRight := AreStepsRight and IsDone and
+              (Pos(' 0 outside', PartOfOutput()) > 0) and
+              (Server.JobObject.Get('step_count', 0) =
+              Server.OutputOfJob().Objects['info'].Get('step_count', -1));
+            if IsDone then
+              StepCounts := StepCounts + Format(' %s at %s: %d of %d', [SamplerId,
+                StrengthText, Server.OutputOfJob().Objects['info'].Get(
+                'step_count', -1), Server.JobObject.Get('step_count', 0)]);
+          end;
+        Check(AreStepsRight, 'image: with a mask each sampler runs the steps' +
+          ' the job shows:' + StepCounts);
+
+        UploadId := Server.PostUpload(SamplePng(20, 30, false));
+        MaskId := Server.PostUpload(MaskPng(20, 30, 8, 8, 12, 20));
+        IsDone := WatchImage(StartBody('"strength": 1, ' + UploadField(UploadId) +
+          ', ' + MaskField(MaskId)), 'Step 2', 'cancelled');
+        Check(IsDone and (Server.OutputOfJob() = nil) and
+          not IsWaiting(UploadId) and not IsWaiting(MaskId) and
+          (FilesIn(ImageDir, '.tmp') = ''), 'image: Stop with a mask leaves no' +
+          ' file, and both uploads are gone:' + Details);
+        IsDone := GenerateImage(csPlainRequest, 'done') and (ServedPng(
+          Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes) and
+          GenerateImage(StartRequest, 'done');
+        Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
+          StartBytes) and (Server.OutputOfJob().Find('mask_url') = nil),
+          'image: a plain image and a start image have identical PNG bytes' +
+          ' before and after images with a mask ' + Phases);
+      end;
+
     begin
       UploadId := Server.PostUpload(SamplePng(48, 16, false));
       ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x", "model":' +
@@ -9659,6 +10881,61 @@ function RunWebUISelfTest(): integer;
         Server.OutputOfJob().Objects['info'].Get('step_count', -1)) and
         (Pos('16x16 ', InputPixel(0, 0)) = 1), 'image: a start image with PNDM,' +
         ' from a picture smaller than the output ' + Phases);
+      MaskChecks();
+    end;
+
+    // The same seed gives the same PNG bytes from the first image after a load
+    // on, also after another size and after the high res fix.
+    procedure SeedRepeatChecks(const Model: string; WithPicture, WithMask,
+      WithHighResFix: boolean);
+    var
+      RepeatFailures, SeedBytes: string;
+
+      // The PNG at Width x 16 from freshly uploaded sources; '' when it failed.
+      function SeedImage(Width: integer): string;
+      var
+        Fields: string;
+      begin
+        Result := '';
+        Fields := '';
+        if WithPicture then Fields := ', "strength": 0.8, "upload": "' +
+          Server.PostUpload(SamplePng(Width, 16, false)) + '"';
+        if WithMask then Fields := Fields + ', "mask_upload": "' +
+          Server.PostUpload(MaskPng(Width, 16, 4, 4, 11, 11)) + '"';
+        if GenerateImage('{"prompt": "a red cat", "model": "' + Model + '",' +
+          ' "steps": 4, "seed": 7, "width": ' + IntToStr(Width) +
+          ', "height": 16' + Fields + '}', 'done') then
+          Result := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      end;
+
+      procedure Compare(const Moment: string);
+      begin
+        if SeedImage(16) <> SeedBytes then
+          RepeatFailures := RepeatFailures + ' ' + Moment + ';';
+      end;
+
+    begin
+      // Without this the kept tokenizer and UNet hide the first image's draws.
+      IsDone := Server.WaitJob(Server.Submit('/api/unload', ''), 'done', 10000);
+      RepeatFailures := '';
+      SeedBytes := SeedImage(16);
+      IsDone := IsDone and (Pos('"Loaded ', Phases) > 0) and (SeedBytes <> '');
+      Compare('the second image');
+      if SeedImage(32) = '' then
+        RepeatFailures := RepeatFailures + ' the 32 x 16 image;';
+      Compare('after another size');
+      if WithHighResFix then
+      begin
+        if not GenerateImage('{"prompt": "a red cat", "model": "' + Model +
+          '", "steps": 4, "seed": 7, "highres_fix": {"scale": 2}}', 'done') then
+          RepeatFailures := RepeatFailures + ' the high res fix;';
+        Compare('after the high res fix');
+      end;
+      Check(IsDone and (RepeatFailures = ''), Format('image: %s, picture %s,' +
+        ' mask %s: the first image after a load and the later ones with its' +
+        ' seed have identical PNG bytes; failed:%s %s', [Model,
+        BoolToStr(WithPicture, 'yes', 'no'), BoolToStr(WithMask, 'yes', 'no'),
+        RepeatFailures, Phases]));
     end;
 
   begin
@@ -9686,6 +10963,14 @@ function RunWebUISelfTest(): integer;
       ' "beta_schedule": "scaled_linear", "beta_start": 0.00085,' +
       ' "num_train_timesteps": 1000, "prediction_type": "epsilon",' +
       ' "steps_offset": 1, "timestep_spacing": "leading"}');
+    CopyFixtureTree(FixtureDir + 'tiny_sd15_inpaint', ExtractFileDir(
+      HubLocalPath('test/pico-sd-inpaint', 'model_index.json')));
+    // The model's own scheduler Euler a draws noise each step.
+    Body := ExtractFileDir(HubLocalPath('test/pico-sd-euler-a',
+      'model_index.json'));
+    CopyFixtureTree(FixtureDir + 'tiny_sd15', Body);
+    CopyFixture(FixtureDir + 'tiny_sd15_ip2p/scheduler/scheduler_config.json',
+      Body + '/scheduler/scheduler_config.json');
     CopyFixtureTree(FixtureDir + 'tiny_qwenimage21', QwenDir);
     // Test seam: the pico Qwen-Image has no word list; a WordPiece one whose
     // 255 ids fit its 300-id text encoder stands in for Qwen's BPE tokenizer.
@@ -9805,11 +11090,11 @@ function RunWebUISelfTest(): integer;
         ' [1.5000000000000000E+000, 2.0000000000000000E+000], "scale_max" :' +
         ' 4.0000000000000000E+000 }, "start_image" : { "strength_default" :' +
         ' 5.9999999999999998E-001, "input_pixels_max" : 4194304,' +
-        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432 },' +
-        ' "samplers" :', Body) > 0,
+        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432, "mask" :' +
+        ' true }, "samplers" :', Body) > 0,
         'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
         ' 4 through the API) with no pixel limit of its own, and a picture to' +
-        ' start from: ' + Body);
+        ' start from, also with a mask: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
@@ -10384,6 +11669,14 @@ function RunWebUISelfTest(): integer;
         'image: the next request loads Stable Diffusion again, built at its own' +
         ' size 32 x 16 (no second build), and makes the same image (identical' +
         ' PNG bytes) ' + Phases);
+
+      SeedRepeatChecks('pico-sd', false, false, true);
+      SeedRepeatChecks('pico-sd', true, false, true);
+      SeedRepeatChecks('pico-sd', true, true, true);
+      SeedRepeatChecks('pico-sd-inpaint', true, true, false);
+      SeedRepeatChecks('pico-sd-euler-a', false, false, true);
+      SeedRepeatChecks('pico-sd-euler-a', true, false, true);
+      SeedRepeatChecks('pico-sd-euler-a', true, true, true);
     finally
       Server.Free;
       Uploads.Free;
@@ -11146,10 +12439,12 @@ function RunWebUISelfTest(): integer;
         ' "20200101-000000-000"}}') + '|' + Server.Refusal(csWebUIImageEditPath,
         '{"prompt": "x", "steps": 1, "upload": "' + UploadId + '"}') + '|' +
         Server.Refusal(csWebUIImageEditPath, '{"prompt": "x", "upload": "' +
-        TallId + '"}');
+        TallId + '"}') + '|' + Server.Refusal(csWebUIImageEditPath,
+        '{"prompt": "x", "upload": "' + UploadId + '", "mask_upload": "' +
+        UploadId + '"}');
       Check((ErrorText = '400 source_missing|400 prompt_empty|400 wrong_model|' +
         '404 upload_unknown|404 source_unknown|400 steps_out_of_range|400' +
-        ' image_shape_not_supported') and not UploadGone(UploadId) and
+        ' image_shape_not_supported|400 mask_not_offered') and not UploadGone(UploadId) and
         UploadGone(TallId), 'image edit: the refusals, an upload refused before' +
         ' its take stays, a 4096 x 1 upload refused after it is deleted: ' +
         ErrorText);
@@ -14846,6 +16141,188 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Folder uploads of a dataset and of a model over HTTP: the position after
+  // each chunk, repeated and misplaced chunks, damaged files and both cancels.
+  procedure FolderUploadChecks(const ClientDir: string);
+  const
+    csDatasets = '/api/dataset-imports';
+    csModels = '/api/model-imports';
+    csTextFiles = '[{"name":"a.txt","size":6},{"name":"b.txt","size":4}]';
+    csConfig = '{"model_type":"llama"}';
+    csBadConfig = '{"model_type":"other"}';
+  var
+    TempRoot, Id, SecondId, Answer, PartialFile, FinishedFolder: string;
+    Store: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+
+    // "<code>" and what the reply says: error code, position, item name.
+    function Summary(const ReplyText: string): string;
+    var
+      Reply, Upload: TJSONObject;
+    begin
+      Result := IntToStr(Server.Code);
+      Reply := ParseJSONObject(ReplyText);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+      if Reply.Find('upload') is TJSONObject then
+      begin
+        Upload := Reply.Objects['upload'];
+        Result := Result + ' ' + Upload.Get('state', '');
+        if Upload.Find('offset') <> nil then
+          Result := Result + Format(' %d:%d', [Upload.Get('index', -1), Upload.Get('offset', -1)]);
+      end;
+      if Reply.Find('received') <> nil then Result := Result + ' received';
+      if Reply.Find('deleted') <> nil then Result := Result + ' deleted';
+      if Reply.Find('dataset') is TJSONObject then
+        Result := Result + ' dataset ' + Reply.Objects['dataset'].Get('name', '');
+      if Reply.Find('checkpoint') is TJSONObject then
+        Result := Result + ' checkpoint ' + Reply.Objects['checkpoint'].Get('name', '');
+      Reply.Free;
+    end;
+
+    function StartUpload(const Route, Name, Files: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('POST', Route, '{"name":"' + Name +
+        '","kind":"text","files":' + Files + '}'));
+      if (Reply <> nil) and (Reply.Find('upload') is TJSONObject) then
+        Result := Reply.Objects['upload'].Get('id', '');
+      Reply.Free;
+    end;
+
+    function Send(const Route, UploadId: string; Index, Offset: integer;
+      const Bytes: string): string;
+    var
+      Headers: string;
+    begin
+      Result := HttpCallWithHeaders('POST', Format('%s%s/%s?index=%d&offset=%d',
+        [Server.BaseURL, Route, UploadId, Index, Offset]), Bytes,
+        ['Content-Type: application/octet-stream'], Server.Code, Headers);
+      Result := Summary(Result);
+    end;
+
+    function State(const Route, UploadId: string): string;
+    begin
+      Result := Summary(Server.Call('GET', Route + '/' + UploadId, ''));
+    end;
+
+    function Cancel(const Route, UploadId, Query: string): string;
+    begin
+      Result := Summary(Server.Call('DELETE', Route + '/' + UploadId + Query, ''));
+    end;
+
+    function ModelFiles(const Config: string): string;
+    begin
+      Result := Format('[{"name":"config.json","size":%d},' +
+        '{"name":"tokenizer.json","size":2},{"name":"model.safetensors","size":8}]',
+        [Length(Config)]);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-folder-uploads-%d', [GetProcessID()]);
+    RemoveFolderTree(TempRoot);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'added-models.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, nil, Catalogue));
+      Server.Start('image');
+
+      Id := StartUpload(csDatasets, 'Letters', csTextFiles);
+      Answer := State(csDatasets, Id) + ',' + Send(csDatasets, Id, 0, 0, 'abc') +
+        ',' + State(csDatasets, Id);
+      Check((Id <> '') and (Answer = '200 receiving 0:0,200 received,200 receiving 0:3'),
+        'folder uploads: the server tells the position after a chunk: ' + Answer);
+      Answer := Send(csDatasets, Id, 0, 0, 'xyz') + ',' + Send(csDatasets, Id, 1, 0,
+        'xyz') + ',' + State(csDatasets, Id);
+      PartialFile := DatasetImportsRoot(TempRoot) + PathDelim + 'upload.partial' +
+        PathDelim + '0.txt';
+      Check((Answer = '409 upload_position,409 upload_position,200 receiving 0:3')
+        and (FileBytes(PartialFile) = 'abc'),
+        'folder uploads: a chunk at the wrong position changes nothing: ' + Answer);
+
+      SaveBytes(PartialFile, 'a');
+      Answer := Send(csDatasets, Id, 0, 3, 'def');
+      DeleteFile(PartialFile);
+      CreateDir(PartialFile);
+      Answer := Answer + ',' + Send(csDatasets, Id, 0, 3, 'def') + ',' +
+        State(csDatasets, Id);
+      RemoveDir(PartialFile);
+      Check(Answer = '400 dataset_import_invalid,500 dataset_not_saved,200 receiving 0:3',
+        'folder uploads: a shorter file and a failed write are errors and keep' +
+        ' the upload: ' + Answer);
+      SaveBytes(PartialFile, 'abc-half a chunk');
+      Answer := Send(csDatasets, Id, 0, 3, 'de') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 received,200 receiving 0:5') and
+        (FileBytes(PartialFile) = 'abcde'),
+        'folder uploads: the next chunk cuts a longer partial file back: ' + Answer);
+
+      Answer := Send(csDatasets, Id, 0, 5, 'f') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij');
+      FinishedFolder := DatasetImportsRoot(TempRoot) + PathDelim + Id + PathDelim;
+      Check((Answer = '200 received,200 receiving 1:0,200 dataset Letters,' +
+        '200 finished dataset Letters,200 dataset Letters') and
+        (FileBytes(FinishedFolder + '0.txt') = 'abcdef') and
+        (FileBytes(FinishedFolder + '1.txt') = 'ghij'),
+        'folder uploads: a finished upload answers its dataset to a query and' +
+        ' to a repeated last chunk: ' + Answer);
+
+      SecondId := StartUpload(csDatasets, 'Second', csTextFiles);
+      Answer := Cancel(csDatasets, Id, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        Send(csDatasets, SecondId, 0, 0, 'abc');
+      Check((Answer = '409 upload_finished,200 receiving 0:0,200 deleted,' +
+        '404 upload_unknown,404 upload_unknown,404 upload_unknown') and
+        FileExists(FinishedFolder + '0.txt') and not DirectoryExists(
+        ExtractFileDir(PartialFile)), 'folder uploads: the unfinished-only cancel' +
+        ' removes the active upload and leaves a finished dataset: ' + Answer);
+      SecondId := StartUpload(csDatasets, 'Third', csTextFiles);
+      Answer := Cancel(csDatasets, SecondId, '') + ',' + State(csDatasets, SecondId) +
+        ',' + Cancel(csDatasets, Id, '') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 deleted,404 upload_unknown,200 deleted,404 upload_unknown')
+        and not DirectoryExists(FinishedFolder), 'folder uploads: a plain DELETE' +
+        ' removes an active upload and a finished dataset: ' + Answer);
+
+      Id := StartUpload(csModels, 'Model', ModelFiles(csConfig));
+      Answer := Send(csModels, Id, 0, 0, csConfig) + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 0, 0, csConfig) + ',' + Send(csModels, Id, 1, 0, '{}') +
+        ',' + Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 2, 0, '12345678') + ',' +
+        Cancel(csModels, Id, '?unfinished=1') + ',' + State(csModels, '');
+      Check((Answer = '200 received,200 receiving 1:0,409 upload_position,200 received,' +
+        '200 checkpoint Model,200 finished checkpoint Model,200 checkpoint Model,' +
+        '409 upload_finished,404 upload_unknown') and FileExists(TempRoot + PathDelim +
+        'model-uploads' + PathDelim + Id + PathDelim + 'config.json'),
+        'folder uploads: a model upload has the same position, repeat and cancel: ' +
+        Answer);
+      Id := StartUpload(csModels, 'Wrong', ModelFiles(csBadConfig));
+      Send(csModels, Id, 0, 0, csBadConfig);
+      Send(csModels, Id, 1, 0, '{}');
+      Answer := Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id);
+      Check((Answer = '400 model_import_invalid,404 upload_unknown') and
+        not DirectoryExists(TempRoot + PathDelim + 'model-uploads' + PathDelim +
+        'upload.partial'), 'folder uploads: a refused model ends its upload: ' + Answer);
+    finally
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
   // one epoch and before the first, the trained entry's rules, a restart;
   // then POST /api/classify with the trained classifiers.
@@ -18258,6 +19735,14 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // True when section Name is to run.
+  function IsAsked(const Name: string): boolean;
+  begin
+    if not IsStringInList(Name, csWebUISelfTestSections) then
+      Check(false, 'csWebUISelfTestSections lists the section ' + Name);
+    Result := (Length(Sections) = 0) or IsStringInList(Name, Sections);
+  end;
+
 var
   ClientDir: string;
 begin
@@ -18268,42 +19753,47 @@ begin
     ClientDir := WebUIDefaultClientDir();
     Check(ClientDir <> '', 'client folder found below the current or the' +
       ' program''s folder: ' + ClientDir);
-    OptionChecks(ClientDir);
-    if ClientDir <> '' then PathChecks(ClientDir);
-    ContentTypeChecks();
-    JobChecks();
-    SlotChecks();
-    if ClientDir <> '' then LoopbackChecks(ClientDir);
-    CatalogueChecks();
-    if ClientDir <> '' then CatalogueFolderChecks(ClientDir);
-    if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
-    if ClientDir <> '' then AddedModelsChecks(ClientDir);
-    if ClientDir <> '' then EngineSettingsChecks(ClientDir);
-    if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
-    if ClientDir <> '' then CoderChecks(ClientDir);
-    OutputStoreChecks();
-    KeptOutputChecks();
-    GenerateJobChecks();
-    if ClientDir <> '' then SpeechChecks(ClientDir);
-    if ClientDir <> '' then MusicChecks(ClientDir);
-    if ClientDir <> '' then SynthChecks(ClientDir);
-    if ClientDir <> '' then SynthStudioChecks(ClientDir);
-    if ClientDir <> '' then FfmpegChecks(ClientDir);
-    if ClientDir <> '' then VideoChecks(ClientDir);
-    if ClientDir <> '' then ImageChecks(ClientDir);
-    if ClientDir <> '' then UploadChecks(ClientDir);
-    if ClientDir <> '' then UpscaleChecks(ClientDir);
-    if ClientDir <> '' then ImageEditChecks(ClientDir);
-    WhisperPartStartsChecks();
-    SubtitleTextChecks();
-    if ClientDir <> '' then TranscribeChecks(ClientDir);
-    if ClientDir <> '' then CutoutChecks(ClientDir);
-    if ClientDir <> '' then DatasetChecks(ClientDir);
-    if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
-    if ClientDir <> '' then HubDatasetChecks(ClientDir);
+    if IsAsked('options') then OptionChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('paths') then PathChecks(ClientDir);
+    if IsAsked('content-types') then ContentTypeChecks();
+    if IsAsked('jobs') then JobChecks();
+    if IsAsked('slot') then SlotChecks();
+    if (ClientDir <> '') and IsAsked('server') then LoopbackChecks(ClientDir);
+    if IsAsked('catalogue') then CatalogueChecks();
+    if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('models') then CheckpointLoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('added-models') then AddedModelsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('settings') then EngineSettingsChecks(ClientDir);
+    if IsAsked('chat') then AnswerFormatChecks();
+    if (ClientDir <> '') and IsAsked('chat') then ChatLoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('coder') then CoderChecks(ClientDir);
+    if IsAsked('outputs') then OutputStoreChecks();
+    if IsAsked('kept-outputs') then KeptOutputChecks();
+    if IsAsked('generate') then GenerateJobChecks();
+    if IsAsked('speech') then SpeechSeriesChecks();
+    if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('music') then MusicChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('synth') then SynthChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('studio') then SynthStudioChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('ffmpeg') then FfmpegChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('video') then VideoChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('image') then ImageChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('uploads') then UploadChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('upscale') then UpscaleChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('image-edit') then ImageEditChecks(ClientDir);
+    if IsAsked('whisper-parts') then WhisperPartStartsChecks();
+    if IsAsked('subtitles') then SubtitleTextChecks();
+    if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
+  if Length(Sections) > 0 then
+    WriteLn('SECTIONS: only ', string.Join(', ', Sections));
   if Skips > 0 then
     WriteLn('SKIPPED: ', Skips, ' check(s) this platform cannot run');
   if Failures = 0 then WriteLn('SELFTEST OK')

@@ -441,7 +441,6 @@ type
     function ExportFile(RequestObject: TJSONObject): TJSONObject;
     // GET download: a file of the session's exports, saved by the browser.
     procedure SendExport(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
-    function IsStopping(): boolean;
     // POST variations (app.make_variations): a batch written, its first task in the compute lane.
     function StartVariations(RequestObject: TJSONObject): TJSONObject;
     // The batch's next task (renders first, then checks), or its end. Caller holds FRenderLock.
@@ -4969,11 +4968,6 @@ begin
   Result := Refused(500, 'export_not_saved', 'The file could not be kept in ' +
     ExtractFilePath(Target) + CauseText + '. Check that the data folder is writable and' +
     ' has room, then save again.');
-end;
-
-function TWebUISynthStudioFeature.IsStopping(): boolean;
-begin
-  Result := (Handler <> nil) and Handler.StopRequested();
 end;
 
 function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONObject;

@@ -534,7 +534,11 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name.
+rest after `_` the name. `TWebUISpeechFeature.JoinSeries` serves
+`POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
+opens the WAV of every part before it copies, so the cap can delete a part
+meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
 `POST /api/music`; `CheckMusicRequest` holds the checks and
@@ -717,7 +721,18 @@ strip cannot grow to a huge picture, and lays it over white
 `GenerateFromImage` (Stable Diffusion; the base class raises) sets a
 `TStableDiffusionImg2Img` as the library pipeline's `Conditioner` for this
 image only. The pipeline gets the steps asked, the progress counts the steps
-that run (`PlannedStepCount`). The image source
+that run (`PlannedStepCount`). With `mask_upload` the same job calls
+`GenerateInpaint` instead, which sets a `TStableDiffusionInpainter`.
+The pipeline class seeds the picture's sample noise (`SetSampleNoise`) and,
+at the first denoise phase, the step noise itself, because the tokenizer load
+and the UNet build also draw from the global `RandSeed`.
+`TWebUIImageFeature.CheckRequest` first checks the source (`IsCheckOnly`) and
+the mask (`CheckMask`, which decodes and fits it) and only then takes both
+uploads. `FitMask` and `FitStartImage` share the crop rectangle
+(`CentredCrop`). The library reads one pixel per latent cell, so
+`GenerateInpaint` marks every cell with a marked pixel whole; the job then
+restores the unmarked pixels with the exact mask (`PasteInpaintCrop`). It
+keeps the fitted mask as the `mask` companion. The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`

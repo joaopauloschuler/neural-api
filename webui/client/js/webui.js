@@ -1009,6 +1009,123 @@
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
+  // ------------------------------------------------------------ folder uploads
+
+  var CHUNK_TIMEOUT_MS = 150000;   // above the 120 s the server gives one chunk
+  // Together longer than the 120 s a dropped chunk can hold the server's one body slot.
+  var UPLOAD_RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000, 30000];
+
+  function isUploadRetryable(problem) {
+    return [0, 408, 502, 503, 504].indexOf(problem.status) >= 0 || problem.code === 'upload_position' ||
+      (problem.status === 429 && problem.code === 'busy');
+  }
+
+  // Resolves after the time, or at once when the signal aborts.
+  function waitOrAbort(milliseconds, signal) {
+    return new Promise(function (resolve) {
+      function finish() {
+        window.clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      var timer = window.setTimeout(finish, milliseconds);
+      signal.addEventListener('abort', finish);
+      if (signal.aborted) {
+        finish();
+      }
+    });
+  }
+
+  // A file changed or removed since it was chosen also fails as lost contact; sending it again cannot help.
+  async function requireReadable(file) {
+    try {
+      await file.slice(0, 1).arrayBuffer();
+    } catch (problem) {
+      throw new Error('The browser cannot read "' + file.name + '" any more. Choose the folder again.');
+    }
+  }
+
+  // Resolves the server's last reply, or null once isStopped(). After a failed chunk it
+  // continues from the position the server gives.
+  async function sendFolder(target, folder, chunkBytes, signal, isStopped, showStatus) {
+    var index = 0;
+    var offset = 0;
+    var retryCount = 0;
+    var isPositionKnown = true;
+    while (!isStopped()) {
+      try {
+        if (!isPositionKnown) {
+          var state = await webui.api.get(target, { signal: signal });
+          if (state.upload.state === 'finished') {
+            return state;
+          }
+          if (state.upload.index > index || (state.upload.index === index && state.upload.offset > offset)) {
+            retryCount = 0;   // the server had accepted the chunk; only its reply was lost
+          }
+          index = state.upload.index;
+          offset = state.upload.offset;
+          isPositionKnown = true;
+        }
+        var file = folder[index];
+        if (!retryCount) {
+          showStatus('Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
+            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size));
+        }
+        var chunk = file.slice(offset, offset + chunkBytes);
+        var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
+          { signal: signal, timeoutMs: CHUNK_TIMEOUT_MS });
+        if (reply.dataset || reply.checkpoint) {
+          return reply;
+        }
+        retryCount = 0;
+        offset += chunk.size;
+        if (offset >= file.size) {
+          index += 1;
+          offset = 0;
+        }
+      } catch (problem) {
+        if (isStopped()) {
+          break;
+        }
+        if (!isUploadRetryable(problem) || retryCount === UPLOAD_RETRY_WAITS_MS.length) {
+          throw problem;
+        }
+        if (problem.status === 0) {
+          await requireReadable(folder[index]);
+        }
+        if (isStopped()) {
+          break;
+        }
+        isPositionKnown = false;
+        retryCount += 1;
+        showStatus('Lost contact. Trying again (' + retryCount + ' of ' + UPLOAD_RETRY_WAITS_MS.length + ')…');
+        await waitOrAbort(UPLOAD_RETRY_WAITS_MS[retryCount - 1], signal);
+      }
+    }
+    return null;
+  }
+
+  // A plain DELETE would also remove an upload that has finished.
+  function unfinishedOnly(target) {
+    return target + '?unfinished=1';
+  }
+
+  // Resolves null, or the saved dataset or model when the upload had already finished.
+  async function cancelFolderUpload(target) {
+    try {
+      await webui.api.del(unfinishedOnly(target));
+    } catch (problem) {
+      if (problem.code === 'upload_finished') {
+        return webui.api.get(target).catch(function () { throw problem; });
+      }
+      if (problem.code !== 'upload_unknown') {
+        throw problem;
+      }
+    }
+    return null;
+  }
+
+  // Resolves the reply with the new dataset or checkpoint, also when Stop came too late; null when stopped.
   webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent, guard) {
     body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
     var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
@@ -1018,7 +1135,7 @@
     function cancelOnLeave() {
       operation.cancelled = true;
       operation.controller.abort();
-      operation.cleanup = window.fetch(target, {
+      operation.cleanup = window.fetch(unfinishedOnly(target), {
         method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
       }).catch(function () {});
     }
@@ -1029,42 +1146,31 @@
     }
     window.addEventListener('pagehide', cancelOnLeave);
     setSending(true);
-    var complete = false;
-    var failed = false;
+    var reply = null;
+    var failure = null;
     try {
-      for (var index = 0; index < folder.length; index += 1) {
-        var file = folder[index];
-        for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
-          if (!isCurrent() || operation.cancelled) {
-            return;
-          }
-          status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
-            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
-          var chunk = file.slice(offset, offset + upload.chunk_bytes);
-          var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
-            { signal: operation.controller.signal, timeoutMs: 0 });
-          complete = Boolean(reply.dataset || reply.checkpoint);
-        }
-      }
+      reply = await sendFolder(target, folder, upload.chunk_bytes, operation.controller.signal, function () {
+        return operation.cancelled || !isCurrent();
+      }, function (text) { status.textContent = text; });
     } catch (problem) {
-      if (!problem.isAborted) {
-        failed = true;
-        throw problem;
+      failure = problem;
+    }
+    window.removeEventListener('pagehide', cancelOnLeave);
+    setSending(false);
+    if (reply) {
+      return reply;
+    }
+    await operation.cleanup;
+    try {
+      reply = await cancelFolderUpload(target);
+    } catch (cleanupError) {
+      // The reason of the failed upload matters more, unless the upload is saved after all.
+      if (!failure || cleanupError.code === 'upload_finished') {
+        throw cleanupError;
       }
-      return;
-    } finally {
-      window.removeEventListener('pagehide', cancelOnLeave);
-      setSending(false);
-      if (!complete) {
-        // The server may already have cleared a failed upload. Preserve its validation error.
-        try {
-          await (operation.cleanup || webui.api.del(target));
-        } catch (cleanupError) {
-          if (!failed) {
-            throw cleanupError;
-          }
-        }
-      }
+    }
+    if (!reply && failure) {
+      throw failure;
     }
     return reply;
   };

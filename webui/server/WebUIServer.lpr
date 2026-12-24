@@ -148,7 +148,7 @@ begin
   Args.Free;
   if Opt.SelfTest then
   begin
-    if RunWebUISelfTest() > 0 then Halt(1);
+    if RunWebUISelfTest(Opt.SelfTestSections) > 0 then Halt(1);
     Halt(0);
   end;
   if Opt.ShowHelp then

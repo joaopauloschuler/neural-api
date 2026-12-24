@@ -36,6 +36,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/mask-dialog.js` | The dialog "Change only a part" (`#mask-dialog`) of the Image screen; see "Change only a part" and `docs/CLIENT.md` "Marking dialog" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -446,7 +447,7 @@ instead:
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
 | `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
-| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
+| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress goes on from where it stopped when the server allows it." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
 
 Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,
@@ -508,7 +509,7 @@ screen; the latter goes when the task ends.
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
 | `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
-| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px and from 768 to 991 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer, as does the notice of a cut-off answer. `hidden` while the conversation has no messages, disabled while a reply runs |
+| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px and from 768 to 991 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning, a JSON answer in a code block; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer, as does the notice of a cut-off answer. `hidden` while the conversation has no messages, disabled while a reply runs |
 | `#chat-settings-open`, `#chat-settings` | Settings offcanvas; the button shows only its icon at the widths where Save does |
 | `#chat-scroll` | The scrolling element; keep it scrolled to the end while text streams unless the user scrolled up. At the end it stays there when its size changes or the loading panel grows |
 | `#chat-jump`, `#chat-jump-button`, `#chat-jump-label` | "Jump to latest", or "Follow the answer" while the open conversation's reply streams: a row between the messages and the message box, `hidden` at the end. It goes to the end at once and follows the reply again; then the message box has the focus, on a touch screen `#chat-scroll` (no keyboard opens) |
@@ -517,18 +518,20 @@ screen; the latter goes when the task ends.
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
 | `[data-field="cut-off"]` | The notice above the statistics of an answer that a length limit ended: "Cut off at the longest answer (512 tokens).", "Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message." or, when the limit is not known, "Cut off at a length limit." |
 | "Speak" (`data-action="speak"`) | After Copy on a done or stopped answer that has text besides reasoning, also while another reply runs. Puts the answer in Speak ([Speak](#speak-screen-speak)) without its reasoning and Markdown marks |
-| "Continue the answer" (`data-action="continue"`) | Between Speak and "Continue in a new chat" on the last answer when it was stopped or cut off, except when the conversation is as long as the model can read, the answer has no text besides reasoning, or its reasoning may not have ended. Disabled while a reply runs. Sends the visible message "Continue your answer from where it stopped. Do not repeat what you already wrote."; the unsent text and the cards stay, and the message box gets the focus |
-| "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
+| "Continue the answer" (`data-action="continue"`) | Between Speak and "Continue in a new chat" on the last answer when it was stopped or cut off, except when the answer or the conversation has an answer format, the conversation is as long as the model can read, the answer has no text besides reasoning, or its reasoning may not have ended. Disabled while a reply runs. Sends the visible message "Continue your answer from where it stopped. Do not repeat what you already wrote."; the unsent text and the cards stay, and the message box gets the focus |
+| "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and answer format and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
 | `#chat-undo`, `#chat-undo-text`, `#chat-undo-button` | One line below the messages after Regenerate or Send again: "The earlier answer was replaced. **Bring it back**"; for Send again "The earlier question was replaced. **Bring it back**", "The earlier question and answer were replaced. **Bring them back**" or, with more after the question, "5 messages were removed. **Bring them back**". The button puts back the old question and everything after it, then the line reads "The earlier version is back. **Show the newer one**" and the button exchanges the two again; each exchange is announced and the button keeps the focus. The messages are replaced only when the model has loaded: until then, and when the load fails or is stopped or no model is chosen, they stay, as does an earlier line. Disabled while any reply runs or "Add it again" sends a file. One step per conversation: the next Send or "Continue the answer", a new Regenerate or Send again, a change in another tab, deleting the conversation and leaving the page end it. A copy starts without the line |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed, or the conversation or the chat settings were not saved; after a failed load and a failed save, both sentences). A load that was stopped elsewhere says where to try again: "Press Send again under your question.", "Press Regenerate." or "Press Send again in the message you edited." A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
-| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
+| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer), and choices or fields of the answer format that cannot be sent |
+| `#chat-answer-format-note` | Under the message box while the conversation has an answer format: "Answer format: JSON. Change it in Settings." `hidden` for free text |
 | `#chat-context-use` | Under the message box: "About 6,200 of 8,192 tokens used", rounded to two digits (only a full context shows the limit itself), after the last answer. From 80% in the warning colour with ". The next answer may be cut off. Start a new chat, or edit an earlier message.", which is announced when an answer crosses 80%. During a reply it keeps its text. `hidden` when the last answer has no count (stopped or failed), or another model gave it |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
+`#chat-answer-format` (below),
 `#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
 `#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`
 (label "Longest answer (tokens)"),
@@ -545,7 +548,7 @@ two, their placeholders read "0 (off)", and `#chat-advanced-help` says so in one
 line. Each Advanced box has one short hint (`form-text`, tied by
 `aria-describedby`): top-p, top-k, min-p "Limits choices to the likeliest ones;
 lower is more predictable."; the penalties "Discourage repeated words.".
-The instructions belong to the open conversation; the other settings
+The instructions and the answer format belong to the open conversation; the other settings
 apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
 text), one each per conversation, and `webui.chat.settings.v1`).
@@ -560,10 +563,39 @@ finished, or press Stop in that tab." Deleting several chats skips such a chat:
 chat that is not open, or during an answer here, is refused in the same way,
 and so is "Add it again" ("The picture was not added to the message again.");
 during an answer here the error shows when that answer ends. Rename, Pin,
-the instructions, "Continue in a new chat" and other chats work meanwhile.
+the instructions, the answer format, "Continue in a new chat" and other chats work
+meanwhile.
 When the other tab removed the message or added messages this tab did not show
 yet, the error is "This chat was changed in another tab. Nothing was sent or
 changed here. Look at the chat, then try again."
+
+Answer format, under the instructions:
+
+- `#chat-answer-format`: "Free text" (every new chat), "Yes or No", "One of my
+  choices", "List", "JSON" or "Fields", for every new answer of the conversation.
+- `#chat-answer-choices-row` shows with "One of my choices" only:
+  `#chat-answer-choices`, one choice per line. Empty lines and repeats do not
+  count. The text stays when the user picks another format.
+- Choices that cannot be sent give the box a red border and Send a reason, also
+  in `#chat-answer-format-invalid`: "The choices in Chat settings must be 2 to
+  20 different texts, one per line.", "Line 3 of the choices in Chat settings is
+  too long. …" or "Line 3 of the choices in Chat settings has a tab or an
+  invisible character. …". Regenerate and "Send again" show the same reason in
+  `#chat-attach-error` until the choices change.
+- `#chat-answer-fields-row` shows with "Fields" only: a box per field
+  (`tpl-chat-answer-field`, "Field 1") with "Name", "Type" ("Text", "Number",
+  "Yes or No", "List of texts"), "Required" (ticked at first) and "Remove". Then
+  "Add field", disabled at 20 fields with "An answer has at most 20 fields." A
+  new field gets the focus in "Name"; after Remove the focus goes to "Remove" of
+  the next field, else to "Add field". The fields stay when the user picks
+  another format.
+- Fields that cannot be sent work like the choices; the name at fault has the red
+  border: "Add at least one field in Chat settings.", "Field 2 in Chat settings
+  has no name.", "Field 3 in Chat settings repeats an earlier name.", "The name
+  of field 2 in Chat settings is too long. …" or "… has a tab or an invisible
+  character. …".
+- An answer with a format has no reasoning block. JSON and Fields show in a code
+  block; a choice shows exactly as typed, not as Markdown.
 
 Saved instructions, under `#chat-system-prompt`:
 
@@ -790,7 +822,9 @@ The coding agent, with the header, the message column and the composer of Chat.
 | `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
 | `#coder-new` | "New task": forgets the conversation; disabled during a turn |
 | `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
-| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
+| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
+| `.coder-card-target` | Under the path of a waiting file: "New file.", "Replaces existing file, 4,198 bytes.", "Adds to the end of the existing file, 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
+| `.coder-diff` | The changes line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
 | `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
 | `#coder-no-model` | Without a chat model on disk: a link to Models |
 | `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
@@ -1041,6 +1075,25 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
+
+### Change only a part (Stable Diffusion)
+
+Offered in `start` mode while the model has `limits.start_image.mask`. The user
+marks the part to make again; the rest of the picture stays.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#image-mask-mark` | "Change only a part" beside the other actions of the chosen picture, once it was read and is not refused; opens the dialog. `hidden` while the picture has a marking |
+| `#image-mask-note`, `#image-mask-edit`, `#image-mask-remove` | "Only the marked part changes." with "Edit" and "Remove". Another, cropped or smaller picture has no marking; another size keeps it |
+| `#image-karras` | Off and disabled with a marking; the hint adds "It is off while only the marked part changes." |
+| `#image-send-status` | "Sending the image…", then "Sending the marking…"; Generate and the picture's buttons wait for both |
+| `#image-result-detail` | "Started from photo.jpg · 60% changed in the marked part · …" |
+| Reuse settings | The marking and the cropped copy of the picture it was made on. When one of them cannot be loaded, Generate waits with "The image and the marking of this result could not be loaded; choose the image and mark the part again." |
+| `#mask-dialog` | "Change only a part" (the whole window on a phone; a press beside it does not close it). "Paint over what should change." and the keys (the keys not on a touch screen) |
+| `#mask-brush`, `#mask-erase`, `#mask-size`, `#mask-undo`, `#mask-clear`, `#mask-invert` | "Brush" / "Erase"; "Brush size" with "72 pixels" of the picture, 1 to 50% of its long side; "Undo" (the last 50 steps), "Clear", "Invert". Undo and Clear are disabled while they would do nothing |
+| `#mask-canvas`, `#mask-cursor` | The picture with the marking over it in see-through magenta, and the brush as a ring. Arrow keys move the brush by a quarter of its size (Shift: 1 pixel), Space paints, also along the way while it is held, `[` and `]` change the size, Ctrl+Z undoes. `#mask-spoken` (`role="status"`) says each change: "Painted. 12% of the image is marked." |
+| `#mask-cut-note` | "The dark part is cut off to fit the chosen size." while the centred crop darkens a part |
+| `#mask-state`, `#mask-submit`, `#mask-reason` | "12% of the image is marked." (of the bright part). "Use the marking" waits with "Mark what to change first." or "Mark something in the bright part; the dark part of the image is cut off." |
 
 ## Image Enlarge (`#screen-enlarge`)
 

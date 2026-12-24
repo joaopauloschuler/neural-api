@@ -1895,17 +1895,15 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI. `HubCreateClient`
-      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
-      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
-      header on every redirect, to any host and scheme; the download GET in
-      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
-      client. Checked again 2026-12-14.
-- [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
-      `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
-      at 90% starts over). The page says so ("the file in progress starts
-      again").
+- [ ] Dataset downloads do not resume: their job deletes its `.partial`
+      folder at each start and fetches every picture again.
+- [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
+      may hold `<file>.part.info` open at the moment
+      `THubFetcher.ForgetPartVersion` deletes it (the server sent the whole
+      file instead of the rest); that download then fails, and "Continue
+      download" fetches the file again. The reader's share mode has no
+      `FILE_SHARE_DELETE`, and no FPC share constant gives it: read the file
+      through `CreateFileW`, or try the delete again for a moment.
 - [ ] `TChatEngine.LoadModel` has no cancel point: Stop during a chat load,
       and Ctrl+C during a load, wait until the load ends.
 - [ ] `TQwenImage21VaeDecoder.Create` opens a single-file VAE only. If a
@@ -1958,6 +1956,16 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Chat with an answer format: measure how long
+      `TChatEngine.CreateGrammarProcessor` takes on a real tokenizer of 150k
+      tokens or more. It decodes the whole vocabulary for each reply; the job
+      log shows the time ("Prepared the answer format in N ms").
+- [ ] No automated check covers the answer format controls of the Chat page
+      (`webui/client/js/chat.js`): the self-test checks only the server side.
+- [ ] A request body with `\uXXXX` escapes above ASCII loses those characters
+      (`?`, or a byte that is not UTF-8): `ParseJSONObjectBody`
+      (`neural/neuralchathttp.pas`) needs `joUTF8`, or the program a UTF-8
+      widestring manager. The page sends plain UTF-8, so it is not affected.
 - [ ] Classify with a network whose weights are NaN fails with "Invalid
       floating point operation" and advises another image: `ClassifyImage`
       raises before `RequireValidNumbers` can give its sentence
@@ -1967,8 +1975,23 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
+- [ ] Image, same seed: `TStringList` sorts on the HTTP threads draw from the
+      global `RandSeed`, so a request during the steps can change the step noise
+      of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
+      code. `OnAncestralNoise` with a private generator would avoid it.
+- [ ] Image, "Change only a part": another size can crop the whole marking
+      away. The page (`webui/client/js/image.js`) then still allows Generate,
+      and the server's `mask_empty` refusal comes only after both uploads.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
+- [ ] Coder, file card (`webui/client/js/coder.js`): the comparison of a save
+      draws all rows at once, so replacing a file of about 100,000 lines
+      freezes the page for several seconds. A line whose only change is a
+      look-alike letter (Latin and Cyrillic "a") or a differently composed
+      accent is shown as removed and added, without a mark on the letter.
+- [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
+      at 400 px width the picture is above the button, so the map can appear
+      outside the visible part of the page.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
@@ -2093,11 +2116,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the pictures sent (`postPicture` and `finishDataset`,
       `webui/client/js/classifiers.js`).
 - [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
-      `webui/client/js/webui.js`) has no retry: after one failed 8 MiB chunk or
-      a lost last reply, its `finally` sends DELETE, which removes everything
-      sent, and also a dataset that the server had already finished
-      (`TWebUIFolderImports.Handle`, `uwebuidatasetimports.pas`); a finished
-      model stays.
+      `webui/client/js/webui.js`): when the reply to the first POST or the
+      cancel is lost, the unfinished upload blocks new ones ("Another upload is
+      in progress") until its idle hour ends or the server restarts.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
@@ -2387,9 +2408,10 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       same seed. The web UI does not offer this sampler until it is fixed
       (owner's decision, 2026-12-14).
       Checked 2026-12-14: the web UI drives it as the example does (same
-      `RandSeed := Seed xor $9E3779B9` before Generate, `SelectSampler` does
-      not touch the RNG, same Karras rule, neither sets `OnAncestralNoise`),
-      and by reading the library's noise draw and scaling look right
+      step noise seed `Seed xor $9E3779B9`, which the web UI restarts at the
+      first denoise phase; `SelectSampler` does not touch the RNG, same
+      Karras rule, neither sets `OnAncestralNoise`), and by reading the library's
+      noise draw and scaling look right
       (`EulerAncestralUpdate`, `neural/neuraldiffusion.pas` about 2175).
       The unmodified example (`--sampler euler-a`, same model, size, steps,
       seed, guidance and prompt, OpenCL on the L4) also gives a broken
@@ -2399,10 +2421,9 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       is coherent and matches the web UI's to 4/255. So the fault is in the
       library or the 256 x 256 size, not the web UI nor int8. The example's
       Euler a noise is not the web UI's for the same seed (different
-      picture, both broken): the example encodes the prompt before setting
-      `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
-      `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
-      was not checked.
+      picture, both broken): the example sets `RandSeed` before
+      `GenerateFromEmbeds`, the web UI restarts the RNG later, at the first
+      denoise phase.
       On real `stabilityai/sdxl-turbo` (XL13: "trailing" spacing, guidance
       0, 128x128) the Euler a latents after each of 4 steps match diffusers
       within 1.0e-5 relative when diffusers' step noise is replayed through
@@ -5878,6 +5899,14 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
+- [ ] NC18 — `ncedit` has its own `ReplaceFile` (`ncedit.lpr`) beside
+      `ReplaceByRename` (`ncfiles.pas`). One of the two should go; they differ
+      for hard links, for files of another owner and in the flush to disk.
+- [ ] NC19 — On Windows a save replaces a hard link by a new file, so the other
+      names of the file keep the old bytes: `ReplaceByRename` (`ncfiles.pas`)
+      does not read the number of links there.
+- [ ] NC20 — Two `NeuralCoder --selftest` started at the same time fail:
+      `TestInTemporaryFolder` (`nctesting.pas`) gives both the same folder.
 - [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
       shortened" also when steps were left out: `coder.js` ignores the text of
       the `reduction` event. The screenshot note of the system prompt is

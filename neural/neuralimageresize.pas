@@ -119,6 +119,10 @@ procedure PasteOutpaintOriginal(Image: TNNetVolume; Left, Top, Right,
 procedure GrowOutpaintSidesToMultiple(ImageSizeX, ImageSizeY,
   Multiple: integer; var Left, Top, Right, Bottom: integer);
 
+// PIL's 'L' (0..255) of pixel PixelPos (Y * SizeX + X) of Mask: gray, or RGB(A)
+// in 0..255, its alpha ignored.
+function MaskPixelLuma(Mask: TNNetVolume; PixelPos: integer): integer;
+
 // diffusers get_crop_region: [X1, X2) x [Y1, Y2) bounds the Mask's nonzero PIL
 // 'L' pixels (0..255) plus Padding, grown to Width:Height, kept in the mask.
 procedure GetMaskCropRegion(Mask: TNNetVolume; Width, Height,

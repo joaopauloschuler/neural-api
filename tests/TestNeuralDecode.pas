@@ -6,7 +6,7 @@ unit TestNeuralDecode;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry,
+  Classes, SysUtils, StrUtils, fpcunit, testregistry,
   neuralvolume, neuralnetwork, neuraldecode
   {$IFDEF OpenCL}, cl, neuralopencl{$ENDIF};
 
@@ -370,6 +370,7 @@ type
     procedure TestGrammarConstraintMasksViolationsAndGatesEOS;
     procedure TestGrammarAlternationGroupingRepetitionOptional;
     procedure TestGrammarBoundedRepetition;
+    procedure TestGrammarHashInLiteralAndClass;
     procedure TestGrammarConstraintGreedyDrivenWalkStaysValid;
     procedure TestGrammarConstraintSampledDrivenWalkStaysValid;
     procedure TestGrammarConstraintMaskMatchesUnguardedReference;
@@ -381,6 +382,11 @@ type
     procedure TestSchemaGBNFObjectRequiredAcceptsAndRejects;
     procedure TestSchemaGBNFEnumArrayRefRecursion;
     procedure TestSchemaGBNFConstraintGreedyToolCallIsByteLegal;
+    procedure TestSchemaGBNFOptionalMembersInEveryCombination;
+    procedure TestSchemaGBNFNamesTypesAndStrings;
+    procedure TestSchemaGBNFOtherMembers;
+    procedure TestSchemaGBNFAmbiguousSchemaStaysBounded;
+    procedure TestJSONSchemaProblemNamesPathAndKeyword;
     // Seq2seq (encoder-decoder) generation on the committed T5/Marian pico
     // fixture pairs (BuildT5FromSafeTensors / BuildMarianFromSafeTensors).
     procedure TestDecodeSeq2SeqGreedyT5DeterministicEOSAndOracle;
@@ -9062,6 +9068,25 @@ begin
   Refused('root ::= {2}');
 end;
 
+// '#' starts a comment outside literals and classes only.
+procedure TTestNeuralDecode.TestGrammarHashInLiteralAndClass;
+var
+  G: TNNetGrammar;
+  M: TNNetGrammarMachine;
+begin
+  G := TNNetGrammar.Create('# "not [ closed'#10 +
+    'root ::= "C#" x "\"#" # a "comment"'#10'x ::= [\]#"]+ # [');
+  M := TNNetGrammarMachine.Create(G);
+  try
+    AssertTrue('all', M.FeedString('C##"]"#') and M.IsComplete());
+    M.Reset();
+    AssertFalse('no other character', M.FeedString('C#c'));
+  finally
+    M.Free;
+    G.Free;
+  end;
+end;
+
 // Greedy decode driven by the constraint: at every step pick the highest-prob
 // token that survives MaskAllowed, Commit it, stop at EOS. The emitted string
 // must always parse, and a synthetic head biased toward an ILLEGAL char must be
@@ -10231,6 +10256,315 @@ begin
     NN.Free;
     Dict.Free;
   end;
+end;
+
+// Whether the grammar compiled from Schema takes the whole of Text.
+function SchemaAccepts(const Schema, Text: string): boolean;
+var
+  Grammar: TNNetGrammar;
+  Machine: TNNetGrammarMachine;
+begin
+  Machine := nil;
+  Grammar := TNNetGrammar.Create(CompileJSONSchemaToGBNF(Schema));
+  try
+    Machine := TNNetGrammarMachine.Create(Grammar);
+    Result := Machine.FeedString(Text) and Machine.IsComplete();
+  finally
+    Machine.Free;
+    Grammar.Free;
+  end;
+end;
+
+// Three properties, each required or not, present or not: exactly the objects
+// with every required member pass, so no comma is left over or missing.
+procedure TTestNeuralDecode.TestSchemaGBNFOptionalMembersInEveryCombination;
+const
+  Members: array[0..2] of string = ('"a":1', '"b":"x"', '"c":true');
+  Names: array[0..2] of string = ('"a"', '"b"', '"c"');
+  Extras: array[boolean] of string = ('false', 'true');
+var
+  RequiredMask, PresentMask, MemberPos: integer;
+  IsExtraAllowed: boolean;
+  Schema, Required, Present: string;
+begin
+  for IsExtraAllowed := false to true do
+    for RequiredMask := 0 to 7 do
+    begin
+      Required := '';
+      for MemberPos := 0 to 2 do
+        if Odd(RequiredMask shr MemberPos) then
+        begin
+          if Required <> '' then Required := Required + ',';
+          Required := Required + Names[MemberPos];
+        end;
+      Schema := '{"type":"object","properties":{"a":{"type":"integer"},' +
+        '"b":{"type":"string"},"c":{"type":"boolean"}},"required":[' +
+        Required + '],"additionalProperties":' + Extras[IsExtraAllowed] + '}';
+      AssertEquals('supported', '', JSONSchemaProblem(Schema));
+      for PresentMask := 0 to 7 do
+      begin
+        Present := '';
+        for MemberPos := 0 to 2 do
+          if Odd(PresentMask shr MemberPos) then
+          begin
+            if Present <> '' then Present := Present + ',';
+            Present := Present + Members[MemberPos];
+          end;
+        AssertEquals(Schema + ' {' + Present + '}',
+          RequiredMask and PresentMask = RequiredMask,
+          SchemaAccepts(Schema, '{' + Present + '}'));
+        AssertFalse('comma first', SchemaAccepts(Schema, '{,' + Present + '}'));
+        AssertFalse('comma last', SchemaAccepts(Schema, '{' + Present + ',}'));
+      end;
+      AssertEquals('other member', IsExtraAllowed, SchemaAccepts(Schema,
+        '{"a":1,"b":"x","c":true,"d":[null]}'));
+    end;
+end;
+
+procedure TTestNeuralDecode.TestSchemaGBNFNamesTypesAndStrings;
+const
+  EAcute = #$C3#$A9;
+  Han = #$E6#$97#$A5;
+
+  // Text is the value of the only property, which has the schema ValueSchema.
+  function AcceptsValue(const ValueSchema, Text: string): boolean;
+  begin
+    Result := SchemaAccepts('{"type":"object","properties":{"v":' +
+      ValueSchema + '},"required":["v"]}', '{"v":' + Text + '}');
+  end;
+
+  function AcceptsString(const Content: string): boolean;
+  begin
+    Result := AcceptsValue('{"type":"string"}', '"' + Content + '"');
+  end;
+
+var
+  Schema: string;
+begin
+  // Quote, backslash, line break and characters above ASCII, raw and escaped.
+  Schema := '{"type":"object","properties":{"a\"b\\c\nd":{"enum":["\"\\' +
+    EAcute + '"]},"' + Han + '":{"type":"null"},"\u00e9\ud83d\ude00":{}},' +
+    '"required":["a\"b\\c\nd","' + Han + '","\u00e9\ud83d\ude00"]}';
+  AssertEquals('odd names', '', JSONSchemaProblem(Schema));
+  AssertTrue('odd names', SchemaAccepts(Schema, '{"a\"b\\c\nd":"\"\\' +
+    EAcute + '","' + Han + '":null,"' + EAcute + #$F0#$9F#$98#$80'":1}'));
+  AssertFalse('unescaped quote', SchemaAccepts(Schema, '{"a"b\\c\nd":"\"\\' +
+    EAcute + '","' + Han + '":null,"' + EAcute + #$F0#$9F#$98#$80'":1}'));
+
+  Schema := '{"type":["string","null","integer"]}';
+  AssertTrue('type list: string', AcceptsValue(Schema, '"x"'));
+  AssertTrue('type list: null', AcceptsValue(Schema, 'null'));
+  AssertTrue('type list: integer', AcceptsValue(Schema, '-12'));
+  AssertFalse('type list: true', AcceptsValue(Schema, 'true'));
+  AssertFalse('type list: fraction', AcceptsValue(Schema, '1.5'));
+  AssertTrue('const', AcceptsValue('{"const":0.1}', '0.1'));
+  AssertFalse('const', AcceptsValue('{"const":0.1}', '0.2'));
+  AssertTrue('enum with an object', AcceptsValue('{"enum":["A",{"k":[1.0]}]}',
+    '{"k":[1]}'));
+  AssertFalse('enum keeps the case', AcceptsValue('{"enum":["A","b"]}', '"a"'));
+  AssertTrue('long const', AcceptsValue('{"const":"' +
+    StringOfChar('\', 10000) + '"}', '"' + StringOfChar('\', 10000) + '"'));
+  AssertTrue('no items', AcceptsValue('{"type":"array","maxItems":0}', '[ ]'));
+  AssertFalse('no items', AcceptsValue('{"type":"array","maxItems":0}', '[1]'));
+  AssertTrue('any object', AcceptsValue(
+    '{"type":"object","additionalProperties":true}', '{"a":[1,{}]}'));
+  AssertFalse('any object, not a list', AcceptsValue(
+    '{"type":"object","additionalProperties":true}', '[1]'));
+
+  AssertTrue('string content', AcceptsString('a \u00e9\n\"' + EAcute + Han));
+  AssertFalse('line break', AcceptsString(#10));
+  AssertFalse('NUL', AcceptsString(#0));
+  AssertFalse('DEL', AcceptsString(#127));
+  AssertFalse('C1 control', AcceptsString(#$C2#$85));
+  AssertFalse('cut UTF-8', AcceptsString(#$C3));
+  AssertFalse('surrogate', AcceptsString(#$ED#$A0#$80));
+  AssertFalse('short escape', AcceptsString('\u00e'));
+  AssertFalse('unknown escape', AcceptsString('\x'));
+  AssertFalse('tab as white space', AcceptsValue('{}', #9'1'));
+  AssertFalse('endless white space', AcceptsValue('{}',
+    StringOfChar(' ', 17) + '1'));
+  AssertFalse('endless digits', AcceptsValue('{"type":"integer"}',
+    StringOfChar('1', 17)));
+  // Two definitions that differ only in case, one starting with a digit.
+  Schema := '{"type":"object","properties":{"x":{"$ref":"#/$defs/1n"},' +
+    '"y":{"$ref":"#/$defs/1N"}},"required":["x","y"],"$defs":{"1n":' +
+    '{"type":"null"},"1N":{"type":"boolean"}}}';
+  AssertTrue('definitions', SchemaAccepts(Schema, '{"x":null,"y":true}'));
+end;
+
+// An undeclared member cannot carry the name of a declared one, in any spelling.
+procedure TTestNeuralDecode.TestSchemaGBNFOtherMembers;
+const
+  Schema = '{"type":"object","properties":{"ab":{"type":"null"},' +
+    '"a-c":{"type":"null"},"'#$C3#$A9'":{"type":"null"}},' +
+    '"additionalProperties":true}';
+  Accepted: array[0..6] of string = ('', 'a', 'abc', 'b', 'a-', 'a-c]',
+    'x\u0061'#$C3#$A9);
+  Refused: array[0..4] of string = ('ab', 'a-c', #$C3#$A9, '\u0061b', 'a\u0062');
+var
+  Name: string;
+begin
+  AssertEquals('supported', '', JSONSchemaProblem(Schema));
+  for Name in Accepted do
+    AssertTrue('other name ' + Name,
+      SchemaAccepts(Schema, '{"ab":null,"' + Name + '":1,"z":2}'));
+  for Name in Refused do
+    AssertFalse('declared name ' + Name,
+      SchemaAccepts(Schema, '{"' + Name + '":1}'));
+end;
+
+// Without a bound the stacks double with each level of these schemas.
+procedure TTestNeuralDecode.TestSchemaGBNFAmbiguousSchemaStaysBounded;
+const
+  Levels = 40;
+  // Both branches start with the recursive member "l".
+  Recursive = '{"$defs":{"e":{"anyOf":[{"type":"object","properties":{"l":' +
+    '{"$ref":"#/$defs/e"},"t":{"const":"a"}},"required":["l","t"]},' +
+    '{"type":"object","properties":{"l":{"$ref":"#/$defs/e"},"t":' +
+    '{"const":"b"}},"required":["l","t"]},{"type":"null"}]}},' +
+    '"type":"object","properties":{"v":{"$ref":"#/$defs/e"}},"required":["v"]}';
+  Tree = '{"$defs":{"n":{"type":"object","properties":{"name":{"type":' +
+    '"string"},"children":{"type":"array","items":{"$ref":"#/$defs/n"}}},' +
+    '"required":["name"]}},"type":"object","properties":{"v":' +
+    '{"$ref":"#/$defs/n"}},"required":["v"]}';
+
+  // Two ways lead from each definition to the next, all to the same text.
+  function ChainedDefinitions(): string;
+  var
+    DefPos: integer;
+  begin
+    Result := '{"$defs":{';
+    for DefPos := 1 to Levels do
+      Result := Result + Format('"d%d":{"anyOf":[{"$ref":"#/$defs/d%d"},' +
+        '{"anyOf":[{"$ref":"#/$defs/d%d"}]}]},', [DefPos, DefPos + 1, DefPos + 1]);
+    Result := Result + Format('"d%d":{"type":"boolean"}},"type":"object",' +
+      '"properties":{"v":{"$ref":"#/$defs/d1"}},"required":["v"]}', [Levels + 1]);
+  end;
+
+  // Feeds Text, each '?' as an "a" or "b" the machine allows. The text must end
+  // complete, with no more stacks than the bound on the way.
+  procedure CheckBounded(const Schema, Text: string);
+  var
+    Grammar: TNNetGrammar;
+    Machine: TNNetGrammarMachine;
+    C: char;
+  begin
+    AssertEquals('supported', '', JSONSchemaProblem(Schema));
+    Machine := nil;
+    Grammar := TNNetGrammar.Create(CompileJSONSchemaToGBNF(Schema));
+    try
+      Machine := TNNetGrammarMachine.Create(Grammar, csJSONSchemaMaxActiveCount);
+      for C in Text do
+      begin
+        if C <> '?' then AssertTrue('takes ' + C, Machine.FeedChar(C))
+        else if Machine.CharAllowed('a') then Machine.FeedChar('a')
+        else AssertTrue('takes a or b', Machine.FeedChar('b'));
+        AssertTrue('bounded', Machine.ActiveCount() <= csJSONSchemaMaxActiveCount);
+      end;
+      AssertTrue('complete', Machine.IsComplete());
+    finally
+      Machine.Free;
+      Grammar.Free;
+    end;
+  end;
+
+begin
+  CheckBounded(Recursive, '{"v":' + DupeString('{"l":', Levels) + 'null' +
+    DupeString(',"t":"?"}', Levels) + '}');
+  CheckBounded(ChainedDefinitions(), '{"v":true}');
+  CheckBounded(Tree, '{"v":' + DupeString('{"name":"x","children":[', Levels) +
+    '{"name":"y"},{"name":"z","children":[]}' + DupeString(']}', Levels) + '}');
+end;
+
+procedure TTestNeuralDecode.TestJSONSchemaProblemNamesPathAndKeyword;
+
+  // The problem of Schema holds each of Parts.
+  procedure CheckProblem(const Schema: string; const Parts: array of string);
+  var
+    Part, Problem: string;
+  begin
+    Problem := JSONSchemaProblem(Schema);
+    for Part in Parts do
+      AssertTrue(Schema + ' -> ' + Problem, Pos(Part, Problem) > 0);
+  end;
+
+  // The same for Schema as the property "p".
+  procedure CheckPropertyProblem(const Schema: string;
+    const Parts: array of string);
+  begin
+    CheckProblem('{"type":"object","properties":{"p":' + Schema + '}}',
+      ['#/properties/p']);
+    CheckProblem('{"type":"object","properties":{"p":' + Schema + '}}', Parts);
+  end;
+
+  function NestedArrays(Depth: integer): string;
+  begin
+    Result := '{"type":"null"}';
+    for Depth := Depth downto 2 do Result := '{"items":' + Result + '}';
+  end;
+
+  function ObjectWithProperties(Count: integer): string;
+  var
+    PropPos: integer;
+  begin
+    Result := '';
+    for PropPos := 1 to Count do
+      Result := Result + Format(',"p%d":{}', [PropPos]);
+    Result := '{"properties":{' + Copy(Result, 2, Length(Result)) + '}}';
+  end;
+
+const
+  Refused: array[0..9] of string = ('pattern', 'format', 'minimum', 'oneOf',
+    'allOf', 'not', 'uniqueItems', 'minLength', 'patternProperties', 'Type');
+var
+  Keyword: string;
+begin
+  AssertEquals('annotations', '', JSONSchemaProblem('{"$schema":"s","$id":"i",' +
+    '"title":"t","description":"d","type":"object","properties":{"title":' +
+    '{"type":"string","default":"a","examples":["b"]},"pattern":{"anyOf":' +
+    '[{"type":"integer","enum":[1,2.0]},{"const":null},{"$ref":' +
+    '"#/definitions/a~1b"}]}},"required":["title"],"definitions":{"a/b":' +
+    '{"type":"array","items":{"$ref":"#/definitions/a~1b"},"minItems":1,' +
+    '"maxItems":2}}}'));
+  for Keyword in Refused do
+    CheckPropertyProblem('{"' + Keyword + '":1}', ['"' + Keyword + '"']);
+  CheckPropertyProblem('true', ['must be an object']);
+  CheckPropertyProblem('{"type":"text"}', ['"text"']);
+  CheckPropertyProblem('{"type":[]}', ['"type"']);
+  CheckPropertyProblem('{"type":["null",1]}', ['"type"']);
+  CheckPropertyProblem('{"enum":[]}', ['"enum"']);
+  CheckPropertyProblem('{"type":"integer","enum":[1,1.5]}', ['value 2']);
+  CheckPropertyProblem('{"type":"string","const":null}', ['"const"']);
+  CheckPropertyProblem('{"anyOf":[]}', ['"anyOf"']);
+  CheckPropertyProblem('{"anyOf":[{},{"format":"date"}]}',
+    ['/anyOf/1', '"format"']);
+  CheckPropertyProblem('{"anyOf":[{}],"type":"null"}', ['"type"', '"anyOf"']);
+  CheckPropertyProblem('{"$ref":"#/$defs/a"}', ['"$ref"']);
+  CheckPropertyProblem('{"$ref":"#"}', ['"$ref"']);
+  CheckPropertyProblem('{"$defs":{}}', ['"$defs"', 'root']);
+  CheckPropertyProblem('{"properties":[]}', ['"properties"']);
+  CheckPropertyProblem('{"properties":{"a":{}},"required":["A"]}', ['"A"']);
+  CheckPropertyProblem('{"required":true}', ['"required"']);
+  CheckPropertyProblem('{"additionalProperties":{}}',
+    ['"additionalProperties"']);
+  CheckPropertyProblem('{"items":[{}]}', ['/items']);
+  CheckPropertyProblem('{"minItems":-1}', ['"minItems"']);
+  CheckPropertyProblem('{"maxItems":101}', ['"maxItems"']);
+  CheckPropertyProblem('{"maxItems":4294967297}', ['"maxItems"']);
+  CheckPropertyProblem('{"maxItems":1.5}', ['"maxItems"']);
+  CheckPropertyProblem('{"minItems":3,"maxItems":2}', ['"minItems"']);
+  CheckProblem('{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"anyOf":[{"type":' +
+    '"null"},{"$ref":"#/$defs/a"}]}}}', ['#/$defs/a', 'itself']);
+  CheckProblem('[]', ['object']);
+  CheckProblem('{"type"', ['JSON']);
+  CheckProblem('{"title":"'#$C3'"}', ['UTF-8']);
+  AssertEquals('10 levels', '', JSONSchemaProblem(NestedArrays(10)));
+  CheckProblem(NestedArrays(11), ['deeper than 10']);
+  AssertEquals('100 properties', '',
+    JSONSchemaProblem(ObjectWithProperties(100)));
+  CheckProblem(ObjectWithProperties(101), ['more than 100']);
+  CheckProblem('{"title":"' + StringOfChar('a', 16384) + '"}', ['16384']);
+  CheckProblem('{"properties":{"' + StringOfChar('a', 255) + '":{}}}', ['254']);
 end;
 
 procedure TTestNeuralDecode.BuildBigramBeamPair(out Full, Twin: TNNet;

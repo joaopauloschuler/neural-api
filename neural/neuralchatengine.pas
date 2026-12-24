@@ -459,9 +459,10 @@ type
       function IsStop(TokenId: integer): boolean;
       function TextAllowed(TokenId: integer): boolean;
     public
-      // Raises EAssertionFailed on a malformed grammar.
+      // Raises EAssertionFailed on a malformed grammar. MaxActiveCount: see
+      // TNNetGrammarMachine.
       constructor Create(const GBNFText: string; ATokenizer: TNeuralHFTokenizer;
-        const AStopIds: array of integer);
+        const AStopIds: array of integer; MaxActiveCount: integer = 0);
       destructor Destroy(); override;
       procedure Reset(const PromptTokens: array of integer); override;
       procedure ProcessRow(Row: TNNetVolume); override;
@@ -659,6 +660,11 @@ type
     // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
     // a hard error (no tokenizer, unknown --format name). Call once.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
+    // The single tokens that end a reply; empty when only a token sequence does.
+    function GrammarStopIds(): TNeuralIntegerArray;
+    // A processor (the caller owns it) for Grammar that holds replies to GBNFText
+    // with bounded work per token. Raises on a bad grammar or without stop ids.
+    function CreateGrammarProcessor(const GBNFText: string): TChatGrammarProcessor;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
     // error or a refused prompt (CheckQwen3VLMessageText), state untouched.
@@ -1032,15 +1038,16 @@ end;
 { TChatGrammarProcessor }
 
 constructor TChatGrammarProcessor.Create(const GBNFText: string;
-  ATokenizer: TNeuralHFTokenizer; const AStopIds: array of integer);
+  ATokenizer: TNeuralHFTokenizer; const AStopIds: array of integer;
+  MaxActiveCount: integer);
 var
   I, Hi: integer;
   Added: TNeuralAddedToken;
 begin
   inherited Create();
   FGrammar := TNNetGrammar.Create(GBNFText);
-  FMachine := TNNetGrammarMachine.Create(FGrammar);
-  FProbe := TNNetGrammarMachine.Create(FGrammar);
+  FMachine := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
+  FProbe := TNNetGrammarMachine.Create(FGrammar, MaxActiveCount);
   SetLength(FStopIds, Length(AStopIds));
   Hi := High(AStopIds);
   for I := 0 to Hi do FStopIds[I] := AStopIds[I];
@@ -3065,6 +3072,29 @@ begin
   ActiveSession := Session;
 end;
 
+function TChatEngine.GrammarStopIds(): TNeuralIntegerArray;
+begin
+  Result := nil;
+  if Length(MarkerIds) = 1 then Result := Copy(MarkerIds);
+  if Tokenizer.EosId >= 0 then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Tokenizer.EosId;
+  end;
+end;
+
+function TChatEngine.CreateGrammarProcessor(
+  const GBNFText: string): TChatGrammarProcessor;
+var
+  StopIds: TNeuralIntegerArray;
+begin
+  StopIds := GrammarStopIds();
+  if Length(StopIds) = 0 then
+    raise ENeuralChatError.Create('it has no single token that ends a reply');
+  Result := TChatGrammarProcessor.Create(GBNFText, Tokenizer, StopIds,
+    csJSONSchemaMaxActiveCount);
+end;
+
 function TChatEngine.LoadModel(const AOpt: TChatOptions;
   out ErrorMsg: string): boolean;
 var
@@ -3073,7 +3103,6 @@ var
   IsGGUF: boolean;              // ResolvePretrainedGGUFFile found GGUFFile
   GGUFSettings: TGGUFChatSettings;
   SamplingSource: string;       // where the sampling defaults come from
-  StopIds: TNeuralIntegerArray; // --grammar: the ids that end a reply
   LoadStart: QWord;             // per-phase load wall clock (tokenizer,
                                 // checkpoint + caches, GPU weight upload)
   Cnt, LastIdx: integer;
@@ -3927,16 +3956,11 @@ begin
 
   if Opt.GrammarFile <> '' then
   begin
-    SetLength(StopIds, 0);
-    if Length(MarkerIds) = 1 then StopIds := Copy(MarkerIds);
-    if Tokenizer.EosId >= 0 then
-    begin
-      SetLength(StopIds, Length(StopIds) + 1);
-      StopIds[High(StopIds)] := Tokenizer.EosId;
-    end;
     try
+      // No stop id is no error here: the user's grammar may spell the
+      // end-of-turn marker out, and GenerateFromIds stops on its tokens.
       Grammar := TChatGrammarProcessor.Create(
-        ReadGrammarFile(Opt.GrammarFile), Tokenizer, StopIds);
+        ReadGrammarFile(Opt.GrammarFile), Tokenizer, GrammarStopIds());
     except
       on E: Exception do
       begin

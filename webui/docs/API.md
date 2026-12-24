@@ -361,19 +361,22 @@ the checkpoints feature's lock, so their file reads do not hold it.
 `{"now_ms", "job", "checkpoint"}`. Starts a `download` job on the download
 lane, titled "Download <name>"; while one runs for the entry, the same job is
 returned. Files come one by one through one `THubFetcher` (a file in the
-cache is not fetched again, so a new download resumes after the files a
+cache is not fetched again, so a new download goes on after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
 tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
-measured over the last 8 s up to now, so it falls while the transfer stalls;
+measured over the last 8 s up to now, so it falls while the transfer stalls,
+and leaves out the bytes an earlier download left on disk;
 the ETA divides max(`size_bytes`, finished bytes + size of the current file)
 minus the bytes done by it. Cancel through
-`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
-transfer is dropped, finished files stay. `THubFetcher` writes a file to
-`<file>.part` from its start each time, so after a cancel, a failure or a
-stopped program "Continue download" fetches the missing files and the file
-that was in transfer again from its first byte. A failure is a two-sentence `error`
+`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); finished
+files stay. `THubFetcher` writes a file to `<file>.part`. When the server sent
+a strong ETag and a `Content-Length`, the part stays after a cancel, a failure
+or a stopped program, with both in `<file>.part.info`, and "Continue download"
+asks only for the rest of that file; when the file changed on the server or
+the server sends no range, the file starts again. Without them the part is
+deleted. A failure is a two-sentence `error`
 (missing file, no weights in any layout tried, refused token, server error,
 connection, disk full), chosen from the class and `Status` of the
 `neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
@@ -388,8 +391,9 @@ trained here, so there is nothing to download.").
 `{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
 is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
 (the client unloads first through `/api/unload`). Deletes the entry's files
-and leftover `.part` files, except files that another entry on disk, partly on
-disk or downloading also lists, then the folders that became empty, except
+and their parts (`.part` and `.part.info`; `freed_bytes` counts the `.part`
+files), except files that another entry has or is downloading (a part stays
+only for a running download), then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
 outside the checkpoint folder or behind a symbolic link inside it (on Windows
 any reparse point, junctions too), nothing is deleted and the answer is 409
@@ -464,7 +468,10 @@ each file name, no leading dot. Include at most 4096 nonempty files. The
 reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
 as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
 using zero-based file indexes and byte offsets. Each intermediate reply
-includes `received: true`. Cancel with `DELETE /api/model-imports/<id>`.
+includes `received: true`. The position query, the repeated chunks and both
+forms of cancel work as for [folder imports](#folder-imports) at
+`/api/model-imports/<id>`, with `checkpoint` in place of `dataset`. A plain
+`DELETE /api/model-imports/<id>` removes only an unfinished upload.
 The server discards unfinished uploads on restart or after one hour of
 inactivity on the next import request.
 
@@ -654,6 +661,82 @@ this body to `POST /v1/chat/completions`.
 - Activity shows only `Chat` or `Complete` as the title with `true`. By
   default the titles are `Chat · <start of the last user message>` and
   `Complete · <prompt>`, respectively.
+
+`POST /v1/chat/completions` accepts the optional WebUI field `answer_format`.
+The reply then holds only text of that format. Without the field the reply is
+free text.
+
+| `answer_format` | The reply |
+| --- | --- |
+| `"yes_no"` | `Yes` or `No` |
+| `"choices"` | One text of `answer_choices`, for example `"answer_choices": ["Red", "Blue"]` |
+| `"list"` | 1 to 50 lines that start with `- `, without a line break at the end |
+| `"json"` | One JSON object or array |
+| `"fields"` | One JSON object with the members in `answer_fields`, for example `"answer_fields": [{"name": "City", "type": "text", "required": true}]` |
+
+The route also accepts the OpenAI field `response_format`, not together with
+`answer_format`:
+
+| `response_format` | The reply |
+| --- | --- |
+| `null` or `{"type": "text"}` | Free text |
+| `{"type": "json_object"}` | One JSON object |
+| `{"type": "json_schema", "json_schema": {"name": "weather", "schema": {...}}}` | One JSON object that matches the schema, whatever `strict` says |
+
+The rules for `json_schema`:
+
+- `name` has 1 to 64 letters `A` to `Z` in either case, digits, `_` or `-`.
+- The root of `schema` has `"type": "object"`.
+- Supported: `type` (also a list of types), `properties`, `required`,
+  `additionalProperties` (`true` or `false`), `items`, `minItems`, `maxItems`,
+  `enum`, `const`, `anyOf`, and `$ref` to an entry of `$defs` or `definitions` at
+  the root, also a recursive one. `$ref`, `anyOf`, `enum` and `const` stand alone;
+  only `type` may stand beside `enum` or `const`.
+- `title`, `description`, `default`, `examples`, `$schema` and `$id` have no
+  effect. The server refuses every other keyword, for example `pattern`,
+  `minimum` and `oneOf`.
+- Without `additionalProperties` an object has only the members in `properties`.
+  JSON Schema itself would allow others.
+- The members of the reply come in the order of `properties`, others last.
+- Limits: 16 KiB for the schema without white space, 100 properties, 10 levels,
+  arrays of 100 items in `minItems` and `maxItems`, 100 values in an `enum` or
+  schemas in an `anyOf`, and 254 bytes for a name.
+- The server follows at most 1024 ways to read the reply so far. A schema with
+  more, for example nested `anyOf` objects that start with the same member, still
+  gets a matching reply, but not every matching reply is possible.
+
+The rules for all formats:
+
+- `answer_choices` holds 2 to 20 different texts of 1 to 100 UTF-8 bytes. A
+  choice has no space at either end, line break, control character or
+  text-direction mark.
+- `answer_fields` holds 1 to 20 fields; the reply has them in this order. A
+  `name` follows the rule for a choice, and no two are the same. `type` is
+  `text`, `number`, `yes_no` (`true` or `false`) or `text_list` (a list of 0 to
+  50 texts). Only a field with `"required": false` may be missing in the reply;
+  the default is `true`.
+- `max_tokens`, the context length or a stop can still cut the reply. JSON is
+  whole only when `finish_reason` is `stop`.
+- The format holds from the first token, so the reply has no reasoning, also for
+  a model with `"reasoning_in_prompt": true`: the prompt turns reasoning off.
+- The server does not tell the model about the format: name the format, the
+  choices or the fields in the last message.
+
+| Status and `error.code` | When |
+| --- | --- |
+| 400 `answer_format_unknown` | `answer_format` is another value, `null` included |
+| 400 `answer_choices_unused` | `answer_choices` without `"answer_format": "choices"` |
+| 400 `answer_choices_count` | `answer_choices` is missing, not a list, or not 2 to 20 long |
+| 400 `answer_choice_invalid` | A choice breaks the rule above; the sentence gives its number |
+| 400 `answer_choice_repeated` | A choice repeats an earlier one |
+| 400 `answer_fields_unused` | `answer_fields` without `"answer_format": "fields"` |
+| 400 `answer_fields_count` | `answer_fields` is missing, not a list, or not 1 to 20 long |
+| 400 `answer_field_invalid` | The `name`, `type` or `required` of a field breaks the rule above; the sentence gives its number |
+| 400 `answer_field_repeated` | A field repeats an earlier `name` |
+| 400 `answer_format_conflict` | `answer_format` and `response_format` in one request |
+| 400 `response_format_invalid` | `response_format` or its `json_schema` has a wrong shape, `type` or `name` |
+| 400 `response_schema_not_supported` | The schema breaks a rule or limit above; the sentence names the place and the keyword |
+| 400 `answer_format_not_supported` | One of these fields sent to `/v1/completions`, or the tokenizer of the model has no single token that ends a reply (the job then fails) |
 
 Both routes use job kind `chat` and detail `N tokens` while generating.
 As in ChatServer, whole replies and the `stream_options.include_usage`
@@ -867,7 +950,8 @@ cause is gone.
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
-an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
+an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
+marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out
 input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
@@ -930,7 +1014,10 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 Body `{"text": "...", "voice": "af_heart", "speed": 1.0, "model": "kokoro-82m"}`;
 `voice`, `speed` and `model` are optional (the entry's default voice, its
-`defaults.speed` or 1, the recommended speech entry). The HTTP thread checks
+`defaults.speed` or 1, the recommended speech entry). The optional `series`,
+`{"id": "series-1f2e", "part": 1, "part_count": 4}`, says that the clip is
+part 1 of 4 of one text; it is stored in the clip's `settings.series`
+for `POST /api/speech/join`. The HTTP thread checks
 the request; a refusal is `{"error": {"message", "type", "code"}}`:
 
 | Status, `code` | When |
@@ -940,6 +1027,7 @@ the request; a refusal is `{"error": {"message", "type", "code"}}`:
 | 400 `voice_unknown` | `voice` is not one of the entry's voice ids |
 | 409 `voice_not_downloaded` | The voice file `voices/<id>.pt` is not on disk |
 | 400 `speed_out_of_range` | `speed` is not a number from 0.5 to 2.0 |
+| 400 `series_invalid` | `series` is not an object with an `id` of 1 to 64 characters `a-z`, `0-9` and `-`, a `part_count` from 2 to 10 and a `part` from 1 to `part_count` |
 | 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | `model` is unknown, not a `kokoro` speech entry, or not on disk |
 
 Otherwise it submits a compute job of kind `speech`, titled
@@ -961,6 +1049,32 @@ slider range, the text limit and (with `defaults.speed`) the default speed
 from there. Load phases: `Loading <name>`,
 `Reading the voice model`, `Running on CPU` (or the OpenCL device of stage A),
 `Reading the pronunciation dictionaries`, `Loaded <name>`.
+
+### `POST /api/speech/join`
+
+Body `{"series_id": "series-1f2e"}`. Makes one clip of the stored clips of a
+series: their samples unchanged, in the order of `part`, with 300 ms of silence
+between two. Of two clips of the same part the newer counts. The answer is
+`{"now_ms", "output", "made"}`; `output` is an ordinary `speech` output (MP3,
+Keep and `DELETE` work on it). When the series has a joined clip already, the
+answer is that clip with `made: false`, also when parts are deleted since. The
+copy runs on the HTTP thread of the request, one at a time.
+
+The new clip has the checkpoint, `voice` and `speed` of part 1. Its
+`settings.text` holds the texts with a line break between two, and
+`settings.joined` is `{"series_id", "part_count"}`; it has no
+`settings.series`. In `info`, `duration_seconds` is the whole length,
+`part_count` and `unknown_word_count` are sums, `skipped_symbols` holds those of
+all parts, and `truncated` is true when it is true for one part.
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `series_invalid` | `series_id` is missing or has other characters |
+| 404 `series_unknown` | The server has no clip of the series |
+| 409 `series_incomplete` | "Clips 2 and 4 of 5 are not on the server. Speak the text again to get all clips." |
+| 409 `series_mismatch` | The clips differ in `part_count`, sample rate or channels |
+| 500 `join_failed` | A clip could not be read or the new one not written; no file is left. The program prints the technical reason |
+| 503 `stopping` | The program is stopping |
 
 ### `POST /api/music`
 
@@ -1046,7 +1160,8 @@ Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
 first preset is used. With Stable Diffusion the body may also name a picture
-to start from ("Start image" below). `seed` absent or `"random"`: the
+to start from ("Start image" below) and a mask ("Change only a part"
+below). `seed` absent or `"random"`: the
 job picks one (`PickWebUISeed`, on the compute thread) and records it in
 `info.seed`. The HTTP thread checks the request:
 
@@ -1068,6 +1183,13 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
 | 400 `start_image_highres_fix` | An image to start from together with `highres_fix` ("The high res fix does not work with an image to start from. Turn "High res fix" off, or remove the image.") |
 | 400 `start_image_steps_too_few` | Steps (sent or the default) times `strength`, rounded down, is 0 (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
+| 400 `mask_without_image` | `mask_upload` without `upload` or `output` |
+| 400 `mask_not_offered` | `mask_upload` for a family that cannot start from an image, Qwen-Image; also any `mask_upload` to `POST /api/image-edit` ("Qwen-Image 2.1 cannot change only a part of an image here.") |
+| 400 `mask_invalid` | `mask_upload` is not text, or is the id in `upload` |
+| 400 `mask_size_mismatch` | The mask and the image to start from differ in size ("The marking is 16 × 16 pixels and the image is 48 × 16. Mark the part again.") |
+| 400 `mask_empty` | No pixel is marked in the centred part of the image that is used |
+| 404 `mask_unknown` | The mask upload is gone |
+| 400 `karras_sigmas_unused` | Also `karras_sigmas` true together with `mask_upload` |
 | 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
 | 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
 | 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
@@ -1090,6 +1212,25 @@ the input and the output line up. It runs the last `Trunc(steps * strength)`
 steps (`Img2ImgStepCount`). Every sampler, the negative prompt, guidance and
 the seed work as without a picture. The upload is deleted when the job ends;
 an output source is copied, never changed.
+
+Change only a part (`limits.start_image.mask`; the library's
+`TStableDiffusionInpainter` on a normal, 4-channel UNet): a request with a
+start image may add `"mask_upload": "<id>"`, a picture from
+`POST /api/uploads` with exactly the size of the start image. White means
+regenerate, black keep; a pixel is marked from gray 128 up, and alpha is
+ignored. The request checks everything before it takes either upload, so a
+refusal leaves both waiting. The mask gets the same centred crop as the
+picture and the size of the image; a pixel is marked when any mask pixel it
+covers is, so thin strokes stay. After the steps the job puts the input's own
+pixels back wherever the mask is black. These are the pixels of the cropped
+and resized input (`input_url`), not those of the full-size file. The fitted
+mask, black and white, is kept as `mask_url`; `input_url` and `mask_url` sent
+again as `upload` and `mask_upload` match in size. The Karras schedule is off
+with a mask: the job records `karras_sigmas: false` in `settings` and `info`,
+also when it is the model's default. `strength`, its default and the steps
+that run are those of a start image; at strength 1 the marked part starts from
+pure noise. The edge of the marking is hard (no feathering). Both uploads are
+deleted when the job ends.
 
 Sampler (Stable Diffusion only; the ids and names are the library's
 `csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
@@ -1140,7 +1281,7 @@ of the prompt>`; `result` holds `checkpoint`, `stage`,
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
 `guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
 sent, as `{"scale", "strength"}` with the strength used; `source` and the
-`strength` used with an image to start from), `info` is
+`strength` used with an image to start from; `mask` true with a mask), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `width` and `height` the PNG's (the enlarged size with the high res fix),
@@ -1196,7 +1337,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed; the noise of the VAE sample of an image to start from comes from it too. The first image to start from reads the FP32 VAE encoder from its file; its weights then stay loaded until the model is unloaded. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). The first denoise phase restarts the global random numbers at `Seed xor $9E3779B9`, so a sampler that adds noise at each step (Euler a, DPM++ 2M SDE, LCM: only as the model's own scheduler) draws the same noise again for the same seed. With an image to start from, the noise of its VAE sample comes from that seed, and the step noise from a seed drawn after it. The first image to start from reads the FP32 VAE encoder from its file; its weights then stay loaded until the model is unloaded. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder, FP32 VAE decoder | Checks `processor/tokenizer.json`, then `LoadComponents`: `Reading the text encoder`, `Reading the image network` (transformer, its int4 weights uploaded to the graphics card with OpenCL), `Reading the image decoder`; they stay loaded until the model is unloaded (as for Stable Diffusion: another model, a changed engine setting, `POST /api/unload`, a failed graphics card call or running out of memory during an image) | No file is read; each image builds its networks for its size and frees them after their stage. The last prompt's and the last negative prompt's encoded rows are kept with the model, so the same text again skips the text encoder (`Reading the description` shows only while a new text is encoded). Guidance above 1 encodes the negative prompt, an empty one included; the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an edit, Qwen-Image) fails
@@ -1242,8 +1383,9 @@ Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, th
 scales the page offers and the largest a request may ask; Qwen-Image has
 none, and the page shows the switch only when it is there. A family that can
 start from an image adds `limits.start_image`: `{"strength_default": 0.6,
-"input_pixels_max", "input_side_max", "upload_bytes_max"}`, the last three the
-upload store's limits. The size multiple, the native side
+"input_pixels_max", "input_side_max", "upload_bytes_max", "mask": true}`:
+the `_max` values are the upload store's limits, `mask` says that `mask_upload`
+works. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;
@@ -2227,9 +2369,21 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   and extension under `<data>/imported-datasets/<id>/`. One upload at a
   time. The server drops unfinished uploads on restart or after one idle
   hour at the next request.
+- `GET /api/dataset-imports/<id>` tells where to continue an upload:
+  `{"now_ms":...,"upload":{"id":"...","state":"receiving","index":0,"offset":8388608,"chunk_bytes":8388608}}`.
+  The query also restarts the idle hour. For the last finished upload it
+  returns `upload` with `state:"finished"` and `dataset`, until a restart or
+  until the dataset is removed. A chunk sent again for that upload returns
+  `dataset` too. Any other id is 404 `upload_unknown`.
+- A chunk at another position is 409 `upload_position` and changes nothing.
+  After a failed write the server keeps the upload at the position before
+  that chunk. A failure while the server saves the complete upload ends it.
+- `DELETE /api/dataset-imports/<id>?unfinished=1` cancels only an upload that
+  is still receiving. It is 409 `upload_finished` for the last finished
+  upload and 404 `upload_unknown` for any other id, and removes nothing then.
 - `GET /api/dataset-imports` returns `{now_ms,datasets}` for imported Text
   and Chat. Fields include `id,name,kind,source,external,stored_bytes,file_count,added_ms`
-  and `path` for server references. `DELETE /api/dataset-imports/<id>`
+  and `path` for server references. A plain `DELETE /api/dataset-imports/<id>`
   cancels the upload or removes the saved entry and any uploaded files.
 
 
@@ -4711,6 +4865,15 @@ all that are kept).
 - `model` and `model_name` are those of the last task, null before the first.
 - `approval` is the request that waits for an answer, or null. Its `id` is above
   2^31 and never used again, also not after a restart.
+- For `savetofile` and `appendtofile`, `approval` also says what is at
+  `write_target`. These fields are not in the `approval` event:
+
+  | Field | Value |
+  | --- | --- |
+  | `target_state` | `new` (no file there), `exists`, or `unreadable` (a folder, a pipe, a device, or no access) |
+  | `target_size` | bytes of a file that `exists`, else null |
+  | `old_text` | the text that a `savetofile` replaces, else null |
+  | `old_text_problem` | why a `savetofile` has no `old_text`: `too_large` (above `csMaxOldTextBytes`, 128 KB), `not_text` (not UTF-8, or a NUL byte) or `unreadable`; else null |
 - An `after` that is not a number: 400 `after_invalid`.
 
 Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
@@ -4744,6 +4907,11 @@ or more bytes than Linux takes) gets no `approval`: its `output` follows
 `commands` at once with exit code 127 and the reason. A file whose content or
 path has a byte that is not UTF-8 gets no `approval` either: its `file` event has
 `result` `failed` and the reason, and the model is told.
+
+An approved file is also `failed`, and stays as it is, when its target changed while
+the request waited: for `savetofile` another content, for both tags a file that
+appeared or went away, or a symbolic link now in the path. The model is told and the
+turn goes on.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks
 control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.

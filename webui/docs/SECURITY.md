@@ -218,9 +218,8 @@ second. The page decodes every other format (MP3, M4A, Ogg, FLAC, WebM, ...)
 with the browser's own decoders (Web Audio) and sends 16 kHz mono 16-bit WAV,
 so no compressed-audio decoder runs in the server: such decoders are large
 and a usual place of memory faults on crafted files. The library's WAV reader
-(`LoadWav16ToVolume`) is not safe on hostile input on its own (a chunk size
-near 2^31 turns its seek negative and it loops; it reads any rate), so it
-only ever reads files that passed the check below.
+(`LoadWav16ToVolume`) takes any rate, any length and any number of chunks, so
+of the uploads it only ever reads files that passed the check below.
 
 **The check** (`CheckUploadedWav`, `server/uwebuiuploads.pas`), on the bytes
 in memory, before anything is stored or allocated by a size from the file;
@@ -231,8 +230,8 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 - every chunk, with its pad byte, lies inside the file, and there are at
   most 16 chunks (usual files have 2 to 5; a file of millions of empty
   chunks would cost millions of reads in the library's reader);
-- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the reader skips
-  correctly), before the `data` chunk;
+- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the format
+  defines), before the `data` chunk;
 - format tag 1 (PCM; compressed, floating point and extensible files are
   `audio_format_not_accepted`), 16 bits, 1 or 2 channels, 8,000 to 48,000
   samples per second, block align 2 × channels and byte rate
@@ -631,8 +630,9 @@ What a page can make the server write and read there:
 
 ## Hugging Face token
 
-`HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
-follows a redirect to another host; see
+`HF_TOKEN` goes only to https://huggingface.co. When a redirect leads to
+another origin (scheme, host or port), the client of `HubCreateClient`
+(`neural/neuralhfhub.pas`) drops the token before it follows; see
 [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face).
 
 ## The program ffmpeg
@@ -848,6 +848,17 @@ updated from the system's packages.
   `NEURALCODER_AUTO_APPROVE` has no effect. An answer counts only for the request
   whose id it names, once; a page left open from before a restart cannot answer a
   new request.
+- **A write is of the file that was shown.** The server looks at `write_target`
+  when it asks and again after the yes. It does not write when the path now leads to
+  another place, when a file appeared or went away, or when a file to replace has
+  other content (above 16 MB: another size or time). It still appends to a file
+  whose content changed, because that loses nothing. Between this check and the
+  write there is a very short time in which another program can still change the
+  file.
+- **The old text goes to the page.** While a request to replace a file waits,
+  `GET /api/coder` holds its text of up to 128 KB, whatever file the model named. It
+  is not in the events and goes away with the answer. The server does not open pipes
+  and devices to look at them.
 - **What the page shows is written by a model.** A command or a file can hold
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page shows the whole content as plain text

@@ -22,12 +22,16 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   chats at once. **Speak**
   under an answer puts its text in the Speak screen. **Save these…** in Chat
   settings keeps instructions under a name, to use in any chat; **Use for new
-  chats** starts every new chat with them. **Save all chats** writes every
+  chats** starts every new chat with them. **Answer format** there limits the
+  answers of a chat to Yes or No, one of your choices, a list, JSON or fields
+  that you name, each with a type.
+  **Save all chats** writes every
   conversation to one file, without pictures and sounds, and **Restore
   chats…** adds them back in any browser.
 - **Coder**: give a chat model a coding task in one folder. It proposes
-  commands and files, and each waits for your approval. Off unless the program
-  is started with `--coder FOLDER`.
+  commands and files, and each waits for your approval; a file that replaces
+  another shows its changes line by line. Off unless the program is started
+  with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
@@ -49,7 +53,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
   refines it. Stable Diffusion can also start from a picture you choose: "How
   much to change" sets whether the result stays close to it or follows the
-  description.
+  description, and "Change only a part" changes only what you paint over.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video
