@@ -14993,6 +14993,188 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Folder uploads of a dataset and of a model over HTTP: the position after
+  // each chunk, repeated and misplaced chunks, damaged files and both cancels.
+  procedure FolderUploadChecks(const ClientDir: string);
+  const
+    csDatasets = '/api/dataset-imports';
+    csModels = '/api/model-imports';
+    csTextFiles = '[{"name":"a.txt","size":6},{"name":"b.txt","size":4}]';
+    csConfig = '{"model_type":"llama"}';
+    csBadConfig = '{"model_type":"other"}';
+  var
+    TempRoot, Id, SecondId, Answer, PartialFile, FinishedFolder: string;
+    Store: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+
+    // "<code>" and what the reply says: error code, position, item name.
+    function Summary(const ReplyText: string): string;
+    var
+      Reply, Upload: TJSONObject;
+    begin
+      Result := IntToStr(Server.Code);
+      Reply := ParseJSONObject(ReplyText);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+      if Reply.Find('upload') is TJSONObject then
+      begin
+        Upload := Reply.Objects['upload'];
+        Result := Result + ' ' + Upload.Get('state', '');
+        if Upload.Find('offset') <> nil then
+          Result := Result + Format(' %d:%d', [Upload.Get('index', -1), Upload.Get('offset', -1)]);
+      end;
+      if Reply.Find('received') <> nil then Result := Result + ' received';
+      if Reply.Find('deleted') <> nil then Result := Result + ' deleted';
+      if Reply.Find('dataset') is TJSONObject then
+        Result := Result + ' dataset ' + Reply.Objects['dataset'].Get('name', '');
+      if Reply.Find('checkpoint') is TJSONObject then
+        Result := Result + ' checkpoint ' + Reply.Objects['checkpoint'].Get('name', '');
+      Reply.Free;
+    end;
+
+    function StartUpload(const Route, Name, Files: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('POST', Route, '{"name":"' + Name +
+        '","kind":"text","files":' + Files + '}'));
+      if (Reply <> nil) and (Reply.Find('upload') is TJSONObject) then
+        Result := Reply.Objects['upload'].Get('id', '');
+      Reply.Free;
+    end;
+
+    function Send(const Route, UploadId: string; Index, Offset: integer;
+      const Bytes: string): string;
+    var
+      Headers: string;
+    begin
+      Result := HttpCallWithHeaders('POST', Format('%s%s/%s?index=%d&offset=%d',
+        [Server.BaseURL, Route, UploadId, Index, Offset]), Bytes,
+        ['Content-Type: application/octet-stream'], Server.Code, Headers);
+      Result := Summary(Result);
+    end;
+
+    function State(const Route, UploadId: string): string;
+    begin
+      Result := Summary(Server.Call('GET', Route + '/' + UploadId, ''));
+    end;
+
+    function Cancel(const Route, UploadId, Query: string): string;
+    begin
+      Result := Summary(Server.Call('DELETE', Route + '/' + UploadId + Query, ''));
+    end;
+
+    function ModelFiles(const Config: string): string;
+    begin
+      Result := Format('[{"name":"config.json","size":%d},' +
+        '{"name":"tokenizer.json","size":2},{"name":"model.safetensors","size":8}]',
+        [Length(Config)]);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-folder-uploads-%d', [GetProcessID()]);
+    RemoveFolderTree(TempRoot);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'added-models.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, nil, Catalogue));
+      Server.Start('image');
+
+      Id := StartUpload(csDatasets, 'Letters', csTextFiles);
+      Answer := State(csDatasets, Id) + ',' + Send(csDatasets, Id, 0, 0, 'abc') +
+        ',' + State(csDatasets, Id);
+      Check((Id <> '') and (Answer = '200 receiving 0:0,200 received,200 receiving 0:3'),
+        'folder uploads: the server tells the position after a chunk: ' + Answer);
+      Answer := Send(csDatasets, Id, 0, 0, 'xyz') + ',' + Send(csDatasets, Id, 1, 0,
+        'xyz') + ',' + State(csDatasets, Id);
+      PartialFile := DatasetImportsRoot(TempRoot) + PathDelim + 'upload.partial' +
+        PathDelim + '0.txt';
+      Check((Answer = '409 upload_position,409 upload_position,200 receiving 0:3')
+        and (FileBytes(PartialFile) = 'abc'),
+        'folder uploads: a chunk at the wrong position changes nothing: ' + Answer);
+
+      SaveBytes(PartialFile, 'a');
+      Answer := Send(csDatasets, Id, 0, 3, 'def');
+      DeleteFile(PartialFile);
+      CreateDir(PartialFile);
+      Answer := Answer + ',' + Send(csDatasets, Id, 0, 3, 'def') + ',' +
+        State(csDatasets, Id);
+      RemoveDir(PartialFile);
+      Check(Answer = '400 dataset_import_invalid,500 dataset_not_saved,200 receiving 0:3',
+        'folder uploads: a shorter file and a failed write are errors and keep' +
+        ' the upload: ' + Answer);
+      SaveBytes(PartialFile, 'abc-half a chunk');
+      Answer := Send(csDatasets, Id, 0, 3, 'de') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 received,200 receiving 0:5') and
+        (FileBytes(PartialFile) = 'abcde'),
+        'folder uploads: the next chunk cuts a longer partial file back: ' + Answer);
+
+      Answer := Send(csDatasets, Id, 0, 5, 'f') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij') + ',' + State(csDatasets, Id) + ',' +
+        Send(csDatasets, Id, 1, 0, 'ghij');
+      FinishedFolder := DatasetImportsRoot(TempRoot) + PathDelim + Id + PathDelim;
+      Check((Answer = '200 received,200 receiving 1:0,200 dataset Letters,' +
+        '200 finished dataset Letters,200 dataset Letters') and
+        (FileBytes(FinishedFolder + '0.txt') = 'abcdef') and
+        (FileBytes(FinishedFolder + '1.txt') = 'ghij'),
+        'folder uploads: a finished upload answers its dataset to a query and' +
+        ' to a repeated last chunk: ' + Answer);
+
+      SecondId := StartUpload(csDatasets, 'Second', csTextFiles);
+      Answer := Cancel(csDatasets, Id, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        State(csDatasets, SecondId) + ',' +
+        Cancel(csDatasets, SecondId, '?unfinished=1') + ',' +
+        Send(csDatasets, SecondId, 0, 0, 'abc');
+      Check((Answer = '409 upload_finished,200 receiving 0:0,200 deleted,' +
+        '404 upload_unknown,404 upload_unknown,404 upload_unknown') and
+        FileExists(FinishedFolder + '0.txt') and not DirectoryExists(
+        ExtractFileDir(PartialFile)), 'folder uploads: the unfinished-only cancel' +
+        ' removes the active upload and leaves a finished dataset: ' + Answer);
+      SecondId := StartUpload(csDatasets, 'Third', csTextFiles);
+      Answer := Cancel(csDatasets, SecondId, '') + ',' + State(csDatasets, SecondId) +
+        ',' + Cancel(csDatasets, Id, '') + ',' + State(csDatasets, Id);
+      Check((Answer = '200 deleted,404 upload_unknown,200 deleted,404 upload_unknown')
+        and not DirectoryExists(FinishedFolder), 'folder uploads: a plain DELETE' +
+        ' removes an active upload and a finished dataset: ' + Answer);
+
+      Id := StartUpload(csModels, 'Model', ModelFiles(csConfig));
+      Answer := Send(csModels, Id, 0, 0, csConfig) + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 0, 0, csConfig) + ',' + Send(csModels, Id, 1, 0, '{}') +
+        ',' + Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id) + ',' +
+        Send(csModels, Id, 2, 0, '12345678') + ',' +
+        Cancel(csModels, Id, '?unfinished=1') + ',' + State(csModels, '');
+      Check((Answer = '200 received,200 receiving 1:0,409 upload_position,200 received,' +
+        '200 checkpoint Model,200 finished checkpoint Model,200 checkpoint Model,' +
+        '409 upload_finished,404 upload_unknown') and FileExists(TempRoot + PathDelim +
+        'model-uploads' + PathDelim + Id + PathDelim + 'config.json'),
+        'folder uploads: a model upload has the same position, repeat and cancel: ' +
+        Answer);
+      Id := StartUpload(csModels, 'Wrong', ModelFiles(csBadConfig));
+      Send(csModels, Id, 0, 0, csBadConfig);
+      Send(csModels, Id, 1, 0, '{}');
+      Answer := Send(csModels, Id, 2, 0, '12345678') + ',' + State(csModels, Id);
+      Check((Answer = '400 model_import_invalid,404 upload_unknown') and
+        not DirectoryExists(TempRoot + PathDelim + 'model-uploads' + PathDelim +
+        'upload.partial'), 'folder uploads: a refused model ends its upload: ' + Answer);
+    finally
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
   // one epoch and before the first, the trained entry's rules, a restart;
   // then POST /api/classify with the trained classifiers.
@@ -18446,6 +18628,7 @@ begin
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);
+    if ClientDir <> '' then FolderUploadChecks(ClientDir);
     if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
     if ClientDir <> '' then HubDatasetChecks(ClientDir);
   finally

@@ -464,7 +464,10 @@ each file name, no leading dot. Include at most 4096 nonempty files. The
 reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
 as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
 using zero-based file indexes and byte offsets. Each intermediate reply
-includes `received: true`. Cancel with `DELETE /api/model-imports/<id>`.
+includes `received: true`. The position query, the repeated chunks and both
+forms of cancel work as for [folder imports](#folder-imports) at
+`/api/model-imports/<id>`, with `checkpoint` in place of `dataset`. A plain
+`DELETE /api/model-imports/<id>` removes only an unfinished upload.
 The server discards unfinished uploads on restart or after one hour of
 inactivity on the next import request.
 
@@ -2227,9 +2230,21 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   and extension under `<data>/imported-datasets/<id>/`. One upload at a
   time. The server drops unfinished uploads on restart or after one idle
   hour at the next request.
+- `GET /api/dataset-imports/<id>` tells where to continue an upload:
+  `{"now_ms":...,"upload":{"id":"...","state":"receiving","index":0,"offset":8388608,"chunk_bytes":8388608}}`.
+  The query also restarts the idle hour. For the last finished upload it
+  returns `upload` with `state:"finished"` and `dataset`, until a restart or
+  until the dataset is removed. A chunk sent again for that upload returns
+  `dataset` too. Any other id is 404 `upload_unknown`.
+- A chunk at another position is 409 `upload_position` and changes nothing.
+  After a failed write the server keeps the upload at the position before
+  that chunk. A failure while the server saves the complete upload ends it.
+- `DELETE /api/dataset-imports/<id>?unfinished=1` cancels only an upload that
+  is still receiving. It is 409 `upload_finished` for the last finished
+  upload and 404 `upload_unknown` for any other id, and removes nothing then.
 - `GET /api/dataset-imports` returns `{now_ms,datasets}` for imported Text
   and Chat. Fields include `id,name,kind,source,external,stored_bytes,file_count,added_ms`
-  and `path` for server references. `DELETE /api/dataset-imports/<id>`
+  and `path` for server references. A plain `DELETE /api/dataset-imports/<id>`
   cancels the upload or removes the saved entry and any uploaded files.
 
 
