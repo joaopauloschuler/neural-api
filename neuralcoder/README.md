@@ -73,7 +73,8 @@ without a tag three times in a row.
 NeuralCoder shows each command block and each file write and asks before it
 acts. For a file it says whether it is created or replaced, with the line counts. For a
 `<replaceinfile>` it shows the removed (`-`) and added (`+`) lines, up to 40 before `f`
-shows all; when the file changes before the answer, nothing is written.
+shows all, and says so when they differ only in blanks. Control characters, invisible ones
+and blanks other than the space, tab and line break are shown as escapes. When the file changes before the answer, nothing is written.
 `--auto-approve on` or `/auto-approve on` stops the questions.
 
 ## Interactive session

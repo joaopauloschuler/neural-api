@@ -243,9 +243,8 @@ begin
   ByteCount := Min(csMaxBytes, Length(Line) - Start + 1);
   while (ByteCount > 0) and (Start + ByteCount <= Length(Line)) and
     IsUtf8Continuation(Line[Start + ByteCount]) do Dec(ByteCount);
-  Result := VisibleLine(Copy(Line, Start, ByteCount));
+  Result := VisibleLine(Copy(Line, Start, ByteCount), {MarksUnclear=}true);
   Result := StringReplace(Result, #9, '\t', [rfReplaceAll]);
-  Result := StringReplace(Result, #$C2#$A0, '\xa0', [rfReplaceAll]);
   Result := '''' + IfThen(Start > 1, '...') + Result +
     IfThen(Start + ByteCount <= Length(Line), '...') + '''';
 end;
@@ -531,6 +530,46 @@ begin
   {$ENDIF}
 end;
 
+// A note with the first line that differs when Removed and Added have the same lines but
+// for blanks and hidden characters; else ''.
+function BlankDifferenceNote(const Removed, Added: string): string;
+const
+  csMaxBytes = 100 * 1024;
+var
+  OldLines, NewLines: TStringArray;
+  LinePos, DifferencePos: integer;
+
+  function WithoutBlanks(const S: string): string;
+  var
+    Position, CharStart: integer;
+  begin
+    Result := '';
+    Position := 1;
+    while Position <= Length(S) do
+    begin
+      CharStart := Position;
+      if (NextDisplayEscape(S, Position, {MarksUnclear=}true) = '') and
+        not (S[CharStart] in [' ', #9]) then
+        Result := Result + Copy(S, CharStart, Position - CharStart);
+    end;
+  end;
+
+begin
+  Result := '';
+  if (Length(Removed) > csMaxBytes) or (Length(Added) > csMaxBytes) or
+    (WithoutBlanks(Removed) <> WithoutBlanks(Added)) then exit;
+  OldLines := Removed.Split([#10]);
+  NewLines := Added.Split([#10]);
+  for LinePos := 0 to Min(High(OldLines), High(NewLines)) do
+  begin
+    if OldLines[LinePos] = NewLines[LinePos] then continue;
+    DifferencePos := CommonPrefixLength(OldLines[LinePos], NewLines[LinePos]) + 1;
+    exit(Format('\ only blanks or hidden characters differ, first %s and %s'#10,
+      [QuotedLine(OldLines[LinePos], DifferencePos),
+      QuotedLine(NewLines[LinePos], DifferencePos)]));
+  end;
+end;
+
 // Made of the two contents, so it shows what is written whatever the request was.
 function ReplacementDiff(const Replacement: TNCReplacement): string;
 const
@@ -591,6 +630,8 @@ begin
   AddLines(' ', Copy(OldContent, Start + 1, ChangeStart - Start));
   AddLines('-', Copy(OldContent, ChangeStart + 1, OldEnd - ChangeStart));
   AddLines('+', Copy(NewContent, ChangeStart + 1, NewEnd - ChangeStart));
+  Result := Result + BlankDifferenceNote(Copy(OldContent, ChangeStart + 1,
+    OldEnd - ChangeStart), Copy(NewContent, ChangeStart + 1, NewEnd - ChangeStart));
   Start := OldEnd;
   for LineCnt := 1 to csContextLines do
     if Start < Length(OldContent) then

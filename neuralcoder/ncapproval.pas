@@ -112,8 +112,10 @@ function ApprovalKeySource(): TNCKeySource;
 
 // S with control and invisible format characters as hexadecimal escapes, in
 // reverse video when UseStyles; a line break follows each lone CR.
-function MarkControlCharacters(const S: string; UseStyles: boolean): string;
-function ControlCharacterCount(const S: string): integer;
+// MarksUnclear is the one of NextDisplayEscape, here and below.
+function MarkControlCharacters(const S: string; UseStyles: boolean;
+  MarksUnclear: boolean = false): string;
+function ControlCharacterCount(const S: string; MarksUnclear: boolean = false): integer;
 // How many bytes at the end of S need the text after them to be shown: a CR, or
 // a UTF-8 character that is not complete.
 function UnsettledTailLength(const S: string): integer;
@@ -151,7 +153,8 @@ begin
     ((BytePos = Length(S)) or (S[BytePos + 1] <> #10)));
 end;
 
-function MarkControlCharacters(const S: string; UseStyles: boolean): string;
+function MarkControlCharacters(const S: string; UseStyles: boolean;
+  MarksUnclear: boolean): string;
 var
   Position, CharStart: integer;
   Escaped: string;
@@ -172,7 +175,7 @@ begin
   while Position <= Length(S) do
   begin
     CharStart := Position;
-    Escaped := NextDisplayEscape(S, Position);
+    Escaped := NextDisplayEscape(S, Position, MarksUnclear);
     SetReverse(Escaped <> '');
     if Escaped = '' then
       Result := Result + Copy(S, CharStart, Position - CharStart)
@@ -205,14 +208,14 @@ begin
   end;
 end;
 
-function ControlCharacterCount(const S: string): integer;
+function ControlCharacterCount(const S: string; MarksUnclear: boolean): integer;
 var
   Position: integer;
 begin
   Result := 0;
   Position := 1;
   while Position <= Length(S) do
-    if NextDisplayEscape(S, Position) <> '' then Inc(Result);
+    if NextDisplayEscape(S, Position, MarksUnclear) <> '' then Inc(Result);
 end;
 
 function Plural(Count: integer; const SingularNoun: string): string;
@@ -232,7 +235,7 @@ begin
   Position := 1;
   while Position <= Length(S) do
   begin
-    Escaped := NextDisplayEscape(S, Position);
+    Escaped := NextDisplayEscape(S, Position, {MarksUnclear=}true);
     if Escaped = '' then Inc(DisplayedCharacters)
     else Inc(DisplayedCharacters, Length(Escaped));
     if IsLoneCarriageReturn(S, Result + 1) then Inc(DisplayedCharacters);
@@ -273,7 +276,7 @@ begin
   Hidden := Copy(Content, Length(Shown) + 1, MaxInt);
   IsCutAtLineEnd := AnsiStartsStr(#10, Hidden) or AnsiEndsStr(#13, Shown);
   if AnsiStartsStr(#10, Hidden) then Delete(Hidden, 1, 1);
-  Result := MarkControlCharacters(Shown, UseStyles);
+  Result := MarkControlCharacters(Shown, UseStyles, {MarksUnclear=}true);
   if Hidden = '' then exit;
   HiddenLines := 0;
   for BytePos := 1 to Length(Hidden) do
@@ -294,7 +297,7 @@ var
   RealCharacters: integer;
 begin
   Result := '';
-  RealCharacters := ControlCharacterCount(Content);
+  RealCharacters := ControlCharacterCount(Content, {MarksUnclear=}true);
   if RealCharacters = 0 then exit;
   Result := 'Note: the whole content holds ' +
     Plural(RealCharacters, 'real control or format character') +
@@ -619,7 +622,7 @@ begin
     if Key = 'n' then exit(false);
     if (Key = 'f') and (HiddenNotice <> '') then
     begin
-      PrintLine(MarkControlCharacters(Content, FUseStyles));
+      PrintLine(MarkControlCharacters(Content, FUseStyles, {MarksUnclear=}true));
       PrintControlNotice();
       PrintWriteTarget();
     end

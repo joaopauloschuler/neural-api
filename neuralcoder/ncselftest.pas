@@ -1942,6 +1942,11 @@ begin
     (Pos(LineEnding + ' a'#10'-b'#10'\ no line break at the end of the file'#10'+c' +
     LineEnding, Printed) > 0) and (Pos('will have 2, with CRLF line breaks', Printed) > 0),
     'a rejected change of a file with CRLF: ' + Printed);
+  Run('a b'#10, ReplaceTag('a b', 'a'#$C2#$A0'b'), 'n');
+  Check((Pos('-a b'#10'+a\xa0b'#10'\ only blanks or hidden characters differ, first' +
+    ' ''a b'' and ''a\xa0b''', Printed) > 0), 'blanks that look alike: ' + Printed);
+  Run(#9'a'#10, ReplaceTag(#9'a', '  a'), 'n');
+  Check(Pos('differ, first ''\ta'' and ''  a''', Printed) > 0, 'a tab and spaces: ' + Printed);
   Run('a'#10, ReplaceTag('a'#10, DupeString('b'#10, 50)), 'fy');
   Check((Pos('+b' + LineEnding + '... (hidden: 32 characters, 11 more lines, press ''f''',
     Printed) > 0) and (Pos('Replaces line 1 with 50 lines:', Printed) > 0),
