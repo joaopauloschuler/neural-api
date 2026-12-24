@@ -1979,6 +1979,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       global `RandSeed`, so a request during the steps can change the step noise
       of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
       code. `OnAncestralNoise` with a private generator would avoid it.
+- [ ] Erase runs on the CPU only, but a change of the graphics card settings
+      loads its net again (`webui/server/uwebuierase.pas`).
+- [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
+      "Unable to open file ... .png: Try again" while it opens a stored result
+      (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
 - [ ] Image, "Change only a part": another size can crop the whole marking
       away. The page (`webui/client/js/image.js`) then still allows Generate,
       and the server's `mask_empty` refusal comes only after both uploads.
@@ -2026,9 +2031,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the MP4 has no sound.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no
-      progress and no Stop button (`ensureLoaded`, `webui/client/js/chat.js`;
-      it also reads `request.signal`, which `startReply` never sets).
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
@@ -2159,6 +2161,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `GrowOutpaintSidesToMultiple`, `PasteInpaintCrop` with a ramp mask, `TStableDiffusionInpainter` at strength 1).
       First check the quality with the real SD 1.5 weights: send a prepared canvas and mask to `POST /api/image`
       at strength 1. That exceeds the 3 GB cap of the coding guide, so it needs the owner's agreement.
+- [ ] Proposal: Find Objects acts on the objects found: hide the chosen ones (solid or coarse pixels) in the
+      unmarked picture (`input_url`, `info.detections`), or open one in Enlarge, Cut Out or Erase.
+- [ ] Proposal: Image gets "Improve description" with the local chat model, as Music has (`openAgentDialog`).
+- [ ] Proposal: sort pictures by typed words with CLIP (`BuildClipFromSafeTensors`, `EncodeCLIPText`) in Classify.
+      Owner decision: it is next to the downloaded ViT that item C13 leaves out.
+- [ ] Proposal: search transcripts by meaning with all-MiniLM-L6-v2 (`examples/SemanticSearch`). English only.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -4886,13 +4894,12 @@ Open points left by removed tasks:
             layer-range split.
 - [ ] LaMa large-mask inpainting follow-ups. `BuildLaMaFromSafeTensors`
       (neuralpretrained.pas, `TestLaMaParity` on the pico fixture from
-      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint are coded; the
-      real `anyisalin/big-lama` checkpoint is untested.
-      - [ ] Real 512x512 run on the user's box, then promote the README status
-            from "coded, real checkpoint untested". Memory estimate from the pico
-            net scaled to big-lama: about 8.6 GB at 512x512, of which 3.3 GB is the
-            im2col column matrix of the 7x7 64->3 output conv and 3.4 GB the
-            column matrices of the 36 FFC-unit 3x3 convs; releasing
+      `tools/make_pico_lama_fixture.py`) and examples/LaMaInpaint run the real
+      `anyisalin/big-lama` checkpoint: 1953 MB and 5 s at 192x192, 2731 MB and
+      7-8 s at 232x232; 248x248 and larger exceed 3 GB.
+      - [ ] Real 512x512 run on the user's box. The im2col column matrices alone
+            are estimated at 7.2 GB: 3.3 GB for the 7x7 64->3 output conv and
+            3.4 GB for the 36 FFC-unit 3x3 convs; releasing
             `FInputPrepared` is the user-decision item under "Layer follow-ups".
 - [ ] RAFT real-checkpoint support (`BuildRaftFromSafeTensors` /
       `RaftPredictFlow`, examples/OpticalFlow). Today only the pico
@@ -5480,8 +5487,8 @@ cannot pay for its own transfer.
 - [ ] Decision for the user: inference-time release of the convolution im2col
       matrix (`FInputPrepared`). Every CPU, int8, Winograd or explicit-OpenCL
       convolution keeps it after the forward in both memory modes (the FP32
-      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is ~6.7 GB of the ~8.6 GB
-      estimate (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
+      inference implicit-GEMM OpenCL path, `ShouldOpenCLImplicitConv`, has none); for big-lama at 512x512 that is an
+      estimated ~6.7 GB (EfficientLoFTR at 640x480 needs ~6.9 GB for the same reason,
       and RT-DETR r18vd peaks at 1.86 GB at 640x640).
       Options: free/share it when the net is not trainable, or tile the
       im2col along Y. Library-wide; propose and wait for approval before coding.

@@ -3,7 +3,7 @@
  * image model, the Advanced settings (empty box = the model's default; the
  * sampler of a Stable Diffusion model starts on its default), the optional
  * picture to change (a model that edits) or to start from (image-choice.js), the
- * marking of the only part to change (mask-dialog.js), the style
+ * marking of the only part to change (picture-marking.js), the style
  * (image-styles.js), and
  * webui.createTaskScreen for POST /api/image or POST /api/image-edit and the
  * gallery of GET /api/outputs/image. Sizes, ranges and defaults come from the
@@ -36,9 +36,6 @@
   var chooseButton = byId('image-choose');
   var chooseOtherButton = byId('image-choose-other');
   var removePictureButton = byId('image-choice-remove');
-  var markButton = byId('image-mask-mark');
-  var editMarkingButton = byId('image-mask-edit');
-  var removeMarkingButton = byId('image-mask-remove');
   var negativeBox = byId('image-negative-prompt');
   var sizeOptions = byId('image-size-options');
   var resultImage = byId('image-result-image');
@@ -233,7 +230,7 @@
     var help = 'Spends more of the steps on fine detail.';
     var modelSampler = limits && limits.model_sampler;
     var notice = id === 'auto' && modelSampler && modelSampler.notice ? modelSampler.notice : '';
-    var isOffForMarking = isUsed && chosenMarking() !== null;
+    var isOffForMarking = isUsed && marking.chosen() !== null;
     karrasBox.disabled = !isUsed || isOffForMarking;
     karrasBox.checked = isUsed && !isOffForMarking && (karrasOverride !== null ? karrasOverride : defaultKarras(id));
     if (!isUsed) {
@@ -551,6 +548,44 @@
       ' times as wide as it is tall (or as tall as it is wide), or crop this one first.';
   }
 
+  // ------------------------------------------------------------ change only a part
+
+  function isMarkingOffered() {
+    var startLimits = startLimitsOf(webui.checkpoints.selected('image'));
+    return Boolean(startLimits && startLimits.mask) && formMode() === 'start';
+  }
+
+  // The centred part of a picture that the chosen size keeps, as the server cuts it (CentredCrop).
+  function usedPart(width, height) {
+    var size = baseSize() || { width: width, height: height };
+    var partWidth = Math.min(width, Math.max(1, roundHalfEven(height * size.width / size.height)));
+    var partHeight = Math.min(height, Math.max(1, roundHalfEven(width * size.height / size.width)));
+    return { left: Math.floor((width - partWidth) / 2), top: Math.floor((height - partHeight) / 2),
+      width: partWidth, height: partHeight };
+  }
+
+  var marking = webui.createPictureMarking({
+    prefix: 'image',
+    choice: function () {
+      return choice;
+    },
+    isOffered: isMarkingOffered,
+    usedPart: usedPart,
+    dialogWords: {
+      title: 'Change only a part',
+      hint: 'Paint over what should change.',
+      markFirst: 'Mark what to change first.'
+    },
+    markedText: 'Only the marked part changes.',
+    onChange: function () {
+      taskScreen.forgetReuse();
+      showMode();
+      taskScreen.validate();
+    }
+  });
+
+  // ------------------------------------------------------------ the picture choice
+
   var choice = webui.createImageChoice({
     prefix: 'image',
     screen: screen,
@@ -574,28 +609,21 @@
     onMadeSmaller: function () {
       taskScreen.forgetReuse();
     },
-    waitingButtons: [removePictureButton, markButton, editMarkingButton, removeMarkingButton],
-    secondUpload: function () {
-      var marking = chosenMarking();
-      return marking ? { file: marking, field: 'mask_upload', sending: 'Sending the marking…' } : null;
-    },
+    waitingButtons: [removePictureButton].concat(marking.buttons),
+    secondUpload: marking.upload,
     canMakeSmaller: true,
     canCrop: true,
-    onCropped: function () {
+    onPictureChanged: function () {
       taskScreen.forgetReuse();
     },
-    // Undo of Reuse settings, or a crop that failed: the same picture is a new item.
+    // Undo of Reuse settings, or a crop or turn that failed: the same picture is a new item.
     onRestored: function (item, restoredItem) {
-      if (item.marking) {
-        restoredItem.marking = item.marking;
+      if (marking.restore(item, restoredItem)) {
         showMode();
       }
     },
     onChange: function () {
-      // An image pasted over the open dialog.
-      if (markingItem && choice.chosen() !== markingItem) {
-        webui.maskDialog.close();
-      }
+      marking.closeForOtherPicture();
       showMode();
       taskScreen.validate();
     },
@@ -605,76 +633,6 @@
       }
       return submitButton.disabled ? promptBox : submitButton;
     }
-  });
-
-  // ------------------------------------------------------------ change only a part
-
-  // The marking is a PNG File of the picture's size kept on the chosen item ("marking"), so another,
-  // cropped or smaller picture, which is another item, has none.
-  var markingItem = null;       // the item shown in the marking dialog
-
-  function isMarkingOffered() {
-    var startLimits = startLimitsOf(webui.checkpoints.selected('image'));
-    return Boolean(startLimits && startLimits.mask) && formMode() === 'start';
-  }
-
-  // The marking the next image uses; null without one.
-  function chosenMarking() {
-    return isMarkingOffered() && choice.chosen().marking || null;
-  }
-
-  function renderMarking() {
-    var item = choice.chosen();
-    var isMarked = chosenMarking() !== null;
-    var isReady = isMarkingOffered() && !choice.reason() && item.width > 0 && item.height > 0;
-    markButton.hidden = !isReady || isMarked;
-    byId('image-mask-note').hidden = !isReady || !isMarked;
-  }
-
-  // The centred part of a picture that the chosen size keeps, as the server cuts it (CentredCrop).
-  function usedPart(width, height) {
-    var size = baseSize() || { width: width, height: height };
-    var partWidth = Math.min(width, Math.max(1, roundHalfEven(height * size.width / size.height)));
-    var partHeight = Math.min(height, Math.max(1, roundHalfEven(width * size.height / size.width)));
-    return { left: Math.floor((width - partWidth) / 2), top: Math.floor((height - partHeight) / 2),
-      width: partWidth, height: partHeight };
-  }
-
-  // The user set (a File) or removed (null) the marking of the chosen picture; button takes the focus.
-  function setMarking(marking, button, announcement) {
-    choice.chosen().marking = marking;
-    taskScreen.forgetReuse();
-    showMode();
-    taskScreen.validate();
-    button.focus();
-    webui.announce(announcement);
-  }
-
-  function openMarking(opener) {
-    var item = choice.chosen();
-    markingItem = item;
-    webui.maskDialog.open(opener, { width: item.width, height: item.height,
-      previewUrl: byId('image-choice-image').src }, item.marking || null, usedPart(item.width, item.height),
-    function (marking) {
-      markingItem = null;
-      if (marking && choice.chosen() === item) {
-        setMarking(marking, editMarkingButton, 'Only the marked part changes.');
-      }
-    }).catch(function (error) {
-      markingItem = null;
-      window.console.error('Image: the marking could not be read', error);
-      webui.announce('The marking could not be opened. Remove it, then mark the part again.');
-    });
-  }
-
-  markButton.addEventListener('click', function () {
-    openMarking(markButton);
-  });
-  editMarkingButton.addEventListener('click', function () {
-    openMarking(editMarkingButton);
-  });
-  removeMarkingButton.addEventListener('click', function () {
-    setMarking(null, markButton, 'The marking was removed.');
   });
 
   // The form's data-mode shows the parts of its mode; the Steps placeholder of an edit is the edit default.
@@ -697,7 +655,7 @@
         ? Object.assign({}, defaults, { steps: defaults.edit_steps }) : defaults);
     }
     choice.render();
-    renderMarking();
+    marking.render();
     if (offeredSamplers().length > 0) {
       showKarras();
     }
@@ -747,7 +705,7 @@
     webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects, after a change of the models on the server.
+  // Every Edit button of Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase, after a change of the models on the server.
   function refreshEditBlocks() {
     document.querySelectorAll('[data-edit-button]').forEach(function (button) {
       showEditBlock(button);
@@ -779,7 +737,7 @@
     }
   };
 
-  // An earlier result (Image, Image Enlarge, Cut Out, Colorize, Blur Background or Find Objects) becomes the picture to change; the description box takes the focus.
+  // An earlier result (Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
     if (choice.isUploading()) {
       webui.announce(UPLOAD_WAIT_TEXT);
@@ -823,7 +781,7 @@
   }
 
   // settings.source of an image made from a picture: {kind: 'upload', name} or
-  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect', id}; null otherwise.
+  // {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur' | 'detect' | 'erase', id}; null otherwise.
   function pictureSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
@@ -843,7 +801,7 @@
   }
 
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
-    blur: 'a blurred image', detect: 'an image with marked objects' };
+    blur: 'a blurred image', detect: 'an image with marked objects', erase: 'an image with an erased part' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {

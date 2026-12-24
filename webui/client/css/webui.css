@@ -2616,7 +2616,7 @@ h4[tabindex="-1"]:focus {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0 1rem;
+  gap: 0 0.5rem;
 }
 
 /* "needs about 13 GB of memory ... (an estimate)": above Generate and in the panel. */
@@ -3302,7 +3302,7 @@ button.transcript-cue .transcript-cue-time {
   cursor: nesw-resize;
 }
 
-/* The marking dialog ("Change only a part") shows its picture in the crop dialog's frame and shade. */
+/* The marking dialog shows its picture in the crop dialog's frame and shade. */
 .mask-tools {
   display: flex;
   flex-wrap: wrap;

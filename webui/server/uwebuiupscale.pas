@@ -24,7 +24,7 @@ Coded by Claude (AI).
 // uwebuiupscale -- the Image Enlarge feature of WebUIServer:
 //   POST /api/upscale  {"upload": "<id>", "name"?, "model"?}
 //                   or {"output": {"kind": "image"|"upscale"|"cutout"|
-//                       "colorize"|"blur"|"detect", "id"}, "model"?}
+//                       "colorize"|"blur"|"detect"|"erase", "id"}, "model"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIUpscaleJob
 // (a TWebUIGenerateJob of kind "upscale") loads the catalogue entry of task
 // "upscale" into a kept upscaler when needed, enlarges the image on the

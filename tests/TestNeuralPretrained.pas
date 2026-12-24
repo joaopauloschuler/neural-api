@@ -69625,7 +69625,8 @@ end;
 // global 48 bottleneck, 2 FFC resnet blocks, 24x16 input -> 3x2 bottleneck, so
 // the Fourier unit runs on an odd width). Covers key/shape discovery, every
 // BatchNorm fold, reflect padding, the rfft2 -> conv -> irfft2 unit and the
-// ConvTranspose2d(k3,s2,p1,op1) decoder; asserts < 1e-4 on the sigmoid output.
+// ConvTranspose2d(k3,s2,p1,op1) decoder; asserts < 1e-4 on the sigmoid output;
+// repeated forwards and one after ReleaseHostOutputs give the same.
 procedure TTestNeuralPretrained.TestLaMaParity;
 var
   NN: TNNet;
@@ -69635,7 +69636,28 @@ var
   InputArr, OutputArr: TJSONArray;
   ImgInput: TNNetVolume;
   ElemCnt: integer;
-  Diff, MaxDiff: double;
+
+  procedure CheckForward(const RunName: string);
+  var
+    ElemCnt: integer;
+    Diff, MaxDiff: double;
+  begin
+    NN.Compute(ImgInput);
+    AssertEquals(RunName + ': output width', 24, NN.GetLastLayer().Output.SizeX);
+    AssertEquals(RunName + ': output height', 16, NN.GetLastLayer().Output.SizeY);
+    AssertEquals(RunName + ': output size', NN.GetLastLayer().Output.Size,
+      OutputArr.Count);
+    MaxDiff := 0;
+    for ElemCnt := 0 to OutputArr.Count - 1 do
+    begin
+      Diff := Abs(NN.GetLastLayer().Output.FData[ElemCnt] -
+        OutputArr.Items[ElemCnt].AsFloat);
+      if Diff > MaxDiff then MaxDiff := Diff;
+    end;
+    AssertTrue(RunName + ': max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  end;
+
 begin
   NN := BuildLaMaFromSafeTensors(FixturePath('tiny_lama.safetensors'),
     {pInputWidth=}24, {pInputHeight=}16, Config, {pTrainable=}false);
@@ -69658,19 +69680,11 @@ begin
     AssertEquals('input size', ImgInput.Size, InputArr.Count);
     for ElemCnt := 0 to ImgInput.Size - 1 do
       ImgInput.FData[ElemCnt] := InputArr.Items[ElemCnt].AsFloat;
-    NN.Compute(ImgInput);
-    AssertEquals('output width', 24, NN.GetLastLayer().Output.SizeX);
-    AssertEquals('output height', 16, NN.GetLastLayer().Output.SizeY);
-    AssertEquals('output size', NN.GetLastLayer().Output.Size, OutputArr.Count);
-    MaxDiff := 0;
-    for ElemCnt := 0 to OutputArr.Count - 1 do
-    begin
-      Diff := Abs(NN.GetLastLayer().Output.FData[ElemCnt] -
-        OutputArr.Items[ElemCnt].AsFloat);
-      if Diff > MaxDiff then MaxDiff := Diff;
-    end;
-    AssertTrue('LaMa output: max |diff| = ' + FloatToStr(MaxDiff) +
-      ' must be < 1e-4', MaxDiff < 1e-4);
+    CheckForward('first forward');
+    AssertTrue('layers share host outputs', NN.HostSharedOutputLayerCount() > 0);
+    CheckForward('second forward');
+    NN.ReleaseHostOutputs();
+    CheckForward('forward after ReleaseHostOutputs');
   finally
     RefRoot.Free;
     ImgInput.Free;

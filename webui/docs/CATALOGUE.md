@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -69,12 +69,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur and detect
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect and erase
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize, blur and detect are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect and erase are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -83,7 +83,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize, blur and detect: none, or one when they have entries). A version 1 file
+cutout, colorize, blur, detect and erase: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | erase | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -220,6 +220,7 @@ the program at start with a sentence that names the allowed ones:
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
+| `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
@@ -256,7 +257,7 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none, except `rvm-mobilenetv3` and `birefnet-lite` below.
+Apache 2.0 and have none, except `rvm-mobilenetv3`, `birefnet-lite` and `big-lama` below.
 `facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
 licence on its Hub page.
 
@@ -287,10 +288,17 @@ page states the Apache 2.0 licence. The entry pins the commit
 603,049,496 bytes and the SHA-256
 `d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
 
+`big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
+weights whose page states no licence; the original LaMa project is Apache 2.0. The
+entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
+commit `77454256cf9ba493b3ddda9cc62afdc575872c65`; its `big-lama.safetensors` has
+496,800,380 bytes and the SHA-256
+`f8fcaae73ca8a96e463bf29c7583ea84a3c99075cb58ff90ceed6816243a1f09`.
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
 entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
-rules are neither). `maker` is who made the model, in plain words: `Meta` for
+rules are neither; Big LaMa, whose copy states none). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
 Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
 mirror), `ByteDance` for Robust Video Matting (where its authors made it, as

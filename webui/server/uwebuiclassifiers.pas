@@ -57,6 +57,8 @@ const
   csWebUIClassifierRecordFile = 'training.json';
   // A folder of a training that has not ended yet; deleted at start.
   csWebUIPartialClassifierExtension = '.partial';
+  // A folder whose network could not be listed; no start deletes it.
+  csWebUIKeptClassifierExtension = '.kept';
   // Epoch e (from 0) trains at learning_rate x (1 - learning_rate_decay) ^
   // (this x (e div this)) (TNeuralFitBase.CheckLearningRate).
   csWebUIClassifierStaircaseEpochs = 10;
@@ -241,11 +243,12 @@ type
     FEpochList: TJSONArray;
     FModelFile: string;           // the best network so far, in the partial folder
     FSaveError: string;           // a save in a callback failed: training stops
+    FEarlyEndReason: string;      // a failure ended the fit after a kept epoch
     FBatchesPerEpoch: integer;
     FEpochStartStep: integer;
     FEpochStartTick: QWord;
     FBestAccuracy: double;
-    FBestEpoch: integer;          // 0: no epoch ended
+    FBestEpoch: integer;          // 0: no epoch's network was saved
     // The held-out pictures the library's pass counts, of all of them.
     FHeldOutCounted, FHeldOutCount: integer;
     // From an epoch's last batch to its held-out result: a Stop waits for it.
@@ -274,6 +277,10 @@ type
     // The kept classifier's folder name below <data>/classifiers: lists it.
     function Publish(const PartialFolder, FolderName: string; Threads,
       BatchSize: integer): TWebUICheckpointEntry;
+    // Moves a network Publish could not list to <folder>.kept, away from the
+    // start's cleaning; the sentences that say so and where it is.
+    function KeepUnlisted(const PartialFolder, FolderName: string;
+      Failure: Exception): string;
   protected
     procedure Execute(); override;
     procedure Finished(); override;
@@ -903,6 +910,7 @@ begin
   SetResultValue('epochs', TJSONArray.Create);
   SetResultValue('classifier', TJSONNull.Create);
   SetResultValue('stopped', TJSONBoolean.Create(false));
+  SetResultValue('ended_early', TJSONNull.Create);
 end;
 
 destructor TWebUIClassifierTrainingJob.Destroy;
@@ -986,16 +994,20 @@ begin
     'seconds', RoundTo((GetTickCount64() - FEpochStartTick) / 1000, -1)]));
   SetResultValue('epochs', AllEpochsJSON());
   // The first epoch's network, then each better one; the network is the one
-  // just measured (AvgWeightEpochCount 1).
+  // just measured (AvgWeightEpochCount 1). A failed save leaves the last one.
   if (FBestEpoch = 0) or (HeldOutAccuracy > FBestAccuracy) then
   begin
     try
-      FNN.SaveToFile(FModelFile);
+      FNN.SaveToFile(FModelFile + '.tmp');
+      if not ReplaceFileWith(FModelFile + '.tmp', FModelFile) then
+        raise EWebUITrainingError.CreateFmt('%s could not be replaced',
+          [FModelFile]);
     except
       on E: Exception do
       begin
-        FSaveError := Format('The trained network could not be written to %s' +
-          ' (%s).', [FModelFile, E.Message]);
+        FSaveError := Format('The network of epoch %d could not be saved (%s).',
+          [Epoch, E.Message]);
+        DeleteFile(FModelFile + '.tmp');
         FFit.ShouldQuit := true;
         exit;
       end;
@@ -1188,14 +1200,16 @@ begin
     TrainingRecord.Add('best_held_out_accuracy',
       WebUISettingNumber(FBestAccuracy));
     TrainingRecord.Add('epochs', AllEpochsJSON());
+    if FEarlyEndReason <> '' then
+      TrainingRecord.Add('ended_early', FEarlyEndReason);
     TrainingRecord.Add('trained_ms', TJSONInt64Number.Create(WebUIUnixMs()));
     if not WriteFileReplacing(PartialFolder + csWebUIClassifierCategoriesFile,
       Categories.FormatJSON()) or not WriteFileReplacing(PartialFolder +
       csWebUIClassifierRecordFile, TrainingRecord.FormatJSON()) or
       not RenameFile(ExcludeTrailingPathDelimiter(PartialFolder),
       ExcludeTrailingPathDelimiter(FinalFolder)) then
-      raise EWebUITrainingError.CreateFmt('The trained classifier could not be' +
-        ' saved in %s. Check the free space and the rights of that folder.',
+      raise EWebUITrainingError.CreateFmt('Its files could not be written in' +
+        ' %s. Check the free space and the rights of that folder.',
         [ExtractFileDir(ExcludeTrailingPathDelimiter(FinalFolder))]);
     ContinuedText := '';
     if FStartId <> '' then
@@ -1213,21 +1227,40 @@ begin
     Item.Add('size_bytes', TJSONInt64Number.Create(HubLocalFileSize(
       FinalFolder + csWebUIClassifierModelFile)));
     Item.Add('added_ms', TJSONInt64Number.Create(WebUIUnixMs()));
-    try
-      Result := FCatalogue.AddTrainedEntry(Item, FolderName);
-    except
-      on E: Exception do
-      begin
-        RemoveFolderTree(ExcludeTrailingPathDelimiter(FinalFolder));
-        raise EWebUITrainingError.CreateFmt('The trained classifier could not' +
-          ' be listed (%s), so it was not kept.', [E.Message]);
-      end;
-    end;
+    Result := FCatalogue.AddTrainedEntry(Item, FolderName);
   finally
     Item.Free;
     TrainingRecord.Free;
     Categories.Free;
   end;
+end;
+
+// Message without its last full stop, to go on inside a sentence.
+function WithoutFullStop(const Message: string): string;
+begin
+  Result := TrimRight(Message);
+  if (Result <> '') and (Result[Length(Result)] = '.') then
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function TWebUIClassifierTrainingJob.KeepUnlisted(const PartialFolder,
+  FolderName: string; Failure: Exception): string;
+var
+  Folder, KeptFolder: string;
+begin
+  Folder := ExcludeTrailingPathDelimiter(WebUIClassifierFolder(FDataDir,
+    FolderName));
+  KeptFolder := Folder + csWebUIKeptClassifierExtension;
+  if not DirectoryExists(Folder) then
+    Folder := ExcludeTrailingPathDelimiter(PartialFolder);
+  Result := Format('The trained classifier could not be added to the models:' +
+    ' %s. The network of epoch %d (held-out accuracy %s) is ',
+    [WithoutFullStop(Failure.Message), FBestEpoch,
+    HeldOutAccuracyText(FBestAccuracy)]);
+  if RenameFile(Folder, KeptFolder) then
+    Result := Result + 'in the folder ' + KeptFolder + '.'
+  else Result := Result + 'in the folder ' + Folder + '. Copy that folder' +
+    ' before you restart this program: its start deletes it.';
 end;
 
 procedure TWebUIClassifierTrainingJob.Execute();
@@ -1240,12 +1273,12 @@ var
   Threads, BatchSize, CategoryCount: integer;
   Entry: TWebUICheckpointEntry;
   NetworkError: TWebUINetworkError;
-  IsDone: boolean;
 
   function IsTaken(const Id: string): boolean;
   begin
     Result := DirectoryExists(ClassifiersFolder + Id) or
-      DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension);
+      DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension)
+      or DirectoryExists(ClassifiersFolder + Id + csWebUIKeptClassifierExtension);
   end;
 
 begin
@@ -1271,7 +1304,6 @@ begin
   Optimizer := nil;
   Callback := nil;
   PartialFolder := '';
-  IsDone := false;
   try
     try
       if FStartId <> '' then
@@ -1350,15 +1382,28 @@ begin
         [FStartEpochs + 1, FStartEpochs + FSettings.Epochs]));
       SetCancelTarget(@QuitFit);
       try
-        FFit.FitLoading(FNN, FSettings.InputWidth, FSettings.InputHeight,
-          TrainingList, HeldOutList, TestList,
-          BatchSize, FStartEpochs + FSettings.Epochs);
-      finally
-        ClearCancelTarget();
-        // Fall back to explicit cleanup only if FitLoading left the fit running.
-        if FFit.Running then FFit.FreeMemory();
+        try
+          FFit.FitLoading(FNN, FSettings.InputWidth, FSettings.InputHeight,
+            TrainingList, HeldOutList, TestList,
+            BatchSize, FStartEpochs + FSettings.Epochs);
+        finally
+          ClearCancelTarget();
+          // Fall back to explicit cleanup only if FitLoading left the fit running.
+          if FFit.Running then FFit.FreeMemory();
+        end;
+        if FSaveError <> '' then raise EWebUITrainingError.Create(FSaveError);
+      except
+        on E: Exception do
+        begin
+          if FBestEpoch = 0 then raise;
+          // The best epoch's network is saved: the training ends here, with it.
+          if E is EOutOfMemory then
+            FEarlyEndReason := 'There was not enough memory to go on'
+          else FEarlyEndReason := WithoutFullStop(E.Message);
+          SetResultValue('ended_early', TJSONString.Create(FEarlyEndReason));
+          EndCancel();
+        end;
       end;
-      if FSaveError <> '' then raise EWebUITrainingError.Create(FSaveError);
       DeleteFile(PartialFolder + csFitFileBase + '.nn');
       DeleteFile(PartialFolder + csFitFileBase + '.csv');
       if FBestEpoch = 0 then
@@ -1370,15 +1415,24 @@ begin
           ' epoch ended, so nothing was kept.'));
         exit;
       end;
-      Entry := Publish(PartialFolder, FolderName, Threads, BatchSize);
-      IsDone := true;
+      try
+        Entry := Publish(PartialFolder, FolderName, Threads, BatchSize);
+      except
+        on E: Exception do
+          raise EWebUITrainingError.Create(KeepUnlisted(PartialFolder,
+            FolderName, E));
+      end;
       SetResultValue('classifier', TJSONObject.Create(['id', Entry.Id, 'name',
         Entry.Name]));
       if FStartId <> '' then
       begin
         Summary := Format('Continued "%s" (%s)', [FStartName,
           EpochCountText(FStartEpochs)]);
-        if CancelRequested then
+        if FEarlyEndReason <> '' then
+          Summary := Summary + Format('; the training ended early after %d of' +
+            ' %d more epochs: %s.', [FEpochList.Count, FSettings.Epochs,
+            FEarlyEndReason])
+        else if CancelRequested then
           Summary := Summary + Format(' and stopped after %d of %d more epochs.',
             [FEpochList.Count, FSettings.Epochs])
         else if FEpochList.Count = 1 then
@@ -1386,6 +1440,9 @@ begin
         else Summary := Summary + Format(' with %d more epochs.',
           [FEpochList.Count]);
       end
+      else if FEarlyEndReason <> '' then
+        Summary := Format('Training ended early after %d of %d epochs: %s.',
+          [FEpochList.Count, FSettings.Epochs, FEarlyEndReason])
       else if CancelRequested then
         Summary := Format('Stopped after %d of %d epochs.', [FEpochList.Count,
           FSettings.Epochs])
@@ -1418,7 +1475,7 @@ begin
       end;
     end;
   finally
-    if (PartialFolder <> '') and not IsDone then
+    if (PartialFolder <> '') and (FBestEpoch = 0) then
       RemoveFolderTree(ExcludeTrailingPathDelimiter(PartialFolder));
     FreeAndNil(FFit);
     FreeAndNil(FNN);
