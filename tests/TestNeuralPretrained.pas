@@ -1457,6 +1457,10 @@ type
     // ReleaseUploadedHostWeights on an armed owner frees its host weights and
     // both copies; borrowers, a new arming and the CPU forward give the same output.
     procedure TestReleaseUploadedHostWeightsBorrowers;
+    // The strip upload against the whole upload of a net that keeps its host
+    // weights: OpenCL bytes and forwards, for sizes around the strip ends; an
+    // upload that fails in its second strip leaves the host rows usable.
+    procedure TestReleaseUploadedHostWeightsStrips;
     // ReleaseUploadedHostWeights leaves the only copy in OpenCL memory; every
     // reader of the weights gets them back bit for bit, or an exception.
     procedure TestReleaseUploadedHostWeights;
@@ -46571,6 +46575,207 @@ begin
   end;
 end;
 
+{$IFDEF OpenCL}
+type
+  TConvolutionUploadAccess = class(TNNetConvolution);
+
+  // Its range uploads fail once RangesBeforeFailure of them went through.
+  TFailingUploadDotCL = class(TDotProductSharedKernel)
+  public
+    RangesBeforeFailure: integer;
+    function UploadResidentWeightRange(FirstElement, ElementCount: integer;
+      Source: Pointer): boolean; override;
+  end;
+
+function TFailingUploadDotCL.UploadResidentWeightRange(FirstElement,
+  ElementCount: integer; Source: Pointer): boolean;
+const
+  PastTheEnd = PtrUInt(1) shl 40;
+begin
+  if RangesBeforeFailure <= 0 then
+    exit(DotProductKernel.WriteBufferAt(ResultBuffer, PastTheEnd,
+      csNeuralFloatSize, Source, CL_TRUE) = CL_SUCCESS);
+  Dec(RangesBeforeFailure);
+  Result := inherited UploadResidentWeightRange(FirstElement, ElementCount,
+    Source);
+end;
+
+// Both layers' weights in OpenCL memory, uploaded now when stale.
+function SameOpenCLWeightBytes(LayerA, LayerB: TNNetLayer): boolean;
+var
+  BytesA, BytesB: TNNetVolume;
+  SourceA, SourceB: TDotProductSharedKernel;
+begin
+  SourceA := TConvolutionUploadAccess(LayerA).LendOpenCLWeights();
+  SourceB := TConvolutionUploadAccess(LayerB).LendOpenCLWeights();
+  BytesA := TNNetVolume.Create(LayerA.CountWeights(), 1, 1, 1);
+  BytesB := TNNetVolume.Create(LayerA.CountWeights(), 1, 1, 2);
+  try
+    Result := Assigned(SourceA) and Assigned(SourceB) and
+      SourceA.DownloadResidentWeights(BytesA) and
+      SourceB.DownloadResidentWeights(BytesB) and
+      (CompareByte(BytesA.FData[0], BytesB.FData[0], BytesA.GetMemSize()) = 0);
+  finally
+    BytesB.Free;
+    BytesA.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestReleaseUploadedHostWeightsStrips;
+{$IFDEF OpenCL}
+const
+  TokenCount = 2;
+  // Neurons and weights per neuron. A strip is 16 MB in multiples of 16
+  // weights: 1024 weights of 4096 neurons, 1392 of 3001, 16 of 270000.
+  Shapes: array[0..7, 0..1] of integer =
+    ((1, 40), (7, 1), (65, 33), (4096, 1023), (4096, 1024), (4096, 1025),
+     (3001, 1393), (270000, 17));
+  FailingShape = 5;
+var
+  ContextNet, KeepingNet, ReleasingNet: TNNet;
+  Input: TNNetVolume;
+  Failing: TFailingUploadDotCL;
+  Layer: TConvolutionUploadAccess;
+  ShapePos, NeuronPos, WeightPos, FailureMark: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Tag: string;
+
+  function BuildNet(): TNNet;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(TokenCount, 1, Shapes[ShapePos, 1]));
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(Shapes[ShapePos, 0]));
+    Result.SetTrainable(false);
+    Result.ForceOpenCL(true);
+  end;
+
+  procedure CheckForward(const What: string);
+  begin
+    KeepingNet.Compute(Input);
+    ReleasingNet.Compute(Input);
+    KeepingNet.GetLastLayer().ForceOutputOnRAM();
+    ReleasingNet.GetLastLayer().ForceOutputOnRAM();
+    AssertTrue(Tag + What + ': ran on OpenCL',
+      ReleasingNet.GetLastLayer().ForwardGPUCnt > 0);
+    AssertTrue(Tag + What + ': the output is not zero',
+      KeepingNet.GetLastLayer().Output.GetSumSqr() > 0);
+    AssertEquals(Tag + What + ': output', 0,
+      MaxAbsVolumeDiff(KeepingNet.GetLastLayer().Output,
+      ReleasingNet.GetLastLayer().Output), 0);
+  end;
+
+  procedure CheckHostRows(const What: string);
+  var
+    RowPos: integer;
+  begin
+    for RowPos := 0 to KeepingNet.Layers[1].Neurons.Count - 1 do
+      with KeepingNet.Layers[1].Neurons[RowPos] do
+        if (not ReleasingNet.Layers[1].Neurons[RowPos].Weights.HasData()) or
+          (CompareByte(Weights.FData[0],
+          ReleasingNet.Layers[1].Neurons[RowPos].Weights.FData[0],
+          Weights.GetMemSize()) <> 0) then
+          Fail(Tag + What + ': host row ' + IntToStr(RowPos));
+  end;
+
+  procedure ArmAgainFailingInSecondStrip();
+  begin
+    FailureMark := OpenCLFailureCount();
+    Failing.RangesBeforeFailure := 1;
+    Layer.EnableOpenCL(Failing.DotProductKernel);
+    AssertEquals(Tag + 'one failure counted', FailureMark + 1,
+      OpenCLFailureCount());
+    AssertFalse(Tag + 'no full-size host copy',
+      Layer.FConcatedWeights.HasData() or Layer.FConcatedWInter.HasData());
+    CheckHostRows('failed upload');
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  KeepingNet := nil;
+  ReleasingNet := nil;
+  Input := TNNetVolume.Create;
+  ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+  try
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    RandSeed := 20;
+    for ShapePos := 0 to High(Shapes) do
+    begin
+      Tag := IntToStr(Shapes[ShapePos, 0]) + ' x ' +
+        IntToStr(Shapes[ShapePos, 1]) + ' ';
+      KeepingNet := BuildNet();
+      ReleasingNet := BuildNet();
+      for NeuronPos := 0 to Shapes[ShapePos, 0] - 1 do
+        with KeepingNet.Layers[1].Neurons[NeuronPos] do
+        begin
+          for WeightPos := 0 to Weights.Size - 1 do
+            Weights.FData[WeightPos] := Random() - 0.5;
+          // Values a conversion would lose.
+          if NeuronPos mod 3 = 0 then Weights.FData[Weights.Size - 1] := 1e-42;
+          if NeuronPos mod 3 = 1 then Weights.FData[Weights.Size - 1] := -0.0;
+          BiasWeight := Random() - 0.5;
+        end;
+      KeepingNet.Layers[1].FlushWeightCache();
+      ReleasingNet.CopyWeights(KeepingNet);
+      Input.ReSize(TokenCount, 1, Shapes[ShapePos, 1]);
+      for WeightPos := 0 to Input.Size - 1 do
+        Input.FData[WeightPos] := Sin(WeightPos * 0.37 + 0.5);
+      KeepingNet.EnableOpenCLInContextOf(ContextNet, true);
+      ReleasingNet.ReleaseUploadedHostWeights := true;
+      ReleasingNet.EnableOpenCLInContextOf(ContextNet, true);
+      AssertTrue(Tag + 'one net keeps its host weights',
+        KeepingNet.Layers[1].Neurons[0].Weights.HasData());
+      AssertFalse(Tag + 'the other released them',
+        ReleasingNet.Layers[1].Neurons[0].Weights.HasData());
+      AssertTrue(Tag + 'same bytes in OpenCL memory',
+        SameOpenCLWeightBytes(KeepingNet.Layers[1], ReleasingNet.Layers[1]));
+      CheckForward('armed');
+      ReleasingNet.EnsureHostWeights();
+      CheckHostRows('read back');
+
+      if ShapePos = FailingShape then
+      begin
+        Layer := TConvolutionUploadAccess(ReleasingNet.Layers[1]);
+        Failing := TFailingUploadDotCL.Create(Layer.FDotCL.DotProductKernel,
+          Layer.FInt8Kernel);
+        Failing.HideMessages();
+        ReleasingNet.RegisterOpenCLOwned(Failing);
+        Layer.FreeDotProductCL(Layer.FDotCL);
+        Layer.FDotCL := Failing;
+        ArmAgainFailingInSecondStrip();
+        CheckForward('after a failed upload');
+        AssertTrue(Tag + 'the forward uploaded all of it',
+          SameOpenCLWeightBytes(KeepingNet.Layers[1], ReleasingNet.Layers[1]));
+        ArmAgainFailingInSecondStrip();
+        // A borrower's request uploads the strips again.
+        Failing.RangesBeforeFailure := MaxInt;
+        AssertTrue(Tag + 'uploaded for a borrower',
+          SameOpenCLWeightBytes(KeepingNet.Layers[1], ReleasingNet.Layers[1]));
+        AssertFalse(Tag + 'from strips', Layer.FConcatedWInter.HasData());
+        ReleasingNet.DisableOpenCL();
+        CheckHostRows('disarmed');
+      end;
+      FreeAndNil(ReleasingNet);
+      FreeAndNil(KeepingNet);
+    end;
+  finally
+    ReleasingNet.Free;
+    KeepingNet.Free;
+    ContextNet.Free;
+    Input.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 procedure TTestNeuralPretrained.TestReleaseUploadedHostWeightsBorrowers;
 {$IFDEF OpenCL}
 const
@@ -46656,6 +46861,10 @@ begin
     begin
       ArmWeightOwnerInOpenCLContext(KeepingOwner, ContextNet, true);
       ArmWeightOwnerInOpenCLContext(ReleasingOwner, ContextNet, true);
+      for LayerPos := 1 to 2 do
+        AssertTrue('layer ' + IntToStr(LayerPos) + ': same OpenCL bytes',
+          SameOpenCLWeightBytes(KeepingOwner.Layers[LayerPos],
+          ReleasingOwner.Layers[LayerPos]));
       for LayerPos := 1 to 2 do
         AssertFalse('layer ' + IntToStr(LayerPos) + ': no host weights',
           ReleasingOwner.Layers[LayerPos].Neurons[0].Weights.HasData());

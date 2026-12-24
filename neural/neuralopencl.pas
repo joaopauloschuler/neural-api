@@ -835,6 +835,14 @@ type
       /// Uploads VAs into the A buffer PrepareForCompute created, and VBias
       /// (nil: none); returns when both are in OpenCL memory. Coded by Claude (AI).
       function UploadResidentWeights(VAs, VBias: TNNetVolume): boolean;
+      /// UploadResidentWeights in ranges: BeginResidentWeightUpload checks the A
+      /// buffer against ElementCount and uploads the bias; then one
+      /// UploadResidentWeightRange (blocking) per range of the A layout. After a
+      /// False the A buffer holds no usable weights. Virtual for the tests.
+      function BeginResidentWeightUpload(ElementCount: integer;
+        VBias: TNNetVolume): boolean;
+      function UploadResidentWeightRange(FirstElement, ElementCount: integer;
+        Source: Pointer): boolean; virtual;
       /// Reads the FP32 A buffer (own or borrowed) back into VAs, bit for bit as
       /// it was uploaded; False when there is none of that size or the read fails.
       function DownloadResidentWeights(VAs: TNNetVolume): boolean;
@@ -1887,17 +1895,31 @@ end;
 // A upload returns.
 function TDotProductSharedKernel.UploadResidentWeights(
   VAs, VBias: TNNetVolume): boolean;
+begin
+  Result := BeginResidentWeightUpload(VAs.Size, VBias) and
+    (FDotProductKernel.WriteBuffer(FInputBufferAs, VAs, CL_TRUE) = CL_SUCCESS);
+end;
+
+function TDotProductSharedKernel.BeginResidentWeightUpload(
+  ElementCount: integer; VBias: TNNetVolume): boolean;
 var
   err: integer;
 begin
   Result := false;
   if (not Assigned(FInputBufferAs)) or FWeightsBorrowed or FInt8Ready or
-    FInt4Ready or (VAs.Size <> FNumAs * FSize) then exit;
+    FInt4Ready or (ElementCount <> FNumAs * FSize) then exit;
   err := CL_SUCCESS;
   PrepareBiasOperand(VBias, {NewVBias=}true, err);
-  err := err or FDotProductKernel.WriteBuffer(FInputBufferAs, VAs, CL_TRUE);
   FUpsampleFoldStale := true;
   Result := err = CL_SUCCESS;
+end;
+
+function TDotProductSharedKernel.UploadResidentWeightRange(FirstElement,
+  ElementCount: integer; Source: Pointer): boolean;
+begin
+  Result := FDotProductKernel.WriteBufferAt(FInputBufferAs,
+    csize_t(FirstElement) * csNeuralFloatSize,
+    csize_t(ElementCount) * csNeuralFloatSize, Source, CL_TRUE) = CL_SUCCESS;
 end;
 
 function TDotProductSharedKernel.DownloadResidentWeights(

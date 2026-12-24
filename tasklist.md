@@ -5768,13 +5768,10 @@ reviewer.
       (X11 programs) do not work.
 - [ ] NC25 — Host memory while loading FP32 models on OpenCL. The file is
       read per tensor; the peak (20 GB for Qwen3.5-4B) is the layers' own
-      neuron rows, allocated when the net is built, and the upload adds two
-      more host copies of each layer. Scope: the Llama builder as used by
-      `TChatEngine` for FP32, `--gpu`, low memory, inference; every other
-      path stays as it is. Each step keeps greedy replies identical.
-      (b) Strip upload: a layer that releases its weights uploads strips
-      straight from the neuron rows, without the concatenated and the
-      interleaved host copies.
+      neuron rows, allocated when the net is built; the upload adds one strip
+      of 16 MB. Scope: the Llama builder as used by `TChatEngine` for FP32,
+      `--gpu`, low memory, inference; every other path stays as it is. Each
+      step keeps greedy replies identical.
       (c) `LoadModel` checks the OpenCL failure count of the text net after
       arming and loads again on the CPU, with a notice, when it rose.
       (d) `TNNet.EnableOpenCL` in steps: begin, arm a range of layers,

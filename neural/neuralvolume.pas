@@ -1521,6 +1521,11 @@ type
       procedure FillTag(TagId, TagValue: integer);
       procedure ConcatInto(V: TNNetVolume);
       procedure InterleaveInto(V: TNNetVolume);
+      // Elements FirstElement..LastElement of volumes FirstVolume..LastVolume
+      // (all of one size), as V[(Element - FirstElement) * Count + Volume].
+      // Disjoint ranges of volumes may run in parallel.
+      procedure InterleaveRangeInto(V: TNNetVolume; FirstElement, LastElement,
+        FirstVolume, LastVolume: integer);
       procedure SplitFrom(V: TNNetVolume);
       procedure AddVolumes(pVolNum, pSizeX, pSizeY, pDepth: integer; c: TNeuralFloat = 0); overload;
       procedure AddVolumes(Origin: TNNetVolumeList); overload;
@@ -9429,6 +9434,37 @@ begin
         Inc(Pos, Stride);
       end;
     end;
+  end;
+end;
+
+procedure TNNetVolumeList.InterleaveRangeInto(V: TNNetVolume; FirstElement,
+  LastElement, FirstVolume, LastVolume: integer);
+const
+  // As TVolume.InterleaveRangeFrom: a band's cache lines fit the L1 cache.
+  csVolumesPerBand = 64;
+var
+  SourcePtrs: array[0..csVolumesPerBand - 1] of TNeuralFloatPtr;
+  DestPtr: TNeuralFloatPtr;
+  BandPos, MaxBandPos, Element, Stride: integer;
+begin
+  if LastElement < FirstElement then exit;
+  Stride := Count;
+  while FirstVolume <= LastVolume do
+  begin
+    MaxBandPos := Min(csVolumesPerBand - 1, LastVolume - FirstVolume);
+    for BandPos := 0 to MaxBandPos do
+      SourcePtrs[BandPos] := Addr(Self[FirstVolume + BandPos].FData[FirstElement]);
+    for Element := 0 to LastElement - FirstElement do
+    begin
+      DestPtr := Addr(V.FData[Element * Stride + FirstVolume]);
+      for BandPos := 0 to MaxBandPos do
+      begin
+        DestPtr^ := SourcePtrs[BandPos]^;
+        Inc(DestPtr);
+        Inc(SourcePtrs[BandPos]);
+      end;
+    end;
+    Inc(FirstVolume, csVolumesPerBand);
   end;
 end;
 
