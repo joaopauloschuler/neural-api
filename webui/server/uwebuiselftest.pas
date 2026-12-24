@@ -17819,9 +17819,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/detect with the pico RT-DETR fixture: limits, refusals, boxes and
-  // "detections", alpha, a high min_confidence, a marked source, Stop,
-  // uploads, hiding objects.
+  // POST /api/detect with the pico RT-DETR and OWL-ViT fixtures: limits,
+  // refusals, boxes and "detections", words, alpha, a high min_confidence, a
+  // marked source, Stop, uploads, hiding objects.
   procedure DetectChecks(const ClientDir: string);
   const
     csRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -17829,6 +17829,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "family": "rt_detr", "description": "d", "recommended": %2:s,' +
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
       csRevision + '", "files": ["config.json", "model.safetensors"]}]}';
+    csOwlViTEntry = '{"id": "%0:s", "name": "Pico OWL-ViT", "task": "detect",' +
+      ' "family": "owlvit", "description": "d", "recommended": false,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
+      ' ["model.safetensors", "config.json", "vocab.json", "merges.txt",' +
+      ' "preprocessor_config.json"]}]}';
   var
     Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
     Entry: TWebUICheckpointEntry;
@@ -17957,6 +17962,232 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('detect: a %d x %d picture (alpha: %s) has the %d objects and' +
         ' boxes of a net without shared outputs, laid over white %s: %s', [W, H,
         BoolToStr(WithAlpha, 'yes', 'no'), ObjectCount, Difference, Phases]));
+    end;
+
+    // Stores the pico OWL-ViT as the snapshot of Repo. Its words are of the
+    // letters a to h, o, p and t; "photo" and "of" are one token each.
+    procedure PlaceOwlViT(const Repo, ModelType: string; NetSide: integer);
+    const
+      csLetters = 'abcdefghopt';
+      csMerged: array[0..4] of string = ('ph', 'pho', 'phot', 'photo</w>',
+        'of</w>');
+    var
+      Folder, Vocabulary: string;
+      LetterPos, MergedPos: integer;
+    begin
+      Folder := ExtractFilePath(HubLocalPath(Repo, 'model.safetensors'));
+      ForceDirectories(Folder);
+      CopyFixture(FixturesDir + 'tiny_owlvit.safetensors', Folder +
+        'model.safetensors');
+      WriteTextFile(Folder + 'config.json', StringReplace(FileBytes(FixturesDir +
+        'tiny_owlvit_config.json'), '"owlvit"', '"' + ModelType + '"', []));
+      Vocabulary := '';
+      for LetterPos := 1 to Length(csLetters) do
+        Vocabulary := Vocabulary + Format('"%s": %d, "%0:s</w>": %2:d, ',
+          [csLetters[LetterPos], LetterPos - 1, LetterPos + 10]);
+      for MergedPos := 0 to High(csMerged) do
+        Vocabulary := Vocabulary + Format('"%s": %d, ', [csMerged[MergedPos],
+          MergedPos + 22]);
+      WriteTextFile(Folder + 'vocab.json', '{' + Vocabulary +
+        '"<|startoftext|>": 48, "<|endoftext|>": 49}');
+      WriteTextFile(Folder + 'merges.txt', '#version: 0.2'#10'p h'#10'ph o'#10 +
+        'pho t'#10'phot o</w>'#10'o f</w>');
+      WriteTextFile(Folder + 'preprocessor_config.json', Format(
+        '{"feature_extractor_type": "OwlViTFeatureExtractor", "do_resize":' +
+        ' true, "size": [%d, %0:d], "crop_size": %0:d, "do_center_crop":' +
+        ' false, "resample": 3, "do_normalize": true}', [NetSide]));
+    end;
+
+    // '' when the "detections" of Item are those of the library's own calls on
+    // the stored input for the names "c" and "b d", else the first difference.
+    function OwlViTDifference(Item: TJSONObject; MinScore: TNeuralFloat;
+      out ObjectCount: integer): string;
+    const
+      csNames: array[0..1] of string = ('c', 'b d');
+      // start, a, photo, of, a, the name's letters, end ...
+      csTokenIds: array[0..1, 0..7] of integer = (
+        (48, 11, 25, 26, 11, 13, 49, 49), (48, 11, 25, 26, 11, 12, 14, 49));
+    var
+      TextNet, VisionNet: TNNet;
+      Config: TOwlViTConfig;
+      Color, Work, QueryEmbeds: TNNetVolume;
+      Wanted: TOwlViTDetectionArray;
+      IsLeftOut: array of boolean;
+      Got: TJSONArray;
+      NamePos, ValuePos, OtherPos, BestPos, ObjectPos: integer;
+
+      // An edge of a box as a whole pixel of a side of Size.
+      function Edge(Part: TNeuralFloat; Low, High: integer; Size: integer): integer;
+      begin
+        Result := EnsureRange(Round(Part * Size), Low, High);
+      end;
+
+    begin
+      ObjectCount := 0;
+      TextNet := nil;
+      VisionNet := nil;
+      Color := TNNetVolume.Create;
+      Work := TNNetVolume.Create;
+      QueryEmbeds := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        BuildOwlViTFromSafeTensors(FixturesDir + 'tiny_owlvit.safetensors',
+          TextNet, VisionNet, Config, 0, {pTrainable=}false, FixturesDir +
+          'tiny_owlvit_config.json');
+        QueryEmbeds.ReSize(2, 1, Config.ProjectionDim);
+        for NamePos := 0 to 1 do
+        begin
+          Work.ReSize(8, 1, 1);
+          for ValuePos := 0 to 7 do
+            Work.FData[ValuePos] := csTokenIds[NamePos, ValuePos];
+          TextNet.Compute(Work);
+          OwlViTQueryEmbedding(TextNet, Work, Work);
+          for ValuePos := 0 to Config.ProjectionDim - 1 do
+            QueryEmbeds[NamePos, 0, ValuePos] := Work.FData[ValuePos];
+        end;
+        ClipPreprocessImage(Color, Work, ReadClipImageProcessorConfig(
+          ExtractFilePath(HubLocalPath('test/pico-owlvit',
+          'model.safetensors')) + 'preprocessor_config.json'));
+        VisionNet.Compute(Work);
+        Wanted := DecodeOwlViTDetections(VisionNet.GetLastLayer().Output,
+          QueryEmbeds, Config.ProjectionDim, Config.GridH, Config.GridW,
+          MinScore);
+        IsLeftOut := nil;
+        SetLength(IsLeftOut, Length(Wanted));
+        Got := Item.Objects['info'].Arrays['detections'];
+        repeat
+          BestPos := -1;
+          for ObjectPos := 0 to High(Wanted) do
+            if not IsLeftOut[ObjectPos] and ((BestPos < 0) or
+              (Wanted[ObjectPos].Score > Wanted[BestPos].Score)) then
+              BestPos := ObjectPos;
+          if BestPos < 0 then break;
+          if ObjectCount >= Got.Count then Exit('an object is missing');
+          with Wanted[BestPos], Got.Objects[ObjectCount] do
+          begin
+            NamePos := Edge(Cx - 0.5 * W, 0, Color.SizeX - 1, Color.SizeX);
+            ValuePos := Edge(Cy - 0.5 * H, 0, Color.SizeY - 1, Color.SizeY);
+            if (Get('label', '') <> csNames[QueryIndex]) or
+              (Abs(Get('score', 0.0) - Score) > 1.0e-4) or
+              (Get('x', -1) <> NamePos) or (Get('y', -1) <> ValuePos) or
+              (Get('width', 0) <> Edge(Cx + 0.5 * W, NamePos + 1, Color.SizeX,
+              Color.SizeX) - NamePos) or (Get('height', 0) <> Edge(Cy + 0.5 * H,
+              ValuePos + 1, Color.SizeY, Color.SizeY) - ValuePos) then
+              Exit(Format('object %d is %s, expected %s %g at (%d, %d)',
+                [ObjectCount, AsJSON, csNames[QueryIndex], Score, NamePos,
+                ValuePos]));
+          end;
+          // The best box leaves out its name's boxes that overlap it by over 0.3.
+          for OtherPos := 0 to High(Wanted) do
+            with Wanted[OtherPos] do
+              if (QueryIndex = Wanted[BestPos].QueryIndex) and (NeuralBoxIoU(
+                Cx - 0.5 * W, Cy - 0.5 * H, Cx + 0.5 * W, Cy + 0.5 * H,
+                Wanted[BestPos].Cx - 0.5 * Wanted[BestPos].W,
+                Wanted[BestPos].Cy - 0.5 * Wanted[BestPos].H,
+                Wanted[BestPos].Cx + 0.5 * Wanted[BestPos].W,
+                Wanted[BestPos].Cy + 0.5 * Wanted[BestPos].H) > 0.3) then
+                IsLeftOut[OtherPos] := true;
+          IsLeftOut[BestPos] := true;
+          Inc(ObjectCount);
+        until false;
+        Result := '';
+        if ObjectCount <> Got.Count then
+          Result := Format('%d objects, expected %d', [Got.Count, ObjectCount]);
+      finally
+        VisionNet.Free;
+        TextNet.Free;
+        QueryEmbeds.Free;
+        Work.Free;
+        Color.Free;
+      end;
+    end;
+
+    // The pico OWL-ViT: "takes_words", its limits, the "words" refusals,
+    // objects, the default percentage, too many words, files it refuses.
+    procedure OwlViTChecks();
+    var
+      Difference: string;
+      ObjectCount: integer;
+
+      function WordsRefusal(const Model, WordsJSON: string): string;
+      begin
+        Result := Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+          '", "model": "' + Model + '"' + WordsJSON + '}') + '|';
+      end;
+
+      function RunWords(const Model, Fields, State: string; W,
+        H: integer): boolean;
+      begin
+        UploadId := Server.PostUpload(SamplePng(W, H, true));
+        Result := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+          '", "name": "street.png", "model": "' + Model + '", "words": ' +
+          Fields + '}', State) and UploadGone(UploadId);
+      end;
+
+      // Of the 8 pairs of a patch and a name, WantedCount stay.
+      procedure CheckWords(W, H, WantedCount: integer);
+      begin
+        IsDone := RunWords('pico-owlvit', '" c ,, b d,C,", "min_confidence": 1',
+          'done', W, H);
+        Difference := 'not done';
+        ObjectCount := 0;
+        if IsDone then
+          Difference := OwlViTDifference(Output, 0.01, ObjectCount);
+        Check(IsDone and (Difference = '') and (ObjectCount = WantedCount) and
+          (Output.Objects['settings'].AsJSON = '{ "words" : "c, b d",' +
+          ' "min_confidence" : 1, "source" : { "kind" : "upload", "name" :' +
+          ' "street.png" } }') and (Output.Objects['info'].Get('width', 0) = W)
+          and (Output.Objects['info'].Get('height', 0) = H), Format('detect:' +
+          ' OWL-ViT finds the %d objects of the library''s own calls for two' +
+          ' names in a %d x %d picture, without empty and repeated names %s: %s',
+          [ObjectCount, W, H, Difference, Phases]));
+      end;
+
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-owlvit', '');
+      Check((Pos('"min_confidence" : { "min" : 5, "max" : 90, "step" : 5,' +
+        ' "default" : 10 }', Body) > 0) and (Pos('"takes_words" : true', Body) >
+        0) and (Pos('"takes_words" : false', Server.Call('GET',
+        '/api/checkpoints/pico-rtdetr', '')) > 0), 'detect: OWL-ViT has' +
+        ' "takes_words" and its own percentages, RT-DETR takes no words');
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      ErrorText := WordsRefusal('pico-owlvit', '') +
+        WordsRefusal('pico-owlvit', ', "words": " , ,"') +
+        WordsRefusal('pico-owlvit', ', "words": 3') +
+        WordsRefusal('pico-owlvit', ', "words": "' + StringOfChar('a', 201) +
+        '"') + WordsRefusal('pico-owlvit', ', "words": "a,b,c,d,e,f,g,h,i,j,k"')
+        + WordsRefusal('pico-rtdetr', ', "words": "c"');
+      Check((ErrorText = '400 words_missing|400 words_missing|400' +
+        ' words_invalid|400 words_invalid|400 words_invalid|400' +
+        ' words_not_supported|') and not UploadGone(UploadId), 'detect:' +
+        ' "words" is needed by OWL-ViT, has at most 200 characters and 10' +
+        ' names, and is refused by RT-DETR; the upload stays: ' + ErrorText);
+
+      CheckWords(90, 20, 8);
+      CheckWords(20, 90, 6);
+
+      IsDone := RunWords('pico-owlvit', '"c"', 'done', 8, 8);
+      Check(IsDone and (Output.Objects['settings'].Get('min_confidence', 0) =
+        10), 'detect: OWL-ViT runs at 10% when no percentage was sent: ' +
+        Phases);
+
+      IsDone := RunWords('pico-owlvit', '"c, b d, abcd"', 'failed', 8, 8);
+      Check(IsDone and (Pos('"abcd" has too many words for this model. Use' +
+        ' fewer words.', StringReplace(Phases, '\"', '"', [rfReplaceAll])) > 0)
+        and (FilesIn(DetectDir, '.tmp') = ''), 'detect: a name with more' +
+        ' tokens than the model reads is refused, not cut: ' + Phases);
+
+      IsDone := RunWords('pico-owlv2', '"c"', 'failed', 8, 8);
+      Difference := Phases;
+      IsDone := IsDone and RunWords('odd-owlvit', '"c"', 'failed', 8, 8);
+      Check(IsDone and (Pos('it is a model of the type', Difference) > 0) and
+        (Pos('does not stretch a picture to 16', Phases) > 0), 'detect: a' +
+        ' config.json of OWLv2 and a preprocessor_config.json of another size' +
+        ' fail the load with their sentences: ' + Difference + ' ' + Phases);
     end;
 
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
@@ -18173,6 +18404,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         csWebUIRtDetrConfigFile + ' ' + csWebUIRtDetrWeightsFile),
         'detect: webui/catalogue recommends RT-DETR R18 (the two files the' +
         ' loader reads, at a pinned revision)');
+      Entry := DefaultCatalogue.FindById('owlvit-base-patch32');
+      Check((Entry <> nil) and (Entry.Family = csWebUIOwlViTFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 614573331) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'google/owlvit-base-patch32') and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = 'model.safetensors' +
+        ' config.json vocab.json merges.txt preprocessor_config.json'),
+        'detect: webui/catalogue lists OWL-ViT, not recommended (family' +
+        ' owlvit, the five files the loader reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -18187,6 +18428,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     PlaceModel('test/pico-rtdetr', 'tiny_rtdetr.safetensors');
     // The weights of another model.
     PlaceModel('test/wrong-rtdetr', 'tiny_detr.safetensors');
+    PlaceOwlViT('test/pico-owlvit', 'owlvit', 16);
+    PlaceOwlViT('test/pico-owlv2', 'owlv2', 16);
+    PlaceOwlViT('test/odd-owlvit', 'owlvit', 24);
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
     CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
@@ -18198,7 +18442,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ', ' + Format(csRtDetrEntry, ['pico-rtdetr', 'Pico RT-DETR', 'true']) +
       ', ' + Format(csRtDetrEntry, ['wrong-rtdetr', 'Wrong RT-DETR', 'false']) +
       ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
-      'false']), '', ''));
+      'false']) + ', ' + Format(csOwlViTEntry, ['pico-owlvit']) + ', ' +
+      Format(csOwlViTEntry, ['pico-owlv2']) + ', ' + Format(csOwlViTEntry,
+      ['odd-owlvit']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := nil;
@@ -18217,8 +18463,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-rtdetr', '');
       Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0,
-        'detect: GET /api/checkpoints/<id> gives the picture limits');
+        ' "upload_bytes_max" : 33554432, "min_confidence" : { "min" : 10,' +
+        ' "max" : 90, "step" : 5, "default" : 50 } }', Body) > 0,
+        'detect: GET /api/checkpoints/<id> gives the picture limits' +
+        ' and the percentages');
 
       UploadId := Server.PostUpload(SamplePng(44, 36, true));
       ErrorText := Server.Refusal(csWebUIDetectPath, '{}') + '|' +
@@ -18301,6 +18549,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ''), 'detect: Stop ends the job cancelled, no temporary file, the' +
         ' upload gone');
 
+      OwlViTChecks();
       HideChecks(FirstId);
     finally
       Server.Free;

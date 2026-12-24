@@ -331,6 +331,7 @@ h4[tabindex="-1"]:focus {
 .screen-error {
   display: flex;
   gap: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .screen-error .icon {

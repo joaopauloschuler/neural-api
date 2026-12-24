@@ -99,7 +99,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Find Objects**: draws a box and a name on each thing it knows in a picture,
   and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
   everyday things, for example people, animals, vehicles and furniture, and can
-  miss small ones. A slider sets how certain the model must be. **Hide selected**
+  miss small ones. With OWL-ViT (a 615 MB download) you type what to find, for example "bicycle, traffic
+  light"; it is less certain and can mark things that only look similar. A slider sets how certain the model must be. **Hide selected**
   covers the objects you tick, in black or coarse pixels, in a new picture without
   boxes; check it before you share it. **Erase…** opens Erase with the ticked objects
   already marked. Up to 20 pictures chosen at once are searched

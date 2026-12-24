@@ -514,9 +514,9 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-**Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out and Classify use
+**Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Find Objects and Erase have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background and Erase have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -528,7 +528,7 @@ link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
 beside it. Classify uses "All trained models" (`#classifiers`) for this link.
 Chat keeps the choice in its header. Speak, Music and Image show it above
 Advanced. Speak labels it "Voice model" below Speed. Transcribe shows it
-below Language, Cut Out's Picture mode above the submit button. Below 576 px the Chat settings panel also shows
+below Language, Cut Out's Picture mode above the submit button, Find Objects under the drop area. Below 576 px the Chat settings panel also shows
 `#chat-settings-checkpoint-choice` with the same options and the
 "More models" link. The link closes the panel.
 
@@ -1433,18 +1433,21 @@ No result of another screen has a Blur button.
 Cut Out's Picture mode with the prefix `detect`, without backgrounds and without
 a Video mode: choose a picture, press "Find objects", get it with a box and a name
 on each thing found. The server part is `POST /api/detect`
-([`docs/API.md`](docs/API.md#find-objects)); the model is a download (RT-DETR R18,
-81 MB). The Home tile says "Mark and count the things in a photo.", the
+([`docs/API.md`](docs/API.md#find-objects)); the models are downloads: RT-DETR R18 (81 MB,
+recommended, for 80 kinds of things) and OWL-ViT (615 MB, for what the user names). The Home tile says "Mark and count the things in a photo.", the
 navigation link "Objects". It differs in:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#detect-note` | "Finds 80 kinds of everyday things, for example people, cats and cars." above the drop area |
-| `#detect-confidence` | "Show objects at least this certain", 10% to 90% in steps of 5%, 50% at first; kept in the browser. Several pictures share it |
+| `#detect-note` | What the chosen model finds, above the drop area. RT-DETR: "Finds 80 kinds of everyday things, for example people, cats and cars. To find other things, choose OWL-ViT in More models." (the endings of `#cutout-people-note`). OWL-ViT: "Finds what you name. It can also mark something that only looks similar." |
+| `#detect-checkpoint-choice`, `#detect-memory-warning`, `#detect-swap-note` | As on the other screens (see "Model choice"): the choice under the drop area, the two lines above the submit button |
+| `#detect-words-field`, `#detect-words` | Only while OWL-ViT is the chosen model, under the model choice: the text field "What to find" (at most 200 characters), hint "In English, separated by commas, for example: bicycle, traffic light". The words are kept in the browser, stay when another model is chosen, and serve every picture of a list. Without a word the submit button waits with "Type what to find." |
+| `#detect-confidence` | "Show objects at least this certain", in steps of 5%: RT-DETR 10% to 90%, 50% at first; OWL-ViT 5% to 90%, 10% at first, because its scores are lower. The browser keeps one value per model. Several pictures share it |
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
 | `#detect-error` | "Find Objects did not make an image." and the server's sentence |
 | `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows, and goes back there when a hidden result opens |
-| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found."; "Hidden: car × 2, person × 1." for a result of "Hide selected" |
+| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", or with typed words 'Nothing found for "zebra". Try a lower percentage, or other words.'; at the lowest percentage of the model that made the result only "No objects found." and 'Nothing found for "zebra". Try other words.'; "Hidden: car × 2, person × 1." for a result of "Hide selected" |
+| `#detect-result-detail` | "640 × 480 · RT-DETR R18 · took 2 s", '640 × 480 · "cat, remote control" · OWL-ViT · took 12 s' |
 | `#detect-list` | "cat · 95%", one line per object, the surest first, each with a checkbox. A ticked object has a white and black outline in the picture (`#detect-marks`). A result without its input has no checkboxes and no "Hide" |
 | `#detect-select-all`, `#detect-select-none` | "Select all" and "Clear selection", above the list |
 | `#detect-hide` | "Hide": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised." |
@@ -1454,10 +1457,10 @@ navigation link "Objects". It differs in:
 | `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both." |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
 | `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
-| `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects |
+| `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects and the typed words |
 
 The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
-objects found."; after "Hide selected" it is "2 objects were hidden. Check the
+objects found." ('Nothing found for "zebra".'); after "Hide selected" it is "2 objects were hidden. Check the
 picture before you share it.". No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
 

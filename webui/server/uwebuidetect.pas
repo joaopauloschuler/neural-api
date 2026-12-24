@@ -22,17 +22,21 @@ Coded by Claude (AI).
 *)
 
 // uwebuidetect -- the Find Objects feature of WebUIServer:
-//   POST /api/detect  {"upload": "<id>", "name"?, "model"?, "min_confidence"?}
+//   POST /api/detect  {"upload": "<id>", "name"?, "model"?, "min_confidence"?,
+//                      "words"?}
 //                  or {"output": {"kind": "image"|"upscale"|"cutout"|
 //                      "colorize"|"blur"|"detect"|"erase", "id"}, "model"?,
-//                      "min_confidence"?}
+//                      "min_confidence"?, "words"?}
 //   POST /api/detect/hide  {"id", "objects": [0, 3], "style"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIDetectJob
 // (a TWebUIGenerateJob of kind "detect") loads the catalogue entry of task
-// "detect" (family "rt_detr") into a kept TWebUIRtDetrDetector when needed and
+// "detect" into a kept TWebUIObjectDetector of its family when needed and
 // writes a PNG of the picture with a labelled box around each object found; the
 // objects are also "detections" of the output's "info". The input stays beside
 // it (<id>.input.png, "input_url"); the upload is deleted when the job ends.
+//   "rt_detr"  TWebUIRtDetrDetector: RT-DETR, the classes it was trained on;
+//   "owlvit"   TWebUIOwlViTDetector: OWL-ViT (examples/OpenVocabDetection),
+//              what the request's "words" (this family only) name.
 // A TWebUIDetectHideJob covers chosen objects of a result in its stored input,
 // into a new result: no model is loaded and the slot stays as it is.
 
@@ -42,7 +46,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
-  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
+  neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
 
 const
   csWebUIDetectPath = '/api/detect';
@@ -56,6 +60,19 @@ const
   csWebUIDetectMinConfidence = 1;
   csWebUIDetectMaxConfidence = 99;
   csWebUIDetectDefaultConfidence = 50;
+  // OWL-ViT's scores are much lower than RT-DETR's.
+  csWebUIOwlViTDefaultConfidence = 10;
+  // "min_confidence" of an entry's "limits": the steps of the page's slider.
+  csWebUIDetectSliderStep = 5;
+  csWebUIDetectSliderMax = 90;
+  csWebUIRtDetrSliderMin = 10;
+  csWebUIOwlViTSliderMin = 5;
+  // The most names in the "words" of a request.
+  csWebUIDetectMaxNames = 10;
+  // OWL-ViT finds a named thing more surely as a caption than as a bare word.
+  csWebUIOwlViTCaptionStart = 'a photo of a ';
+  // Of two OWL-ViT boxes of one name that overlap more (IoU), the surer stays.
+  csWebUIOwlViTOverlapLimit = 0.3;
   // The most objects of one picture, the surest first.
   csWebUIDetectMaxObjects = 100;
   // "style" of a hide request: a black area (the default) or coarse pixels.
@@ -72,8 +89,20 @@ type
   end;
   TWebUIFoundObjects = array of TWebUIFoundObject;
 
-  // A loaded RT-DETR net of csWebUIDetectNetSide, for pictures of any size.
-  TWebUIRtDetrDetector = class(TWebUIOpenCLSession)
+  // A loaded model that finds objects in pictures of any size.
+  TWebUIObjectDetector = class(TWebUIOpenCLSession)
+  public
+    // What the next FindObjects looks for (an IsWebUIWordsEntry; this class
+    // knows its classes and does nothing); may raise EWebUIOutputError.
+    procedure SetWords(const Words: string); virtual;
+    // The objects of Color (W, H, 3 of 0..255) with at least the score MinScore,
+    // best first, at most csWebUIDetectMaxObjects.
+    function FindObjects(Color: TNNetVolume;
+      MinScore: TNeuralFloat): TWebUIFoundObjects; virtual; abstract;
+  end;
+
+  // A loaded RT-DETR net of csWebUIDetectNetSide.
+  TWebUIRtDetrDetector = class(TWebUIObjectDetector)
   private
     FNet: TNNet;
     FConfig: TRtDetrConfig;
@@ -81,14 +110,34 @@ type
     // Loads the RT-DETR files of Folder; raises when they are something else.
     constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
-    // The objects of Color (W, H, 3 of 0..255) with a score above MinScore,
-    // best first.
     function FindObjects(Color: TNNetVolume;
-      MinScore: TNeuralFloat): TWebUIFoundObjects;
+      MinScore: TNeuralFloat): TWebUIFoundObjects; override;
   end;
 
-  // A loaded Find Objects checkpoint: owns its detector.
-  TWebUIRtDetrCheckpoint = specialize TWebUISessionCheckpoint<TWebUIRtDetrDetector>;
+  // The two OWL-ViT nets and their tokenizer. The small text net always runs on
+  // the CPU, because OwlViTQueryEmbedding reads its output in RAM.
+  TWebUIOwlViTDetector = class(TWebUIObjectDetector)
+  private
+    FConfig: TOwlViTConfig;
+    FProcessor: TClipImageProcessorConfig;
+    FTokenizer: TNeuralHFTokenizer;
+    FTextNet, FVisionNet: TNNet;
+    FNames: TStringArray;
+    FQueryEmbeds: TNNetVolume;    // (names, 1, ProjectionDim) of FNames
+  public
+    // Reads the model.safetensors, config.json, vocab.json, merges.txt and
+    // preprocessor_config.json of Folder; raises when one is not OWL-ViT's.
+    constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
+    destructor Destroy; override;
+    // Words: names separated by commas; raises EWebUIOutputError with a sentence
+    // when one has more tokens than the model reads.
+    procedure SetWords(const Words: string); override;
+    function FindObjects(Color: TNNetVolume;
+      MinScore: TNeuralFloat): TWebUIFoundObjects; override;
+  end;
+
+  // A loaded Find Objects checkpoint of any family: owns its detector.
+  TWebUIDetectCheckpoint = specialize TWebUISessionCheckpoint<TWebUIObjectDetector>;
 
   // Marks the objects of the source picture in a PNG.
   TWebUIDetectJob = class(TWebUIImageSourceJob)
@@ -99,7 +148,7 @@ type
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    // ASettings, which the job takes over, holds min_confidence.
+    // ASettings, which the job takes over, holds min_confidence and words.
     constructor CreateForSource(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -109,6 +158,7 @@ type
   // POST /api/detect. The catalogue and the stores are not owned.
   TWebUIDetectFeature = class(TWebUIImageSourceFeature)
   protected
+    // "min_confidence", and "words", which an IsWebUIWordsEntry needs.
     function CheckOwnFields(RequestObject: TJSONObject;
       Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; override;
@@ -142,6 +192,13 @@ type
     constructor Create(AStore: TWebUIOutputStore);
   end;
 
+// The names in Words, which commas separate: trimmed, without empty ones and
+// repeats (letter case aside).
+function SplitObjectNames(const Words: string): TStringArray;
+// "limits" of a detect entry: the picture limits and "min_confidence" ({"min",
+// "max", "step", "default"}, in percent).
+function DetectLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+
 implementation
 
 uses
@@ -149,6 +206,62 @@ uses
 
 const
   csDetectTitlePrefix = 'Find Objects';
+
+function SplitObjectNames(const Words: string): TStringArray;
+var
+  Part, ObjectName, KnownName: string;
+  IsKnown: boolean;
+begin
+  Result := nil;
+  for Part in Words.Split(',') do
+  begin
+    ObjectName := Trim(Part);
+    IsKnown := ObjectName = '';
+    for KnownName in Result do
+      IsKnown := IsKnown or SameText(KnownName, ObjectName);
+    if IsKnown then continue;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := ObjectName;
+  end;
+end;
+
+// The percentage of a request of Entry without "min_confidence".
+function DefaultConfidence(Entry: TWebUICheckpointEntry): integer;
+begin
+  if Entry.Family = csWebUIOwlViTFamily then
+    Result := csWebUIOwlViTDefaultConfidence
+  else Result := csWebUIDetectDefaultConfidence;
+end;
+
+function DetectLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  SliderMin: integer;
+begin
+  SliderMin := csWebUIRtDetrSliderMin;
+  if Entry.Family = csWebUIOwlViTFamily then SliderMin := csWebUIOwlViTSliderMin;
+  Result := UploadedImageLimitsJSON();
+  Result.Add('min_confidence', TJSONObject.Create(['min', SliderMin, 'max',
+    csWebUIDetectSliderMax, 'step', csWebUIDetectSliderStep, 'default',
+    DefaultConfidence(Entry)]));
+end;
+
+// Raises EWebUIOutputError when Output holds a NaN or an infinity.
+procedure CheckFiniteOutput(Output: TNNetVolume);
+var
+  ValuePos, MaxValuePos: integer;
+begin
+  MaxValuePos := Output.Size - 1;
+  for ValuePos := 0 to MaxValuePos do
+    if IsNan(Output.FData[ValuePos]) or IsInfinite(Output.FData[ValuePos]) then
+      raise EWebUIOutputError.Create('the model gave numbers that are not' +
+        ' finite');
+end;
+
+{ TWebUIObjectDetector }
+
+procedure TWebUIObjectDetector.SetWords(const Words: string);
+begin
+end;
 
 { TWebUIRtDetrDetector }
 
@@ -178,12 +291,23 @@ begin
   Count := Max(1, EnsureRange(Round(High * Size), 0, Size) - First);
 end;
 
+// Sets the box of FoundObject in a Width x Height picture from its centre and
+// size as parts (0..1) of the picture's sides.
+procedure SetPixelBox(var FoundObject: TWebUIFoundObject; Cx, Cy, W,
+  H: TNeuralFloat; Width, Height: integer);
+begin
+  SpanToPixels(Cx - 0.5 * W, Cx + 0.5 * W, Width, FoundObject.X,
+    FoundObject.Width);
+  SpanToPixels(Cy - 0.5 * H, Cy + 0.5 * H, Height, FoundObject.Y,
+    FoundObject.Height);
+end;
+
 function TWebUIRtDetrDetector.FindObjects(Color: TNNetVolume;
   MinScore: TNeuralFloat): TWebUIFoundObjects;
 var
-  NetInput, NetOutput: TNNetVolume;
+  NetInput: TNNetVolume;
   Detections: TDetrDetectionArray;
-  ValuePos, MaxValuePos, ObjectPos, MaxObjectPos: integer;
+  ObjectPos, MaxObjectPos: integer;
 begin
   Result := nil;
   NetInput := TNNetVolume.Create;
@@ -192,14 +316,9 @@ begin
       irfBilinear, true);
     NetInput.Mul(1 / 255);
     FNet.Compute(NetInput);
-    NetOutput := FNet.GetLastLayer().Output;
-    MaxValuePos := NetOutput.Size - 1;
-    for ValuePos := 0 to MaxValuePos do
-      if IsNan(NetOutput.FData[ValuePos]) or
-        IsInfinite(NetOutput.FData[ValuePos]) then
-        raise EWebUIOutputError.Create('the model gave numbers that are not' +
-          ' finite');
-    Detections := DecodeRtDetrDetections(NetOutput, FConfig.NumLabels, MinScore,
+    CheckFiniteOutput(FNet.GetLastLayer().Output);
+    Detections := DecodeRtDetrDetections(FNet.GetLastLayer().Output,
+      FConfig.NumLabels, MinScore,
       csWebUIDetectMaxObjects);
   finally
     FNet.ReleaseHostOutputs();
@@ -215,11 +334,151 @@ begin
       if Result[ObjectPos].ClassLabel = '' then
         Result[ObjectPos].ClassLabel := 'class ' + IntToStr(ClassId);
       Result[ObjectPos].Score := Score;
-      SpanToPixels(Cx - 0.5 * W, Cx + 0.5 * W, Color.SizeX,
-        Result[ObjectPos].X, Result[ObjectPos].Width);
-      SpanToPixels(Cy - 0.5 * H, Cy + 0.5 * H, Color.SizeY,
-        Result[ObjectPos].Y, Result[ObjectPos].Height);
+      SetPixelBox(Result[ObjectPos], Cx, Cy, W, H, Color.SizeX, Color.SizeY);
     end;
+end;
+
+{ TWebUIOwlViTDetector }
+
+constructor TWebUIOwlViTDetector.Create(const Folder: string;
+  const OpenCL: TWebUIOpenCLChoice);
+begin
+  inherited Create(OpenCL);
+  FQueryEmbeds := TNNetVolume.Create;
+  FTokenizer := TNeuralHFTokenizer.Create;
+  FConfig := ReadOwlViTConfigFromJSONFile(Folder + 'config.json');
+  // OWLv2 has other tensor names and pads a picture instead of stretching it.
+  if FConfig.ModelType <> csWebUIOwlViTFamily then
+    raise Exception.Create('it is a model of the type "' + FConfig.ModelType +
+      '", and Find Objects can only use "' + csWebUIOwlViTFamily + '"');
+  FProcessor := ReadClipImageProcessorConfig(Folder +
+    'preprocessor_config.json');
+  if FProcessor.ResizeKeepsAspect or not FProcessor.DoResize or
+    (FProcessor.ResizeWidth <> FConfig.ImageSize) or
+    (FProcessor.ResizeHeight <> FConfig.ImageSize) or
+    (FProcessor.CropWidth <> FConfig.ImageSize) or
+    (FProcessor.CropHeight <> FConfig.ImageSize) then
+    raise Exception.Create(Format('its preprocessor_config.json does not' +
+      ' stretch a picture to %d × %d pixels, the size its config.json asks for',
+      [FConfig.ImageSize, FConfig.ImageSize]));
+  FTokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json', Folder +
+    'merges.txt');
+  // The text net has the config's full length: SetWords fills up to it.
+  BuildOwlViTFromSafeTensorsWithConfig(Folder + 'model.safetensors', FConfig,
+    FTextNet, FVisionNet, {TextSeqLen=}0, {pTrainable=}false);
+  FVisionNet.ShareHostOutputsByLiveness := true;
+  EnableOpenCLOn(FVisionNet);
+end;
+
+destructor TWebUIOwlViTDetector.Destroy;
+begin
+  FVisionNet.Free;
+  FTextNet.Free;
+  FTokenizer.Free;
+  FQueryEmbeds.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIOwlViTDetector.SetWords(const Words: string);
+var
+  TokenIds, QueryEmbed: TNNetVolume;
+  NamePos, MaxNamePos: integer;
+begin
+  FNames := SplitObjectNames(Words);
+  MaxNamePos := High(FNames);
+  FQueryEmbeds.ReSize(Length(FNames), 1, FConfig.ProjectionDim);
+  TokenIds := TNNetVolume.Create;
+  QueryEmbed := TNNetVolume.Create;
+  try
+    for NamePos := 0 to MaxNamePos do
+    begin
+      if not EncodeRequestWords(FTokenizer, csWebUIOwlViTCaptionStart +
+        FNames[NamePos], TokenIds, FConfig.TextMaxPositions) then
+        raise EWebUIOutputError.Create('"' + FNames[NamePos] + '" has too many' +
+          ' words for this model. Use fewer words.');
+      FTextNet.Compute(TokenIds);
+      OwlViTQueryEmbedding(FTextNet, TokenIds, QueryEmbed);
+      Move(QueryEmbed.FData[0], FQueryEmbeds.FData[FQueryEmbeds.GetRawPos(
+        NamePos, 0)], FConfig.ProjectionDim * SizeOf(TNeuralFloat));
+    end;
+  finally
+    QueryEmbed.Free;
+    TokenIds.Free;
+  end;
+  CheckFiniteOutput(FQueryEmbeds);
+end;
+
+function TWebUIOwlViTDetector.FindObjects(Color: TNNetVolume;
+  MinScore: TNeuralFloat): TWebUIFoundObjects;
+var
+  NetInput: TNNetVolume;
+  Detections: TOwlViTDetectionArray;
+  Left, Top, Right, Bottom, Scores: array of TNeuralFloat;
+  NamePositions: array of integer;
+  KeptPositions: TNeuralIntegerArray;
+  DetectionPos, MaxDetectionPos, ObjectPos, MaxObjectPos: integer;
+begin
+  Result := nil;
+  NetInput := TNNetVolume.Create;
+  try
+    ClipPreprocessImage(Color, NetInput, FProcessor);
+    FVisionNet.Compute(NetInput);
+    CheckFiniteOutput(FVisionNet.GetLastLayer().Output);
+    Detections := DecodeOwlViTDetections(FVisionNet.GetLastLayer().Output,
+      FQueryEmbeds, FConfig.ProjectionDim, FConfig.GridH, FConfig.GridW,
+      MinScore);
+  finally
+    FVisionNet.ReleaseHostOutputs();
+    NetInput.Free;
+  end;
+  Left := nil;
+  Top := nil;
+  Right := nil;
+  Bottom := nil;
+  Scores := nil;
+  NamePositions := nil;
+  SetLength(Left, Length(Detections));
+  SetLength(Top, Length(Detections));
+  SetLength(Right, Length(Detections));
+  SetLength(Bottom, Length(Detections));
+  SetLength(Scores, Length(Detections));
+  SetLength(NamePositions, Length(Detections));
+  MaxDetectionPos := High(Detections);
+  for DetectionPos := 0 to MaxDetectionPos do
+    with Detections[DetectionPos] do
+    begin
+      Left[DetectionPos] := Cx - 0.5 * W;
+      Right[DetectionPos] := Cx + 0.5 * W;
+      Top[DetectionPos] := Cy - 0.5 * H;
+      Bottom[DetectionPos] := Cy + 0.5 * H;
+      Scores[DetectionPos] := Score;
+      NamePositions[DetectionPos] := QueryIndex;
+    end;
+  KeptPositions := NeuralGreedyNMS(Left, Top, Right, Bottom, Scores,
+    NamePositions, Length(Detections), csWebUIOwlViTOverlapLimit);
+  SetLength(Result, Min(Length(KeptPositions), csWebUIDetectMaxObjects));
+  MaxObjectPos := High(Result);
+  for ObjectPos := 0 to MaxObjectPos do
+    with Detections[KeptPositions[ObjectPos]] do
+    begin
+      Result[ObjectPos].ClassId := QueryIndex;
+      Result[ObjectPos].ClassLabel := FNames[QueryIndex];
+      Result[ObjectPos].Score := Score;
+      SetPixelBox(Result[ObjectPos], Cx, Cy, W, H, Color.SizeX, Color.SizeY);
+    end;
+end;
+
+// ClassLabel as the box shows it: at most csMaxDrawnChars characters.
+function DrawnLabel(const ClassLabel: string): string;
+const
+  csMaxDrawnChars = 24;
+var
+  CharPos, BytePos: integer;
+begin
+  if CodePointCount(ClassLabel) <= csMaxDrawnChars then Exit(ClassLabel);
+  BytePos := 1;
+  for CharPos := 4 to csMaxDrawnChars do NextCodePoint(ClassLabel, BytePos);
+  Result := Copy(ClassLabel, 1, BytePos - 1) + '...';
 end;
 
 // FoundObjects drawn on Color, the surest last (on top), a colour per class.
@@ -232,7 +491,8 @@ begin
   for ObjectPos := High(FoundObjects) downto 0 do
     with FoundObjects[ObjectPos] do
       DrawLabelledBox(Color, X, Y, X + Width - 1, Y + Height - 1,
-        Format('%s %d%%', [ClassLabel, Round(Score * 100)]), ClassId, PixelSize);
+        Format('%s %d%%', [DrawnLabel(ClassLabel), Round(Score * 100)]), ClassId,
+        PixelSize);
 end;
 
 // "detections" of the output's info.
@@ -354,7 +614,7 @@ constructor TWebUIDetectJob.CreateForSource(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create('detect', ATitle, TWebUIRtDetrCheckpoint, ACatalogue,
+  inherited Create('detect', ATitle, TWebUIDetectCheckpoint, ACatalogue,
     ASlot, AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'finding objects';
   FSmallerText := 'Choose a smaller image.';
@@ -362,22 +622,27 @@ end;
 
 function TWebUIDetectJob.CreateSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
+var
+  Folder: string;
 begin
-  Result := TWebUIRtDetrDetector.Create(IncludeTrailingPathDelimiter(
-    Local.SourceDirs[0]), OpenCL);
+  Folder := IncludeTrailingPathDelimiter(Local.SourceDirs[0]);
+  if Local.Entry.Family = csWebUIOwlViTFamily then
+    Result := TWebUIOwlViTDetector.Create(Folder, OpenCL)
+  else Result := TWebUIRtDetrDetector.Create(Folder, OpenCL);
 end;
 
 procedure TWebUIDetectJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
-  Detector: TWebUIRtDetrDetector;
+  Detector: TWebUIObjectDetector;
   Color, Alpha: TNNetVolume;
   HasAlpha: boolean;
   FoundObjects: TWebUIFoundObjects;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
-  Detector := (Loaded as TWebUIRtDetrCheckpoint).Session;
+  Detector := (Loaded as TWebUIDetectCheckpoint).Session;
+  Detector.SetWords(Settings.Get('words', ''));
   AddPhase('Reading the image');
   ReportStep(-1, 0, 0, 'Reading the image');
   Color := TNNetVolume.Create;
@@ -389,8 +654,8 @@ begin
     AddPhase('Finding objects');
     RestartGeneratingClock();
     ReportStep(-1, 0, 1, 'Finding objects');
-    FoundObjects := Detector.FindObjects(Color, Settings.Get('min_confidence',
-      csWebUIDetectDefaultConfidence) / 100);
+    FoundObjects := Detector.FindObjects(Color, Settings.Integers[
+      'min_confidence'] / 100);
     AddPhase('Saving the image');
     ReportProgress(1, 1, 1, 'Saving the image');
     DrawFoundObjects(Color, FoundObjects);
@@ -425,11 +690,24 @@ function TWebUIDetectFeature.CheckOwnFields(RequestObject: TJSONObject;
 var
   ConfidenceNode: TJSONData;
   MinConfidence: integer;
+  Words: string;
+  Names: TStringArray;
 begin
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
-  MinConfidence := csWebUIDetectDefaultConfidence;
+  if not CheckRequestWords(RequestObject, Entry, 'find', Words, Status,
+    ErrorCode, ErrorText) then Exit(false);
+  if Words <> '' then
+  begin
+    Names := SplitObjectNames(Words);
+    if Names = nil then
+      Exit(WebUIRefuse(400, 'words_missing', 'Type what to find.', Status,
+        ErrorCode, ErrorText));
+    if Length(Names) > csWebUIDetectMaxNames then
+      Exit(WebUIRefuse(400, 'words_invalid', Format('The words name %d things;' +
+        ' the limit is %d. Name fewer things.', [Length(Names),
+        csWebUIDetectMaxNames]), Status, ErrorCode, ErrorText));
+    Settings.Add('words', string.Join(', ', Names));
+  end;
+  MinConfidence := DefaultConfidence(Entry);
   ConfidenceNode := FindRequestValue(RequestObject, 'min_confidence');
   if ConfidenceNode <> nil then
   begin
@@ -593,5 +871,6 @@ begin
 end;
 
 initialization
-  RegisterWebUIEntryLimits(csWebUIRtDetrFamily, @UploadedImageEntryLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUIRtDetrFamily, @DetectLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUIOwlViTFamily, @DetectLimitsJSON);
 end.

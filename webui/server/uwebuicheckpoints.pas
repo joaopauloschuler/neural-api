@@ -109,8 +109,9 @@ const
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
   csWebUIDepthAnythingV2Family = 'depth_anything_v2';
-  // The catalogue "family" of the Find Objects feature (uwebuidetect).
+  // The catalogue "families" of the Find Objects feature (uwebuidetect).
   csWebUIRtDetrFamily = 'rt_detr';
+  csWebUIOwlViTFamily = 'owlvit';
   // The catalogue "family" of the Erase feature (uwebuierase).
   csWebUILaMaFamily = 'lama';
   // Image requests (POST /api/image checks them; "limits" sends them).
@@ -729,8 +730,8 @@ function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry the video features (uwebuivideo) load: Image Enlarge's
 // models and Robust Video Matting; "takes_video" of the catalogue reply.
 function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
-// True for a Cut Out entry that cuts out what the request's "words" name;
-// "takes_words" of the catalogue reply.
+// True for an entry that needs the request's "words", which name what to cut
+// out or to find; "takes_words" of the catalogue reply.
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
@@ -1079,7 +1080,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..14, 0..2] of string = (
+  csWebUITaskFamilies: array[0..15, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1090,7 +1091,8 @@ const
     ('cutout', csWebUICLIPSegFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
-    ('detect', csWebUIRtDetrFamily, ''), ('erase', csWebUILaMaFamily, ''),
+    ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
+    ('erase', csWebUILaMaFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
@@ -1249,7 +1251,8 @@ end;
 
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
-  Result := (Entry <> nil) and (Entry.Family = csWebUICLIPSegFamily);
+  Result := (Entry <> nil) and ((Entry.Family = csWebUICLIPSegFamily) or
+    (Entry.Family = csWebUIOwlViTFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
