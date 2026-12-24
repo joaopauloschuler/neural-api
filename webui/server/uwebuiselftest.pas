@@ -16431,6 +16431,274 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // POST /api/classify-explanation: the maps equal TNNet.GradCAM's in this
+    // process, the slot keeps its model, and each refusal.
+    procedure ExplanationChecks();
+    var
+      WideId, WideModelId, PlainModelId, OutputId, MirroredId, WideOutputId,
+        PlainOutputId, FirstAnswer, Refusals, Problem,
+        RecordName, Phases: string;
+      NamePos: integer;
+      IsFailed: boolean;
+      Expected, Mirrored: TNNetVolume;
+
+      // A 64 x 64 PNG, the input size, so no resizing breaks the mirroring: red
+      // on its left 24 columns, blue elsewhere.
+      function SidesPng(IsMirrored: boolean): string;
+      var
+        Image: TFPMemoryImage;
+        Writer: TFPWriterPNG;
+        Stream: TMemoryStream;
+        PixelX, PixelY, ShownX: integer;
+      begin
+        Image := TFPMemoryImage.Create(64, 64);
+        Writer := TFPWriterPNG.Create;
+        Stream := TMemoryStream.Create;
+        try
+          for PixelY := 0 to 63 do
+            for PixelX := 0 to 63 do
+            begin
+              ShownX := PixelX;
+              if IsMirrored then ShownX := 63 - PixelX;
+              if PixelX < 24 then
+                Image.Colors[ShownX, PixelY] := FPColor(220 * 257, 514 * PixelY,
+                  0, alphaOpaque)
+              else Image.Colors[ShownX, PixelY] := FPColor(0, 514 * PixelY,
+                220 * 257, alphaOpaque);
+            end;
+          Image.SaveToStream(Stream, Writer);
+          SetString(Result, PChar(Stream.Memory), Stream.Size);
+        finally
+          Stream.Free;
+          Writer.Free;
+          Image.Free;
+        end;
+      end;
+
+      // The output id of a classification of Png with Model, '' when it failed.
+      function Classified(const Model, Png: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + Model +
+          '", "upload": "' + Server.PostUpload(Png) + '"}');
+        if Server.WaitJob(JobId, 'done', 30000) and (Server.OutputOfJob() <> nil)
+          then Result := Server.OutputOfJob().Get('id', '');
+      end;
+
+      function TrainedOn(const DatasetId, Fields: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '", "epochs": 1' + Fields + '}');
+        if Server.WaitJob(JobId, 'done', 60000) and
+          (JobResult().Find('classifier') is TJSONObject) then
+          Result := JobResult().Objects['classifier'].Get('id', '');
+      end;
+
+      function Body(const Output, Category: string): string;
+      begin
+        Result := '{"output": "' + Output + '", "category": "' + Category + '"}';
+      end;
+
+      function Explain(const Output, Category, State: string): boolean;
+      begin
+        JobId := Server.Submit(csWebUIClassifyExplanationPath, Body(Output,
+          Category));
+        Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000) and
+          (JobResult() <> nil);
+      end;
+
+      // The map of the class NamePos in this process, 0..1, before any
+      // reduction in size.
+      procedure ExpectMap(const Model, Png: string; IsAveraged: boolean);
+      var
+        NN: TNNet;
+        Facts: TWebUITrainedClassifierFacts;
+        Image, Input, ViewMap: TNNetVolume;
+        ImageFormat: TWebUIImageFormat;
+        Data: TMemoryStream;
+        LayerIdx, AnswerPos: integer;
+      begin
+        Facts := ReadTrainedClassifierFacts(Catalogue.FindById(Model).SnapshotDir(0));
+        NN := LoadTrainedClassifierNetwork(Catalogue.FindById(Model).SnapshotDir(0),
+          Facts);
+        Data := TMemoryStream.Create;
+        Image := TNNetVolume.Create;
+        ViewMap := TNNetVolume.Create;
+        Input := TNNetVolume.Create(Facts.InputWidth, Facts.InputHeight, 3);
+        try
+          Data.WriteBuffer(Png[1], Length(Png));
+          Data.Position := 0;
+          ReadDatasetPicture(Data, Image, ImageFormat);
+          PrepareClassifierInput(Image, Input, false);
+          NN.EnableDropouts(false);
+          NN.SetLearningRate(0.5, 0);
+          TNNet.GradCAM(NN, Input, Expected, LayerIdx, AnswerPos, -1, NamePos,
+            false);
+          if IsAveraged then
+          begin
+            Input.FlipX();
+            TNNet.GradCAM(NN, Input, ViewMap, LayerIdx, AnswerPos, -1, NamePos,
+              false);
+            ViewMap.FlipX();
+            Expected.Add(ViewMap);
+          end;
+          if Expected.GetMax() > 0 then Expected.Divi(Expected.GetMax());
+        finally
+          Input.Free;
+          ViewMap.Free;
+          Image.Free;
+          Data.Free;
+          NN.Free;
+        end;
+      end;
+
+      // '' when the last job's map is Volume (Width x Height, 0..1).
+      function MapProblem(Volume: TNNetVolume; Width, Height,
+        ViewCount: integer): string;
+      var
+        Cells: TJSONArray;
+        CellPos: integer;
+        Largest: double;
+      begin
+        if (JobResult() = nil) or not (JobResult().Find('map') is TJSONArray) then
+          Exit('no map ' + Server.JobObject.AsJSON);
+        Cells := JobResult().Arrays['map'];
+        if (JobResult().Get('map_width', 0) <> Width) or (JobResult().Get(
+          'map_height', 0) <> Height) or (Cells.Count <> Width * Height) or
+          (JobResult().Get('view_count', 0) <> ViewCount) then
+          Exit(Format('%d x %d, %d cells, %d views', [JobResult().Get('map_width',
+            0), JobResult().Get('map_height', 0), Cells.Count,
+            JobResult().Get('view_count', 0)]));
+        Largest := 0;
+        for CellPos := 0 to Cells.Count - 1 do
+        begin
+          Largest := Max(Largest, Cells.Floats[CellPos]);
+          if not InRange(Cells.Floats[CellPos], 0, 1) or ((Volume <> nil) and
+            (Abs(Cells.Floats[CellPos] - Volume.FData[CellPos]) > 0.002)) then
+            Exit(Format('cell %d is %.4f', [CellPos, Cells.Floats[CellPos]]));
+        end;
+        Result := '';
+        if (JobResult().Get('has_evidence', false) <> (Largest = 1)) or
+          ((Largest <> 1) and (Largest <> 0)) then
+          Result := Format('largest %.4f, has_evidence', [Largest]);
+      end;
+
+      procedure ReadMap(Volume: TNNetVolume);
+      var
+        CellPos: integer;
+      begin
+        Volume.ReSize(JobResult().Get('map_width', 0), JobResult().Get(
+          'map_height', 0), 1);
+        for CellPos := 0 to Volume.Size - 1 do
+          Volume.FData[CellPos] := JobResult().Arrays['map'].Floats[CellPos];
+      end;
+
+    begin
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Expected := TNNetVolume.Create;
+      Mirrored := TNNetVolume.Create;
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      Feature.Handler := Server.Handler;
+      try
+        OutputId := Classified(LateId, SidesPng(false));
+        MirroredId := Classified(LateId, SidesPng(true));
+        FirstAnswer := '';
+        if Classified(LateId, SidesPng(false)) <> '' then
+          FirstAnswer := Server.OutputOfJob().Objects['info'].Arrays[
+            'categories'].AsJSON;
+        for NamePos := 0 to 1 do
+        begin
+          Problem := '';
+          ExpectMap(LateId, SidesPng(false), true);
+          if not Explain(OutputId, CategoryNames[NamePos], 'done') then
+            Problem := 'not done';
+          Problem := Problem + MapProblem(Expected, 64, 64, 2);
+          Check((Problem = '') and (Server.JobObject.Get('kind', '') =
+            csWebUIClassifyExplanationJobKind) and (JobResult().Get('output_id',
+            '') = OutputId) and (JobResult().Get('category', '') =
+            CategoryNames[NamePos]) and (JobResult().Objects['checkpoint'].Get(
+            'id', '') = LateId) and (JobResult().Find('output') = nil),
+            'explanation: the map of ' + CategoryNames[NamePos] + ' averages' +
+            ' the picture and its flip as TNNet.GradCAM in this process: ' +
+            Problem);
+          if Problem = '' then ReadMap(Mirrored);
+          Mirrored.FlipX();
+          Problem := '';
+          if not Explain(MirroredId, CategoryNames[NamePos], 'done') then
+            Problem := 'not done';
+          Problem := Problem + MapProblem(Mirrored, 64, 64, 2);
+          Check(Problem = '', 'explanation: a mirrored picture gives the' +
+            ' mirrored map of ' + CategoryNames[NamePos] + ': ' + Problem);
+        end;
+        Answer := Classified(LateId, SidesPng(false));
+        Phases := Server.JobObject.Arrays['phases'].AsJSON;
+        Check((Answer <> '') and (FirstAnswer <> '') and
+          (Server.OutputOfJob().Objects['info'].Arrays['categories'].AsJSON =
+          FirstAnswer) and (Pos('Loading', Phases) = 0), 'explanation: the' +
+          ' model in the slot stays loaded and answers as before: ' + Phases);
+
+        // Not averaged, not square, and a map wider than the limit.
+        WideId := SmallDataset('Wide', ['red', 'blue'], 100, 40);
+        WideModelId := TrainedOn(WideId, ', "batch_size": 2, "flip": false,' +
+          ' "layers": [{"kind": "convolution", "filters": 2},' +
+          ' {"kind": "max_pool", "size": 4}]');
+        WideOutputId := Classified(WideModelId, SidesPng(false));
+        Problem := '';
+        if not Explain(WideOutputId, 'blue', 'done') then Problem := 'not done';
+        Problem := Problem + MapProblem(nil, csWebUIExplanationMaxMapSide, 40, 1);
+        Check(Problem = '', 'explanation: a map of 100 x 40 is averaged down to' +
+          ' 64 x 40, from one view: ' + Problem);
+
+        PlainModelId := TrainedOn(WideId, ', "batch_size": 2, "layers": []');
+        PlainOutputId := Classified(PlainModelId, SidesPng(false));
+        IsFailed := Explain(PlainOutputId, 'red', 'failed');
+        Check(IsFailed and
+          (Server.JobObject.Get('error', '') = 'This network has no convolution' +
+          ' layer, so it cannot show where it looked.') and
+          (JobResult().Find('map') = nil), 'explanation: a fully connected' +
+          ' network fails with its sentence: ' + Server.JobObject.Get('error',
+          ''));
+
+        Refusals := Server.Refusal(csWebUIClassifyExplanationPath,
+          '{"output": "' + OutputId + '", "category": "red", "x": 1}') + ',' +
+          Server.Refusal(csWebUIClassifyExplanationPath, '{"category": "red"}') +
+          ',' + Server.Refusal(csWebUIClassifyExplanationPath,
+          '{"output": 7, "category": "red"}') + ',' + Server.Refusal(
+          csWebUIClassifyExplanationPath, Body('../classify', 'red')) + ',' +
+          Server.Refusal(csWebUIClassifyExplanationPath, Body(
+          '20990101-000000-000', 'red')) + ',' + Server.Refusal(csWebUIClassifyExplanationPath,
+          '{"output": "' + OutputId + '"}') + ',' + Server.Refusal(
+          csWebUIClassifyExplanationPath, Body(OutputId, 'green'));
+        RecordName := IncludeTrailingPathDelimiter(Catalogue.FindById(
+          WideModelId).SnapshotDir(0)) + csWebUIClassifierRecordFile;
+        RenameFile(RecordName, RecordName + '.moved');
+        Refusals := Refusals + ',' + Server.Refusal(
+          csWebUIClassifyExplanationPath, Body(WideOutputId, 'red'));
+        RenameFile(RecordName + '.moved', RecordName);
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+        Feature.RemoveAddedEntry(WideModelId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        Feature.RemoveAddedEntry(PlainModelId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        Refusals := Refusals + ',' + Server.Refusal(
+          csWebUIClassifyExplanationPath, Body(WideOutputId, 'red'));
+        Check(Refusals = '400 unknown_field,400 output_invalid,400' +
+          ' output_invalid,400 output_invalid,404 unknown_output,400' +
+          ' category_unknown,400 category_unknown,409 model_not_downloaded,404' +
+          ' unknown_model', 'explanation: refusals (unknown field, no output,' +
+          ' a number, an unsafe id, a deleted output, no class, another class,' +
+          ' a model without its record, a deleted model): ' + Refusals);
+        Store.Delete(WideId);
+      finally
+        FreeAndNil(Feature);
+        Mirrored.Free;
+        Expected.Free;
+        Server.Handler.Options.TestStepDelayMs := 25;
+      end;
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -16479,6 +16747,8 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIClassifyExplanationFeature.Create(
+        Catalogue, Server.Store));
       Server.Handler.AddFeature(TWebUIClassifierCheckFeature.Create(Catalogue,
         Store));
       Server.Handler.AddFeature(TWebUIFolderImports.Create(DataDir, Store));
@@ -16684,6 +16954,7 @@ function RunWebUISelfTest(): integer;
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
       if LateId <> '' then ClassifierCheckChecks();
+      if LateId <> '' then ExplanationChecks();
       CheckTrainingSizes();
       ContinuedId := '';
       ChainId := '';

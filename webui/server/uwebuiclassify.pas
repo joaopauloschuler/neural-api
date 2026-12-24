@@ -33,14 +33,19 @@ Coded by Claude (AI).
 // pass of its training measured, and publishes the picture as the output file
 // with the top categories in its record. "Category" is the code's word for
 // what the page calls a class.
+//   POST /api/classify-explanation  {"output": "<classify output id>",
+//                                    "category": "<name>"}
+// A compute job answers the Grad-CAM map of that picture and category. It
+// trains nothing, but the backward pass needs a trainable copy of the network,
+// so it loads its own on the CPU and leaves the slot alone.
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, Types, fpjson, neuralvolume, neuralnetwork, neuralfit,
-  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
+  Classes, SysUtils, Types, fpjson, fphttpserver, neuralvolume, neuralnetwork,
+  neuralfit, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
   uwebuiclassifiers;
 
 const
@@ -48,6 +53,10 @@ const
   // The categories an answer lists when the request gives no "top" (at most
   // the classifier's category count).
   csWebUIClassifyDefaultTop = 5;
+  csWebUIClassifyExplanationPath = '/api/classify-explanation';
+  csWebUIClassifyExplanationJobKind = 'classify_explanation';
+  // A larger map is averaged down to this many cells on that side.
+  csWebUIExplanationMaxMapSide = 64;
 
 type
   // A trained classifier ready to answer: its network, its category names and
@@ -67,9 +76,6 @@ type
     // Picture (RGB, 0..255) to probabilities as in the held-out pass.
     // Legacy classifiers may shrink Picture in place.
     procedure Classify(Picture, Probabilities: TNNetVolume);
-    // Raises with a sentence about Entry when a probability is not a valid number.
-    procedure RequireValidNumbers(Probabilities: TNNetVolume;
-      Entry: TWebUICheckpointEntry);
     // The category of the highest probability not yet in IsListed (nil: of all);
     // the first of equal ones.
     function BestCategoryPos(Probabilities: TNNetVolume;
@@ -113,6 +119,19 @@ type
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
+  // The explanation route. The catalogue and the output store are not owned.
+  TWebUIClassifyExplanationFeature = class(TWebUIFeature)
+  private
+    FCatalogue: TWebUICheckpointCatalogue;
+    FStore: TWebUIOutputStore;
+    procedure HandleExplanation(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  public
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore);
+    procedure RegisterRoutes(); override;
+  end;
+
 // "classifier" of a trained classifier entry: its categories, training facts
 // and "top_default"; nil when its files cannot be read.
 function ClassifierFactsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -127,15 +146,44 @@ function ReadEntryClassifierFacts(Entry: TWebUICheckpointEntry;
 // Reads the classifier of Local; raises EWebUIOutputError with a sentence.
 function CreateClassifierSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIImageClassifier;
+// Picture (RGB, 0..255) to the network input of Input's size. For legacy
+// classifiers it may shrink Picture in place.
+procedure PrepareClassifierInput(Picture, Input: TNNetVolume;
+  IsLegacyInput: boolean);
+// Raises with a sentence about Entry when a value of Values, computed by its
+// network, is not a valid number.
+procedure RequireValidNumbers(Values: TNNetVolume; Entry: TWebUICheckpointEntry);
 
 implementation
 
 uses
-  Math, uwebuihttp, uwebuidatasets;
+  Math, neuralchathttp, neuralimageresize, uwebuidatasets;
 
 const
   csRequestFields: array[0..4] of string = ('model', 'upload', 'output', 'name',
     'top');
+  csExplanationFields: array[0..1] of string = ('output', 'category');
+
+type
+  // The Grad-CAM map of one classified picture for one category.
+  TWebUIClassifyExplanationJob = class(TWebUIJob)
+  private
+    FCatalogue: TWebUICheckpointCatalogue;
+    FEntry: TWebUICheckpointEntry;
+    FPicture: TWebUISourceFile;
+    FCategoryPos: integer;
+    FFacts: TWebUITrainedClassifierFacts;
+    function LoadNetwork(): TNNet;
+    // The map of the picture, 0..1; ViewCount is how many views it averages.
+    procedure ComputeMap(NN: TNNet; Map: TNNetVolume; out ViewCount: integer);
+    procedure PublishMap(Map: TNNetVolume; ViewCount: integer);
+  protected
+    procedure Execute(); override;
+  public
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AEntry: TWebUICheckpointEntry; const OutputId, PictureFileName,
+      Category: string; ACategoryPos: integer);
+  end;
 
 function ClassifierFactsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 var
@@ -204,6 +252,31 @@ begin
   end;
 end;
 
+procedure PrepareClassifierInput(Picture, Input: TNNetVolume;
+  IsLegacyInput: boolean);
+begin
+  // Legacy classifiers first shrank the long side at dataset import.
+  if IsLegacyInput then ShrinkDatasetPicture(Picture, Input.SizeX);
+  Input.CopyResizing(Picture, Input.SizeX, Input.SizeY);
+  Input.RgbImgToNeuronalInput(csEncodeRGB);
+end;
+
+procedure RaiseInvalidNumbers(Entry: TWebUICheckpointEntry);
+begin
+  raise EWebUIOutputError.Create(TrainedEntryProblemText(Entry,
+    'its network answers with numbers that are not valid (its training went' +
+    ' wrong)'));
+end;
+
+procedure RequireValidNumbers(Values: TNNetVolume; Entry: TWebUICheckpointEntry);
+var
+  ValuePos: integer;
+begin
+  for ValuePos := 0 to Values.Size - 1 do
+    if IsNan(Values.FData[ValuePos]) or IsInfinite(Values.FData[ValuePos]) then
+      RaiseInvalidNumbers(Entry);
+end;
+
 { TWebUIImageClassifier }
 
 constructor TWebUIImageClassifier.Create(const Folder: string;
@@ -239,24 +312,8 @@ end;
 
 procedure TWebUIImageClassifier.Classify(Picture, Probabilities: TNNetVolume);
 begin
-  // Legacy classifiers first shrank the long side at dataset import.
-  if FIsLegacyInput then ShrinkDatasetPicture(Picture, FInput.SizeX);
-  FInput.CopyResizing(Picture, FInput.SizeX, FInput.SizeY);
-  FInput.RgbImgToNeuronalInput(csEncodeRGB);
+  PrepareClassifierInput(Picture, FInput, FIsLegacyInput);
   FFit.ClassifyImage(FNN, FInput, Probabilities);
-end;
-
-procedure TWebUIImageClassifier.RequireValidNumbers(Probabilities: TNNetVolume;
-  Entry: TWebUICheckpointEntry);
-var
-  CategoryPos: integer;
-begin
-  for CategoryPos := 0 to High(FCategoryNames) do
-    if IsNan(Probabilities.FData[CategoryPos]) or
-      IsInfinite(Probabilities.FData[CategoryPos]) then
-      raise EWebUIOutputError.Create(TrainedEntryProblemText(Entry,
-        'its network answers with numbers that are not valid (its training' +
-        ' went wrong)'));
 end;
 
 function TWebUIImageClassifier.BestCategoryPos(Probabilities: TNNetVolume;
@@ -320,7 +377,7 @@ begin
     ReportStep(-1, 0, 1, 'Classifying');
     Classifier.Classify(Color, Probabilities);
     CategoryCount := Length(Classifier.CategoryNames);
-    Classifier.RequireValidNumbers(Probabilities, Entry);
+    RequireValidNumbers(Probabilities, Entry);
     TopCount := Min(Settings.Get('top', csWebUIClassifyDefaultTop),
       CategoryCount);
     // Highest first; equal probabilities in category order.
@@ -403,6 +460,279 @@ begin
     Settings.Add('top', Min(csWebUIClassifyDefaultTop, CategoryCount))
   else Settings.Add('top', Node.AsInteger);
   Result := true;
+end;
+
+{ TWebUIClassifyExplanationJob }
+
+constructor TWebUIClassifyExplanationJob.Create(
+  ACatalogue: TWebUICheckpointCatalogue; AEntry: TWebUICheckpointEntry;
+  const OutputId, PictureFileName, Category: string; ACategoryPos: integer);
+begin
+  inherited Create(csWebUIClassifyExplanationJobKind, WebUIJobTitle('Explain',
+    Category), wjlCompute);
+  FCatalogue := ACatalogue;
+  FEntry := AEntry;
+  FPicture := Default(TWebUISourceFile);
+  FPicture.FileName := PictureFileName;
+  FCategoryPos := ACategoryPos;
+  SetResultValue('output_id', TJSONString.Create(OutputId));
+  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id, 'name',
+    FEntry.Name]));
+  SetResultValue('category', TJSONString.Create(Category));
+end;
+
+function TWebUIClassifyExplanationJob.LoadNetwork(): TNNet;
+var
+  Local: TWebUICheckpointLocal;
+begin
+  ReserveLocalCheckpoint(FCatalogue, FEntry.Id, Local);
+  try
+    try
+      FFacts := ReadTrainedClassifierFacts(Local.SourceDirs[0]);
+      Result := LoadTrainedClassifierNetwork(Local.SourceDirs[0], FFacts);
+    except
+      on E: EOutOfMemory do raise;
+      on E: Exception do
+        raise EWebUIOutputError.Create(TrainedEntryProblemText(FEntry,
+          E.Message));
+    end;
+  finally
+    FCatalogue.Unreserve(FEntry.Id);
+  end;
+  Result.EnableDropouts(false);
+  // Layers skip the backward pass at a learning rate of 0; no weight changes.
+  Result.SetLearningRate(0.001, 0);
+end;
+
+// The deepest convolution whose output has more than one position; raises
+// with a sentence when there is none.
+function ExplainedLayerIdx(NN: TNNet): integer;
+var
+  HasConvolution: boolean;
+begin
+  HasConvolution := false;
+  for Result := NN.GetLastLayerIdx() downto 0 do
+    if NN.Layers[Result] is TNNetConvolutionBase then
+    begin
+      HasConvolution := true;
+      if NN.Layers[Result].Output.SizeX * NN.Layers[Result].Output.SizeY > 1
+        then exit;
+    end;
+  if HasConvolution then
+    raise EWebUIOutputError.Create('The convolution layers of this network see' +
+      ' the picture as a single point, so it cannot show where it looked.');
+  raise EWebUIOutputError.Create('This network has no convolution layer, so it' +
+    ' cannot show where it looked.');
+end;
+
+procedure TWebUIClassifyExplanationJob.ComputeMap(NN: TNNet; Map: TNNetVolume;
+  out ViewCount: integer);
+var
+  Image, Color, Alpha, Input, FlippedMap: TNNetVolume;
+  LayerIdx: integer;
+
+  procedure ComputeView(ViewMap: TNNetVolume);
+  var
+    UsedLayerIdx, UsedClass: integer;
+  begin
+    CheckCancelled();
+    try
+      TNNet.GradCAM(NN, Input, ViewMap, UsedLayerIdx, UsedClass, LayerIdx,
+        FCategoryPos, {IsNormalized=}false);
+    except
+      // Comparing a value that is not a number raises before the checks below.
+      on E: EMathError do RaiseInvalidNumbers(FEntry);
+    end;
+    RequireValidNumbers(NN.GetLastLayer().Output, FEntry);
+    RequireValidNumbers(ViewMap, FEntry);
+  end;
+
+begin
+  LayerIdx := ExplainedLayerIdx(NN);
+  Image := TNNetVolume.Create;
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  Input := TNNetVolume.Create(FFacts.InputWidth, FFacts.InputHeight, 3);
+  FlippedMap := TNNetVolume.Create;
+  try
+    ReportProgress(-1, 0, 0, 'Reading the image');
+    LoadImageSource(FPicture, Image);
+    SplitColorAndAlpha(Image, Color, Alpha);
+    PrepareClassifierInput(Color, Input, FFacts.IsLegacyInput);
+    ReportProgress(-1, 0, 0, 'Making the map');
+    ComputeView(Map);
+    ViewCount := 1;
+    // The legacy centre crop shows another area, so the map leaves it out.
+    if FFacts.IsAveraged and FFacts.HasFlip then
+    begin
+      Input.FlipX();
+      ComputeView(FlippedMap);
+      FlippedMap.FlipX();
+      Map.Add(FlippedMap);
+      Map.Divi(2);
+      ViewCount := 2;
+    end;
+  finally
+    FlippedMap.Free;
+    Input.Free;
+    Alpha.Free;
+    Color.Free;
+    Image.Free;
+  end;
+  ResizeImagePIL(Map, Map, Min(Map.SizeX, csWebUIExplanationMaxMapSide),
+    Min(Map.SizeY, csWebUIExplanationMaxMapSide), irfBox);
+  if Map.GetMax() > 0 then Map.Divi(Map.GetMax());
+end;
+
+procedure TWebUIClassifyExplanationJob.PublishMap(Map: TNNetVolume;
+  ViewCount: integer);
+var
+  Cells: TJSONArray;
+  CellPos: integer;
+begin
+  Cells := TJSONArray.Create;
+  for CellPos := 0 to Map.Size - 1 do
+    Cells.Add(RoundedNumberJSON(Map.FData[CellPos], 3));
+  SetResultValue('map_width', TJSONIntegerNumber.Create(Map.SizeX));
+  SetResultValue('map_height', TJSONIntegerNumber.Create(Map.SizeY));
+  SetResultValue('map', Cells);
+  SetResultValue('view_count', TJSONIntegerNumber.Create(ViewCount));
+  SetResultValue('has_evidence', TJSONBoolean.Create(Map.GetMax() > 0));
+end;
+
+procedure TWebUIClassifyExplanationJob.Execute();
+var
+  NN: TNNet;
+  Map: TNNetVolume;
+  ViewCount: integer;
+begin
+  NN := nil;
+  Map := TNNetVolume.Create;
+  try
+    try
+      ReportProgress(-1, 0, 0, 'Loading ' + FEntry.Name);
+      NN := LoadNetwork();
+      ComputeMap(NN, Map, ViewCount);
+    except
+      on E: EOutOfMemory do
+        raise EWebUIOutputError.Create('The server ran out of memory while' +
+          ' making the map. Free some memory, then try again.');
+    end;
+    // A Stop accepted before this keeps no map; a later one is refused.
+    EndCancel(true);
+    PublishMap(Map, ViewCount);
+  finally
+    Map.Free;
+    NN.Free;
+  end;
+end;
+
+{ TWebUIClassifyExplanationFeature }
+
+constructor TWebUIClassifyExplanationFeature.Create(
+  ACatalogue: TWebUICheckpointCatalogue; AStore: TWebUIOutputStore);
+begin
+  inherited Create;
+  FCatalogue := ACatalogue;
+  FStore := AStore;
+end;
+
+procedure TWebUIClassifyExplanationFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('POST', csWebUIClassifyExplanationPath, @HandleExplanation);
+end;
+
+procedure TWebUIClassifyExplanationFeature.HandleExplanation(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  RequestObject, Snapshot: TJSONObject;
+  Entry: TWebUICheckpointEntry;
+  OutputId, PictureFileName, Category, ErrorCode, ErrorText: string;
+  CategoryPos, Status, JobId: integer;
+  IsAccepted: boolean;
+
+  // The classifier that answered the output Item; false with the refusal.
+  function FindAnsweringEntry(Item: TJSONObject): boolean;
+  var
+    ModelRequest: TJSONObject;
+    CheckpointId: string;
+  begin
+    CheckpointId := '';
+    if Item.Find('checkpoint') is TJSONObject then
+      CheckpointId := Item.Objects['checkpoint'].Get('id', '');
+    if FCatalogue.FindById(CheckpointId) = nil then
+      Exit(WebUIRefuse(404, 'unknown_model', 'The classifier that gave this' +
+        ' answer was deleted, so it cannot show where it looked. Classify the' +
+        ' image again with another classifier.', Status, ErrorCode, ErrorText));
+    ModelRequest := TJSONObject.Create(['model', CheckpointId]);
+    try
+      Result := FindGenerateEntry(FCatalogue, ModelRequest, csWebUIClassifyTask,
+        'trained classifier', Entry, Status, ErrorCode, ErrorText);
+    finally
+      ModelRequest.Free;
+    end;
+  end;
+
+  function CheckRequest(): boolean;
+  var
+    Facts: TWebUITrainedClassifierFacts;
+    Item: TJSONObject;
+    Node: TJSONData;
+    FieldName: string;
+  begin
+    FieldName := FirstUnknownField(RequestObject, csExplanationFields);
+    if FieldName <> '' then
+      Exit(WebUIRefuse(400, 'unknown_field', Format('"%s" is not a field of' +
+        ' this request. Leave it out.', [FieldName]), Status, ErrorCode,
+        ErrorText));
+    Node := FindRequestValue(RequestObject, 'output');
+    if not (Node is TJSONString) or not IsWebUIOutputId(Node.AsString) then
+      Exit(WebUIRefuse(400, 'output_invalid', '"output" must be the id of a' +
+        ' classified image. Classify an image, then try again.', Status,
+        ErrorCode, ErrorText));
+    OutputId := Node.AsString;
+    Item := FStore.ItemJSON(csWebUIClassifyTask, OutputId);
+    if Item = nil then
+      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+    try
+      PictureFileName := FStore.KindDir(csWebUIClassifyTask) +
+        Item.Get('file', '');
+      if not FindAnsweringEntry(Item) then Exit(false);
+    finally
+      Item.Free;
+    end;
+    if not ReadEntryClassifierFacts(Entry, Facts, Status, ErrorCode, ErrorText)
+      then Exit(false);
+    Category := '';
+    Node := FindRequestValue(RequestObject, 'category');
+    if Node is TJSONString then Category := Node.AsString;
+    CategoryPos := High(Facts.CategoryNames);
+    while (CategoryPos >= 0) and (Facts.CategoryNames[CategoryPos] <> Category) do
+      Dec(CategoryPos);
+    Result := (CategoryPos >= 0) or WebUIRefuse(400, 'category_unknown',
+      Format('"category" must be one of the classes of %s. Choose one of the' +
+      ' classes in the answer.', [Entry.Name]), Status, ErrorCode, ErrorText);
+  end;
+
+begin
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    IsAccepted := CheckRequest();
+  finally
+    RequestObject.Free;
+  end;
+  if not IsAccepted then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  JobId := Handler.JobSystem.Submit(TWebUIClassifyExplanationJob.Create(
+    FCatalogue, Entry, OutputId, PictureFileName, Category, CategoryPos));
+  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+  if Snapshot = nil then
+    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
+  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
 end;
 
 initialization

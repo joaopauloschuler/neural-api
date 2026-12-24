@@ -245,6 +245,8 @@ begin
   Handler.AddFeature(TWebUINetworksFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIClassifyExplanationFeature.Create(Catalogue,
+    OutputStore));
   Handler.AddFeature(TWebUIClassifierCheckFeature.Create(Catalogue,
     DatasetStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,

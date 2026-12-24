@@ -28,6 +28,7 @@ them too. The request checks every route passes are in
 - [Classifier training](#classifier-training)
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
+  - [Show where a classifier looked](#post-apiclassify-explanation)
   - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
 - [Coder](#coder)
@@ -200,7 +201,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -209,7 +210,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -3448,6 +3449,47 @@ went wrong). Delete this classifier and train it again."); "The
 server ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
+
+### `POST /api/classify-explanation`
+
+Shows which areas of a classified picture raised the score of one class, as a
+Grad-CAM map (`TNNet.GradCAM`). Both fields are required: `output` is the id of
+a `classify` output, `category` one of its model's classes, listed in the
+answer or not.
+
+```json
+{"output": "20261215-142212-004", "category": "circle"}
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `classify_explanation`
+titled "Explain · <class>". Refusals (`error.code`), in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | a field other than `output` and `category` |
+| 400 | `output_invalid` | `output` is absent or not an output id |
+| 404 | `unknown_output` | there is no such `classify` output |
+| 404 | `unknown_model` | the classifier that gave the answer was deleted |
+| 409 | `model_not_downloaded` | the classifier's files are missing or damaged, as Classify |
+| 400 | `category_unknown` | `category` is absent or not a class of the classifier |
+
+The job loads its own copy of the network on the CPU, so the model in memory
+stays there. It uses the deepest convolution layer with more than one output
+position. The job writes no file. Its `result`:
+
+| Field | Meaning |
+| --- | --- |
+| `output_id`, `checkpoint` (`{id, name}`), `category` | From the submit on |
+| `map_width`, `map_height` | The size of that layer's output; a side above 64 is averaged down to 64 |
+| `map` | `map_width` × `map_height` numbers, row by row from the top left, 0 to 1 with 3 decimals; the largest is 1. The map covers the whole picture, stretched as the network's input is |
+| `view_count` | 2 when the model averages the picture and its flip: the map is then the average of both, the flipped one mirrored back. Else 1. The centre crop some older models also average is left out |
+| `has_evidence` | false when no area raised the score: every number is 0 |
+
+The map fields appear only when the job ends `done`. Failures (job `error`):
+"This network has no convolution layer, so it cannot show where it looked.";
+"The convolution layers of this network see the picture as a single point, so
+it cannot show where it looked."; an image deleted meanwhile; and the
+unusable-classifier and invalid-number sentences of Classify.
 
 ### `POST /api/classifier-check`
 

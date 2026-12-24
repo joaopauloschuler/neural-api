@@ -753,8 +753,12 @@ function OpenSSLLoadError(const Detail: string): string;
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
-// Every catalogue load, on the compute lane: reserves Id (DELETE gets 409), then
-// Slot.EnsureLoaded with Loader, Settings and Kinds; a sentence when not on disk.
+// Reserves Id (DELETE gets 409) until the caller's Catalogue.Unreserve and gives
+// its folders; raises with a sentence, not reserved, when it is not on disk.
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+// Every load into the slot, on the compute lane: ReserveLocalCheckpoint, then
+// Slot.EnsureLoaded with Loader, Settings and Kinds.
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -4376,6 +4380,24 @@ begin
   Result := Loader(Job, Local);
 end;
 
+procedure ReserveLocalCheckpoint(Catalogue: TWebUICheckpointCatalogue;
+  const Id: string; out Local: TWebUICheckpointLocal);
+var
+  ErrorText: string;
+  IsResolved: boolean;
+begin
+  Catalogue.FilesLock.Enter;
+  try
+    Catalogue.Reserve(Id);
+    IsResolved := Catalogue.ResolveLocal(Id, Local, ErrorText);
+  finally
+    Catalogue.FilesLock.Leave;
+  end;
+  if IsResolved then exit;
+  Catalogue.Unreserve(Id);
+  raise Exception.Create(ErrorText);
+end;
+
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
   const Id: string; Loader: TWebUICheckpointLoader;
@@ -4383,21 +4405,12 @@ function BeginCheckpointLoad(Job: TWebUIJob;
   Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 var
   Adapter: TWebUILoaderAdapter;
-  ErrorText: string;
-  IsResolved: boolean;
 begin
   Adapter := TWebUILoaderAdapter.Create;
   try
     Adapter.Loader := Loader;
-    Catalogue.FilesLock.Enter;
+    ReserveLocalCheckpoint(Catalogue, Id, Adapter.Local);
     try
-      Catalogue.Reserve(Id);
-      IsResolved := Catalogue.ResolveLocal(Id, Adapter.Local, ErrorText);
-    finally
-      Catalogue.FilesLock.Leave;
-    end;
-    try
-      if not IsResolved then raise Exception.Create(ErrorText);
       Result := Slot.EnsureLoaded(Job, Id, @Adapter.Build, Settings, Kinds);
     finally
       Catalogue.Unreserve(Id);
