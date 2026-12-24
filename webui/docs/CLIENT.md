@@ -1410,7 +1410,8 @@ play the place in the chosen sound. A reply for an output no longer shown is dro
 `onStarted` and `onDone` note which chosen sound a finished text came from
 (`itemsByOutput`, for sections by `settings.recording.id`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
-`shownText` and `shownTimes` belong to a file's URL, which changes with each correction.
+`shownText` and `shownTimes` belong to a file's URL, which changes with each correction;
+a 404 (corrected again or deleted from another page) reads the list again.
 Pressing a line calls `playFrom`, also when the player is paused; the slider only
 moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
 the line's time and `#transcribe-times-error` says so.

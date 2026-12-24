@@ -884,8 +884,12 @@
     }
   }
 
+  // A correction from another page deletes the files of the one before: the list then gives the new addresses.
   function fetchText(url) {
     return window.fetch(url, { cache: 'no-store' }).then(function (reply) {
+      if (reply.status === 404) {
+        taskScreen.refreshRecent();
+      }
       if (!reply.ok) {
         throw new Error('HTTP ' + reply.status);
       }

@@ -2001,6 +2001,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Browser Back leaves an open question (`confirmAction`,
       `webui/client/js/webui.js`) over the next screen; the focus is lost after
       the answer.
+- [ ] After a question over another dialog (Correct text), Tab can leave that
+      dialog for the page behind it: Bootstrap removes the focus trap of both
+      when the question closes (`confirmAction`, `webui/client/js/webui.js`).
 - [ ] Synth Studio, Score file: a `text` request that times out, and that the
       server handles after the page has reopened the project, leaves a
       duplicate version.

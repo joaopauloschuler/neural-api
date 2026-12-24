@@ -24,7 +24,7 @@
     var openerButton = null;
     var edit = null;              // {output, path, revision, lines}; lines null until read; null while closed
     var isSaving = false;
-    var isAsking = false;         // while "Discard your corrections?" is open
+    var isAsking = false;         // while a question of this dialog is open; a second one would share its answer
     var playedButton = null;      // the Play button whose line sounds
 
     var modal = webui.imageChoice.createPictureModal(element, function () {
@@ -205,14 +205,15 @@
     });
 
     restoreButton.addEventListener('click', function () {
-      var ownEdit = edit;
+      isAsking = true;
       webui.confirm({
         title: 'Restore the original text?',
         text: 'All corrections of this text are removed.',
         acceptLabel: 'Restore',
         cancelLabel: 'Cancel'
       }).then(function (isAccepted) {
-        if (isAccepted && edit === ownEdit) {
+        isAsking = false;
+        if (isAccepted) {
           send({ revision: edit.revision, restore: true }, function (reply) {
             return !reply.is_corrected;
           }, restoreButton, 'The original text is back.');
