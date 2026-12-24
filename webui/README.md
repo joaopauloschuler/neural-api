@@ -92,6 +92,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   coarse: hair and other thin edges are soft, and small or dark details can be
   blurred with the background. Up to 20 pictures chosen at once are blurred one
   after another.
+- **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
+  chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a

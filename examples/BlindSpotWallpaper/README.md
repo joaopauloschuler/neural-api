@@ -5,8 +5,8 @@ hides. Then a doll puts its head into the hole, and the network reports wallpape
 
 - **The world**: walls with stripes, checks or dots, or plain ones, with loose objects in front. A glance is 128 x 128 pixels of it. An ellipse of
   34 x 46 pixels, always at the same place of the glance, is grey.
-- **The lesson is the next glance**: the gaze jumps, the network predicts what will be seen, and the error is counted where the two glances overlap,
-  except in the hole of the second one.
+- **The lesson is the next glance**: the gaze jumps, the network predicts what will be seen, and what was hidden a moment ago is often seen now. The error is counted
+  where the two glances overlap, except in the hole of the second one. So the training program knows of the hole; the network gets no mask and no hint.
 - **The network** (101,452 weights), only from layers of neural-api:
   - `TNNetRealFFT2D`, 1x1 convolutions, `TNNetInverseRealFFT2D`: a pattern that repeats is a few strong waves, and a wave crosses the hole. Plain 3x3 convolutions
     learn this far more slowly.

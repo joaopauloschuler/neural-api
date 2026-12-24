@@ -1319,7 +1319,7 @@
     }
   });
 
-  // Enlarge and Cut out (picture-screen.js) send the image shown large to their screen.
+  // Enlarge, Cut out, Ask in Chat and Classify (picture-screen.js) send the image shown large to their screen.
   webui.pictureScreens.wireResultActions('image', 'image', taskScreen.currentOutput, imageName);
   webui.checkpoints.subscribe(function () {
     refreshEditBlocks();

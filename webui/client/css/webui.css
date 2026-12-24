@@ -2242,6 +2242,12 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.75rem;
 }
 
+/* Up to ten actions: narrower buttons fit two rows on a wide screen. */
+.image-result .result-actions .btn,
+.picture-result .result-actions .btn {
+  --bs-btn-padding-x: 0.5rem;
+}
+
 .audio-player {
   display: block;
   width: 100%;
