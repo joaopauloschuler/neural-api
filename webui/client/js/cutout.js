@@ -99,29 +99,21 @@
     }
   });
 
-  // " <purpose>, choose <the first model that isWanted> under Model.", or '' without such a model.
-  function pointerTo(purpose, isWanted) {
-    var store = webui.checkpoints;
-    var other = store.byTask('cutout').filter(isWanted)[0];
-    // "More models" shows with the model choice, so not before a model is on disk.
-    return !other ? '' : ' ' + purpose + ', choose ' + other.name + (other.disk_state === 'on_disk' ? ' under Model.'
-      : store.onDisk('cutout').length ? ' in More models.' : ' in Models.');
-  }
-
   // What the model is good at: the words' target; people (the one that also takes videos); or any main subject.
   function modelNote(entry) {
     if (entry.takes_words) {
       return 'Cuts out what you name. Edges are softer than with the other models.' +
         ' It can also pick something that only looks similar.';
     }
-    var wordsPointer = pointerTo('To cut out what you name', function (candidate) {
+    var store = webui.checkpoints;
+    var wordsPointer = store.pointerTo('cutout', 'To cut out what you name', function (candidate) {
       return candidate.takes_words;
     });
     if (!entry.takes_video) {
       return 'Cuts out the main subject: a person, an animal or a thing. Slower' +
         (entry.ram_bytes ? ', and needs about ' + webui.formatBytes(entry.ram_bytes) + ' of memory.' : '.') + wordsPointer;
     }
-    return 'Works best on pictures of people.' + pointerTo('For animals and things', function (candidate) {
+    return 'Works best on pictures of people.' + store.pointerTo('cutout', 'For animals and things', function (candidate) {
       return !candidate.takes_video && !candidate.takes_words;
     }) + wordsPointer;
   }

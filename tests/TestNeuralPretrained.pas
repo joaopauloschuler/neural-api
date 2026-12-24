@@ -37156,6 +37156,7 @@ var
   FileName: string;
   X, Y, C: integer;
   Expected: TNeuralFloat;
+  IsRefused: boolean;
 begin
   FileName := GetTempDir(false) + 'cai_clip_pp_hw.json';
   ConfigFile := TStringList.Create;
@@ -37193,6 +37194,32 @@ begin
           AssertEquals(Format('direct (%d,%d,%d)', [X, Y, C]), Expected,
             Dst[X, Y, C], 1e-5);
         end;
+
+    // OWL-ViT's form: "size" as a [height, width] list, no center crop.
+    ConfigFile.Text := '{"size":[4,6],"crop_size":[4,6],"resample":3,' +
+      '"do_center_crop":false,"image_mean":[0.5,0.4,0.3],' +
+      '"image_std":[0.2,0.25,0.3]}';
+    ConfigFile.SaveToFile(FileName);
+    Config := ReadClipImageProcessorConfig(FileName);
+    AssertFalse('list: direct mode', Config.ResizeKeepsAspect);
+    AssertFalse('list: no center crop', Config.DoCenterCrop);
+    AssertEquals('list: resize H', 4, Config.ResizeHeight);
+    AssertEquals('list: resize W', 6, Config.ResizeWidth);
+    AssertEquals('list: crop H', 4, Config.CropHeight);
+    AssertEquals('list: crop W', 6, Config.CropWidth);
+    ClipPreprocessImage(Src, ShortestEdgeDst, Config);
+    AssertEquals('list: same pixels as the height/width object', 0.0,
+      Dst.SumDiff(ShortestEdgeDst), 0.0);
+    ConfigFile.Text := '{"size":[4]}';
+    ConfigFile.SaveToFile(FileName);
+    IsRefused := false;
+    try
+      ReadClipImageProcessorConfig(FileName);
+    except
+      on E: EPretrainedImportError do
+        IsRefused := Pos('"size"', E.Message) > 0;
+    end;
+    AssertTrue('a list of one number is refused', IsRefused);
 
     // Square image: {"height":4,"width":4} and shortest_edge 4 agree exactly.
     Src.ReSize(9, 9, 3);

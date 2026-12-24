@@ -55,6 +55,9 @@
       return marking.chosen() ? '' : 'Mark what to erase first.';
     },
     focusAfterChoice: function () {
+      if (marking.chosen() && submitButton.disabled) {
+        return byId('erase-mask-edit');
+      }
       return marking.markButton.hidden ? null : marking.markButton;
     },
     // "Erase more": the next thing to erase needs a marking of its own.
@@ -80,6 +83,21 @@
       outputName: 'Image with an erased part'
     }
   });
+
+  webui.eraseScreen = {
+    // Why takeMarked cannot be called now, or ''.
+    busyText: function () {
+      return webui.fileTargets.erase.busyText() ||
+        (picture.taskScreen.isBusy() ? 'Wait until Erase has finished, or press Stop on its screen.' : '');
+    },
+    // On the shown screen: file becomes the picture and markingFile (of maskDialog.fileOfBoxes) its marking.
+    takeMarked: function (file, markingFile) {
+      picture.choice.takeShown(file);
+      picture.choice.chosen().marking = markingFile;
+      webui.announce('The chosen objects are marked. ' +
+        (picture.modelStepText() || 'Press Erase, or change the marking.'));
+    }
+  };
 
   // The model's limits can refuse the chosen picture.
   byId('screen-erase').addEventListener('webui:checkpoint', marking.render);

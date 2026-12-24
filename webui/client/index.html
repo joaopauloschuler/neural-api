@@ -1486,7 +1486,6 @@
                 <div class="disabled-reason" id="image-cutout-reason"></div>
                 <div class="disabled-reason" id="image-edit-reason"></div>
                 <div class="disabled-reason" id="image-classify-reason"></div>
-                <div class="form-error" id="image-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1612,7 +1611,6 @@
                 <div class="disabled-reason" id="enlarge-cutout-reason"></div>
                 <div class="disabled-reason" id="enlarge-edit-reason"></div>
                 <div class="disabled-reason" id="enlarge-classify-reason"></div>
-                <div class="form-error" id="enlarge-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1861,7 +1859,6 @@
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
                 <div class="disabled-reason" id="cutout-classify-reason"></div>
-                <div class="form-error" id="cutout-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2090,7 +2087,6 @@
                 <div class="disabled-reason" id="colorize-cutout-reason"></div>
                 <div class="disabled-reason" id="colorize-edit-reason"></div>
                 <div class="disabled-reason" id="colorize-classify-reason"></div>
-                <div class="form-error" id="colorize-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2239,7 +2235,6 @@
                 <div class="disabled-reason" id="blur-cutout-reason"></div>
                 <div class="disabled-reason" id="blur-edit-reason"></div>
                 <div class="disabled-reason" id="blur-classify-reason"></div>
-                <div class="form-error" id="blur-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2296,10 +2291,26 @@
               </div>
               <ul class="picture-several-list" id="detect-several-list" tabindex="0" aria-labelledby="detect-several-heading"></ul>
             </div>
+            <div class="mb-3 checkpoint-choice" id="detect-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="detect-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/detect">More models</a>
+              </div>
+              <select class="form-select" id="detect-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+            <div class="mb-3" id="detect-words-field" hidden>
+              <label class="form-label" for="detect-words">What to find</label>
+              <input type="text" class="form-control" id="detect-words" maxlength="200" autocomplete="off" aria-describedby="detect-words-hint detect-submit-reason">
+              <div class="form-text" id="detect-words-hint">In English, separated by commas, for example: bicycle, traffic light</div>
+            </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="detect-confidence"><span>Show objects at least this certain</span><output id="detect-confidence-value" for="detect-confidence">50%</output></label>
               <input type="range" class="form-range" id="detect-confidence" min="10" max="90" step="5" value="50" autocomplete="off">
             </div>
+            <div class="alert alert-warning memory-warning" id="detect-memory-warning" hidden></div>
+            <p class="swap-note" id="detect-swap-note" hidden></p>
             <p class="file-choice-status" id="detect-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="detect-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="detect-submit-reason">
               <svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> <span data-field="label">Find objects</span>
@@ -2342,6 +2353,7 @@
                   <img id="detect-result-image" alt="">
                   <img class="compare-before" id="detect-input-image" alt="" aria-hidden="true">
                   <span class="compare-line" aria-hidden="true"></span>
+                  <div class="detect-marks" id="detect-marks" aria-hidden="true"></div>
                 </div>
                 <div class="compare-control" id="detect-compare-control">
                   <label class="form-label" for="detect-compare-range">Compare with the original</label>
@@ -2354,8 +2366,23 @@
                 </figcaption>
                 <div class="detect-objects" id="detect-objects">
                   <p class="detect-counts" id="detect-counts"></p>
+                  <p class="form-text" id="detect-check-note" hidden>Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both.</p>
                   <p class="form-text" id="detect-most-note" hidden>Only the 100 surest objects are shown.</p>
+                  <div id="detect-choice-actions" hidden>
+                    <button type="button" class="text-button" id="detect-select-all">Select all</button>
+                    <button type="button" class="text-button" id="detect-select-none">Clear selection</button>
+                  </div>
                   <ul class="detect-list" id="detect-list" aria-label="Objects found, the surest first"></ul>
+                  <fieldset class="mb-3" id="detect-hide" aria-describedby="detect-hide-hint" hidden>
+                    <legend class="form-label">Hide</legend>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-solid" value="solid" checked autocomplete="off"><label class="form-check-label" for="detect-hide-solid">Solid</label></div>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-pixels" value="pixels" autocomplete="off"><label class="form-check-label" for="detect-hide-pixels">Coarse pixels</label></div>
+                    <p class="form-text mt-0 mb-2" id="detect-hide-hint">Solid is safer: coarse pixels can sometimes be recognised.</p>
+                    <button type="button" class="btn btn-primary" id="detect-hide-apply" aria-describedby="detect-hide-reason">Hide selected</button>
+                    <button type="button" class="btn btn-outline-secondary" id="detect-erase-selected" aria-describedby="detect-hide-reason">Erase…</button>
+                    <div class="disabled-reason" id="detect-hide-reason"></div>
+                    <p class="form-error mb-0" id="detect-hide-error" role="alert"></p>
+                  </fieldset>
                 </div>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="detect-download" href="#" download="objects.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
@@ -2373,12 +2400,11 @@
                 <div class="disabled-reason" id="detect-cutout-reason"></div>
                 <div class="disabled-reason" id="detect-edit-reason"></div>
                 <div class="disabled-reason" id="detect-classify-reason"></div>
-                <div class="form-error" id="detect-classify-error" role="alert"></div>
               </figure>
             </div>
 
             <section class="recent" id="detect-recent" aria-labelledby="detect-recent-heading" hidden>
-              <h2 class="recent-heading" id="detect-recent-heading">Recent images with marked objects</h2>
+              <h2 class="recent-heading" id="detect-recent-heading">Recent images from Find Objects</h2>
               <ul class="image-gallery" id="detect-gallery">
               </ul>
               <p class="recent-note" id="detect-recent-note"></p>
@@ -2500,7 +2526,6 @@
                 <div class="disabled-reason" id="erase-cutout-reason"></div>
                 <div class="disabled-reason" id="erase-edit-reason"></div>
                 <div class="disabled-reason" id="erase-classify-reason"></div>
-                <div class="form-error" id="erase-classify-error" role="alert"></div>
               </figure>
             </div>
 

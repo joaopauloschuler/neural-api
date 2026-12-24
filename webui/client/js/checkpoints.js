@@ -28,8 +28,8 @@
     erase: 'Erase needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge, Colorize, Blur Background, Find Objects and Erase have none.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'classify'];
+  // memory; Image Enlarge, Colorize, Blur Background and Erase have none.
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'cutout', 'detect', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
@@ -601,6 +601,14 @@
     unusableText: function (entry) {
       return entry.unusable_message || entry.name + ' is part of this program, but its file is missing or' +
         ' damaged. Install the program again to get the file back.';
+    },
+
+    // " <purpose>, choose <the task's first model that isWanted> under Model.", or '' without such a model.
+    pointerTo: function (task, purpose, isWanted) {
+      var other = this.byTask(task).filter(isWanted)[0];
+      // "More models" shows with the model choice, so not before a model is on disk.
+      return !other ? '' : ' ' + purpose + ', choose ' + other.name + (other.disk_state === 'on_disk' ? ' under Model.'
+        : this.onDisk(task).length ? ' in More models.' : ' in Models.');
     },
 
     // Resolves null when the user cancelled at the memory question.

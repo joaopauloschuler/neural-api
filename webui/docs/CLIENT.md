@@ -130,6 +130,7 @@ catalogue entry, in catalogue order:
 | `.pin(task, id, onChoose)` | This page's model of the task, whatever is remembered or another tab chooses; `null` ends it. The model choice then calls `onChoose(id)`, when given, in place of `select` |
 | `.videoEntry(task)` | The model of the task's Video mode among those with `takes_video`: of those on disk the remembered, the recommended or the first one; else the one downloading; else the one to download |
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
+| `.pointerTo(task, purpose, isWanted)` | " <purpose>, choose <name> under Model." for the task's first model for which `isWanted(entry)` is true ("in More models." when it is not on disk, "in Models." while the task has none there), or `''` without such a model. The notes of Cut Out and Find Objects end with it |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
@@ -139,7 +140,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 The store renders the Home tiles and the model choice
-`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe, Cut Out and
+`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe, Cut Out, Find Objects and
 Classify. See [`DESIGN.md`](../DESIGN.md) for the order and layout.
 Classify links to “All trained models” on Train. The other choices link to
 “More models” on Models. The store also renders
@@ -904,7 +905,7 @@ the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
 Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
-focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
+focuses the description, and returns `''`, or the sentence why not while the Image screen sends a picture; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
 Qwen-Image 2.1, which is not on the server. Download it on the Models
 screen first." while no model on disk edits, or with the pixel or shape
@@ -1159,7 +1160,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js` and `er
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect`; `erase`, `erase`, `erase`, `/api/erase` |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase` |
 | Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
 | Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
@@ -1177,7 +1178,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js` and `er
 | Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
 | Optional: `detailWords(output)` | The words the result was made with, quoted in the result line (Cut Out) |
 | Optional: `background()` | The background choice's item to put behind the result in Save as JPEG (Cut Out); without it white |
-| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
+| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area). `compare`, `file` and `alt` may be functions of the output (Find Objects) |
 
 Several files (`client/js/file-several.js`, `webui.createFileSeveral(config)`): the list
 `#<prefix>-several` and its run for any kind of file.
@@ -1210,8 +1211,9 @@ when its job is accepted; when that job is stopped it returns to its place, unle
 were chosen meanwhile. An upload refused with `busy` (another tab sends) is tried again up to 5
 times; after that the picture can still be started again.
 
-`createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave}` (`compareView` is null without
-`#<prefix>-compare`, `jpegSave` for Classify).
+`createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave, modelStepText}` (`compareView` is null without
+`#<prefix>-compare`, `jpegSave` for Classify; `modelStepText()` says what to do before the submit button while
+the model is not on disk, else `''`).
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
 chosen picture against them, uploads it and posts `{upload, name}`; the
@@ -1230,13 +1232,18 @@ sourceKind, outputOf, nameOf)` wires the large view's `#<prefix>-enlarge` and
 `data-action="enlarge"`, `"cutout"` and `"again"`, each when present; Image,
 Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase use both. A press calls the target screen's
 `takeOutput(sourceKind, output, name)`. While the target sends a picture
-(`isSending`, `isUploading`) it only announces "Wait until the image has been
-sent.", and during a run of several (`isBatchRunning`) "Wait until the images are finished,
-or press Stop."; otherwise it switches to the screen. Before the list of models has
-been read it keeps the result and decides at the next store change. While the
+(`isSending`, `isUploading`) it only returns "Wait until the image has been
+sent.", during a run of several (`isBatchRunning`) "Wait until the images are finished,
+or press Stop.", and for a result above the limits while a job runs the pixel sentence;
+otherwise it switches to the screen and returns `''`.
+`.showActionRefusal(button, text)` shows the returned sentence of `takeOutput`,
+`imageEdit.editOutput` and `classifyView.takeOutput` in a `[data-action-refusal]` element that it adds
+after the button's `.result-actions` or `.image-card-actions`; the next press on a result
+and `webui:route` clear it. Before the list of models has
+been read it keeps the result and decides at the next store change, where a refusal is only
+announced: the pressed button is on another screen. While the
 target's model is on disk it sends `{"output": {kind, id}}` with `sendBody` (a
-result above the limits shows the pixel sentence in the error area, or is
-announced while a job runs); otherwise it puts the result in the drop area
+result above the limits shows the pixel sentence in the error area); otherwise it puts the result in the drop area
 (`chooseOutput`) and announces that the model must be downloaded first, or, while
 a list of several pictures is open, keeps the list and says so (`refuseOutput`).
 Each wired button carries `data-picture-target`; `.refreshActions()` (on
@@ -1250,8 +1257,7 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 `wireResultActions` also wires the large view's `#<prefix>-chat`
 (`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
-`#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server, and
-`#<prefix>-classify-error` shows why Classify did not take the picture until the screen is left.
+`#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server.
 `.createJpegSave(prefix, fileName, background)` wires "Save as JPEG" (`#<prefix>-save-jpeg`,
 `#<prefix>-jpeg-error`) for the picture screens and Image, which call its `show(output)` for each result shown.
 A press makes the file in the browser with `imageChoice.jpegOverBackground` from the output and the background of
@@ -1459,10 +1465,32 @@ A saved file is named "photo-blurred.png".
 
 Find Objects (`client/js/detect.js`, [`DESIGN.md`](../DESIGN.md) "Find Objects")
 is a picture screen (above) that posts `min_confidence`, the percentage of its
-slider, to `POST /api/detect` and keeps that value in the browser. `renderAnswer`
-fills the counts and the list from `info.detections`, whose labels
-`webui.taskScreen.outputSearchText` adds to the words a search finds a result by. A saved
-file is named "photo-objects.png".
+slider, to `POST /api/detect`. With a `takes_words` model the field `#detect-words` shows
+and `requestFields` sends it as `words`, as on Cut Out. The slider takes its range and
+first value from `limits.min_confidence` of the chosen model; `confidences` keeps the user's
+percentage by model id, in the browser too. An empty result can advise a lower percentage,
+so `showCounts` reads the limits of the model that made it (`fetchDetails`), not of the chosen one.
+
+`renderAnswer`
+fills the counts and the list from `info.detections`, whose labels (and those of
+`info.hidden`) `webui.taskScreen.outputSearchText` adds to the words a search finds a
+result by. A saved file is named "photo-objects.png".
+
+A marked result with `input_url` has a checkbox on each line. `renderAnswer` returns
+early for the result already shown, so the ticks and the focus stay; another result
+clears them. `showSelection` puts one `.detect-mark` per ticked object into
+`#detect-marks`, a layer over the compare view, in percent of `info.width` and
+`info.height`. "Hide selected" posts `{id, objects, style}` with
+`taskScreen.sendBody(body, true)`, as Blur Background's Apply.
+
+"Erase…" fetches `input_url`, since `{"output": {"kind": "detect"}}` would name the picture
+with the boxes drawn in, and makes the marking with `maskDialog.fileOfBoxes`. `grownBox`
+grows each box as the server does for "Hide selected". `webui.eraseScreen` (below) takes
+both files.
+
+A result with `info.hidden` was made that way: it shows what is hidden and
+`#detect-check-note`, no list, and is named "photo-hidden.png". The other screens get
+its `output.url`, so never the uncovered input.
 
 ## Erase
 
@@ -1472,6 +1500,10 @@ marking (below) is the `secondUpload` of the picture choice, so `POST /api/erase
 the picture and `mask_upload`; `formProblem` holds Erase back without one. "Erase
 more" calls the screen's own `takeOutput`, and `onOutputChosen` opens the marking
 dialog on the result. A saved file is named "photo-erased.png".
+
+`webui.eraseScreen` serves "Erase…" of Find Objects: `busyText()` is why no picture can come
+now, or `''`, also while a job of Erase runs; `takeMarked(file, markingFile)` chooses the
+picture with its marking on the shown screen.
 
 ## Transcribe
 
@@ -2005,7 +2037,10 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `compare-ends`.
 
 `setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
-result's end (Image: "Edited" or "New").
+result's end (Image: "Edited" or "New"). `show(output, word)` sets both from `word`; the
+dialog "Actual size" gets it from `pictures.resultWord(output)`, when given (Find Objects:
+"Marked" or "Hidden"). `showWholeResult()` moves the range to the result's end (Find
+Objects: when a hidden result opens, so the covered parts do not show).
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.
@@ -2056,7 +2091,8 @@ paint over a part of a picture in `#mask-dialog`. `original` is
 `dialogWords` is `{title, hint, markFirst}`, the last the reason of "Use the marking" while nothing is marked. `onClose(file)` gets an
 opaque PNG of the picture's size, white where marked and black elsewhere, or null
 after Cancel, Escape, another address or `close()`. The promise rejects when
-`startFile` cannot be read.
+`startFile` cannot be read. `webui.maskDialog.fileOfBoxes(width, height, boxes)` promises
+the same kind of PNG without the dialog, with the boxes `{x, y, width, height}` marked.
 
 `#mask-canvas` has the picture's full size whatever its size on screen, and holds
 the marking as opaque pixels of one colour; pointer places are converted to

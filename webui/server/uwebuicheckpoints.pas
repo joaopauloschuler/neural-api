@@ -109,8 +109,9 @@ const
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
   csWebUIDepthAnythingV2Family = 'depth_anything_v2';
-  // The catalogue "family" of the Find Objects feature (uwebuidetect).
+  // The catalogue "families" of the Find Objects feature (uwebuidetect).
   csWebUIRtDetrFamily = 'rt_detr';
+  csWebUIOwlViTFamily = 'owlvit';
   // The catalogue "family" of the Erase feature (uwebuierase).
   csWebUILaMaFamily = 'lama';
   // Image requests (POST /api/image checks them; "limits" sends them).
@@ -364,7 +365,6 @@ type
     FAddedSaveProblem: string;
     FAddedObjects: TJSONArray;    // the listed added entries as saved
     FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
-    FIsEveryAddedModelListed: boolean;
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
     // One RescanAll at a time; also serializes the changes of the lists.
@@ -426,8 +426,9 @@ type
     // Lists the models of FileName (<data>/added-models.json) after the
     // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
-    // True when LoadAddedModels found no file, or read it and listed every item.
-    property IsEveryAddedModelListed: boolean read FIsEveryAddedModelListed;
+    // True when added-models.json may name a model that is not listed: the file
+    // was left unread at its place, or an item of it is left out.
+    function MayHideAddedModels(): boolean;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
     function Entries(): TWebUICheckpointEntryArray;
@@ -682,6 +683,9 @@ function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// True only when the system answers that nothing has this name; false when it
+// could not look (rights, a disk error) and for a link whose target is gone.
+function IsFileMissing(const FileName: string): boolean;
 // Deletes Folder (absolute, not a root) and everything below it; a link is
 // removed, never followed. True when nothing is left at Folder.
 function RemoveFolderTree(const Folder: string): boolean;
@@ -726,8 +730,8 @@ function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry the video features (uwebuivideo) load: Image Enlarge's
 // models and Robust Video Matting; "takes_video" of the catalogue reply.
 function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
-// True for a Cut Out entry that cuts out what the request's "words" name;
-// "takes_words" of the catalogue reply.
+// True for an entry that needs the request's "words", which name what to cut
+// out or to find; "takes_words" of the catalogue reply.
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
@@ -1076,7 +1080,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..14, 0..2] of string = (
+  csWebUITaskFamilies: array[0..15, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1087,7 +1091,8 @@ const
     ('cutout', csWebUICLIPSegFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
-    ('detect', csWebUIRtDetrFamily, ''), ('erase', csWebUILaMaFamily, ''),
+    ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
+    ('erase', csWebUILaMaFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
@@ -1246,7 +1251,8 @@ end;
 
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
-  Result := (Entry <> nil) and (Entry.Family = csWebUICLIPSegFamily);
+  Result := (Entry <> nil) and ((Entry.Family = csWebUICLIPSegFamily) or
+    (Entry.Family = csWebUIOwlViTFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
@@ -1705,6 +1711,19 @@ var
 begin
   PathAttr := FileGetAttr(Path);
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
+end;
+
+function IsFileMissing(const FileName: string): boolean;
+const
+  csNoSuchFile = 2; // ENOENT, and ERROR_FILE_NOT_FOUND on Windows
+  csNoSuchPath = 3; // ERROR_PATH_NOT_FOUND
+var
+  ErrorCode: integer;
+begin
+  Result := FileGetAttr(FileName) = -1;
+  if not Result then exit;
+  ErrorCode := GetLastOSError();
+  Result := (ErrorCode = csNoSuchFile) or (ErrorCode = csNoSuchPath);
 end;
 
 function RemoveFolderTree(const Folder: string): boolean;
@@ -4009,8 +4028,7 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
-    FIsEveryAddedModelListed := not FileExists(FileName);
-    if FileExists(FileName) then
+    if not IsFileMissing(FileName) then
     begin
       ReadProblem := '';
       ParseProblem := '';
@@ -4079,9 +4097,10 @@ begin
         end;
         if not FileExists(UnreadableName) and
           RenameFile(FileName, UnreadableName) then
-          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
-            ' are not listed. It is kept as %s; the next model you add starts' +
-            ' a new file.', [FileName, ParseProblem, UnreadableName]))
+          Lines.Add(Format('%s cannot be read (%s). It is kept as %s; the' +
+            ' next change starts a new one. The models you added from Hugging' +
+            ' Face or a folder are not listed.', [FileName, ParseProblem,
+            UnreadableName]))
         else
         begin
           FAddedSaveProblem := Format('The models you add cannot be saved:' +
@@ -4145,7 +4164,6 @@ begin
         end;
         Lines.Add(Format('Models you added: %d, listed from %s.',
           [Added.Count, FileName]));
-        FIsEveryAddedModelListed := FKeptAddedItems.Count = 0;
       end;
     end;
     PublishUserEntries(Added, nil, NewObjects);
@@ -4159,6 +4177,16 @@ begin
     LoadedIds.Free;
     LoadedRepos.Free;
     Lines.Free;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.MayHideAddedModels(): boolean;
+begin
+  FScanLock.Enter;
+  try
+    Result := (FAddedSaveProblem <> '') or (FKeptAddedItems.Count > 0);
+  finally
+    FScanLock.Leave;
   end;
 end;
 

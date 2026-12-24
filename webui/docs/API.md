@@ -283,8 +283,8 @@ changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
 /api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
 and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
-(`IsWebUIWordsEntry`) is true for a model of `POST /api/cutout` that needs
-`words`: CLIPSeg.
+(`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
+/api/cutout`) and OWL-ViT (`POST /api/detect`).
 
 ### `GET /api/checkpoint-states`
 
@@ -357,7 +357,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`), Find Objects entries (family `rt_detr`) and Erase entries (family `lama`) carry the picture limits. Transcribe entries
+Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr` and `owlvit`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -1792,7 +1792,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image", "Enlarge · blurred image", "Enlarge · image with marked objects" and "Enlarge · image with an erased part" for an output source). Refusals
+colorized image", "Enlarge · blurred image", "Enlarge · image from Find Objects" and "Enlarge · image with an erased part" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -2368,7 +2368,7 @@ Body, one source as Image Enlarge, and `words` for CLIPSeg:
 ```
 
 `model` absent or null: the recommended `cutout` entry. `words`: English,
-at most 200 characters (`csWebUICutoutMaxWordsChars`), stored without the
+at most 200 characters (`csWebUIMaxWordsChars`), stored without the
 spaces around them in `settings.words`. No other setting.
 Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
 · <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
@@ -2681,20 +2681,37 @@ first one's `checkpoint` and `settings.source`.
 ### `POST /api/detect`
 
 Finds things in a picture and marks each with a labelled box
-(`server/uwebuidetect.pas`), with RT-DETR on the graphics card or the CPU as
-`use_graphics_card` says. The body, the answer and the refusals are those of
-[`POST /api/colorize`](#colorize), with one more field:
+(`server/uwebuidetect.pas`), on the graphics card or the CPU as
+`use_graphics_card` says. A model of the family `rt_detr` finds the classes it was
+trained on; one of the family `owlvit` (`takes_words`) finds what `words` name, in
+English. The body, the answer and the refusals are those of
+[`POST /api/colorize`](#colorize), with two more fields:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "<entry id>",                  // optional
- "min_confidence": 50}                   // optional: percent, 1 to 99
+ "words": "cat, remote control",         // owlvit only, and required there
+ "min_confidence": 10}                   // optional: percent, 1 to 99
 {"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "min_confidence": 50}
 ```
 
 | Status | `error.code` | When |
 | --- | --- | --- |
+| 400 | `words_missing` | An `owlvit` model without `words`, or `words` without a name: "Type what to find." |
+| 400 | `words_invalid` | `words` is not a text, or has more than 200 characters or 10 names |
+| 400 | `words_not_supported` | `words` with an `rt_detr` model |
 | 400 | `min_confidence_invalid` | `min_confidence` is not a whole number from 1 to 99 |
+
+Commas separate the names in `words`; spaces around a name, empty names and repeats
+(letter case aside) are dropped. The model reads each name as "a photo of a <name>",
+at most 16 tokens; a longer one fails the job: '"<name>" has too many words for this
+model. Use fewer words.'
+
+Without `min_confidence` an `rt_detr` model takes 50 and an `owlvit` model 10,
+because its scores are lower. `limits` of `GET /api/checkpoints/<id>` holds the
+picture limits and `min_confidence`, the range of the page's slider: `{"min": 10,
+"max": 90, "step": 5, "default": 50}` for `rt_detr`, `{"min": 5, "max": 90, "step":
+5, "default": 10}` for `owlvit`.
 
 The job has the kind `detect` and the title "Find Objects · <name>". Its phases
 are `Reading the image`, `Finding objects` and `Saving the image`; Stop does not
@@ -2705,17 +2722,50 @@ with see-through parts is laid over white first. The input is `<id>.input.png`.
 `info` is `{"detections", "width", "height", "has_alpha", "elapsed_seconds"}`:
 
 ```jsonc
-"detections": [{"label": "cat",                    // the model's name of the class
+"detections": [{"label": "cat",                    // the model's name of the class, or the typed name
                 "score": 0.9481,                   // 0 to 1
                 "x": 10, "y": 56, "width": 307, "height": 417}]
 ```
 
 The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
 surer than `min_confidence`. The numbers are whole pixels of the result, inside
-it. A class without a name in the model's `config.json` is "class N". An empty list is
-a successful result: nothing was sure enough. `settings` holds
-`min_confidence` (the default when none was sent) and `source` as Image
-Enlarge's. The result is a source for the other picture routes too.
+it. A class without a name in the model's `config.json` is "class N". The picture
+shows at most 24 characters of a label, a letter outside ASCII as "?"; `label` holds
+the whole text. An empty list is a successful result: nothing was sure enough. `settings` holds
+`min_confidence` (the default when none was sent), `words` (`owlvit` only: the names
+used, joined with ", ") and `source` as Image Enlarge's. The result is a source for the other picture routes too.
+
+### `POST /api/detect/hide`
+
+Covers chosen objects of a result in its stored input, without drawn boxes and
+without a model: the model may be deleted, and the one in memory stays.
+
+```jsonc
+{"id": "<id of a detect output>",
+ "objects": [0, 3],                      // positions in info.detections, 1 to 100, no repeats
+ "style": "solid"}                       // optional: "solid" (black, the default) or "pixels"
+```
+
+The answer is that of `POST /api/detect`; the job's phases are `Reading the image`,
+`Hiding the objects` and `Saving the image`. The server reads the boxes from the
+stored record. It grows each by 5% of its width and height (rounded up, at least
+2 pixels) on every side, inside the picture, and fills it with black, or with at
+most 6 × 6 cells of one colour, each at least 4 pixels wide and high where the box
+allows it.
+
+The job makes a new result in `outputs/detect/`, always RGB (see-through parts are
+laid over white first), with its own copy of the input, and keeps the first one's
+`checkpoint` and `settings.source`. `settings` is `{"style", "source"}`. `info` is
+`{"width", "height", "has_alpha", "hidden", "elapsed_seconds"}`: `hidden` holds the
+chosen items of `detections`, unchanged. Such a result has no `detections`, which
+tells it from a marked one. A stored box outside the picture fails the job.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `style_invalid` | `style` is not `"solid"` or `"pixels"` |
+| 404 | `unknown_output` | No detect output has this `id` |
+| 409 | `input_missing` | The result has no input or no objects: "This result has no original image with objects to hide. Find the objects in the original image again." |
+| 400 | `objects_invalid` | `objects` is not a list of 1 to 100 different positions in `info.detections` |
 
 ## Erase
 
@@ -3734,27 +3784,37 @@ epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
 of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
-(`<folder>` a time id) and, when it keeps a network, writes the files below,
-renames the folder to `<data>/classifiers/<folder>/` and only then adds the
-item to `added-models.json`. When that fails the job ends `failed` and renames
-the folder to `<folder>.kept/`; the error names it (or, when the rename fails
-too, the folder to copy before a restart). The server never lists, reads or
-deletes a `.kept` folder. At start,
-after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
-`<folder>.partial/` (a program killed while training) is deleted, and so is a
-`<folder>/` that no `added-models.json` item lists (an item removed by hand,
-or a program killed between the rename and the listing): only a folder named
-as the training names it (a time id, `IsWebUITimeId`), not a link or behind
-one (the delete's check, `IsSafeCheckpointPath`), and only when
-`added-models.json` was read whole and listed every item
-(`IsEveryAddedModelListed`: an unreadable file or a refused item leaves every
-folder alone). The start prints how many of each it deleted.
+(`<folder>` a time id) and writes `categories.json` there first. When it keeps
+a network, it writes `training.json`, renames the folder to
+`<data>/classifiers/<folder>/` and only then adds the item to
+`added-models.json`. When that fails the job ends `failed` and renames the
+folder to `<folder>.kept/`; the error names the folder that holds the network.
+The server never lists, reads or deletes a `.kept` folder.
+
+At start, after it read `added-models.json`, the server
+(`RestoreClassifierFolders`) handles the folders named by a time id
+(`IsWebUITimeId`) that are not links:
+
+| Folder | What the start does |
+| --- | --- |
+| `<folder>/` that no item lists, with a network and a usable record | Lists it again with its id. The name is the one given to the training (a later rename is lost), else the dataset's |
+| `<folder>/` that no item lists, with a network but without a usable record or class names | Renames it to `<folder>.kept/` |
+| `<folder>/` that no item lists, with a network, but one of its files cannot be read now (rights, a disk error) | Leaves it; the next start tries again |
+| `<folder>.partial/` with a network | Renames it to `<folder>.kept/` |
+| Either without a network (`classifier.nn` missing or empty) | Deletes it |
+
+It leaves every `<folder>/` alone while `added-models.json` may name a model
+that is not listed (`MayHideAddedModels`: the file could not be read and is
+still in its place, or an item of it was refused). When the list cannot be
+saved, the unlisted folders stay where they are. It never replaces an existing
+`.kept` folder. The start prints one line per listed, kept or left folder, and
+how many it deleted. A file it cannot look at counts as present.
 
 | File | Holds |
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:

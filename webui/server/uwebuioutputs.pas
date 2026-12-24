@@ -51,10 +51,12 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver, neuralnetwork,
   {$IFDEF OpenCL}cl, neuralopencl,{$ENDIF}
-  neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints,
-  uwebuisettings;
+  neuralchathttp, neuralvolume, neuralhftokenizer, uwebuioptions, uwebuijobs,
+  uwebuihttp, uwebuicheckpoints, uwebuisettings;
 
 const
+  // The most characters of a request's "words".
+  csWebUIMaxWordsChars = 200;
   csWebUISynthRenderKind = 'synth_render';
   csWebUIOutputKinds: array[0..15] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
@@ -493,6 +495,15 @@ function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
 function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
   TooLongFormat: string; MaxChars: integer; out Prompt: string;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The trimmed "words" ('' for an entry that takes none); false with words_missing,
+// words_invalid or words_not_supported. Action is theirs: 'cut out', 'find'.
+function CheckRequestWords(RequestObject: TJSONObject;
+  Entry: TWebUICheckpointEntry; const Action: string; out Words: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// Words as the TokenCount ids of a CLIP text net, a typed "<|endoftext|>" as
+// plain text; false when Words has more tokens.
+function EncodeRequestWords(Tokenizer: TNeuralHFTokenizer; const Words: string;
+  TokenIds: TNNetVolume; TokenCount: integer): boolean;
 // The two sentences of an empty or too long description of What ('music').
 function DescriptionEmptyText(const What: string): string;
 function DescriptionTooLongFormat(): string;
@@ -533,8 +544,10 @@ function IsRegularFile(const FileName: string): boolean;
 
 implementation
 
+{$IFDEF UNIX}
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralhftokenizer;
+  BaseUnix;
+{$ENDIF}
 
 // Whether FileName is a regular file itself (a link, a FIFO or a device is not).
 function IsRegularFile(const FileName: string): boolean;
@@ -762,6 +775,47 @@ begin
       [CharCount, MaxChars]), Status, ErrorCode, ErrorText));
   Prompt := Node.AsString;
   Result := true;
+end;
+
+function CheckRequestWords(RequestObject: TJSONObject;
+  Entry: TWebUICheckpointEntry; const Action: string; out Words: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  WordsNode: TJSONData;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Words := '';
+  Result := true;
+  WordsNode := FindRequestValue(RequestObject, 'words');
+  if not IsWebUIWordsEntry(Entry) then
+  begin
+    if WordsNode <> nil then
+      Result := WebUIRefuse(400, 'words_not_supported', Entry.Name + ' does' +
+        ' not take words. Leave out "words", or choose a model that takes' +
+        ' them.', Status, ErrorCode, ErrorText);
+    exit;
+  end;
+  if (WordsNode <> nil) and not (WordsNode is TJSONString) then
+    Exit(WebUIRefuse(400, 'words_invalid', '"words" must be a text.', Status,
+      ErrorCode, ErrorText));
+  if WordsNode <> nil then Words := Trim(WordsNode.AsString);
+  if Words = '' then
+    Exit(WebUIRefuse(400, 'words_missing', 'Type what to ' + Action + '.',
+      Status, ErrorCode, ErrorText));
+  if CodePointCount(Words) > csWebUIMaxWordsChars then
+    Exit(WebUIRefuse(400, 'words_invalid', Format('The words have %d' +
+      ' characters; the limit is %d. Name what to %s in fewer words.',
+      [CodePointCount(Words), csWebUIMaxWordsChars, Action]), Status, ErrorCode,
+      ErrorText));
+end;
+
+function EncodeRequestWords(Tokenizer: TNeuralHFTokenizer; const Words: string;
+  TokenIds: TNNetVolume; TokenCount: integer): boolean;
+begin
+  Result := Tokenizer.EncodeCLIPText(StringReplace(Words, '<|', '< |',
+    [rfReplaceAll]), TokenIds, TokenCount) <= TokenCount;
 end;
 
 function DescriptionEmptyText(const What: string): string;

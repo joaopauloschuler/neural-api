@@ -444,11 +444,13 @@ The routes are in [`API.md`](API.md#classifier-training).
   `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
   training that ends without a saved epoch deletes its `.partial` folder; one
   that cannot be listed renames its folder to `<folder>.kept/`. Start-up
-  (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
-  deletes every `<time id>.partial` folder and, only when `added-models.json`
-  was read whole and listed every item, every `<time id>` folder no item
-  names, after the same `IsSafeCheckpointPath` check; a folder of any other
-  name is never deleted, and a link is removed, never followed.
+  (`RestoreClassifierFolders`, below a plain `classifiers` folder) deletes a
+  `<time id>.partial` folder, or a `<time id>` folder no item names, only when
+  its `classifier.nn` is missing or empty, after the same
+  `IsSafeCheckpointPath` check; it lists, renames or leaves the ones with a network.
+  While `added-models.json` may name a model that is not listed, it leaves
+  every `<time id>` folder alone. It never touches a folder of any other name
+  or a link.
 - **Continuing a trained model** (C12): `start_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
   classifier of this program (`IsTrainedByUser`, family

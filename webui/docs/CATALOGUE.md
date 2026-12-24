@@ -222,6 +222,7 @@ the program at start with a sentence that names the allowed ones:
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
+| `detect` | `owlvit` | `server/uwebuidetect.pas` (`TWebUIOwlViTDetector`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of an OWL-ViT repository (`google/owlvit-base-patch32`; not OWLv2), read by `BuildOwlViTFromSafeTensorsWithConfig`. The request names what to find (`takes_words`) |
 | `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
@@ -290,6 +291,12 @@ page states the Apache 2.0 licence. The entry pins the commit
 603,049,496 bytes and the SHA-256
 `d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
 
+`owlvit-base-patch32` (Find Objects) comes from `google/owlvit-base-patch32`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`cbc355fb364588351c5d51c7f74465e8e7ec6f72`; its `model.safetensors` has
+612,983,940 bytes and the SHA-256
+`4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b`.
+
 `big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
 weights whose page states no licence; the original LaMa project is Apache 2.0. The
 entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
@@ -357,6 +364,7 @@ for memory. Where the two image numbers come from:
 | `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
 | `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
+| `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.
@@ -537,10 +545,18 @@ way (the first stays), but saved back with `"duplicate_id"` in place of
 `"id"`: it stays left out after the first is removed. A file that is not JSON,
 nests deeper than 64, is not an object, not `"version": 1` or has no `models`
 list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
-never over an earlier one) with one line, and the next add starts a new file;
+never over an earlier one) with one line, and the next change starts a new file;
 when even the rename fails, changes answer `added_models_not_saved`. A file
 that cannot be read (rights, another program holding it) or is larger than
 32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
 the models it holds are not listed and every change answers
-`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+`added_models_not_saved` with the reason, so the file is never overwritten.
+
+At start the server lists the trained classifiers again that a missing or
+renamed file no longer names ([`API.md`](API.md#classifier-training), "On
+disk"), so an item removed by hand comes back: remove a classifier on the
+Models screen. Models from Hugging Face or a folder do not come back; their
+files stay on disk.
+
+When a later catalogue ships a repository the user
 added, both entries are listed and share the files; the user may remove theirs.

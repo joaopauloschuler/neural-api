@@ -17819,8 +17819,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/detect with the pico RT-DETR fixture: limits, refusals, boxes and
-  // "detections", alpha, a high min_confidence, a marked source, Stop, uploads.
+  // POST /api/detect with the pico RT-DETR and OWL-ViT fixtures: limits,
+  // refusals, boxes and "detections", words, alpha, a high min_confidence, a
+  // marked source, Stop, uploads, hiding objects.
   procedure DetectChecks(const ClientDir: string);
   const
     csRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -17828,6 +17829,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "family": "rt_detr", "description": "d", "recommended": %2:s,' +
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
       csRevision + '", "files": ["config.json", "model.safetensors"]}]}';
+    csOwlViTEntry = '{"id": "%0:s", "name": "Pico OWL-ViT", "task": "detect",' +
+      ' "family": "owlvit", "description": "d", "recommended": false,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
+      ' ["model.safetensors", "config.json", "vocab.json", "merges.txt",' +
+      ' "preprocessor_config.json"]}]}';
   var
     Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
     Entry: TWebUICheckpointEntry;
@@ -17958,6 +17964,434 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         BoolToStr(WithAlpha, 'yes', 'no'), ObjectCount, Difference, Phases]));
     end;
 
+    // Stores the pico OWL-ViT as the snapshot of Repo. Its words are of the
+    // letters a to h, o, p and t; "photo" and "of" are one token each.
+    procedure PlaceOwlViT(const Repo, ModelType: string; NetSide: integer);
+    const
+      csLetters = 'abcdefghopt';
+      csMerged: array[0..4] of string = ('ph', 'pho', 'phot', 'photo</w>',
+        'of</w>');
+    var
+      Folder, Vocabulary: string;
+      LetterPos, MergedPos: integer;
+    begin
+      Folder := ExtractFilePath(HubLocalPath(Repo, 'model.safetensors'));
+      ForceDirectories(Folder);
+      CopyFixture(FixturesDir + 'tiny_owlvit.safetensors', Folder +
+        'model.safetensors');
+      WriteTextFile(Folder + 'config.json', StringReplace(FileBytes(FixturesDir +
+        'tiny_owlvit_config.json'), '"owlvit"', '"' + ModelType + '"', []));
+      Vocabulary := '';
+      for LetterPos := 1 to Length(csLetters) do
+        Vocabulary := Vocabulary + Format('"%s": %d, "%0:s</w>": %2:d, ',
+          [csLetters[LetterPos], LetterPos - 1, LetterPos + 10]);
+      for MergedPos := 0 to High(csMerged) do
+        Vocabulary := Vocabulary + Format('"%s": %d, ', [csMerged[MergedPos],
+          MergedPos + 22]);
+      WriteTextFile(Folder + 'vocab.json', '{' + Vocabulary +
+        '"<|startoftext|>": 48, "<|endoftext|>": 49}');
+      WriteTextFile(Folder + 'merges.txt', '#version: 0.2'#10'p h'#10'ph o'#10 +
+        'pho t'#10'phot o</w>'#10'o f</w>');
+      WriteTextFile(Folder + 'preprocessor_config.json', Format(
+        '{"feature_extractor_type": "OwlViTFeatureExtractor", "do_resize":' +
+        ' true, "size": [%d, %0:d], "crop_size": %0:d, "do_center_crop":' +
+        ' false, "resample": 3, "do_normalize": true}', [NetSide]));
+    end;
+
+    // '' when the "detections" of Item are those of the library's own calls on
+    // the stored input for the names "c" and "b d", else the first difference.
+    function OwlViTDifference(Item: TJSONObject; MinScore: TNeuralFloat;
+      out ObjectCount: integer): string;
+    const
+      csNames: array[0..1] of string = ('c', 'b d');
+      // start, a, photo, of, a, the name's letters, end ...
+      csTokenIds: array[0..1, 0..7] of integer = (
+        (48, 11, 25, 26, 11, 13, 49, 49), (48, 11, 25, 26, 11, 12, 14, 49));
+    var
+      TextNet, VisionNet: TNNet;
+      Config: TOwlViTConfig;
+      Color, Work, QueryEmbeds: TNNetVolume;
+      Wanted: TOwlViTDetectionArray;
+      IsLeftOut: array of boolean;
+      Got: TJSONArray;
+      NamePos, ValuePos, OtherPos, BestPos, ObjectPos: integer;
+
+      // An edge of a box as a whole pixel of a side of Size.
+      function Edge(Part: TNeuralFloat; Low, High: integer; Size: integer): integer;
+      begin
+        Result := EnsureRange(Round(Part * Size), Low, High);
+      end;
+
+    begin
+      ObjectCount := 0;
+      TextNet := nil;
+      VisionNet := nil;
+      Color := TNNetVolume.Create;
+      Work := TNNetVolume.Create;
+      QueryEmbeds := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        BuildOwlViTFromSafeTensors(FixturesDir + 'tiny_owlvit.safetensors',
+          TextNet, VisionNet, Config, 0, {pTrainable=}false, FixturesDir +
+          'tiny_owlvit_config.json');
+        QueryEmbeds.ReSize(2, 1, Config.ProjectionDim);
+        for NamePos := 0 to 1 do
+        begin
+          Work.ReSize(8, 1, 1);
+          for ValuePos := 0 to 7 do
+            Work.FData[ValuePos] := csTokenIds[NamePos, ValuePos];
+          TextNet.Compute(Work);
+          OwlViTQueryEmbedding(TextNet, Work, Work);
+          for ValuePos := 0 to Config.ProjectionDim - 1 do
+            QueryEmbeds[NamePos, 0, ValuePos] := Work.FData[ValuePos];
+        end;
+        ClipPreprocessImage(Color, Work, ReadClipImageProcessorConfig(
+          ExtractFilePath(HubLocalPath('test/pico-owlvit',
+          'model.safetensors')) + 'preprocessor_config.json'));
+        VisionNet.Compute(Work);
+        Wanted := DecodeOwlViTDetections(VisionNet.GetLastLayer().Output,
+          QueryEmbeds, Config.ProjectionDim, Config.GridH, Config.GridW,
+          MinScore);
+        IsLeftOut := nil;
+        SetLength(IsLeftOut, Length(Wanted));
+        Got := Item.Objects['info'].Arrays['detections'];
+        repeat
+          BestPos := -1;
+          for ObjectPos := 0 to High(Wanted) do
+            if not IsLeftOut[ObjectPos] and ((BestPos < 0) or
+              (Wanted[ObjectPos].Score > Wanted[BestPos].Score)) then
+              BestPos := ObjectPos;
+          if BestPos < 0 then break;
+          if ObjectCount >= Got.Count then Exit('an object is missing');
+          with Wanted[BestPos], Got.Objects[ObjectCount] do
+          begin
+            NamePos := Edge(Cx - 0.5 * W, 0, Color.SizeX - 1, Color.SizeX);
+            ValuePos := Edge(Cy - 0.5 * H, 0, Color.SizeY - 1, Color.SizeY);
+            if (Get('label', '') <> csNames[QueryIndex]) or
+              (Abs(Get('score', 0.0) - Score) > 1.0e-4) or
+              (Get('x', -1) <> NamePos) or (Get('y', -1) <> ValuePos) or
+              (Get('width', 0) <> Edge(Cx + 0.5 * W, NamePos + 1, Color.SizeX,
+              Color.SizeX) - NamePos) or (Get('height', 0) <> Edge(Cy + 0.5 * H,
+              ValuePos + 1, Color.SizeY, Color.SizeY) - ValuePos) then
+              Exit(Format('object %d is %s, expected %s %g at (%d, %d)',
+                [ObjectCount, AsJSON, csNames[QueryIndex], Score, NamePos,
+                ValuePos]));
+          end;
+          // The best box leaves out its name's boxes that overlap it by over 0.3.
+          for OtherPos := 0 to High(Wanted) do
+            with Wanted[OtherPos] do
+              if (QueryIndex = Wanted[BestPos].QueryIndex) and (NeuralBoxIoU(
+                Cx - 0.5 * W, Cy - 0.5 * H, Cx + 0.5 * W, Cy + 0.5 * H,
+                Wanted[BestPos].Cx - 0.5 * Wanted[BestPos].W,
+                Wanted[BestPos].Cy - 0.5 * Wanted[BestPos].H,
+                Wanted[BestPos].Cx + 0.5 * Wanted[BestPos].W,
+                Wanted[BestPos].Cy + 0.5 * Wanted[BestPos].H) > 0.3) then
+                IsLeftOut[OtherPos] := true;
+          IsLeftOut[BestPos] := true;
+          Inc(ObjectCount);
+        until false;
+        Result := '';
+        if ObjectCount <> Got.Count then
+          Result := Format('%d objects, expected %d', [Got.Count, ObjectCount]);
+      finally
+        VisionNet.Free;
+        TextNet.Free;
+        QueryEmbeds.Free;
+        Work.Free;
+        Color.Free;
+      end;
+    end;
+
+    // The pico OWL-ViT: "takes_words", its limits, the "words" refusals,
+    // objects, the default percentage, too many words, files it refuses.
+    procedure OwlViTChecks();
+    var
+      Difference: string;
+      ObjectCount: integer;
+
+      function WordsRefusal(const Model, WordsJSON: string): string;
+      begin
+        Result := Server.Refusal(csWebUIDetectPath, '{"upload": "' + UploadId +
+          '", "model": "' + Model + '"' + WordsJSON + '}') + '|';
+      end;
+
+      function RunWords(const Model, Fields, State: string; W,
+        H: integer): boolean;
+      begin
+        UploadId := Server.PostUpload(SamplePng(W, H, true));
+        Result := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+          '", "name": "street.png", "model": "' + Model + '", "words": ' +
+          Fields + '}', State) and UploadGone(UploadId);
+      end;
+
+      // Of the 8 pairs of a patch and a name, WantedCount stay.
+      procedure CheckWords(W, H, WantedCount: integer);
+      begin
+        IsDone := RunWords('pico-owlvit', '" c ,, b d,C,", "min_confidence": 1',
+          'done', W, H);
+        Difference := 'not done';
+        ObjectCount := 0;
+        if IsDone then
+          Difference := OwlViTDifference(Output, 0.01, ObjectCount);
+        Check(IsDone and (Difference = '') and (ObjectCount = WantedCount) and
+          (Output.Objects['settings'].AsJSON = '{ "words" : "c, b d",' +
+          ' "min_confidence" : 1, "source" : { "kind" : "upload", "name" :' +
+          ' "street.png" } }') and (Output.Objects['info'].Get('width', 0) = W)
+          and (Output.Objects['info'].Get('height', 0) = H), Format('detect:' +
+          ' OWL-ViT finds the %d objects of the library''s own calls for two' +
+          ' names in a %d x %d picture, without empty and repeated names %s: %s',
+          [ObjectCount, W, H, Difference, Phases]));
+      end;
+
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-owlvit', '');
+      Check((Pos('"min_confidence" : { "min" : 5, "max" : 90, "step" : 5,' +
+        ' "default" : 10 }', Body) > 0) and (Pos('"takes_words" : true', Body) >
+        0) and (Pos('"takes_words" : false', Server.Call('GET',
+        '/api/checkpoints/pico-rtdetr', '')) > 0), 'detect: OWL-ViT has' +
+        ' "takes_words" and its own percentages, RT-DETR takes no words');
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      ErrorText := WordsRefusal('pico-owlvit', '') +
+        WordsRefusal('pico-owlvit', ', "words": " , ,"') +
+        WordsRefusal('pico-owlvit', ', "words": 3') +
+        WordsRefusal('pico-owlvit', ', "words": "' + StringOfChar('a', 201) +
+        '"') + WordsRefusal('pico-owlvit', ', "words": "a,b,c,d,e,f,g,h,i,j,k"')
+        + WordsRefusal('pico-rtdetr', ', "words": "c"');
+      Check((ErrorText = '400 words_missing|400 words_missing|400' +
+        ' words_invalid|400 words_invalid|400 words_invalid|400' +
+        ' words_not_supported|') and not UploadGone(UploadId), 'detect:' +
+        ' "words" is needed by OWL-ViT, has at most 200 characters and 10' +
+        ' names, and is refused by RT-DETR; the upload stays: ' + ErrorText);
+
+      CheckWords(90, 20, 8);
+      CheckWords(20, 90, 6);
+
+      IsDone := RunWords('pico-owlvit', '"c"', 'done', 8, 8);
+      Check(IsDone and (Output.Objects['settings'].Get('min_confidence', 0) =
+        10), 'detect: OWL-ViT runs at 10% when no percentage was sent: ' +
+        Phases);
+
+      IsDone := RunWords('pico-owlvit', '"c, b d, abcd"', 'failed', 8, 8);
+      Check(IsDone and (Pos('"abcd" has too many words for this model. Use' +
+        ' fewer words.', StringReplace(Phases, '\"', '"', [rfReplaceAll])) > 0)
+        and (FilesIn(DetectDir, '.tmp') = ''), 'detect: a name with more' +
+        ' tokens than the model reads is refused, not cut: ' + Phases);
+
+      IsDone := RunWords('pico-owlv2', '"c"', 'failed', 8, 8);
+      Difference := Phases;
+      IsDone := IsDone and RunWords('odd-owlvit', '"c"', 'failed', 8, 8);
+      Check(IsDone and (Pos('it is a model of the type', Difference) > 0) and
+        (Pos('does not stretch a picture to 16', Phases) > 0), 'detect: a' +
+        ' config.json of OWLv2 and a preprocessor_config.json of another size' +
+        ' fail the load with their sentences: ' + Difference + ' ' + Phases);
+    end;
+
+    // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
+    // model was deleted, first with its own objects, then with made-up boxes.
+    procedure HideChecks(const MarkedId: string);
+    const
+      // Apart from each other: inside, one pixel wide at the edge, in a corner.
+      csApartBoxes = '{"label": "cat", "score": 0.9, "x": 40, "y": 60,' +
+        ' "width": 101, "height": 50}, {"label": "dog", "score": 0.8, "x":' +
+        ' 299, "y": 100, "width": 1, "height": 60}, {"label": "cat", "score":' +
+        ' 0.7, "x": 0, "y": 0, "width": 9, "height": 7}';
+      csWholeBox = '{"label": "sofa", "score": 0.6, "x": 0, "y": 0, "width":' +
+        ' 300, "height": 260}';
+      csOutsideBox = '{"label": "bed", "score": 0.5, "x": 290, "y": 0,' +
+        ' "width": 11, "height": 5}';
+    var
+      RecordFile, RecordText, MarkedPng, InputPng, HiddenId, Difference: string;
+      Stored: TJSONObject;
+
+      procedure StoreBoxes(const Boxes: string);
+      begin
+        Stored.Objects['info'].Arrays['detections'] :=
+          TJSONArray(GetJSON('[' + Boxes + ']'));
+        WriteTextFile(RecordFile, Stored.AsJSON);
+      end;
+
+      // '' when Output covers the grown Positions of the stored detections and
+      // no other pixel of the input laid over white, else the first difference.
+      function CoverDifference(const Positions: array of integer;
+        IsPixelated: boolean): string;
+      var
+        Input, Served: TNNetVolume;
+        Colours: TStringList;
+        CoverOf: array of integer;
+        Box: TJSONObject;
+        ChosenPos, MarginX, MarginY, X, Y, PixelPos, Channel: integer;
+        IsSame, IsBlack: boolean;
+      begin
+        if Output = nil then Exit('no result');
+        Input := TNNetVolume.Create;
+        Served := TNNetVolume.Create;
+        Colours := TStringList.Create;
+        try
+          Colours.Sorted := true;
+          if not Server.LoadPicture('/files/detect/' + MarkedId + '.input.png',
+            Input) or not Server.LoadPicture(Output.Get('url', ''), Served) then
+            Exit('no picture');
+          LayImageOverWhite(Input);
+          CoverOf := nil;
+          SetLength(CoverOf, Input.SizeX * Input.SizeY);
+          for ChosenPos := 0 to High(Positions) do
+          begin
+            Box := Stored.Objects['info'].Arrays['detections'].Objects[
+              Positions[ChosenPos]];
+            MarginX := Max(2, Ceil(Box.Integers['width'] / 20));
+            MarginY := Max(2, Ceil(Box.Integers['height'] / 20));
+            for Y := Max(0, Box.Integers['y'] - MarginY) to Min(Input.SizeY,
+              Box.Integers['y'] + Box.Integers['height'] + MarginY) - 1 do
+              for X := Max(0, Box.Integers['x'] - MarginX) to Min(Input.SizeX,
+                Box.Integers['x'] + Box.Integers['width'] + MarginX) - 1 do
+                CoverOf[Y * Input.SizeX + X] := ChosenPos + 1;
+          end;
+          for PixelPos := 0 to High(CoverOf) do
+          begin
+            IsSame := true;
+            IsBlack := true;
+            for Channel := 0 to 2 do
+            begin
+              IsSame := IsSame and (Abs(Input.FData[PixelPos * 3 + Channel] -
+                Served.FData[PixelPos * Served.Depth + Channel]) <= 1);
+              IsBlack := IsBlack and
+                (Served.FData[PixelPos * Served.Depth + Channel] = 0);
+            end;
+            if (Served.Depth = 4) and (Served.FData[PixelPos * 4 + 3] < 255) then
+              Exit('not opaque');
+            if (CoverOf[PixelPos] = 0) and not IsSame then
+              Exit(Format('pixel %d changed', [PixelPos]));
+            if (CoverOf[PixelPos] > 0) and not IsPixelated and not IsBlack then
+              Exit(Format('pixel %d shows', [PixelPos]));
+            if CoverOf[PixelPos] > 0 then
+            begin
+              Difference := Format('%d: %g %g %g', [CoverOf[PixelPos],
+                Served.FData[PixelPos * Served.Depth],
+                Served.FData[PixelPos * Served.Depth + 1],
+                Served.FData[PixelPos * Served.Depth + 2]]);
+              if Colours.IndexOf(Difference) < 0 then Colours.Add(Difference);
+            end;
+          end;
+          Result := '';
+          if IsPixelated then
+            for ChosenPos := 0 to High(Positions) do
+            begin
+              Channel := 0;
+              for X := 0 to Colours.Count - 1 do
+                if Pos(IntToStr(ChosenPos + 1) + ':', Colours[X]) = 1 then
+                  Inc(Channel);
+              if (Channel < 1) or (Channel > 36) then
+                Exit(Format('%d colours in area %d', [Channel, ChosenPos]));
+            end;
+        finally
+          Colours.Free;
+          Served.Free;
+          Input.Free;
+        end;
+      end;
+
+    begin
+      RecordFile := DetectDir + MarkedId + '.json';
+      RecordText := FileBytes(RecordFile);
+      MarkedPng := FileBytes(DetectDir + MarkedId + '.png');
+      InputPng := FileBytes(DetectDir + MarkedId + '.input.png');
+      Stored := ParseJSONObject(RecordText);
+      try
+        // Another model in the slot, and none of the objects' on disk.
+        IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
+          ' "id": "' + MarkedId + '"}}', 'done');
+        DeleteFile(HubLocalPath('test/pico-rtdetr', csWebUIRtDetrWeightsFile,
+          csRevision));
+        IsDone := IsDone and RunJob(csWebUIDetectHidePath, '{"id": "' +
+          MarkedId + '", "objects": [0]}', 'done');
+        if IsDone then HiddenId := Output.Get('id', '') else HiddenId := '';
+        Difference := 'not done';
+        if IsDone then Difference := CoverDifference([0], false);
+        Check(IsDone and (Difference = '') and (HiddenId <> MarkedId) and
+          (Output.Objects['info'].Find('detections') = nil) and
+          (Output.Objects['info'].Arrays['hidden'].AsJSON = '[' +
+          Stored.Objects['info'].Arrays['detections'][0].AsJSON + ']') and
+          (Output.Objects['info'].Get('width', 0) = 300) and
+          (Output.Objects['info'].Get('height', 0) = 260) and
+          not Output.Objects['info'].Get('has_alpha', true) and
+          (Output.Objects['info'].Find('elapsed_seconds') is TJSONNumber) and
+          (Output.Objects['settings'].AsJSON = '{ "style" : "solid", "source"' +
+          ' : { "kind" : "upload", "name" : "street.png" } }') and
+          (Output.Objects['checkpoint'].Get('id', '') = 'pico-rtdetr') and
+          (FileBytes(DetectDir + HiddenId + '.input.png') = InputPng) and
+          (FileBytes(DetectDir + MarkedId + '.png') = MarkedPng) and
+          (FileBytes(RecordFile) = RecordText) and
+          (Pos('Loading', Phases) = 0) and (Pos('Unloaded', Phases) = 0) and
+          (Pos('Find Objects · street.png', Phases) > 0),
+          'detect: hide without the model''s files covers the object in the' +
+          ' input laid over white; the first result stays: ' + Difference +
+          ' ' + Phases);
+        Phases := Server.Call('GET', '/api/system', '');
+        Check(Pos('"upscale-main"', Phases) > 0,
+          'detect: hide leaves the loaded model in the slot');
+
+        StoreBoxes(csApartBoxes);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [2, 0, 1], "style": "solid"}', 'done');
+        Difference := CoverDifference([2, 0, 1], false);
+        Check(IsDone and (Difference = '') and
+          (Output.Objects['info'].Arrays['hidden'].Count = 3),
+          'detect: hide, solid: exactly the grown boxes are black, also at the' +
+          ' edges and one pixel wide: ' + Difference + ' ' + Phases);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [0, 1, 2], "style": "pixels"}', 'done');
+        Difference := CoverDifference([0, 1, 2], true);
+        Check(IsDone and (Difference = '') and
+          (Output.Objects['settings'].Get('style', '') = 'pixels'),
+          'detect: hide, pixels: at most 36 colours in each area, the rest' +
+          ' unchanged: ' + Difference + ' ' + Phases);
+
+        StoreBoxes(csWholeBox + ', ' + csOutsideBox);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [0]}', 'done');
+        Difference := CoverDifference([0], false);
+        Check(IsDone and (Difference = ''), 'detect: hide covers the whole' +
+          ' picture: ' + Difference + ' ' + Phases);
+        IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": [1]}', 'failed');
+        Check(IsDone and (Pos('The record of this result is damaged', Phases) >
+          0) and (FilesIn(DetectDir, '.tmp') = ''),
+          'detect: hide refuses a stored box outside the picture: ' + Phases);
+
+        Body := '{"id": "' + MarkedId + '", "objects": ';
+        ErrorText := Server.Refusal(csWebUIDetectHidePath, Body + '[]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0, 0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[2]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[-1]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0.5]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '0}');
+        Check(ErrorText = '400 objects_invalid|400 objects_invalid|400' +
+          ' objects_invalid|400 objects_invalid|400 objects_invalid|400' +
+          ' objects_invalid', 'detect: hide refuses wrong positions: ' +
+          ErrorText);
+        ErrorText := Server.Refusal(csWebUIDetectHidePath, Body +
+          '[0], "style": "blur"}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, Body + '[0], "style": 1}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, '{"objects": [0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath,
+          '{"id": "20200101-000000-000", "objects": [0]}') + '|' +
+          Server.Refusal(csWebUIDetectHidePath, '{"id": "' + HiddenId +
+          '", "objects": [0]}') + '|';
+        DeleteFile(DetectDir + MarkedId + '.input.png');
+        ErrorText := ErrorText + Server.Refusal(csWebUIDetectHidePath, Body +
+          '[0]}');
+        Check(ErrorText = '400 style_invalid|400 style_invalid|404' +
+          ' unknown_output|404 unknown_output|409 input_missing|409' +
+          ' input_missing', 'detect: the other refusals of hide: ' + ErrorText);
+      finally
+        Stored.Free;
+      end;
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -17970,6 +18404,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         csWebUIRtDetrConfigFile + ' ' + csWebUIRtDetrWeightsFile),
         'detect: webui/catalogue recommends RT-DETR R18 (the two files the' +
         ' loader reads, at a pinned revision)');
+      Entry := DefaultCatalogue.FindById('owlvit-base-patch32');
+      Check((Entry <> nil) and (Entry.Family = csWebUIOwlViTFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 614573331) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'google/owlvit-base-patch32') and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = 'model.safetensors' +
+        ' config.json vocab.json merges.txt preprocessor_config.json'),
+        'detect: webui/catalogue lists OWL-ViT, not recommended (family' +
+        ' owlvit, the five files the loader reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -17984,6 +18428,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     PlaceModel('test/pico-rtdetr', 'tiny_rtdetr.safetensors');
     // The weights of another model.
     PlaceModel('test/wrong-rtdetr', 'tiny_detr.safetensors');
+    PlaceOwlViT('test/pico-owlvit', 'owlvit', 16);
+    PlaceOwlViT('test/pico-owlv2', 'owlv2', 16);
+    PlaceOwlViT('test/odd-owlvit', 'owlvit', 24);
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
     CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
@@ -17995,7 +18442,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ', ' + Format(csRtDetrEntry, ['pico-rtdetr', 'Pico RT-DETR', 'true']) +
       ', ' + Format(csRtDetrEntry, ['wrong-rtdetr', 'Wrong RT-DETR', 'false']) +
       ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
-      'false']), '', ''));
+      'false']) + ', ' + Format(csOwlViTEntry, ['pico-owlvit']) + ', ' +
+      Format(csOwlViTEntry, ['pico-owlv2']) + ', ' + Format(csOwlViTEntry,
+      ['odd-owlvit']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := nil;
@@ -18008,13 +18457,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIDetectHideFeature.Create(Server.Store));
       DetectDir := Server.Store.KindDir('detect');
       Server.Start('detect');
       Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-rtdetr', '');
       Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0,
-        'detect: GET /api/checkpoints/<id> gives the picture limits');
+        ' "upload_bytes_max" : 33554432, "min_confidence" : { "min" : 10,' +
+        ' "max" : 90, "step" : 5, "default" : 50 } }', Body) > 0,
+        'detect: GET /api/checkpoints/<id> gives the picture limits' +
+        ' and the percentages');
 
       UploadId := Server.PostUpload(SamplePng(44, 36, true));
       ErrorText := Server.Refusal(csWebUIDetectPath, '{}') + '|' +
@@ -18067,14 +18519,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "id": "' + FirstId + '"}, "min_confidence": 99}', 'done');
       Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count = 0) and
         (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
-        (Pos('Find Objects · image with marked objects', Phases) > 0),
+        (Pos('Find Objects · image from Find Objects', Phases) > 0),
         'detect: a picture without an object the model is 99% sure of is a' +
         ' result with no detections: ' + Phases);
 
       IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
         ' "id": "' + FirstId + '"}}', 'done');
       Check(IsDone and (Output.Objects['info'].Get('width', 0) = 600) and
-        (Pos('Enlarge · image with marked objects', Phases) > 0),
+        (Pos('Enlarge · image from Find Objects', Phases) > 0),
         'detect: Image Enlarge takes a picture with marked objects: ' + Phases);
 
       UploadId := Server.PostUpload(SamplePng(8, 8, false));
@@ -18096,6 +18548,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(DetectDir, '.tmp') =
         ''), 'detect: Stop ends the job cancelled, no temporary file, the' +
         ' upload gone');
+
+      OwlViTChecks();
+      HideChecks(FirstId);
     finally
       Server.Free;
       Uploads.Free;
@@ -20587,8 +21042,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Epochs: TJSONArray;
     Loaded: TNNet;
     CategoryNames: SysUtils.TStringArray;
-    JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
-      UnlistedCount: integer;
+    JobId, CategoryPos, PicturePos, X, Y, Status, RemovedCount,
+      UnreadableCount: integer;
     FreedBytes: int64;
     IsSeenProgress, IsSeen, IsRefusedWhileRunning: boolean;
     StartTick: QWord;
@@ -21333,6 +21788,161 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         RemoveFolderTree(Store.PartFolder(ShadesId, wdpTraining) + '000');
       CheckListedEarly('000001.png', 'a deleted training picture');
       Server.Handler.Options.TestStepDelayMs := 25;
+    end;
+
+    // Starts on copies of the listed trained folders whose added-models.json is
+    // missing, damaged, holds a refused item or cannot be saved.
+    procedure RestoreChecks();
+    var
+      RestoreDir, Folders, AddedFile, SomeFolder, Expected, Lines, Before,
+        Loaded, Notes: string;
+      Started: TWebUICheckpointCatalogue;
+      Entry: TWebUICheckpointEntry;
+      TrainingRecord: TJSONObject;
+
+      // "id|name|description|bytes" of each trained entry of List.
+      function TrainedText(List: TWebUICheckpointCatalogue): string;
+      begin
+        Result := '';
+        for Entry in List.Entries() do
+          if Entry.IsTrainedByUser() then
+            Result := Result + Format('%s|%s|%s|%d;', [Entry.Id, Entry.Name,
+              Entry.Description, Entry.SizeBytes]);
+      end;
+
+      // Loaded: what added-models.json alone lists.
+      procedure Start();
+      begin
+        FreeAndNil(Started);
+        Started := TWebUICheckpointCatalogue.Create;
+        Started.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Notes := Started.LoadAddedModels(AddedFile);
+        Loaded := TrainedText(Started);
+        Lines := RestoreClassifierFolders(RestoreDir, Started, RemovedCount);
+      end;
+
+    begin
+      RestoreDir := TempRoot + PathDelim + 'restore' + PathDelim;
+      Folders := RestoreDir + csWebUIClassifiersFolder + PathDelim;
+      AddedFile := RestoreDir + csWebUIAddedModelsFile;
+      SomeFolder := '';
+      for Entry in Catalogue.Entries() do
+        if Entry.IsTrainedByUser() then
+        begin
+          SomeFolder := Entry.SnapshotDir(0);
+          CopyFixtureTree(SomeFolder, Folders +
+            Entry.Sources[0].TrainedFolderName);
+        end;
+      Expected := TrainedText(Catalogue);
+      Before := FolderNames(Folders);
+      Started := nil;
+      try
+        Start();
+        Check((Pos(',', Before) > 0) and (Loaded = '') and
+          (TrainedText(Started) = Expected) and (RemovedCount = 0) and
+          (FolderNames(Folders) = Before), 'classifiers: a start without ' +
+          csWebUIAddedModelsFile + ' lists the trained classifiers with the' +
+          ' same ids, names and sizes: ' + Lines);
+        Start();
+        Check((Loaded = Expected) and (Lines = ''),
+          'classifiers: the next start reads them from the saved file: ' + Loaded);
+
+        WriteTextFile(AddedFile, '{"version": 1, "mod');
+        Start();
+        Check((Loaded = '') and (TrainedText(Started) = Expected) and
+          FileExists(AddedFile + '.unreadable'), 'classifiers: a start with a' +
+          ' damaged file keeps it as .unreadable and lists them: ' + Notes +
+          Lines);
+        Start();
+        Check((Loaded = Expected) and (Lines = '') and (FolderNames(Folders) =
+          Before), 'classifiers: a second start after it changes nothing');
+
+        ForceDirectories(Folders + '20200101-000000-001');
+        Before := FolderNames(Folders);
+        WriteTextFile(AddedFile, '{"version": 1, "models": [{"id": "added.x"}]}');
+        Start();
+        Check(Started.MayHideAddedModels() and (TrainedText(Started) = '') and
+          (Lines = '') and (RemovedCount = 0) and (FolderNames(Folders) =
+          Before), 'classifiers: a refused item leaves every unlisted folder' +
+          ' alone: ' + Lines);
+
+        DeleteFile(AddedFile);
+        ForceDirectories(AddedFile + '.tmp');
+        Start();
+        Check((TrainedText(Started) = '') and (RemovedCount = 1) and
+          (Before = '20200101-000000-001,' + FolderNames(Folders)) and
+          (Pos('could not be saved', Lines) > 0) and
+          (Pos('Classifiers:', Lines) = RPos('Classifiers:', Lines)),
+          'classifiers: when the list cannot be saved the trained folders' +
+          ' stay, with one line: ' + Lines);
+        RemoveDir(AddedFile + '.tmp');
+
+        Start();
+        // A folder in place of a file: there, but it cannot be read.
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-008');
+        DeleteFile(Folders + '20200101-000000-008' + PathDelim +
+          csWebUIClassifierRecordFile);
+        ForceDirectories(Folders + '20200101-000000-008' + PathDelim +
+          csWebUIClassifierRecordFile);
+        ForceDirectories(Folders + '20200101-000000-009' + PathDelim +
+          csWebUIClassifierModelFile);
+        Before := FolderNames(Folders);
+        Start();
+        Check((RemovedCount = 0) and (FolderNames(Folders) = Before) and
+          (Pos('000-008 is not listed', Lines) > 0) and
+          (Pos('000-009 is not listed', Lines) > 0) and
+          (TrainedText(Started) = Expected), 'classifiers: a record or a' +
+          ' network that cannot be read leaves its folder as it is: ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-008');
+        RemoveFolderTree(Folders + '20200101-000000-009');
+        {$IFDEF UNIX}
+        ForceDirectories(Folders + '20200101-000000-008');
+        fpSymlink('/no-such-disk/classifier.nn', PChar(Folders +
+          '20200101-000000-008' + PathDelim + csWebUIClassifierModelFile));
+        Start();
+        Check((RemovedCount = 0) and DirectoryExists(Folders +
+          '20200101-000000-008'), 'classifiers: a link to a network that is' +
+          ' away is not deleted: ' + Lines);
+        RemoveFolderTree(Folders + '20200101-000000-008');
+        {$ENDIF}
+        ForceDirectories(Folders + 'mine');
+        ForceDirectories(Folders + '20200101-000000-001.partial');
+        WriteTextFile(Folders + '20200101-000000-002' + PathDelim +
+          csWebUIClassifierRecordFile, '{}');
+        SaveBytes(Folders + '20200101-000000-003.partial' + PathDelim +
+          csWebUIClassifierModelFile, '');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-004');
+        WriteTextFile(Folders + '20200101-000000-004' + PathDelim +
+          csWebUIClassifierRecordFile, '{"epochs_done": 1');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-005.partial');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-006.partial');
+        ForceDirectories(Folders + '20200101-000000-006.kept');
+        CopyFixtureTree(SomeFolder, Folders + '20200101-000000-007');
+        TrainingRecord := TJSONObject(uwebuioutputs.ReadJSONFile(Folders +
+          '20200101-000000-007' + PathDelim + csWebUIClassifierRecordFile));
+        TrainingRecord.Delete('name');
+        WriteTextFile(Folders + '20200101-000000-007' + PathDelim +
+          csWebUIClassifierRecordFile, TrainingRecord.FormatJSON());
+        Start();
+        Entry := Started.FindById('added.trained-20200101-000000-007');
+        Check((Entry <> nil) and (Entry.Name =
+          TrainingRecord.Objects['dataset'].Get('name', '')),
+          'classifiers: a record without a name gives the dataset''s name');
+        TrainingRecord.Free;
+        Before := FolderNames(Folders);
+        Check((RemovedCount = 3) and (Pos('20200101-000000-004.kept,' +
+          '20200101-000000-005.kept,20200101-000000-006.kept,' +
+          '20200101-000000-006.partial,20200101-000000-007,', Before) = 1) and
+          DirectoryExists(Folders + 'mine') and
+          FileExists(Folders + '20200101-000000-004.kept' + PathDelim +
+          csWebUIClassifierModelFile) and
+          (FolderNames(Folders + '20200101-000000-006.kept') = '') and
+          (Pos('005.kept', Lines) > 0), 'classifiers: a start keeps each' +
+          ' network it cannot list and deletes only folders without one: ' +
+          Before + ' / ' + Lines);
+      finally
+        Started.Free;
+      end;
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -22591,7 +23201,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     try
       Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
       Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
-      Store.LoadAll(PartialCount);
+      Store.LoadAll(UnreadableCount);
       // Two classes told apart by colour: red and blue squares on noise.
       Dataset := Store.CreateDataset('Colours', ['red', 'blue'],
         csWebUIDatasetSourceFolder, '');
@@ -22922,8 +23532,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Catalogue.FindById(EntryId) = nil), 'classifiers: remove unlists the' +
         ' classifier and deletes its folder: ' + ErrorText);
 
-      // A restart lists the kept classifier and deletes a partial folder and
-      // an unlisted trained one, not a folder of another name.
+      RestoreChecks();
+      // A restart lists the kept classifier and deletes the folders without a
+      // network, not a folder of another name.
       ForceDirectories(ClassifiersDir + '20200101-000000-000' +
         csWebUIPartialClassifierExtension);
       ForceDirectories(ClassifiersDir + '20200101-000000-001');
@@ -22933,16 +23544,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
         Answer := Restarted.LoadAddedModels(TempRoot + PathDelim +
           csWebUIAddedModelsFile);
-        RemoveUnusedClassifierFolders(DataDir, Restarted, PartialCount,
-          UnlistedCount);
-        Check((PartialCount = 1) and (UnlistedCount = 1) and
+        Answer := Answer + RestoreClassifierFolders(DataDir, Restarted,
+          RemovedCount);
+        Check((RemovedCount = 2) and
           DirectoryExists(ClassifiersDir + 'mine') and
           (Restarted.Count() = Catalogue.Count()) and
           (Restarted.Entries()[Restarted.Count() - 1].IsTrainedByUser()) and
           DirectoryExists(ClassifiersDir + Restarted.Entries()[
           Restarted.Count() - 1].Sources[0].TrainedFolderName),
           'classifiers: a restart lists the trained classifier again and' +
-          ' deletes a partial training folder and an unlisted trained one: ' +
+          ' deletes a partial and an unlisted folder without a network: ' +
           FolderNames(ClassifiersDir) + ' / ' + Answer);
         IsSeen := KeptFolders <> '';
         for KeptName in KeptFolders.TrimRight(',').Split([',']) do
