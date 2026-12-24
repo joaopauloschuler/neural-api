@@ -239,6 +239,7 @@ begin
     UploadStore));
   Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIBlurAdjustFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));
   Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, DatasetStore));
   Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, nil, Catalogue));

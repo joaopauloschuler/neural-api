@@ -2529,6 +2529,26 @@ in focus from 0 to 1. `settings` holds `strength` (the default when none was sen
 `focus` only when one was sent, and `source` as Image Enlarge's. The result is a
 source for the other picture routes too.
 
+### `POST /api/blur/adjust`
+
+Blurs the stored input of a result again from its stored depth, without a model:
+the model may be deleted, and the one in memory stays.
+
+```jsonc
+{"id": "<id of a blur output>", "strength": 80,
+ "focus": {"x": 0.45, "y": 0.8}}         // optional: automatic without it
+```
+
+The answer is that of `POST /api/blur`. The job makes a new result with its own
+copies of the input and the depth, so either result can be deleted. It keeps the
+first one's `checkpoint` and `settings.source`.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `strength_invalid`, `focus_invalid` | As above; `strength` is required |
+| 404 | `unknown_output` | No blur output has this `id` |
+| 409 | `depth_missing` | "The depth of this result is missing. Blur the original image again." |
+
 ## Datasets
 
 ### Folder imports

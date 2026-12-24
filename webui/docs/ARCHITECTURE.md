@@ -872,7 +872,8 @@ blurred levels, each made on a picture halved until its sigma is at most 2.5 pix
 A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
 subject do not bleed into the blur. An edge between a nearer and a farther part
 passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
-Two limits: a part in front of the focus is blurred within its own outline, and what
+`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIOutputJob` and not a
+`TWebUIGenerateJob`, so it never touches the slot. Two limits: a part in front of the focus is blurred within its own outline, and what
 the depth map misses at its size (a small dark head before dark trees) is blurred
 with the background. The selftest compares the stored depth of the pico fixture with
 the library's own calls.

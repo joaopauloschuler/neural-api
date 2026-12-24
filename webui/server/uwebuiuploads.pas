@@ -380,6 +380,10 @@ procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
+// ReadImageSource split into Color (W, H, 3) and Alpha (W, H, 1) of 0..255;
+// HasAlpha: a pixel is not opaque.
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
 // Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
 // model whose pictures have no transparency.
 procedure LayImageOverWhite(Image: TNNetVolume);
@@ -404,8 +408,7 @@ type
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; override;
     function EngineSettingKinds(): TWebUIEngineSettingSet; override;
-    // ReadImageSource into InputName ('': the "input" companion), split into
-    // Color (W, H, 3) and Alpha (W, H, 1) of 0..255; HasAlpha: a pixel not opaque.
+    // ReadSplitImage of the job's source, InputName '': the "input" companion.
     procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
       out HasAlpha: boolean; const InputName: string = '');
     procedure Finished(); override;
@@ -2375,6 +2378,21 @@ begin
   end;
 end;
 
+procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
+  Alpha: TNNetVolume; out HasAlpha: boolean; const InputName: string);
+var
+  Image: TNNetVolume;
+begin
+  Image := TNNetVolume.Create;
+  try
+    ReadImageSource(Source, Image, InputName);
+    SplitColorAndAlpha(Image, Color, Alpha);
+  finally
+    Image.Free;
+  end;
+  HasAlpha := Alpha.GetMin() < 255;
+end;
+
 procedure LayImageOverWhite(Image: TNNetVolume);
 var
   Color, Alpha: TNNetVolume;
@@ -2476,19 +2494,11 @@ end;
 
 procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;
   out HasAlpha: boolean; const InputName: string);
-var
-  Image: TNNetVolume;
 begin
-  Image := TNNetVolume.Create;
-  try
-    if InputName = '' then
-      ReadImageSource(FSource, Image, CompanionTempName('input.png'))
-    else ReadImageSource(FSource, Image, InputName);
-    SplitColorAndAlpha(Image, Color, Alpha);
-  finally
-    Image.Free;
-  end;
-  HasAlpha := Alpha.GetMin() < 255;
+  if InputName = '' then
+    ReadSplitImage(FSource, Color, Alpha, HasAlpha,
+      CompanionTempName('input.png'))
+  else ReadSplitImage(FSource, Color, Alpha, HasAlpha, InputName);
 end;
 
 { TWebUIImageSourceFeature }

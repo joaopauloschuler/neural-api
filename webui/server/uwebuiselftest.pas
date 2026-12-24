@@ -16596,6 +16596,75 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := PictureChange(Output, AlphaDiff);
     end;
 
+    // POST /api/blur/adjust of a result blurred with strength 100 and a focus,
+    // after its model was deleted: pixels, settings, the slot, refusals, Stop.
+    procedure AdjustChecks();
+    var
+      OriginalId, OriginalPng, OriginalInput, OriginalDepth, AdjustedId: string;
+      AlphaDiff, AdjustedChange: double;
+    begin
+      OriginalId := Output.Get('id', '');
+      OriginalPng := FileBytes(BlurDir + OriginalId + '.png');
+      OriginalInput := FileBytes(BlurDir + OriginalId + '.input.png');
+      OriginalDepth := FileBytes(BlurDir + OriginalId + '.depth.png');
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "blur",' +
+        ' "id": "' + OriginalId + '"}}', 'done');
+      DeleteFile(HubLocalPath('test/pico-depth', csWebUIDepthWeightsFile,
+        csRevision));
+      IsDone := IsDone and RunJob(csWebUIBlurAdjustPath, '{"id": "' +
+        OriginalId + '", "strength": 100, "focus": {"x": 0.25, "y": 0.625}}',
+        'done');
+      if IsDone then AdjustedId := Output.Get('id', '') else AdjustedId := '';
+      Check(IsDone and (AdjustedId <> OriginalId) and
+        (FileBytes(BlurDir + AdjustedId + '.png') = OriginalPng) and
+        (FileBytes(BlurDir + AdjustedId + '.input.png') = OriginalInput) and
+        (FileBytes(BlurDir + AdjustedId + '.depth.png') = OriginalDepth) and
+        (Output.Objects['checkpoint'].Get('id', '') = 'pico-depth') and
+        (Output.Objects['settings'].Objects['source'].Get('kind', '') =
+        'upload') and (Pos('Loading', Phases) = 0) and
+        (Pos('Unloaded', Phases) = 0) and
+        (Pos('Blur Background · image', Phases) > 0), 'blur: adjust without' +
+        ' the model''s files and with the same settings gives the same picture' +
+        ' as a new result: ' + Phases);
+
+      IsDone := RunJob(csWebUIBlurAdjustPath, '{"id": "' + AdjustedId +
+        '", "strength": 30}', 'done');
+      AdjustedChange := PictureChange(Output, AlphaDiff);
+      Check(IsDone and (AdjustedChange > 0) and (AdjustedChange <>
+        StrongChange) and (AlphaDiff = 0) and
+        (Output.Objects['settings'].Get('strength', 0) = 30) and
+        (Output.Objects['settings'].Find('focus') = nil) and
+        (FileBytes(BlurDir + OriginalId + '.png') = OriginalPng),
+        Format('blur: adjust with other settings (%g, before %g), automatic' +
+        ' focus; the first result stays: %s', [AdjustedChange, StrongChange,
+        Phases]));
+
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIBlurAdjustPath, '{"id": "' + AdjustedId +
+        '", "strength": 30}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (FilesIn(BlurDir, '.tmp') = ''),
+        'blur: Stop ends an adjust job cancelled, no temporary file');
+
+      Body := '{"id": "' + AdjustedId + '"';
+      ErrorText := Server.Refusal(csWebUIBlurAdjustPath, Body + '}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath, Body +
+        ', "strength": 9, "focus": 1}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath, '{"strength": 9}') + '|' +
+        Server.Refusal(csWebUIBlurAdjustPath,
+        '{"id": "20200101-000000-000", "strength": 9}');
+      DeleteFile(BlurDir + AdjustedId + '.depth.png');
+      ErrorText := ErrorText + '|' + Server.Refusal(csWebUIBlurAdjustPath,
+        Body + ', "strength": 9}');
+      Check(ErrorText = '400 strength_invalid|400 focus_invalid|404' +
+        ' unknown_output|404 unknown_output|409 depth_missing',
+        'blur: the refusals of adjust: ' + ErrorText);
+      PlaceModel('test/pico-depth', 'tiny_depth_anything_v2.safetensors');
+    end;
+
   begin
     BlurByDepthChecks();
     FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
@@ -16631,6 +16700,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIBlurFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIBlurAdjustFeature.Create(Server.Store));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
       BlurDir := Server.Store.KindDir('blur');
@@ -16701,6 +16771,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '"strength": 100, "focus": {"x": 0.25, "y": 0.625}');
       Check(IsDone and (StrongChange > WeakChange), Format('blur: strength 100' +
         ' changes more than 20 (%g, %g)', [StrongChange, WeakChange]));
+      if IsDone then AdjustChecks();
       CheckPicture(300, 40, 74, 10, false);
       CheckPicture(9, 1, 74, 8, false);
 

@@ -25,6 +25,7 @@ Coded by Claude (AI).
 //   POST /api/blur  {"upload": "<id>", "name"?, "model"?, "strength"?, "focus"?}
 //                or {"output": {"kind": "image"|"upscale"|"cutout"|
 //                    "colorize"|"blur", "id"}, "model"?, "strength"?, "focus"?}
+//   POST /api/blur/adjust  {"id", "strength", "focus"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIBlurJob (a
 // TWebUIGenerateJob of kind "blur") loads the catalogue entry of task "blur"
 // (family "depth_anything_v2") into a kept TWebUIDepthEstimator when needed,
@@ -32,6 +33,8 @@ Coded by Claude (AI).
 // depth in focus (BlurByDepth) into a PNG of the picture's size with its own
 // alpha. The input and the depth stay beside it (<id>.input.png, "input_url";
 // <id>.depth.png, "depth_url"); the upload is deleted when the job ends.
+// A TWebUIBlurAdjustJob blurs the stored input of a result again from its stored
+// depth into a new result: no model is loaded and the slot stays as it is.
 
 {$mode objfpc}{$H+}
 
@@ -44,6 +47,7 @@ uses
 
 const
   csWebUIBlurPath = '/api/blur';
+  csWebUIBlurAdjustPath = '/api/blur/adjust';
   csWebUIBlurMinStrength = 1;
   csWebUIBlurMaxStrength = 100;
   csWebUIBlurDefaultStrength = 50;
@@ -108,6 +112,36 @@ type
       ASettings: TJSONObject; AStepDelayMs: integer); override;
   end;
 
+  // Blurs the input of an earlier result with its depth and other settings into
+  // a new result, which keeps copies of both files.
+  // Coded by Claude (AI).
+  TWebUIBlurAdjustJob = class(TWebUIOutputJob)
+  private
+    FInput, FDepth: TWebUISourceFile;
+    FCheckpointId, FCheckpointName: string;
+  protected
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+    function OutputCheckpointId(): string; override;
+    function OutputCheckpointName(): string; override;
+  public
+    // Blurred is the earlier result (its checkpoint and source are kept);
+    // ASettings, which the job takes over, holds strength and focus.
+    constructor Create(AStore: TWebUIOutputStore; Blurred, ASettings: TJSONObject;
+      AStepDelayMs: integer);
+  end;
+
+  // POST /api/blur/adjust. The store is not owned.
+  // Coded by Claude (AI).
+  TWebUIBlurAdjustFeature = class(TWebUIOutputFeature)
+  protected
+    function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
+      out Status: integer; out ErrorCode, ErrorText: string;
+      out Details: TJSONObject): boolean; override;
+  public
+    constructor Create(AStore: TWebUIOutputStore);
+  end;
+
   // POST /api/blur. The catalogue and the stores are not owned.
   // Coded by Claude (AI).
   TWebUIBlurFeature = class(TWebUIImageSourceFeature)
@@ -136,6 +170,11 @@ implementation
 
 uses
   Math, neuraldatasets, neuralimageresize;
+
+const
+  csBlurTitlePrefix = 'Blur Background';
+  csBlurFailureFormat = 'The image could not be blurred (%s). Choose another' +
+    ' image and try again.';
 
 procedure DepthInputSize(ImageWidth, ImageHeight, PatchSide: integer;
   out InputWidth, InputHeight: integer);
@@ -380,7 +419,7 @@ end;
 // "strength" and "focus" of a request into Settings; without "focus" none is
 // added. False with strength_invalid or focus_invalid.
 function CheckBlurFields(RequestObject, Settings: TJSONObject;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  IsStrengthRequired: boolean; out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   StrengthNode, FocusNode, FocusX, FocusY: TJSONData;
   Strength: integer;
@@ -390,7 +429,7 @@ begin
   ErrorText := '';
   Strength := csWebUIBlurDefaultStrength;
   StrengthNode := FindRequestValue(RequestObject, 'strength');
-  if StrengthNode <> nil then
+  if IsStrengthRequired or (StrengthNode <> nil) then
   begin
     if not IsWebUINumberIn(StrengthNode, csWebUIBlurMinStrength,
       csWebUIBlurMaxStrength, true) then
@@ -418,14 +457,18 @@ begin
     FocusY.AsFloat]));
 end;
 
-// BlurByDepth with the strength and focus of Settings; adds the depth in focus
-// (0 far .. 1 near) to Info.
-procedure BlurWithSettings(Color, Alpha, Depth: TNNetVolume;
-  Settings, Info: TJSONObject);
+// Job's last phases: BlurByDepth with the strength and focus of Settings, then
+// the PNG FileName; Info gets the depth in focus (0 far .. 1 near), size, alpha.
+procedure BlurAndSave(Job: TWebUIJob; Color, Alpha, Depth: TNNetVolume;
+  HasAlpha: boolean; Settings: TJSONObject; const FileName: string;
+  Info: TJSONObject);
 var
   Focus: TJSONObject;
   FocusDepth: TNeuralFloat;
 begin
+  Job.AddPhase('Blurring');
+  Job.ReportProgress(-1, 0, 1, 'Blurring');
+  Job.CheckCancelled();
   Focus := Settings.Get('focus', TJSONObject(nil));
   if Focus = nil then FocusDepth := AutomaticFocusDepth(Depth)
   else
@@ -436,6 +479,10 @@ begin
   BlurByDepth(Color, Alpha, Depth, Settings.Get('strength', 0) /
     csWebUIBlurMaxStrength * csWebUIBlurMaxSigmaPart *
     Max(Color.SizeX, Color.SizeY), FocusDepth, {IsNearerSharp=}Focus = nil);
+  Job.AddPhase('Saving the image');
+  Job.ReportProgress(1, 1, 1, 'Saving the image');
+  Job.CheckCancelled();
+  SaveSplitImage(Color, Alpha, HasAlpha, FileName, Info);
 end;
 
 { TWebUIDepthEstimator }
@@ -562,12 +609,7 @@ begin
     ReportStep(-1, 0, 1, 'Estimating the depth');
     Estimator.EstimateDepth(Color, Depth);
     SaveImageFromVolumeIntoPNGFile(Depth, CompanionTempName('depth.png'));
-    AddPhase('Blurring');
-    ReportStep(-1, 0, 1, 'Blurring');
-    BlurWithSettings(Color, Alpha, Depth, Settings, Info);
-    AddPhase('Saving the image');
-    ReportProgress(1, 1, 1, 'Saving the image');
-    SaveSplitImage(Color, Alpha, HasAlpha, FileName, Info);
+    BlurAndSave(Self, Color, Alpha, Depth, HasAlpha, Settings, FileName, Info);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
     Depth.Free;
@@ -578,8 +620,119 @@ end;
 
 function TWebUIBlurJob.GenerateFailureText(const Reason: string): string;
 begin
-  Result := 'The image could not be blurred (' + Reason + '). Choose' +
-    ' another image and try again.';
+  Result := Format(csBlurFailureFormat, [Reason]);
+end;
+
+{ TWebUIBlurAdjustJob }
+
+constructor TWebUIBlurAdjustJob.Create(AStore: TWebUIOutputStore; Blurred,
+  ASettings: TJSONObject; AStepDelayMs: integer);
+var
+  BlurredId: string;
+  Source, Checkpoint: TJSONObject;
+begin
+  Source := Blurred.Objects['settings'].Objects['source'];
+  inherited Create('blur', WebUIJobTitle(csBlurTitlePrefix,
+    ImageSourceTitleText(Source)), AStore, ASettings, 'png', AStepDelayMs);
+  Settings.Add('source', Source.Clone());
+  BlurredId := Blurred.Get('id', '');
+  FInput.FileName := AStore.ItemFileName('blur', BlurredId, 'input.png');
+  FDepth.FileName := AStore.ItemFileName('blur', BlurredId, 'depth.png');
+  Checkpoint := Blurred.Get('checkpoint', TJSONObject(nil));
+  if Checkpoint <> nil then
+  begin
+    FCheckpointId := Checkpoint.Get('id', '');
+    FCheckpointName := Checkpoint.Get('name', '');
+  end;
+  AddCompanion('input', 'input.png');
+  AddCompanion('depth', 'depth.png');
+  FDoingText := 'blurring the image';
+  FSmallerText := 'Choose a smaller image.';
+end;
+
+procedure TWebUIBlurAdjustJob.WriteOutput(const FileName: string;
+  Info: TJSONObject);
+var
+  Color, Alpha, Depth, StoredDepth: TNNetVolume;
+  HasAlpha: boolean;
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64();
+  AddPhase('Reading the image');
+  ReportStep(-1, 0, 0, 'Reading the image');
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  Depth := TNNetVolume.Create;
+  StoredDepth := TNNetVolume.Create;
+  try
+    ReadSplitImage(FInput, Color, Alpha, HasAlpha,
+      CompanionTempName('input.png'));
+    // The grey PNG is read as four channels.
+    ReadImageSource(FDepth, StoredDepth, CompanionTempName('depth.png'));
+    Depth.CopyChannels(StoredDepth, [0]);
+    BlurAndSave(Self, Color, Alpha, Depth, HasAlpha, Settings, FileName, Info);
+    Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
+  finally
+    StoredDepth.Free;
+    Depth.Free;
+    Alpha.Free;
+    Color.Free;
+  end;
+end;
+
+function TWebUIBlurAdjustJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := Format(csBlurFailureFormat, [Reason]);
+end;
+
+function TWebUIBlurAdjustJob.OutputCheckpointId(): string;
+begin
+  Result := FCheckpointId;
+end;
+
+function TWebUIBlurAdjustJob.OutputCheckpointName(): string;
+begin
+  Result := FCheckpointName;
+end;
+
+{ TWebUIBlurAdjustFeature }
+
+constructor TWebUIBlurAdjustFeature.Create(AStore: TWebUIOutputStore);
+begin
+  inherited Create(AStore, csWebUIBlurAdjustPath);
+end;
+
+function TWebUIBlurAdjustFeature.AcceptRequest(RequestObject: TJSONObject;
+  out Job: TWebUIOutputJob; out Status: integer; out ErrorCode,
+  ErrorText: string; out Details: TJSONObject): boolean;
+var
+  IdNode: TJSONData;
+  Settings, Blurred: TJSONObject;
+begin
+  Job := nil;
+  Details := nil;
+  Blurred := nil;
+  Settings := TJSONObject.Create;
+  try
+    if not CheckBlurFields(RequestObject, Settings, {IsStrengthRequired=}true,
+      Status, ErrorCode, ErrorText) then Exit(false);
+    IdNode := FindRequestValue(RequestObject, 'id');
+    if IdNode is TJSONString then
+      Blurred := FStore.ItemJSON('blur', IdNode.AsString);
+    if Blurred = nil then
+      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+    if (Blurred.Find('input_url') = nil) or (Blurred.Find('depth_url') = nil) then
+      Exit(WebUIRefuse(409, 'depth_missing', 'The depth of this result is' +
+        ' missing. Blur the original image again.', Status, ErrorCode,
+        ErrorText));
+    Job := TWebUIBlurAdjustJob.Create(FStore, Blurred, Settings,
+      Handler.Options.TestStepDelayMs);
+    Settings := nil;
+    Result := true;
+  finally
+    Blurred.Free;
+    Settings.Free;
+  end;
 end;
 
 { TWebUIBlurFeature }
@@ -589,15 +742,15 @@ constructor TWebUIBlurFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
 begin
   inherited Create(ACatalogue, AStore, AUploads, TWebUIBlurJob,
     csWebUIBlurPath, 'blur', 'blur model', 'blur', 'Blur background',
-    'Blur Background');
+    csBlurTitlePrefix);
 end;
 
 function TWebUIBlurFeature.CheckOwnFields(RequestObject: TJSONObject;
   Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 begin
-  Result := CheckBlurFields(RequestObject, Settings, Status, ErrorCode,
-    ErrorText);
+  Result := CheckBlurFields(RequestObject, Settings,
+    {IsStrengthRequired=}false, Status, ErrorCode, ErrorText);
 end;
 
 initialization
