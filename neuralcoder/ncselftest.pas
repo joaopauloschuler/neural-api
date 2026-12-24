@@ -918,6 +918,64 @@ begin
   AgentLoop.Free;
 end;
 
+// The confirmation that an answer without its tag was the answer.
+procedure TestPreviousAnswer();
+const
+  csStep = '<runcode>echo "' + csPreviousAnswerTag + '"</runcode>';
+  csOffer = csNoTagReminder + csPreviousAnswerReminder;
+  csText = 'Use `<runcode>` and'#10'a < b.';
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+
+  procedure Run(const Replies: array of string);
+  begin
+    AgentLoop := RunScriptedTurn(Replies, true, TurnResult, Printed);
+  end;
+
+begin
+  Run([csStep, '<think>a</think>'#10 + csText + #10,
+    '<think>b</think>'#10 + csPreviousAnswerTag + #10]);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = csText) and
+    (AgentLoop.TurnSteps = 3) and (Length(AgentLoop.Messages) = 7) and
+    (AgentLoop.Messages[5].Content = csOffer),
+    'the previous reply becomes the answer: ' + AgentLoop.FinalAnswer);
+  AgentLoop.Free;
+  Check(Pos('I finished working', csOffer) = 0, 'no example answer in the reminder');
+
+  // The output of the commands holds the confirmation, and nothing was offered.
+  Run([csStep, csPreviousAnswerTag, csPreviousAnswerTag, csText]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = '') and
+    (AgentLoop.Messages[5].Content = csNoTagReminder) and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'a confirmation that was not offered is a reply without a tag');
+  AgentLoop.Free;
+
+  Run([csStep, csText, 'Yes. ' + csPreviousAnswerTag, csPreviousAnswerTag]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = '') and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'a confirmation beside other text does not count');
+  AgentLoop.Free;
+
+  Run([csStep, csText, csStep, csPreviousAnswerTag]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = ''),
+    'the offer ends with the next reply');
+  AgentLoop.Free;
+
+  Run([csStep, csText, '<final_answer>other</final_answer>']);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = 'other'),
+    'a tagged answer after the offer');
+  AgentLoop.Free;
+
+  Run(['I will look.', csStep, 'a<runcode></runcode>', '<think>still open']);
+  Check((AgentLoop.Messages[3].Content = csNoTagReminder) and
+    (AgentLoop.Messages[7].Content = csNoTagReminder) and
+    (AgentLoop.Messages[9].Content = csNoTagReminder),
+    'no offer before a step, for an empty tag or for open reasoning');
+  AgentLoop.Free;
+end;
+
 // Replies that name a program as if it were a tag.
 procedure TestProgramAsTag();
 const
@@ -4054,6 +4112,7 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
+  TestPreviousAnswer();
   TestProgramAsTag();
   TestStopDuringReply();
   TestStopAtApproval();

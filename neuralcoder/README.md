@@ -40,6 +40,10 @@ interactive session starts. `--help` lists all options.
 | `<appendtofile filename="...">` | appends to a file |
 | `<final_answer>` | ends the turn with the answer |
 
+When a reply without a tag follows a step, NeuralCoder offers the model to confirm
+with `<previous_reply_is_final_answer/>` that this reply was the answer, which it then
+does not write again. The confirmation counts only as the whole next reply.
+
 A turn also ends after `--max-steps` replies, or when the model writes the same reply
 without a tag three times in a row.
 

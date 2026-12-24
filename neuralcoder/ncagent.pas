@@ -889,7 +889,33 @@ var
   Reply: TNCReply;
   ParsedReply: TNCParsedReply;
   WriteReport, Reminder, PreviousText: string;
-  HasReturnedAnswer: boolean;
+  OfferedAnswer: string; // what csPreviousAnswerTag in the next reply stands for
+  HasReturnedAnswer, HasActed: boolean;
+
+  // The reply without its reasoning.
+  function ReplyText(): string;
+  begin
+    Result := Trim(Copy(Reply.Text, AnswerStart(Reply.Text), MaxInt));
+  end;
+
+  // The reply when it may be the final answer without its tag, else ''.
+  function UntaggedAnswer(): string;
+  var
+    Tag: TNCOpeningTag;
+  begin
+    if (AnswerStart(Reply.Text) = 0) or (Pos(csPreviousAnswerTag, Reply.Text) > 0) or
+      (NextOpeningTag(Reply.Text, AnswerStart(Reply.Text), {MayContinue=}false,
+      Tag) <> otsNone) then exit('');
+    Result := ReplyText();
+  end;
+
+  function EndWithAnswer(const Answer: string): TNCTurnResult;
+  begin
+    FFinalAnswer := Answer;
+    FPendingReport := WriteReport;
+    SendEvent(NewEvent(nakFinalAnswer, FFinalAnswer));
+    Result := ntrAnswered;
+  end;
 
   // Counts the replies in a row that hold no tag and the same text.
   procedure CountSameReply();
@@ -897,7 +923,7 @@ var
     Text: string;
   begin
     // The reasoning may differ; a reply that is nothing else counts with it.
-    Text := Trim(Copy(Reply.Text, AnswerStart(Reply.Text), MaxInt));
+    Text := ReplyText();
     if (ParsedReply.Kind <> nrkNoTag) or (Length(ParsedReply.Files) > 0) then
       SameReplyCount := 0
     else if (SameReplyCount > 0) and (Text = PreviousText) then Inc(SameReplyCount)
@@ -908,7 +934,9 @@ var
 begin
   SameReplyCount := 0;
   PreviousText := '';
+  OfferedAnswer := '';
   HasReturnedAnswer := false;
+  HasActed := false;
   MarkStep();
   if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
   AddMessage(nrUser, FPendingReport + Task, Pictures);
@@ -945,6 +973,11 @@ begin
         continue;
       end;
     end;
+    // Only right after the reminder that offers it, and only as the whole reply.
+    if (OfferedAnswer <> '') and (ReplyText() = csPreviousAnswerTag) then
+      exit(EndWithAnswer(OfferedAnswer));
+    OfferedAnswer := '';
+    HasActed := HasActed or (Length(ParsedReply.Files) > 0);
     CountSameReply();
     if SameReplyCount = csMaxSameReplies then
     begin
@@ -963,10 +996,7 @@ begin
           AddMessage(nrUser, WriteReport + Reminder);
           continue;
         end;
-        FFinalAnswer := ParsedReply.Body;
-        FPendingReport := WriteReport;
-        SendEvent(NewEvent(nakFinalAnswer, FFinalAnswer));
-        exit(ntrAnswered);
+        exit(EndWithAnswer(ParsedReply.Body));
       end;
       nrkRunCode:
       begin
@@ -979,6 +1009,7 @@ begin
           FPendingReport := WriteReport;
           exit(ntrNotApproved);
         end;
+        HasActed := true;
         WriteReport := WriteReport + RunCommands(ParsedReply.Body, BlockPictures);
         if StopRequested() then exit(StopTurn(WriteReport + LineEnding));
         if Reminder <> '' then
@@ -991,7 +1022,13 @@ begin
           AddMessage(nrUser, WriteReport + csCutReplyMessage)
         else if Reminder <> '' then AddMessage(nrUser, WriteReport + Reminder)
         else if WriteReport <> '' then AddMessage(nrUser, TrimRight(WriteReport))
-        else AddMessage(nrUser, csNoTagReminder);
+        else
+        begin
+          // Before any step a reply without a tag is rather a plan than the answer.
+          if HasActed then OfferedAnswer := UntaggedAnswer();
+          AddMessage(nrUser, csNoTagReminder +
+            IfThen(OfferedAnswer <> '', csPreviousAnswerReminder));
+        end;
     end;
   end;
   Result := ntrStepLimit;

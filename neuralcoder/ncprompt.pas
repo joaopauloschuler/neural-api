@@ -42,9 +42,17 @@ const
     'commands' + LineEnding +
     '</runcode>' + LineEnding +
     '* When I finish or when I do not know what to do, I will respond with' + LineEnding +
-    '<final_answer>I finished working.</final_answer>' + LineEnding +
+    '<final_answer>my complete answer</final_answer>' + LineEnding +
     '* Only responses inside <final_answer></final_answer> will be seen by the user.' + LineEnding +
     'Everything else is internal dialogue.' + LineEnding;
+
+  // The whole reply that makes the reply before the reminder the final answer.
+  csPreviousAnswerTag = '<previous_reply_is_final_answer/>';
+  // Follows csNoTagReminder when that reply may be the answer.
+  csPreviousAnswerReminder =
+    '* If my previous reply already was my complete final answer, I will not write it' + LineEnding +
+    'again. I will respond with only this line, and the user will see that reply:' + LineEnding +
+    csPreviousAnswerTag + LineEnding;
 
   // Sent when the output token limit came before any tag.
   csCutReplyMessage =
