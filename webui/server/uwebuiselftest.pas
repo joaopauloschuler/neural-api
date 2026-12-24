@@ -1484,6 +1484,7 @@ type
     Store: TWebUIOutputStore;
     JobSystem: TWebUIJobSystem;
     Handler: TWebUIHTTPHandler;
+    CheckpointFeature: TWebUICheckpointFeature;
     OutputsFeature: TWebUIOutputsFeature;
     BaseURL, Headers: string;
     Code: integer;
@@ -1526,7 +1527,8 @@ begin
   Store := TWebUIOutputStore.Create(Opt.DataDir + '/' + csWebUIOutputsFolder);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
-  Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
+  CheckpointFeature := TWebUICheckpointFeature.Create(Catalogue);
+  Handler.AddFeature(CheckpointFeature);
   OutputsFeature := TWebUIOutputsFeature.Create(Store);
   Handler.AddFeature(OutputsFeature);
 end;
@@ -5046,6 +5048,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     StateText: string;
     Buffer: array[0..1023] of char;
 
+    // The context length of the model in Folder, without --ctx.
+    function ContextTokensOf(const Folder: string): integer;
+    begin
+      Result := ReadWebUIChatModelSettings(DefaultChatOptions(),
+        TempRoot + Folder).Options.CtxLen;
+    end;
+
     // ChatPromptOpensReasoning of a model folder that holds only ChatTemplate.
     function OpensReasoning(const ChatTemplate: string;
       ReasoningEffort: TChatReasoningEffort): boolean;
@@ -5056,7 +5065,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       LaunchOptions.ReasoningEffort := ReasoningEffort;
       WriteTextFile(TempRoot + '/template/tokenizer_config.json',
         '{"chat_template": "' + ChatTemplate + '"}');
-      Result := ChatPromptOpensReasoning(LaunchOptions, TempRoot + '/template');
+      Result := ChatPromptOpensReasoning(ReadWebUIChatModelSettings(
+        LaunchOptions, TempRoot + '/template'));
     end;
 
     function PostJSON(const Path, RequestBody: string): string;
@@ -5833,12 +5843,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ForceDirectories(TempRoot + '/context');
       WriteTextFile(TempRoot + '/context/config.json',
         '{"max_position_embeddings": 4096}');
-      ContextTokens := ChatContextTokens(DefaultChatOptions(), TempRoot + '/context');
+      ContextTokens := ContextTokensOf('/context');
       WriteTextFile(TempRoot + '/context/config.json',
         '{"max_position_embeddings": 131072}');
-      Check((ContextTokens = 4096) and (ChatContextTokens(DefaultChatOptions(),
-        TempRoot + '/context') = 32768) and (ChatContextTokens(
-        DefaultChatOptions(), TempRoot + '/no-context') = 32768),
+      Check((ContextTokens = 4096) and (ContextTokensOf('/context') = 32768)
+        and (ContextTokensOf('/no-context') = 32768),
         'chat: without --ctx the context is max_position_embeddings, at most' +
         ' 32768, also when the model gives none');
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
@@ -16221,8 +16230,29 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       NestedText: string;
     FilePos: integer;
     Store: TWebUIDatasetStore;
+    Uploads: TWebUIUploadStore;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
+
+    procedure StartServer();
+    begin
+      Catalogue := TWebUICheckpointCatalogue.Create;
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'added-models.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue, ['--cpu']);
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, nil, Catalogue));
+      Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+      Server.Handler.AddFeature(TWebUIAddedModelsFeature.Create(
+        Server.CheckpointFeature, ''));
+      Server.Start('image');
+    end;
+
+    procedure StopServer();
+    begin
+      FreeAndNil(Server);
+      FreeAndNil(Catalogue);
+    end;
 
     // "<code>" and what the reply says: error code, position, item name.
     function Summary(const ReplyText: string): string;
@@ -16262,7 +16292,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Reply.Free;
     end;
 
-    function Send(const Route, UploadId: string; Index, Offset: integer;
+    // The whole reply to one chunk.
+    function SendChunk(const Route, UploadId: string; Index, Offset: integer;
       const Bytes: string): string;
     var
       Headers: string;
@@ -16270,7 +16301,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := HttpCallWithHeaders('POST', Format('%s%s/%s?index=%d&offset=%d',
         [Server.BaseURL, Route, UploadId, Index, Offset]), Bytes,
         ['Content-Type: application/octet-stream'], Server.Code, Headers);
-      Result := Summary(Result);
+    end;
+
+    function Send(const Route, UploadId: string; Index, Offset: integer;
+      const Bytes: string): string;
+    begin
+      Result := Summary(SendChunk(Route, UploadId, Index, Offset, Bytes));
     end;
 
     function State(const Route, UploadId: string): string;
@@ -16290,20 +16326,172 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         [Length(Config)]);
     end;
 
+    // Uploads Bytes as model.gguf in ChunkCount chunks; the last answer.
+    function UploadGGUF(const Bytes: string; ChunkCount: integer = 1): string;
+    var
+      UploadId: string;
+      ChunkPos, ChunkBytes: integer;
+    begin
+      UploadId := StartUpload(csModels, 'My GGUF',
+        Format('[{"name":"model.gguf","size":%d}]', [Length(Bytes)]));
+      ChunkBytes := (Length(Bytes) + ChunkCount - 1) div ChunkCount;
+      for ChunkPos := 0 to ChunkCount - 1 do
+        Result := SendChunk(csModels, UploadId, 0, ChunkPos * ChunkBytes,
+          Copy(Bytes, ChunkPos * ChunkBytes + 1, ChunkBytes));
+    end;
+
+    // A .gguf model from the upload to its removal, and the refused files.
+    procedure GGUFChecks();
+    const
+      csChatFixture = 'tiny_llama_chat.gguf';
+      csSamplingFixture = 'tiny_llama_chat_sampling.gguf';
+    var
+      FixtureDir, ModelId, Bytes, Folder: string;
+      Reply, Checkpoint: TJSONObject;
+      ArrayPos: integer;
+
+      procedure CheckRefusal(const FileBytes, Sentence, What: string);
+      begin
+        Answer := UploadGGUF(FileBytes);
+        Check((Summary(Answer) = '400 model_import_invalid') and
+          (Pos(Sentence, Answer) > 0) and (Pos('upload.partial', Answer) = 0),
+          'folder uploads: ' + What + ' is refused: ' + Answer);
+      end;
+
+      // "<code> <context> <top_p> <attachments>" of the defaults of ModelId.
+      function Defaults(): string;
+      begin
+        Reply := ParseJSONObject(Server.Call('GET', '/api/chat/defaults/' +
+          ModelId, ''));
+        Result := IntToStr(Server.Code);
+        if (Reply <> nil) and (Server.Code = 200) then
+          Result := Result + Format(' %d %.2f %s', [Reply.Get('context_tokens', 0),
+            Reply.Objects['defaults'].Get('top_p', 0.0),
+            Reply.Find('attachments').AsJSON]);
+        FreeAndNil(Reply);
+      end;
+
+      // The answer to 'Hi' in at most 4 tokens, loading the model when needed.
+      function Complete(): string;
+      begin
+        Result := Server.Call('POST', '/v1/chat/completions', '{"model":"' +
+          ModelId + '","max_tokens":4,"messages":[{"role":"user","content":"Hi"}]}');
+      end;
+
+      procedure TakeModelId();
+      begin
+        ModelId := '';
+        Reply := ParseJSONObject(Answer);
+        if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) then
+        begin
+          Checkpoint := Reply.Objects['checkpoint'];
+          ModelId := Checkpoint.Get('id', '');
+          Folder := Checkpoint.Get('model_folder', '');
+        end;
+        FreeAndNil(Reply);
+      end;
+
+      function Remove(): string;
+      begin
+        Result := Summary(Server.Call('DELETE', '/api/added-models/' + ModelId, '{}'));
+      end;
+
+    begin
+      FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+        '../../tests/fixtures') + PathDelim;
+      Bytes := FileBytes(FixtureDir + csChatFixture);
+      Answer := UploadGGUF(Bytes, 2);
+      TakeModelId();
+      Check((Summary(Answer) = '200 checkpoint My GGUF') and (ModelId <> '') and
+        (FileBytes(Folder + PathDelim + 'model.gguf') = Bytes),
+        'folder uploads: a .gguf file in two chunks is a model: ' + Answer);
+      if ModelId = '' then exit;
+      Answer := Defaults();
+      Check(Answer = '200 64 0.20 []', 'folder uploads: a .gguf model gives' +
+        ' its context, the fallback sampling and no attachments: ' + Answer);
+      Answer := Complete();
+      Check((Server.Code = 200) and (Pos('"choices"', Answer) > 0),
+        'folder uploads: an uploaded .gguf model answers: ' + Answer);
+      StopServer();
+      StartServer();
+      Answer := Server.Call('GET', '/api/checkpoints/' + ModelId, '');
+      Check((Server.Code = 200) and (Pos('on_disk', Answer) > 0),
+        'folder uploads: after a restart the .gguf model is on disk: ' + Answer);
+      Answer := Complete();
+      Check((Server.Code = 200) and (Pos('"choices"', Answer) > 0),
+        'folder uploads: after a restart the .gguf model answers: ' + Answer);
+      StopServer();
+      StartServer();
+      Answer := Remove();
+      Check((Pos('200', Answer) = 1) and not DirectoryExists(Folder),
+        'folder uploads: removing an uploaded .gguf model deletes its folder: ' +
+        Answer);
+
+      // A server folder, with a file the entry leaves out.
+      ForceDirectories(TempRoot + PathDelim + 'gguf-folder');
+      CopyFixture(FixtureDir + csSamplingFixture, TempRoot + PathDelim +
+        'gguf-folder' + PathDelim + 'sampling.gguf');
+      SaveBytes(TempRoot + PathDelim + 'gguf-folder' + PathDelim + 'params.json', '{}');
+      Answer := Server.Call('POST', csModels, '{"name":"Folder GGUF","path":"' +
+        TempRoot + PathDelim + 'gguf-folder"}');
+      TakeModelId();
+      Answer := Defaults();
+      Check(Answer = '200 64 0.75 []',
+        'folder uploads: a server folder with one .gguf file is a model with' +
+        ' the sampling of its metadata: ' + Answer);
+      Answer := Remove();
+      Check((Pos('200', Answer) = 1) and FileExists(Folder + PathDelim +
+        'sampling.gguf'), 'folder uploads: removing a server .gguf model keeps' +
+        ' its file: ' + Answer);
+      CopyFixture(FixtureDir + csChatFixture, Folder + PathDelim + 'second.gguf');
+      Answer := Server.Call('POST', csModels, '{"name":"Two","path":"' + Folder + '"}');
+      Check((Server.Code = 400) and (Pos('more than one .gguf file', Answer) > 0),
+        'folder uploads: a server folder with two .gguf files is refused: ' + Answer);
+
+      // config.json makes it a Transformers folder: the .gguf files stay out.
+      SaveBytes(Folder + PathDelim + 'config.json', csConfig);
+      SaveBytes(Folder + PathDelim + 'tokenizer.json', '{}');
+      SaveBytes(Folder + PathDelim + 'model.safetensors', '12345678');
+      Answer := Server.Call('POST', csModels, '{"name":"Both","path":"' + Folder + '"}');
+      TakeModelId();
+      Check((Server.Code = 200) and (Catalogue.FindById(ModelId) <> nil) and
+        (Catalogue.FindById(ModelId).SizeBytes = Length(csConfig) + 2 + 2 + 8),
+        'folder uploads: a folder with config.json leaves its .gguf files out: ' +
+        Answer);
+
+      Answer := Server.Call('POST', csModels, '{"name":"Two","files":' +
+        '[{"name":"a.gguf","size":4},{"name":"b.json","size":4}]}');
+      Check((Server.Code = 400) and (Pos('without other files', Answer) > 0),
+        'folder uploads: a .gguf file with another file is refused: ' + Answer);
+      CheckRefusal(Copy(Bytes, 1, Length(Bytes) - 64), 'model.gguf cannot be used: ',
+        'a .gguf file cut at its end');
+      CheckRefusal(Copy(Bytes, 1, 300), 'model.gguf cannot be used: ',
+        'a .gguf file cut in its header');
+      CheckRefusal(FileBytes(FixtureDir + 'tiny_kquant.gguf'),
+        'model.gguf cannot be used: ', 'a .gguf file without a chat model');
+      // After the key: u32 type, u32 element type, u64 count.
+      ArrayPos := Pos('tokenizer.ggml.tokens', Bytes) + Length('tokenizer.ggml.tokens');
+      CheckRefusal(Copy(Bytes, 1, ArrayPos + 7) + #255#255#255#127#0#0#0#0 +
+        Copy(Bytes, ArrayPos + 16, MaxInt), 'runs past the end of file',
+        'a .gguf file with a false array count');
+      // After the name: u32 n_dims, two u64 dimensions, u32 dtype.
+      ArrayPos := Pos('blk.0.ffn_up.weight', Bytes) + Length('blk.0.ffn_up.weight');
+      CheckRefusal(Copy(Bytes, 1, ArrayPos + 19) + #15#0#0#0 +
+        Copy(Bytes, ArrayPos + 24, MaxInt), 'This GGUF file uses Q8_K weights,' +
+        ' which WebUI cannot read. Choose a Q4_0, Q4_K_M, Q8_0 or F16 file.',
+        'a .gguf file with an unreadable weight type');
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-folder-uploads-%d', [GetProcessID()]);
     RemoveFolderTree(TempRoot);
     Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
-    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim + csWebUIUploadsFolder);
+    Catalogue := nil;
     Server := nil;
     try
-      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
-      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'added-models.json');
-      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
-      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
-      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, nil, Catalogue));
-      Server.Start('image');
+      StartServer();
 
       Id := StartUpload(csDatasets, 'Letters', csTextFiles);
       Answer := State(csDatasets, Id) + ',' + Send(csDatasets, Id, 0, 0, 'abc') +
@@ -16407,10 +16595,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           csNestedFiles[FilePos]);
         RemoveFolderTree(ExcludeTrailingPathDelimiter(ModelFolder));
       end;
+      GGUFChecks();
     finally
-      Server.Free;
+      StopServer();
+      Uploads.Free;
       Store.Free;
-      Catalogue.Free;
       RemoveFolderTree(TempRoot);
     end;
   end;

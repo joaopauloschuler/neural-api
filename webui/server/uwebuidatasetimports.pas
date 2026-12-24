@@ -45,6 +45,10 @@ type
     // Returns the catalogue entry of the new model; the caller owns it.
     function RegisterModel(const Name, Folder, Id: string;
       Uploaded: boolean): TJSONObject;
+    // Adds a checked model to the catalogue; an uploaded Folder moves to its
+    // final place. Takes over Files, the names the catalogue entry lists.
+    function PublishModel(const Name, Folder, Id: string; Files: TJSONArray;
+      Bytes: int64; Uploaded: boolean): TJSONObject;
     procedure ClearUpload();
     function IsActiveUpload(const Id: string): boolean;
     // False again once the finished dataset or model was removed.
@@ -84,7 +88,8 @@ implementation
 
 uses
   Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
-  neuralpretrained, uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+  neuralpretrained, neuralgguf, neuralhftokenizer, neuralchatengine,
+  uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
@@ -93,6 +98,7 @@ const
   csInvalidImport = 'dataset_import_invalid';
   // Above the largest tokenizer.json of the supported models (Gemma: 32 MB).
   csMaxModelJSONMiB = 64;
+  csGGUFExtension = '.gguf';
 
 procedure Require(Condition: boolean; const Reason: string);
 begin
@@ -450,17 +456,58 @@ begin
     IsAliasedPathSegment(Name) then exit;
   for Position := 1 to Length(Name) do
     if not (Name[Position] in ['a'..'z','A'..'Z','0'..'9','-','_','.']) then exit;
-  Result := MatchStr(ExtractFileExt(Name), ['.json', '.bin', '.safetensors', '.jinja']);
+  Result := MatchStr(ExtractFileExt(Name), ['.json', '.bin', '.safetensors', '.jinja',
+    csGGUFExtension]);
+end;
+
+// Refuses a .gguf file the chat engine could not load, before it is listed.
+procedure RequireReadableGGUF(const GGUFFile: string);
+var
+  Settings: TGGUFChatSettings;
+  Tokenizer: TNeuralHFTokenizer;
+  Problem: string;
+  TypePos: integer;
+begin
+  Problem := '';
+  Settings := Default(TGGUFChatSettings);
+  try
+    Settings := ReadGGUFChatSettings(GGUFFile);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do Problem := E.Message;
+  end;
+  for TypePos := 0 to High(Settings.MatrixGGMLTypes) do
+    Require(GGMLRowStreamable(Settings.MatrixGGMLTypes[TypePos]), Format(
+      'This GGUF file uses %s weights, which WebUI cannot read. Choose a' +
+      ' Q4_0, Q4_K_M, Q8_0 or F16 file.',
+      [GGMLTypeName(Settings.MatrixGGMLTypes[TypePos])]));
+  if Problem = '' then
+  begin
+    Tokenizer := TNeuralHFTokenizer.Create();
+    try
+      try
+        Tokenizer.LoadFromGGUF(GGUFFile);
+      except
+        on E: EOutOfMemory do raise;
+        on E: Exception do Problem := E.Message;
+      end;
+    finally
+      Tokenizer.Free;
+    end;
+  end;
+  // The engine's sentence names the file by its path on the server.
+  Require(Problem = '', Format('%s cannot be used: %s', [
+    ExtractFileName(GGUFFile), StringReplace(Problem,
+    ExtractFilePath(GGUFFile), '', [rfReplaceAll])]));
 end;
 
 function TWebUIFolderImports.RegisterModel(const Name, Folder, Id: string;
   Uploaded: boolean): TJSONObject;
 var
-  Item, Source: TJSONObject;
   Files: TJSONArray;
   Config: TJSONData;
-  Entry, Existing: TWebUICheckpointEntry;
-  Layout, FileName, Prefix, Destination, ConfigText, IndexText: string;
+  Layout, FileName, GGUFFile, Prefix, ConfigText, IndexText: string;
+  IsGGUF: boolean;
   Shards: neuralhfhub.TStringArray;
   Bytes: int64;
   FilePos: integer;
@@ -485,6 +532,23 @@ var
   end;
 begin
   Prefix := IncludeTrailingPathDelimiter(Folder);
+  IsGGUF := false;
+  try
+    IsGGUF := ResolvePretrainedGGUFFile(Folder, GGUFFile);
+  except
+    on EPretrainedImportError do Require(false, 'This folder has more than' +
+      ' one .gguf file. Choose a folder with one.');
+  end;
+  if IsGGUF then
+  begin
+    FileName := ExtractFileName(GGUFFile);
+    Require(IsModelFile(FileName), 'Rename the .gguf file: use only the' +
+      ' letters A to Z, digits, dots, underscores and hyphens.');
+    ModelFilePath(FileName);
+    RequireReadableGGUF(GGUFFile);
+    exit(PublishModel(Name, Folder, Id, TJSONArray.Create([FileName]),
+      HubLocalFileSize(GGUFFile), Uploaded));
+  end;
   ConfigText := Metadata(HubConfigFileName);
   try
     Config := GetJSON(ConfigText);
@@ -520,18 +584,14 @@ begin
     for FilePos := 0 to High(Shards) do ModelFilePath(Shards[FilePos]);
   end;
   Files := TJSONArray.Create;
-  Source := TJSONObject.Create(['repo', 'local/' + Id, 'files', Files]);
-  Item := TJSONObject.Create(['name', Trim(Name), 'task', 'chat',
-    'family', 'chat-engine', 'description', 'A chat model from a folder.',
-    'maker', 'Local', 'sources', TJSONArray.Create([Source]),
-    'added_by_user', true, 'added_ms', WebUIUnixMs()]);
   try
     Bytes := 0;
     Require(FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0, 'Cannot read model folder.');
     try
       repeat
         FileName := Info.Name;
-        if not IsModelFile(FileName) then continue;
+        if not IsModelFile(FileName) or
+          (ExtractFileExt(FileName) = csGGUFExtension) then continue;
         Require((Info.Attr and (faDirectory or faSymLink)) = 0, 'Choose ordinary model files.');
         if ExtractFileExt(FileName) = '.json' then Metadata(FileName, csMaxModelJSONMiB)
         else ModelFilePath(FileName);
@@ -543,6 +603,28 @@ begin
     finally
       FindClose(Info);
     end;
+  except
+    Files.Free;
+    raise;
+  end;
+  Result := PublishModel(Name, Folder, Id, Files, Bytes, Uploaded);
+end;
+
+function TWebUIFolderImports.PublishModel(const Name, Folder, Id: string;
+  Files: TJSONArray; Bytes: int64; Uploaded: boolean): TJSONObject;
+var
+  Item, Source: TJSONObject;
+  Entry, Existing: TWebUICheckpointEntry;
+  Destination: string;
+begin
+  Source := TJSONObject.Create(['repo', 'local/' + Id, 'files', Files]);
+  Item := TJSONObject.Create(['name', Trim(Name), 'task', 'chat',
+    'family', 'chat-engine', 'description', 'A chat model from a folder.',
+    'maker', 'Local', 'sources', TJSONArray.Create([Source]),
+    'added_by_user', true, 'added_ms', WebUIUnixMs()]);
+  try
+    Require(Bytes <= csWebUIMaxCatalogueBytes,
+      'The model exceeds the file or size limit.');
     Item.Add('size_bytes', TJSONInt64Number.Create(Bytes));
     if Uploaded then
     begin
@@ -649,6 +731,9 @@ begin
         Require(Manifest[FilePos] is TJSONObject, 'Invalid file entry.');
         Path := Manifest.Objects[FilePos].Get('name', '');
         Require(IsModelFile(Path) and (ModelNames.IndexOf(Path) < 0), 'Invalid or duplicate model file.');
+        Require((ExtractFileExt(Path) <> csGGUFExtension) or
+          (Manifest.Count = 1),
+          'Add a GGUF model as one .gguf file, without other files.');
         ModelNames.Add(Path);
       end;
     finally

@@ -464,8 +464,16 @@ and the weight index) is 400 `model_import_invalid`; `message` names the
 file. Loading checks the actual tensor
 and tokenizer contents. Select a folder without symbolic links.
 
+A folder without `config.json` that holds one `.gguf` file is a GGUF model.
+WebUI reads the file's metadata, tensor table and tokenizer before it lists
+the model. 400 `model_import_invalid` refuses more than one `.gguf` file, a
+part of a split model, a weight type the reader cannot decode, an unsupported
+`general.architecture`, and a damaged file; `message` gives the reason. In a
+folder with `config.json`, WebUI ignores `.gguf` files.
+
 To upload from a browser, send `{"name":"Local model","files":[{"name":"config.json","size":123},...]}`.
-List only root files with extensions `.json`, `.bin`, `.safetensors` or `.jinja`.
+List only root files with extensions `.json`, `.bin`, `.safetensors` or `.jinja`,
+or a single `.gguf` file and nothing else: `"files":[{"name":"model.gguf","size":123}]`.
 Use ASCII letters, digits, dot, underscore and hyphen, up to 240 characters for
 each file name, no leading dot. Include at most 4096 nonempty files. The
 reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
@@ -591,13 +599,15 @@ it again is unlikely to help."
 `{"now_ms", "model", "defaults": {"temperature", "top_p", "top_k", "min_p",
 "repetition_penalty", "frequency_penalty", "presence_penalty", "max_tokens"}}`:
 the values a reply of that chat model uses for the fields a request leaves
-out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
-flags, then the model's `generation_config.json`, then the built-in fallback
+out, resolved like `LoadModel` does (`ReadWebUIChatModelSettings`: the launch
+flags, then the model's `generation_config.json`, or the `general.sampling.*`
+metadata of a `.gguf` model, then the built-in fallback
 top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
 the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
 on the HTTP thread from the files; nothing is loaded. `"context_tokens"` is the
-model's context length as `LoadModel` sets it (`ChatContextTokens`): `--ctx`,
-else `max_position_embeddings` of `config.json`, at most 32768, which is also
+model's context length as `LoadModel` sets it: `--ctx`,
+else `max_position_embeddings` of `config.json` (`<architecture>.context_length`
+of a `.gguf` model), at most 32768, which is also
 the value when the file gives none. `"reasoning"` is true when
 the model's chat template (or `--format`) writes a `<think>...</think>`
 section before the answer. `"reasoning_in_prompt"` is true when the prompt

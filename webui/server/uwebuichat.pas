@@ -83,6 +83,13 @@ type
   end;
   TWebUIChatAttachments = array of TWebUIChatAttachment;
 
+  // What a chat model's files say before it is loaded, resolved as LoadModel
+  // resolves them (ReadWebUIChatModelSettings).
+  TWebUIChatModelSettings = record
+    Options: TChatOptions;    // launch options, the model's sampling and CtxLen
+    ChatTemplate: string;     // '' when the model has none, or under --format
+  end;
+
   // A loaded chat checkpoint: owns its engine.
   TWebUIChatCheckpoint = class(TWebUILoadedCheckpoint)
   public
@@ -231,21 +238,22 @@ function FindWebUIChatEntry(Catalogue: TWebUICheckpointCatalogue;
   Slot: TWebUICheckpointSlot; const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
   out Entry: TWebUICheckpointEntry): boolean;
-// The sampling fields of a request that a reply of the model in ModelDir
-// uses when the request leaves them out (LoadModel's resolution).
-function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONObject;
-// The context length in tokens of the model in ModelDir (LoadModel's resolution).
-function ChatContextTokens(const LaunchOptions: TChatOptions;
-  const ModelDir: string): integer;
-// True when the chat format of the model in ModelDir writes a reasoning
-// section ("<think>...</think>") before the answer.
-function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
-// True when the generation prompt of the model in ModelDir ends with an open
-// "<think>", so a reply starts inside its reasoning without the opening mark.
-function ChatPromptOpensReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
+// Reads the .gguf file of ModelDir when the engine would load it, else the
+// JSON files. A .gguf is parsed with its whole vocabulary: call it once.
+function ReadWebUIChatModelSettings(const LaunchOptions: TChatOptions;
+  const ModelDir: string): TWebUIChatModelSettings;
+// The sampling fields of a request that a reply of the model uses when the
+// request leaves them out.
+function ChatSamplingDefaultsJSON(
+  const Settings: TWebUIChatModelSettings): TJSONObject;
+// True when the chat format of the model writes a reasoning section
+// ("<think>...</think>") before the answer.
+function ChatFormatHasReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
+// True when the generation prompt of the model ends with an open "<think>", so
+// a reply starts inside its reasoning without the opening mark.
+function ChatPromptOpensReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
 // The text a completion request is about: the last user message of a chat
 // request, else the prompt; '' when there is none.
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -253,9 +261,9 @@ function ChatRequestTopic(RequestObject: TJSONObject): string;
 // engine's own test of its files (ReadChatAttachmentConfig).
 function ChatAttachmentKindsOnDisk(const ModelDir: string): TStringArray;
 // {"start", "end"}: the marks of a thinking block the chat format of the model
-// in ModelDir may write inside a reply (Gemma 4); null for other formats.
-function ChatReasoningMarksJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONData;
+// may write inside a reply (Gemma 4); null for other formats.
+function ChatReasoningMarksJSON(
+  const Settings: TWebUIChatModelSettings): TJSONData;
 // Replaces the image_upload / audio_upload parts by the data-less parts that
 // ParseRequestMessages turns into markers, listing the uploads in prompt order.
 function ReadUploadParts(RequestObject: TJSONObject;
@@ -342,71 +350,82 @@ begin
     Result := Local.Entry;
 end;
 
-function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONObject;
+function ReadWebUIChatModelSettings(const LaunchOptions: TChatOptions;
+  const ModelDir: string): TWebUIChatModelSettings;
 var
-  Opt: TChatOptions;
-  Cfg: TGenConfigDefaults;
+  GGUFFile, ConfigFile: string;
+  GGUFSettings: TGGUFChatSettings;
+  IgnoredCfg: TGenConfigDefaults;
+  ContextTokens: integer;
 begin
-  Opt := LaunchOptions;
-  Opt.ModelDir := ModelDir;
-  ApplyModelSamplingDefaults(Opt, Cfg);
+  Result.Options := LaunchOptions;
+  Result.Options.ModelDir := ModelDir;
+  Result.ChatTemplate := '';
+  if ResolvePretrainedGGUFFile(ModelDir, GGUFFile) then
+  begin
+    GGUFSettings := ReadGGUFChatSettings(GGUFFile);
+    ApplySamplingDefaults(Result.Options, GGUFSettings.GenCfg);
+    ContextTokens := GGUFSettings.ContextLength;
+    if LaunchOptions.FormatName = '' then
+      Result.ChatTemplate := GGUFSettings.ChatTemplate;
+  end
+  else
+  begin
+    ApplyModelSamplingDefaults(Result.Options, IgnoredCfg);
+    ContextTokens := ReadConfigInt(IncludeTrailingPathDelimiter(ModelDir) +
+      'config.json', 'max_position_embeddings', DefaultCtxCap);
+    ConfigFile := IncludeTrailingPathDelimiter(ModelDir) +
+      'tokenizer_config.json';
+    if (LaunchOptions.FormatName = '') and FileExists(ConfigFile) then
+      Result.ChatTemplate := LoadChatTemplateString(ConfigFile);
+  end;
+  if LaunchOptions.CtxLen > 0 then exit;
+  if (ContextTokens <= 0) or (ContextTokens > DefaultCtxCap) then
+    ContextTokens := DefaultCtxCap;
+  Result.Options.CtxLen := ContextTokens;
+end;
+
+function ChatSamplingDefaultsJSON(
+  const Settings: TWebUIChatModelSettings): TJSONObject;
+begin
   Result := TJSONObject.Create([
-    'temperature', Opt.Temperature,
-    'top_p', Opt.TopP,
-    'top_k', Opt.TopK,
-    'min_p', Opt.MinP,
-    'repetition_penalty', Opt.RepetitionPenalty,
-    'frequency_penalty', Opt.FrequencyPenalty,
-    'presence_penalty', Opt.PresencePenalty,
-    'max_tokens', Opt.MaxNewTokens]);
+    'temperature', Settings.Options.Temperature,
+    'top_p', Settings.Options.TopP,
+    'top_k', Settings.Options.TopK,
+    'min_p', Settings.Options.MinP,
+    'repetition_penalty', Settings.Options.RepetitionPenalty,
+    'frequency_penalty', Settings.Options.FrequencyPenalty,
+    'presence_penalty', Settings.Options.PresencePenalty,
+    'max_tokens', Settings.Options.MaxNewTokens]);
 end;
 
-function ChatContextTokens(const LaunchOptions: TChatOptions;
-  const ModelDir: string): integer;
+// The chat format TChatEngine.LoadModel picks: --format, else the one the
+// template shows, else ChatML.
+function ChatFormatOfModel(
+  const Settings: TWebUIChatModelSettings): TNeuralChatFormat;
 begin
-  Result := LaunchOptions.CtxLen;
-  if Result > 0 then exit;
-  Result := ReadConfigInt(IncludeTrailingPathDelimiter(ModelDir) +
-    'config.json', 'max_position_embeddings', DefaultCtxCap);
-  if (Result <= 0) or (Result > DefaultCtxCap) then Result := DefaultCtxCap;
+  if Settings.Options.FormatName <> '' then
+    exit(ChatFormatFromName(Settings.Options.FormatName));
+  Result := DetectChatFormat(Settings.ChatTemplate);
+  if Result = cfUnknown then Result := cfChatML;
 end;
 
-// The chat format TChatEngine.LoadModel picks for the model in ModelDir:
-// --format, else the one its template shows; cfUnknown when none.
-function ChatFormatOfModel(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TNeuralChatFormat;
-var
-  ConfigFile: string;
+function ChatFormatHasReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
 begin
-  Result := cfUnknown;
-  ConfigFile := IncludeTrailingPathDelimiter(ModelDir) + 'tokenizer_config.json';
-  if LaunchOptions.FormatName <> '' then
-    Result := ChatFormatFromName(LaunchOptions.FormatName)
-  else if FileExists(ConfigFile) then
-    Result := DetectChatFormatFromConfigFile(ConfigFile);
+  if Settings.Options.FormatName <> '' then
+    Result := FormatHasReasoningControl(ChatFormatOfModel(Settings))
+  else Result := Pos('</think>', Settings.ChatTemplate) > 0;
 end;
 
-function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
-var
-  ConfigFile: string;
-begin
-  if LaunchOptions.FormatName <> '' then
-    exit(FormatHasReasoningControl(ChatFormatOfModel(LaunchOptions, ModelDir)));
-  ConfigFile := IncludeTrailingPathDelimiter(ModelDir) + 'tokenizer_config.json';
-  Result := FileExists(ConfigFile) and
-    (Pos('</think>', LoadChatTemplateString(ConfigFile)) > 0);
-end;
-
-function ChatPromptOpensReasoning(const LaunchOptions: TChatOptions;
-  const ModelDir: string): boolean;
+function ChatPromptOpensReasoning(
+  const Settings: TWebUIChatModelSettings): boolean;
 var
   ChatFormat: TNeuralChatFormat;
 begin
-  ChatFormat := ChatFormatOfModel(LaunchOptions, ModelDir);
+  ChatFormat := ChatFormatOfModel(Settings);
   Result := (ChatFormat in [cfQwen3_5, cfQwen3_8]) and
-    (ResolveReasoningEffort(ChatFormat, LaunchOptions.ReasoningEffort) <> reOff);
+    (ResolveReasoningEffort(ChatFormat, Settings.Options.ReasoningEffort) <> reOff);
 end;
 
 function ChatRequestTopic(RequestObject: TJSONObject): string;
@@ -456,10 +475,10 @@ begin
     Result := Concat(Result, [csWebUIAttachmentKindNames[wukAudio]]);
 end;
 
-function ChatReasoningMarksJSON(const LaunchOptions: TChatOptions;
-  const ModelDir: string): TJSONData;
+function ChatReasoningMarksJSON(
+  const Settings: TWebUIChatModelSettings): TJSONData;
 begin
-  if ChatFormatOfModel(LaunchOptions, ModelDir) = cfGemma4 then
+  if ChatFormatOfModel(Settings) = cfGemma4 then
     Result := TJSONObject.Create(['start', csGemma4ThinkingStart,
       'end', csGemma4ThinkingEnd])
   else Result := TJSONNull.Create();
@@ -1359,6 +1378,7 @@ procedure TWebUIChatFeature.HandleDefaults(ARequest: TFPHTTPConnectionRequest;
 var
   Entry: TWebUICheckpointEntry;
   ModelId: string;
+  Settings: TWebUIChatModelSettings;
   Reply: TJSONObject;
   Kinds: TStringArray;
 begin
@@ -1372,16 +1392,12 @@ begin
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
   try
-    Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
-      Entry.SnapshotDir(0)));
-    Reply.Add('context_tokens', ChatContextTokens(LaunchOptions(),
-      Entry.SnapshotDir(0)));
-    Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
-      Entry.SnapshotDir(0)));
-    Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(LaunchOptions(),
-      Entry.SnapshotDir(0)));
-    Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
-      Entry.SnapshotDir(0)));
+    Settings := ReadWebUIChatModelSettings(LaunchOptions(), Entry.SnapshotDir(0));
+    Reply.Add('defaults', ChatSamplingDefaultsJSON(Settings));
+    Reply.Add('context_tokens', Settings.Options.CtxLen);
+    Reply.Add('reasoning', ChatFormatHasReasoning(Settings));
+    Reply.Add('reasoning_in_prompt', ChatPromptOpensReasoning(Settings));
+    Reply.Add('reasoning_marks', ChatReasoningMarksJSON(Settings));
     Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
     Reply.Add('attachments', StringArrayJSON(Kinds));
     if Length(Kinds) > 0 then

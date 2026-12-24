@@ -409,6 +409,11 @@ A downloaded or imported model is data from someone else.
   it lists the model.
 - **SafeTensors headers.** The reader refuses a header above 100,000,000
   bytes and a tensor shape with more elements than the data section can hold.
+- **GGUF headers.** `TNNetGGUFReader` refuses a count of metadata pairs,
+  tensors or array elements that the rest of the file cannot hold, before it
+  allocates memory for them, and tensor shapes and offsets that overflow.
+  `CreateLlamaGGUFReader` compares the layer count and the widths in the
+  metadata with the stored tensors before a network is built from them.
 
 ## Trained classifiers
 
