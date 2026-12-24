@@ -3800,6 +3800,10 @@ begin
       (Pos('--folder', Session.Content(0)) = 0), 'the prompt explains the messages');
     Check((Pos('ncmsg start', Session.Content(0)) = 0) and
       (Pos('do not reach you', Session.Content(0)) > 0), 'prompt without members');
+    Check(Pos('ncmsg wait --timeout 60<', Session.Content(0)) > 0, 'the wait shown');
+    Session.FLoop.CommandTimeoutSeconds := 45;
+    Check(Pos('ncmsg wait --timeout 22<', Session.Content(0)) > 0,
+      'the wait shown ends below the time limit');
     {$IFDEF LINUX}
     Settings.MaxGroupMembers := 3;
     Settings.IsListener := true;

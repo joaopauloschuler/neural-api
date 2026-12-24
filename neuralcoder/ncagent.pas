@@ -310,7 +310,8 @@ end;
 procedure TNCAgentLoop.UpdateSystemPrompt();
 begin
   FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
-    FCommandTimeoutSeconds, FProgramNotes, MessageNotes(FMessageSettings));
+    FCommandTimeoutSeconds, FProgramNotes,
+    MessageNotes(FMessageSettings, FCommandTimeoutSeconds));
 end;
 
 procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);

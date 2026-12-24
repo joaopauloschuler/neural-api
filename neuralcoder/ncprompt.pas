@@ -111,7 +111,9 @@ function HasDisplay(): boolean;
 // The part of the system prompt on Tools and on known programs found on PATH.
 function ProgramNotes(const Tools: TNCTools): string;
 // The part of the system prompt on messages, '' when they are off.
-function MessageNotes(const Settings: TNCMessageSettings): string;
+// TimeoutSeconds is the time limit of a command block, here and below.
+function MessageNotes(const Settings: TNCMessageSettings;
+  TimeoutSeconds: integer): string;
 // ExtraInstructions, Programs (a result of ProgramNotes) and Messages (one of
 // MessageNotes) may be empty.
 function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
@@ -121,7 +123,7 @@ function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
 implementation
 
 uses
-  SysUtils, nccommand, nctags;
+  SysUtils, Math, nccommand, nctags;
 
 const
   // The summary prompt of bpsa without its knowledge store, for shell commands.
@@ -388,7 +390,10 @@ begin
     'commands ends ncmsg start, ncmsg status shows which agents came up.' + LineEnding;
 end;
 
-function MessageNotes(const Settings: TNCMessageSettings): string;
+function MessageNotes(const Settings: TNCMessageSettings;
+  TimeoutSeconds: integer): string;
+const
+  csMaxWaitSeconds = 60;
 var
   Folder: TNCMessageFolder;
 begin
@@ -399,7 +404,8 @@ begin
     '<runcode>ncmsg send --to AGENT "text"</runcode> sends a message; --to all reaches all' + LineEnding +
     '<runcode>cat FILE | ncmsg send --to AGENT</runcode> sends the text of a file' + LineEnding +
     '<runcode>ncmsg new</runcode> prints the messages you have not read' + LineEnding +
-    '<runcode>ncmsg wait --timeout 60</runcode> the same, but first waits until one' + LineEnding +
+    '<runcode>ncmsg wait --timeout ' + IntToStr(Max(1, Min(csMaxWaitSeconds,
+    TimeoutSeconds div 2))) + '</runcode> the same, but first waits until one' + LineEnding +
     'arrives; exit code 3: none arrived in that time' + LineEnding;
   if Length(Settings.Folders) > 1 then
   begin
