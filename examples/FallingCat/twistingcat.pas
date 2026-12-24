@@ -677,7 +677,7 @@ end;
 // One generation. Level 0 to 1: how far from "feet down" the falls begin, up to upside down. They are always tipped to the same
 // side, so the cat learns to turn one way round.
 procedure TTraining.Generation(Level, Sigma, LearningRate: double);
-var i, k, Rank: integer; g: double; Gradient: array[0..WEIGHTS - 1] of double; Order: array[0..2 * PAIRS - 1] of integer;
+var i, k, Rank: integer; g: double; Gradient: array[0..WEIGHTS - 1] of double;
 begin
   for i := 0 to CLASS_SIZE - 1 do
     if Odd(i) then RandomDrop(FStart[i], Level * Pi) else RandomDrop(FStart[i], Level * Pi * Random);
@@ -737,7 +737,7 @@ end;
 // Per kilogram. The edge carries the toast with a force Normal across it and Along along it, at most Friction * Normal.
 procedure Step(var T: TToast);
 const Inertia = (SLICE * SLICE + THICK * THICK) / 12; K = THICK / 2;
-var S, C, Edge, Normal, Force, Spin, Rub: double;
+var S, C, Edge, Normal, Force, Spin: double;
 begin
   SinCos(T.Angle, S, C); Normal := 0; Spin := 0;
   T.Time := T.Time + TOAST_STEP;
@@ -753,10 +753,9 @@ begin
     end;
     if T.Slips then
     begin
-      Rub := T.Friction; if T.Slide < 0 then Rub := -Rub;
-      Spin := (T.Overhang + K * Rub) * (GRAVITY * C - 2 * T.Slide * T.Turning - K * Sqr(T.Turning)) / (Inertia + T.Overhang * (T.Overhang + K * Rub));
+      Spin := (T.Overhang + K * T.Friction) * (GRAVITY * C - 2 * T.Slide * T.Turning - K * Sqr(T.Turning)) / (Inertia + T.Overhang * (T.Overhang + K * T.Friction));
       Normal := GRAVITY * C - T.Overhang * Spin - 2 * T.Slide * T.Turning - K * Sqr(T.Turning);
-      T.Slide := T.Slide + TOAST_STEP * (GRAVITY * S - Rub * Normal - K * Spin + T.Overhang * Sqr(T.Turning));
+      T.Slide := T.Slide + TOAST_STEP * (GRAVITY * S - T.Friction * Normal - K * Spin + T.Overhang * Sqr(T.Turning));
       if T.Slide <= 0 then begin T.Slide := 0; T.Slips := false; end;
     end;
     T.Turning := T.Turning + TOAST_STEP * Spin; T.Angle := T.Angle + TOAST_STEP * T.Turning; T.Overhang := T.Overhang + TOAST_STEP * T.Slide;
