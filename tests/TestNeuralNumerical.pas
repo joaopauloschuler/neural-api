@@ -653,6 +653,10 @@ type
     // ulp, codes within one step, and codes exactly equal on rows built to
     // stress the quantizer - all zeros, one outlier, flat, exact midpoints.
     procedure FusedSDPAInt8AppendOpenCLParity;
+    // The int8 append kernel on K and V rows whose maximum is zero, denormal or
+    // too small for a normal scale: unit scale, zero codes and no PoCL trap; a
+    // row just above that limit is coded as on the host.
+    procedure FusedSDPAInt8AppendTinyRowsOpenCL;
     // CachedForwardNonCausal flash vs the CPU: head dims 5 to 260, GQA,
     // windows, soft-cap, ragged tiles, the int8 cache, and host-path cases.
     procedure FusedSDPANonCausalOpenCLParity;
@@ -97637,6 +97641,92 @@ begin
   AssertEquals('the built rows must quantize identically', 0, ExactDiff);
   AssertTrue('no code may differ by more than one step, saw ' +
     IntToStr(MaxCodeDiff), MaxCodeDiff <= 1);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.FusedSDPAInt8AppendTinyRowsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Dk under csMinAvxSize: the host quantizes with its scalar code.
+  Dk = 6; StepCnt = 4; UncodedStepCnt = 3;
+  cRowMax: array[0..StepCnt - 1] of TNeuralFloat = (0, 1e-39, 2e-37, 2e-36);
+  cPattern: array[0..Dk - 1] of TNeuralFloat = (0, 0.25, -0.4, 1, -1, 0.7);
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  NN: TNNet;
+  Attn: TNNetFusedSDPA;
+  StepIn: TNNetVolume;
+  Codes: array[0..1] of TNNetVolumeQuant8;
+  HostCodes: array[0..Dk - 1] of ShortInt;
+  Part, StepPos, D, CacheLen, SinkCnt, Window: integer;
+  RowName: string;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NN := TNNet.Create();
+  StepIn := TNNetVolume.Create(1, 1, 3 * Dk);
+  Codes[0] := TNNetVolumeQuant8.Create();
+  Codes[1] := TNNetVolumeQuant8.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, 3 * Dk, 1));
+    Attn := TNNetFusedSDPA.Create({QHeads=}1, {KVHeads=}1, Dk, True, 0, 0);
+    NN.AddLayer(Attn);
+    NN.SetTrainable(False, False);
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Attn.BeginIncrementalDecode(StepCnt, {pInt8KV=}True);
+    for StepPos := 0 to StepCnt - 1 do
+    begin
+      for D := 0 to Dk - 1 do
+      begin
+        StepIn[0, 0, D] := cPattern[D];
+        StepIn[0, 0, Dk + D] := cPattern[D] * cRowMax[StepPos];
+        StepIn[0, 0, 2 * Dk + D] := cPattern[D] * cRowMax[StepPos];
+      end;
+      NN.Compute(StepIn);
+    end;
+    AssertEquals('every append must have run on OpenCL', StepCnt,
+      Attn.ForwardGPUCnt);
+    Attn.CaptureCacheStateInt8(Codes[0], Codes[1], CacheLen, SinkCnt, Window);
+    AssertEquals('cached rows', StepCnt, CacheLen);
+    // StepIn still holds the last step's rows.
+    TNNetVolume.QuantizeInt8(TNeuralInt8ArrPtr(@HostCodes[0]),
+      TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk, cRowMax[StepCnt - 1]);
+    for Part := 0 to 1 do
+      for StepPos := 0 to StepCnt - 1 do
+      begin
+        RowName := 'part ' + IntToStr(Part) + ' row maximum ' +
+          FloatToStr(cRowMax[StepPos]);
+        if StepPos < UncodedStepCnt then
+          AssertEquals(RowName + ' scale', 1.0,
+            Codes[Part].ScalePtr^[StepPos], 0.0)
+        else
+          AssertEquals(RowName + ' scale / host scale', 1.0,
+            Codes[Part].ScalePtr^[StepPos] / (cRowMax[StepPos] / 127), 1e-6);
+        for D := 0 to Dk - 1 do
+          if StepPos < UncodedStepCnt then
+            AssertEquals(RowName + ' code ' + IntToStr(D), 0,
+              Codes[Part].DataPtr^[StepPos * Dk + D])
+          else
+            AssertTrue(RowName + ' code ' + IntToStr(D) + ' = ' +
+              IntToStr(Codes[Part].DataPtr^[StepPos * Dk + D]) + ', host ' +
+              IntToStr(HostCodes[D]),
+              Abs(Codes[Part].DataPtr^[StepPos * Dk + D] - HostCodes[D]) <= 1);
+      end;
+    Attn.EndIncrementalDecode();
+  finally
+    Codes[1].Free;
+    Codes[0].Free;
+    StepIn.Free;
+    NN.Free;
+  end;
 end;
 {$ELSE}
 begin

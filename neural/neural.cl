@@ -7793,14 +7793,17 @@ __kernel void cai_sam_window_merge(
 // Three deliberate choices:
 //   - rint, not round: OpenCL's round is half-away-from-zero while FPC's Round
 //     is half-to-even, and rint is half-to-even under the default rounding mode.
-//   - multiply by 1/maxabs FIRST and by 127 second, like TNNetVolume.QuantizeInt8:
-//     forming 127/maxabs overflows single precision for a tiny row.
-//   - a denormal row maximum (below MinSingle) emits zero codes and unit scale.
-//     The host scales in double there; a kernel cannot, and the values involved
-//     are below 1e-38.
+//   - a row maximum below CAI_INT8_MIN_ROW_MAX emits zero codes and unit scale:
+//     its scale would be denormal, which devices may flush to zero, and
+//     127/maxabs may overflow. The host still codes such a row; the values
+//     involved are below 2e-36.
+//   - the reciprocal is taken of SafeMax, never of a zero or tiny maximum: the
+//     compiler evaluates it for unusable rows too, where PoCL would trap, and
+//     relaxed math merges it with the 127 whatever the order written here.
 // Finiteness is tested on the bit pattern rather than with isnan, because
 // -cl-fast-relaxed-math implies -cl-finite-math-only and may fold isnan away.
 // FScratch is LocalSize floats. Coded by Claude (AI).
+#define CAI_INT8_MIN_ROW_MAX (128.0f * FLT_MIN)
 __kernel void cai_sdpa_append_kv_int8
 (
   const int FKVHeads,
@@ -7853,9 +7856,10 @@ __kernel void cai_sdpa_append_kv_int8
     const float MaxAbs = FScratch[0];
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    const int Usable = (as_uint(MaxAbs) >= 0x00800000u);
+    const int Usable = (MaxAbs >= CAI_INT8_MIN_ROW_MAX);
+    const float SafeMax = fmax(MaxAbs, CAI_INT8_MIN_ROW_MAX);
     const float RowScale = Usable ? (MaxAbs / 127.0f) : 1.0f;
-    const float Recip = Usable ? (1.0f / MaxAbs) : 0.0f;
+    const float Recip = Usable ? (1.0f / SafeMax) : 0.0f;
     if (lid == 0) scales[slot] = RowScale;
     for (d = lid; d < FDk; d += lsize)
     {
