@@ -18404,6 +18404,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         csWebUIRtDetrConfigFile + ' ' + csWebUIRtDetrWeightsFile),
         'detect: webui/catalogue recommends RT-DETR R18 (the two files the' +
         ' loader reads, at a pinned revision)');
+      Entry := DefaultCatalogue.FindById('owlvit-base-patch32');
+      Check((Entry <> nil) and (Entry.Family = csWebUIOwlViTFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 614573331) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'google/owlvit-base-patch32') and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = 'model.safetensors' +
+        ' config.json vocab.json merges.txt preprocessor_config.json'),
+        'detect: webui/catalogue lists OWL-ViT, not recommended (family' +
+        ' owlvit, the five files the loader reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;

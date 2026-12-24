@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "owlvit",
+  "name": "OWL-ViT",
+  "maker": "Google",
+  "task": "detect",
+  "family": "owlvit",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "owlvit-base-patch32",
+      "variant": "Base",
+      "name": "OWL-ViT",
+      "description": "Finds what you name in a few English words, for example: bicycle, traffic light. It is less certain than RT-DETR and can mark things that only look similar.",
+      "recommended": false,
+      "size_bytes": 614573331,
+      "ram_bytes": 1300000000,
+      "sources": [
+        {"repo": "google/owlvit-base-patch32", "revision": "cbc355fb364588351c5d51c7f74465e8e7ec6f72", "files": ["model.safetensors", "config.json", "vocab.json", "merges.txt", "preprocessor_config.json"]}
+      ]
+    }
+  ]
+}

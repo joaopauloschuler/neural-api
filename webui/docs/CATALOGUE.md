@@ -291,6 +291,12 @@ page states the Apache 2.0 licence. The entry pins the commit
 603,049,496 bytes and the SHA-256
 `d00ca85d6b859f9d07b7cfb8ef26fe9771cb275b34c9368f2ecf603139307f55`.
 
+`owlvit-base-patch32` (Find Objects) comes from `google/owlvit-base-patch32`, whose
+page states the Apache 2.0 licence. The entry pins the commit
+`cbc355fb364588351c5d51c7f74465e8e7ec6f72`; its `model.safetensors` has
+612,983,940 bytes and the SHA-256
+`4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b`.
+
 `big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
 weights whose page states no licence; the original LaMa project is Apache 2.0. The
 entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
@@ -358,6 +364,7 @@ for memory. Where the two image numbers come from:
 | `rtdetr-r18vd` | 1900000000 | The peak RSS of `examples/ObjectDetection --rtdetr` on this checkpoint at its 640 × 640 input, 1.86 GB (CPU). Every picture is resized to that input |
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
 | `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
+| `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

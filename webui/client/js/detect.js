@@ -1,6 +1,7 @@
 /*
  * detect.js -- the Find Objects screen on the shared picture screen (picture-screen.js):
- * POST /api/detect marks the things it knows in the chosen picture; "detections" of the
+ * POST /api/detect marks the things the model knows, or what #detect-words names for a model
+ * with "takes_words", in the chosen picture; "detections" of the
  * result's info fills the counts and the list below it. "Hide selected" covers the ticked
  * objects in the unmarked input (POST /api/detect/hide, no model needed): a new result whose
  * info has "hidden" and no "detections". "Erase…" opens Erase with that input and the ticked
@@ -15,11 +16,46 @@
 
   var OBJECTS_MAX = 100;          // the most objects the server returns
   var OUTPUT_NAME = 'Image from Find Objects';
+  var store = webui.checkpoints;
   var slider = byId('detect-confidence');
+  var wordsInput = byId('detect-words');
+  var chosenEntry = null;         // the model of the last webui:checkpoint, with its limits
+  var confidences = {};           // model id -> the percentage the user chose for it
+  var sharedConfidence;           // the percentage stored before each model had its own: the recommended model's
+
+  // The user's percentage for the model, else the default of its range.
+  function confidenceOf(entry) {
+    var range = entry.limits.min_confidence;
+    var chosen = Object.prototype.hasOwnProperty.call(confidences, entry.id) ? confidences[entry.id]
+      : entry.recommended ? sharedConfidence : undefined;
+    return chosen >= range.min && chosen <= range.max ? chosen : range.default;
+  }
 
   function showConfidence() {
-    byId('detect-confidence-value').textContent = slider.value + '%';
+    webui.setTextIfChanged(byId('detect-confidence-value'), slider.value + '%');
     slider.setAttribute('aria-valuetext', slider.value + '%');
+  }
+
+  // The browser cuts the value to the range, so the range comes first.
+  function showSlider() {
+    var range = chosenEntry.limits.min_confidence;
+    slider.min = range.min;
+    slider.max = range.max;
+    slider.step = range.step;
+    slider.value = confidenceOf(chosenEntry);
+    showConfidence();
+  }
+
+  function modelNote(entry) {
+    return entry.takes_words ? 'Finds what you name. It can also mark something that only looks similar.'
+      : 'Finds 80 kinds of everyday things, for example people, cats and cars.' +
+        store.pointerTo('detect', 'To find other things', function (candidate) {
+          return candidate.takes_words;
+        });
+  }
+
+  function takesWords() {
+    return Boolean(chosenEntry && chosenEntry.takes_words);
   }
 
   function detectionsOf(output) {
@@ -37,6 +73,21 @@
     }).map(function (entry) {
       return entry[0] + ' × ' + entry[1];
     }).join(', ');
+  }
+
+  function nothingFoundText(output) {
+    var words = (output.settings || {}).words;
+    return words ? 'Nothing found for "' + words + '".' : 'No objects found.';
+  }
+
+  // What to try after an empty result; the lowest percentage is that of the model which made it.
+  function nextTryText(output) {
+    var settings = output.settings || {};
+    var entry = store.find((output.checkpoint || {}).id);
+    var range = entry && entry.limits && entry.limits.min_confidence;
+    var canLower = Boolean(range) && settings.min_confidence > range.min;
+    return settings.words ? (canLower ? ' Try a lower percentage, or other words.' : ' Try other words.')
+      : canLower ? ' Try a lower percentage.' : '';
   }
 
   // The objects covered in a result of "Hide selected"; null for a marked result.
@@ -113,6 +164,21 @@
     return item;
   }
 
+  // Also after each change of the store, which brings the limits of the result's model.
+  function showCounts() {
+    if (!shownOutput) {
+      return;
+    }
+    var hidden = hiddenOf(shownOutput);
+    var detections = detectionsOf(shownOutput);
+    var maker = store.find((shownOutput.checkpoint || {}).id);
+    if (!hidden && !detections.length && maker) {
+      store.fetchDetails(maker.id).catch(function () {});
+    }
+    webui.setTextIfChanged(byId('detect-counts'), hidden ? 'Hidden: ' + countsText(hidden) + '.'
+      : detections.length ? countsText(detections) : nothingFoundText(shownOutput) + nextTryText(shownOutput));
+  }
+
   // Called often for the same result, whose ticks and focus stay.
   function renderAnswer(output) {
     if (shownOutput && shownOutput.id === output.id) {
@@ -122,10 +188,7 @@
     var hidden = hiddenOf(output);
     var detections = detectionsOf(output);
     var canChoose = detections.length > 0 && Boolean(output.input_url);
-    var canLower = (output.settings || {}).min_confidence > Number(slider.min);
-    webui.setTextIfChanged(byId('detect-counts'), hidden ? 'Hidden: ' + countsText(hidden) + '.'
-      : detections.length ? countsText(detections)
-      : 'No objects found.' + (canLower ? ' Try a lower percentage.' : ''));
+    showCounts();
     byId('detect-check-note').hidden = !hidden;
     if (hidden) {
       pictureScreen.compareView.showWholeResult();
@@ -216,7 +279,12 @@
     });
   }
 
-  slider.addEventListener('input', showConfidence);
+  slider.addEventListener('input', function () {
+    if (chosenEntry) {
+      confidences[chosenEntry.id] = Number(slider.value);
+    }
+    showConfidence();
+  });
   showConfidence();
 
   list.addEventListener('change', showSelection);
@@ -247,17 +315,32 @@
     hasAgainAction: false,
     canMakeSmaller: true,
     canCrop: true,
+    showsModelName: true,
+    // The words stay typed while a model without words is chosen, but are not sent.
     requestFields: function () {
-      return { min_confidence: Number(slider.value) };
+      var fields = { min_confidence: Number(slider.value) };
+      if (takesWords()) {
+        fields.words = wordsInput.value.trim();
+      }
+      return fields;
     },
+    formProblem: function () {
+      return takesWords() && !/[^\s,]/.test(wordsInput.value) ? 'Type what to find.' : '';
+    },
+    // "confidence" is read only for the recommended model without a percentage of its own.
     readForm: function () {
-      return { confidence: Number(slider.value) };
+      return { confidences: confidences, confidence: sharedConfidence, words: wordsInput.value };
     },
     writeForm: function (values) {
-      if (values.confidence >= Number(slider.min) && values.confidence <= Number(slider.max)) {
-        slider.value = values.confidence;
-        showConfidence();
+      confidences = Object.assign({}, values.confidences);
+      sharedConfidence = values.confidence;
+      wordsInput.value = typeof values.words === 'string' ? values.words : '';
+      if (chosenEntry) {
+        showSlider();
       }
+    },
+    detailWords: function (output) {
+      return (output.settings || {}).words;
     },
     renderAnswer: renderAnswer,
     words: {
@@ -274,7 +357,8 @@
           return (hidden.length === 1 ? '1 object was' : hidden.length + ' objects were') +
             ' hidden. Check the picture before you share it.';
         }
-        return detections.length ? 'Objects found: ' + countsText(detections) + '.' : 'No objects found.';
+        return detections.length ? 'Objects found: ' + countsText(detections) + '.'
+          : nothingFoundText(job.result.output);
       },
       deleteTitle: 'Delete this image?',
       resultNoun: 'The image',
@@ -284,4 +368,16 @@
       outputName: OUTPUT_NAME
     }
   });
+
+  byId('screen-detect').addEventListener('webui:checkpoint', function (event) {
+    var entry = event.detail.entry;
+    if (entry) {
+      chosenEntry = entry;
+      webui.setTextIfChanged(byId('detect-note'), modelNote(entry));
+      byId('detect-words-field').hidden = !takesWords();
+      showSlider();
+      pictureScreen.taskScreen.validate();
+    }
+  });
+  store.subscribe(showCounts);
 })();

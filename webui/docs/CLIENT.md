@@ -130,6 +130,7 @@ catalogue entry, in catalogue order:
 | `.pin(task, id, onChoose)` | This page's model of the task, whatever is remembered or another tab chooses; `null` ends it. The model choice then calls `onChoose(id)`, when given, in place of `select` |
 | `.videoEntry(task)` | The model of the task's Video mode among those with `takes_video`: of those on disk the remembered, the recommended or the first one; else the one downloading; else the one to download |
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
+| `.pointerTo(task, purpose, isWanted)` | " <purpose>, choose <name> under Model." for the task's first model for which `isWanted(entry)` is true ("in More models." when it is not on disk, "in Models." while the task has none there), or `''` without such a model. The notes of Cut Out and Find Objects end with it |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
@@ -139,7 +140,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 The store renders the Home tiles and the model choice
-`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe, Cut Out and
+`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe, Cut Out, Find Objects and
 Classify. See [`DESIGN.md`](../DESIGN.md) for the order and layout.
 Classify links to “All trained models” on Train. The other choices link to
 “More models” on Models. The store also renders
@@ -1464,7 +1465,13 @@ A saved file is named "photo-blurred.png".
 
 Find Objects (`client/js/detect.js`, [`DESIGN.md`](../DESIGN.md) "Find Objects")
 is a picture screen (above) that posts `min_confidence`, the percentage of its
-slider, to `POST /api/detect` and keeps that value in the browser. `renderAnswer`
+slider, to `POST /api/detect`. With a `takes_words` model the field `#detect-words` shows
+and `requestFields` sends it as `words`, as on Cut Out. The slider takes its range and
+first value from `limits.min_confidence` of the chosen model; `confidences` keeps the user's
+percentage by model id, in the browser too. An empty result can advise a lower percentage,
+so `showCounts` reads the limits of the model that made it (`fetchDetails`), not of the chosen one.
+
+`renderAnswer`
 fills the counts and the list from `info.detections`, whose labels (and those of
 `info.hidden`) `webui.taskScreen.outputSearchText` adds to the words a search finds a
 result by. A saved file is named "photo-objects.png".

@@ -2291,10 +2291,26 @@
               </div>
               <ul class="picture-several-list" id="detect-several-list" tabindex="0" aria-labelledby="detect-several-heading"></ul>
             </div>
+            <div class="mb-3 checkpoint-choice" id="detect-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="detect-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/detect">More models</a>
+              </div>
+              <select class="form-select" id="detect-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+            <div class="mb-3" id="detect-words-field" hidden>
+              <label class="form-label" for="detect-words">What to find</label>
+              <input type="text" class="form-control" id="detect-words" maxlength="200" autocomplete="off" aria-describedby="detect-words-hint detect-submit-reason">
+              <div class="form-text" id="detect-words-hint">In English, separated by commas, for example: bicycle, traffic light</div>
+            </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="detect-confidence"><span>Show objects at least this certain</span><output id="detect-confidence-value" for="detect-confidence">50%</output></label>
               <input type="range" class="form-range" id="detect-confidence" min="10" max="90" step="5" value="50" autocomplete="off">
             </div>
+            <div class="alert alert-warning memory-warning" id="detect-memory-warning" hidden></div>
+            <p class="swap-note" id="detect-swap-note" hidden></p>
             <p class="file-choice-status" id="detect-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="detect-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="detect-submit-reason">
               <svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> <span data-field="label">Find objects</span>
