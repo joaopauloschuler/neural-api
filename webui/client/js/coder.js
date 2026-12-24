@@ -30,16 +30,20 @@
   // page aligns them.
   var DIFF_CELLS_MAX = 4000000;
   var CONTEXT_LINES = 3;       // unchanged lines shown beside a change
-  var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile)(\s[^>\n]*)?>/gi;
+  var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile|replaceinfile)(\s[^>\n]*)?>/gi;
+  // csPreviousAnswerTag of neuralcoder/ncprompt.pas: the model confirms that its reply
+  // before was the answer.
+  var CONFIRMATION = '<previous_reply_is_final_answer/>';
   var BACKTICK = '\x60';
-  var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file' };
-  var APPROVE_LABELS = { runcode: 'Run', savetofile: 'Save file', appendtofile: 'Append' };
+  var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file', replaceinfile: 'Change file' };
+  var APPROVE_LABELS = { runcode: 'Run', savetofile: 'Save file', appendtofile: 'Append', replaceinfile: 'Save file' };
   // Why a save shows no comparison (old_text_problem).
   var NO_COMPARISON_TEXTS = {
     too_large: 'No comparison: the existing file is larger than 128 KB.',
     not_text: 'No comparison: the existing file is not UTF-8 text.',
     unreadable: 'No comparison: the program could not read the existing file.'
   };
+  var DIFF_CLASSES = { '-': 'coder-line-removed', '+': 'coder-line-added' };
   var ENDED_TEXTS = {
     step_limit: 'The task ended at the step limit. Send a message to go on.',
     context_full: 'This conversation is longer than the model can read. Press New task to start again.',
@@ -64,7 +68,8 @@
   var session = null;          // of the events shown; null before the first reply
   var lastNumber = 0;
   var snapshot = null;         // the last GET /api/coder, without its events
-  var reply = null;            // the newest reply of the turn: {step, text, shown, isOpen, isActing, element}
+  var reply = null;            // the newest reply of the turn: {step, text, shown, isOpen, isActing, isAnswer, element}
+  var previousReply = null;    // the one before it in this turn
   var card = null;             // the card without a result yet: {tag, approvalId, element}
   var rejectedTag = '';        // of the card this turn rejected or stopped
   var isStuckToEnd = true;
@@ -287,9 +292,16 @@
     return blocks;
   }
 
+  // Whether text is CONFIRMATION, or while the reply still grows its start.
+  function isConfirmation(text, isGrowing) {
+    var line = text.replace(/\s+/g, '');
+    return line === CONFIRMATION || (isGrowing && line !== '' && CONFIRMATION.startsWith(line));
+  }
+
   // {reasoning, text}: a leading <think> section apart, and without the blocks
   // that a card or the answer shows, or may still show while the program works on
-  // this reply. A block that nothing showed in the end stays in the text.
+  // this reply. A block that nothing showed in the end stays in the text. A
+  // CONFIRMATION, and the reply that it made the answer, have no text.
   function splitReply(item) {
     var text = withPlainLineEnds(item.text);
     var reasoning = '';
@@ -299,50 +311,59 @@
       reasoning = text.slice(opening[0].length, closePos < 0 ? text.length : closePos).trim();
       text = closePos < 0 ? '' : text.slice(closePos + '</think>'.length);
     }
+    if (item.isAnswer || isConfirmation(text, item.isOpen)) {
+      return { reasoning: reasoning, text: '' };
+    }
     var shown = item.shown.slice();
     var rest = '';
     var position = 0;
     replyBlocks(text).forEach(function (block) {
       var shownPos = shown.findIndex(function (other) {
-        return other.tag === block.tag && withPlainLineEnds(other.content).trim() === block.content.trim();
+        // The card of a replaceinfile shows lines of the file, not the block; the program
+        // takes these blocks in their order.
+        return other.tag === block.tag && (block.tag === 'replaceinfile' ||
+          withPlainLineEnds(other.content).trim() === block.content.trim());
       });
       if (shownPos >= 0) {
         shown.splice(shownPos, 1);
       }
-      if (shownPos >= 0 || item.isActing) {
+      if (shownPos >= 0 || item.isActing || isConfirmation(block.content, item.isOpen)) {
         rest += text.slice(position, block.start) + '\n\n';
         position = block.end;
       }
     });
     rest += text.slice(position);
+    // One beside other text did not count, and says nothing to the user.
+    rest = rest.split(CONFIRMATION).join('');
     return { reasoning: reasoning, text: rest.replace(/\n{3,}/g, '\n\n').trim() };
   }
 
-  function renderReply() {
-    var parts = splitReply(reply);
-    reply.element.setAttribute('data-state', reply.isOpen ? 'streaming' : 'done');
-    webui.field(reply.element, 'reasoning-block').hidden = !parts.reasoning;
-    setMarkedText(webui.field(reply.element, 'reasoning'), parts.reasoning);
-    setMarkedText(webui.field(reply.element, 'text'), parts.text);
-    reply.element.hidden = !reply.isOpen && !parts.reasoning && !parts.text;
+  function renderReply(item) {
+    var parts = splitReply(item);
+    item.element.setAttribute('data-state', item.isOpen ? 'streaming' : 'done');
+    webui.field(item.element, 'reasoning-block').hidden = !parts.reasoning;
+    setMarkedText(webui.field(item.element, 'reasoning'), parts.reasoning);
+    setMarkedText(webui.field(item.element, 'text'), parts.text);
+    item.element.hidden = !item.isOpen && !parts.reasoning && !parts.text;
   }
 
   function addReplyText(event) {
     if (!reply || reply.step !== event.step) {
       endReply();
-      reply = { step: event.step, text: '', shown: [], isOpen: true, isActing: false,
+      previousReply = reply;
+      reply = { step: event.step, text: '', shown: [], isOpen: true, isActing: false, isAnswer: false,
         element: webui.cloneTemplate('tpl-coder-reply') };
       list.appendChild(reply.element);
     }
     reply.text += event.text;
-    renderReply();
+    renderReply(reply);
   }
 
   // The program is done with the blocks of the reply.
   function endReply() {
     if (reply) {
       reply.isOpen = reply.isActing = false;
-      renderReply();
+      renderReply(reply);
     }
   }
 
@@ -352,7 +373,7 @@
       reply.isOpen = false;
       reply.isActing = true;
       reply.shown.push({ tag: tag, content: content });
-      renderReply();
+      renderReply(reply);
     }
   }
 
@@ -370,21 +391,28 @@
   }
 
   function setCardContent(target, content) {
+    var element = webui.field(target.element, 'content');
     webui.field(target.element, 'content-block').hidden = content === null;
-    setMarkedText(webui.field(target.element, 'content'), content || '', UNCLEAR_CHARS);
+    if (target.tag !== 'replaceinfile') {
+      setMarkedText(element, content || '', UNCLEAR_CHARS);
+      return;
+    }
+    element.replaceChildren.apply(element, (content || '').split('\n').map(function (text) {
+      var line = document.createElement('span');
+      line.className = 'coder-line ' + (DIFF_CLASSES[text[0]] || '');
+      setMarkedText(line, text, UNCLEAR_CHARS);
+      return line;
+    }));
   }
 
-  // What is at the path of a waiting file now, from the approval of GET /api/coder.
+  // What is at the path of a waiting file now, from the approval of GET /api/coder; ''
+  // for a new file, which the line above the buttons names.
   function targetText(pending) {
     if (pending.target_state === 'new') {
-      return 'New file.';
+      return '';
     }
-    if (pending.target_state === 'unreadable') {
-      return 'Could not check what is there now.';
-    }
-    var sizeText = countText(pending.target_size, 'byte') + '.';
-    return pending.tag === 'appendtofile' ? 'Adds to the end of the existing file, ' + sizeText
-      : 'Replaces existing file, ' + sizeText;
+    return pending.target_state === 'unreadable' ? 'Could not check what is there now.'
+      : 'The existing file has ' + countText(pending.target_size, 'byte') + '.';
   }
 
   // The sentence above the comparison, '' when the lines alone tell.
@@ -398,7 +426,7 @@
     return isAligned ? '' : 'Too many lines to match: all old lines come first, then the new ones.';
   }
 
-  // Says what the write replaces and shows the changes of a save first.
+  // Says what is at the path and shows the changes of a save first.
   function showTarget(target, pending) {
     var sentences = [targetText(pending)];
     if (typeof pending.old_text === 'string') {
@@ -409,8 +437,9 @@
     } else if (pending.target_state === 'exists' && pending.old_text_problem) {
       sentences.push(NO_COMPARISON_TEXTS[pending.old_text_problem]);
     }
-    webui.field(target.element, 'target').hidden = false;
-    webui.fillFields(target.element, { 'target-text': sentences.filter(Boolean).join(' ') });
+    var text = sentences.filter(Boolean).join(' ');
+    webui.field(target.element, 'target').hidden = text === '';
+    webui.fillFields(target.element, { 'target-text': text });
   }
 
   function bindViews(target) {
@@ -478,6 +507,9 @@
     var approveButton = target.element.querySelector('[data-action="approve"]');
     var rejectButton = target.element.querySelector('[data-action="reject"]');
     target.approvalId = approvalId;
+    var change = webui.field(target.element, 'change');
+    change.textContent = event.change || '';
+    change.hidden = !event.change;
     approveButton.textContent = APPROVE_LABELS[event.tag];
     setCardState(target, 'waiting', 'Waiting for your approval');
 
@@ -525,7 +557,8 @@
     var sizeText = event.file_size === null ? '' : countText(event.file_size, 'byte');
     switch (event.result) {
       case 'done':
-        return event.tag === 'appendtofile' ? 'Appended, the file now has ' + sizeText : 'Saved, ' + sizeText;
+        return { savetofile: 'Saved, ', appendtofile: 'Appended, the file now has ',
+          replaceinfile: 'Changed, the file now has ' }[event.tag] + sizeText;
       case 'failed':
         return 'Not saved. ' + (event.error || '').replace(/^./, function (first) {
           return first.toUpperCase();
@@ -537,8 +570,23 @@
     }
   }
 
+  // The two texts of a replaceinfile block as removed and added lines.
+  function linesOfBlock(content) {
+    var texts = /^\s*<old>\n?([\s\S]*?)<\/old>\s*<new>\n?([\s\S]*?)<\/new>\s*$/.exec(withPlainLineEnds(content));
+    return !texts ? content : [texts[1], texts[2]].map(function (text, index) {
+      return text && text.replace(/\n$/, '').replace(/^/gm, '-+'[index]);
+    }).filter(Boolean).join('\n');
+  }
+
   // The content of a file that never came to an approval, from the reply.
   function replyFileContent(event) {
+    if (event.tag === 'replaceinfile') {
+      var isSameTag = function (other) {
+        return other.tag === event.tag;
+      };
+      var next = reply && replyBlocks(reply.text).filter(isSameTag)[reply.shown.filter(isSameTag).length];
+      return next ? linesOfBlock(next.content) : null;
+    }
     var block = (reply ? replyBlocks(reply.text) : []).filter(function (other) {
       return other.tag === event.tag && ['"', '\''].some(function (quote) {
         return other.attributes.indexOf(quote + event.file_name + quote) >= 0;
@@ -618,7 +666,7 @@
 
   function addTask(event) {
     endReply();
-    reply = null;
+    reply = previousReply = null;
     rejectedTag = '';
     var element = webui.cloneTemplate('tpl-coder-task');
     setMarkedText(webui.field(element, 'text'), withPlainLineEnds(event.text));
@@ -626,7 +674,13 @@
   }
 
   function addAnswer(event) {
-    noteShown('final_answer', event.text);
+    if (previousReply && previousReply.step === event.step) {
+      previousReply.isAnswer = true;
+      renderReply(previousReply);
+      endReply();
+    } else {
+      noteShown('final_answer', event.text);
+    }
     var element = webui.cloneTemplate('tpl-coder-answer');
     var text = withPlainLineEnds(event.text).replace(HIDDEN_CHARS, escapeOf);
     webui.renderMarkdown(webui.field(element, 'text'), text);
@@ -675,7 +729,7 @@
 
   function clearTranscript() {
     list.textContent = '';
-    reply = null;
+    reply = previousReply = null;
     card = null;
     rejectedTag = '';
   }

@@ -43,6 +43,13 @@ const
   csContextLengthFlag = '--context-length';
   csContextLengthVariable = 'NEURALCODER_CONTEXT_LENGTH';
   csOmittedEffort = 'omit'; // sends no effort: some models refuse the field
+  // How long the prompt cache of Anthropic keeps the conversation: 5 minutes after the
+  // last request, an hour, or not at all.
+  csPromptCacheOn = 'on';
+  csPromptCacheHour = '1h';
+  csPromptCacheOff = 'off';
+  csPromptCacheNames: array[0..2] of string = (csPromptCacheOn, csPromptCacheHour,
+    csPromptCacheOff);
   csKeyVariables: array[TNCProvider] of string = ('', csOpenAIKeyVariable,
     csAnthropicKeyVariable);
 
@@ -60,6 +67,11 @@ type
   // POST {endpoint}/v1/messages.
   // Coded by Claude (AI).
   TNCAnthropicBackend = class(TNCHttpBackend)
+  private
+    // Marks the end of what the cache keeps.
+    function CacheControl(): TJSONObject;
+    // The input tokens of the usage at Path; what it leaves out stays.
+    procedure TakeInputUsage(Event: TJSONObject; const Path: string);
   protected
     function RequestURL(): string; override;
     procedure AddProviderHeaders(Headers: TStrings); override;
@@ -81,7 +93,7 @@ function CreateProviderBackend(const Options: TNCProviderOptions;
 implementation
 
 uses
-  SysUtils, StrUtils, base64, ncapproval;
+  SysUtils, StrUtils, Math, base64, ncapproval;
 
 type
   TPictureObject = function(const Picture: TNCPicture): TJSONObject;
@@ -128,6 +140,8 @@ function CompleteProviderOptions(var Options: TNCProviderOptions): string;
 var
   HasOwnEndpoint: boolean;
 begin
+  if (Options.PromptCache <> '') and (Options.Provider <> npAnthropic) then
+    exit('--prompt-cache needs --provider anthropic');
   if Options.Provider = npLocal then
   begin
     if Options.Effort <> '' then
@@ -156,6 +170,9 @@ begin
     if not HasOwnEndpoint then Options.Endpoint := csAnthropicEndpoint;
     if Options.Model = '' then Options.Model := csAnthropicModel;
     if Options.Effort = '' then Options.Effort := csAnthropicEffort;
+    if (Options.PromptCache <> '') and
+      not AnsiMatchStr(Options.PromptCache, csPromptCacheNames) then
+      exit('--prompt-cache takes on, 1h or off');
     if Options.HasTemperature then
       exit('the Anthropic API has no temperature: --temperature cannot be used');
   end;
@@ -165,6 +182,10 @@ begin
     exit('--endpoint has to start with http:// or https://');
   while AnsiEndsStr('/', Options.Endpoint) do
     SetLength(Options.Endpoint, Length(Options.Endpoint) - 1);
+  // Other servers may refuse fields they do not know.
+  if (Options.Provider = npAnthropic) and (Options.PromptCache = '') then
+    Options.PromptCache := IfThen(SameText(Options.Endpoint, csAnthropicEndpoint),
+      csPromptCacheOn, csPromptCacheOff);
   if (Options.Key = '') and
     not ((Options.Provider = npOpenAI) and HasOwnEndpoint) then
     exit('--provider ' + csProviderNames[Options.Provider] +
@@ -239,6 +260,9 @@ var
   FinishReason: string;
 begin
   FInputTokens := JSONCount(Event, 'usage.prompt_tokens', FInputTokens);
+  // A part of the prompt tokens.
+  FCachedTokens := Min(FInputTokens, JSONCount(Event,
+    'usage.prompt_tokens_details.cached_tokens', FCachedTokens));
   FOutputTokens := JSONCount(Event, 'usage.completion_tokens', FOutputTokens);
   TakeText(JSONText(Event, 'choices[0].delta.content'));
   FinishReason := JSONText(Event, 'choices[0].finish_reason');
@@ -261,6 +285,12 @@ begin
   Headers.Add('anthropic-version: ' + csAnthropicVersion);
 end;
 
+function TNCAnthropicBackend.CacheControl(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['type', 'ephemeral']);
+  if FOptions.PromptCache = csPromptCacheHour then Result.Add('ttl', '1h');
+end;
+
 function TNCAnthropicBackend.BuildRequest(
   const Messages: TNCMessages): TJSONObject;
 var
@@ -269,6 +299,7 @@ var
   SystemText, Content: string;
   Pictures: TNCPictures;
   Role: TNCRole;
+  IsCached: boolean;
 
   procedure AddMerged();
   begin
@@ -291,8 +322,13 @@ begin
   Result.Add('max_tokens', RequestMaxTokens(csAnthropicMaxTokens));
   if RequestEffort() <> '' then
     Result.Add('output_config', TJSONObject.Create(['effort', RequestEffort()]));
+  // The cache keeps the request up to a mark. The one of the whole request stands at
+  // the end of its last message, where the next step finds it; the one of the system
+  // prompt serves when earlier messages changed. Source:
+  // platform.claude.com/docs/en/build-with-claude/prompt-caching
+  IsCached := (FOptions.PromptCache <> csPromptCacheOff) and not IsSingleRequest;
+  if IsCached then Result.Add('cache_control', CacheControl());
   MessageArray := TJSONArray.Create();
-  Result.Add('messages', MessageArray);
   SystemText := '';
   Content := '';
   Pictures := nil;
@@ -313,7 +349,24 @@ begin
     AddPictures(Pictures, Messages[MessagePos].Pictures);
   end;
   AddMerged();
-  if SystemText <> '' then Result.Add('system', JSONString(SystemText));
+  if (SystemText <> '') and IsCached then
+    Result.Add('system', TJSONArray.Create([TJSONObject.Create(['type', 'text', 'text',
+      JSONString(SystemText), 'cache_control', CacheControl()])]))
+  else if SystemText <> '' then Result.Add('system', JSONString(SystemText));
+  Result.Add('messages', MessageArray);
+end;
+
+procedure TNCAnthropicBackend.TakeInputUsage(Event: TJSONObject; const Path: string);
+var
+  UncachedTokens: integer;
+begin
+  // The input_tokens of the API leave the cached ones out.
+  UncachedTokens := JSONCount(Event, Path + '.input_tokens',
+    FInputTokens - FCachedTokens - FCacheWriteTokens);
+  FCachedTokens := JSONCount(Event, Path + '.cache_read_input_tokens', FCachedTokens);
+  FCacheWriteTokens := JSONCount(Event, Path + '.cache_creation_input_tokens',
+    FCacheWriteTokens);
+  FInputTokens := UncachedTokens + FCachedTokens + FCacheWriteTokens;
 end;
 
 procedure TNCAnthropicBackend.DecodeEvent(Event: TJSONObject);
@@ -322,7 +375,13 @@ var
 begin
   EventType := JSONText(Event, 'type');
   if EventType = 'message_start' then
-    FInputTokens := JSONCount(Event, 'message.usage.input_tokens', 0)
+  begin
+    // A request that failed before may have left its counts.
+    FInputTokens := 0;
+    FCachedTokens := 0;
+    FCacheWriteTokens := 0;
+    TakeInputUsage(Event, 'message.usage');
+  end
   else if EventType = 'content_block_delta' then
   begin
     if JSONText(Event, 'delta.type') = 'text_delta' then
@@ -330,7 +389,7 @@ begin
   end
   else if EventType = 'message_delta' then
   begin
-    FInputTokens := JSONCount(Event, 'usage.input_tokens', FInputTokens);
+    TakeInputUsage(Event, 'usage');
     FOutputTokens := JSONCount(Event, 'usage.output_tokens', FOutputTokens);
     StopReason := JSONText(Event, 'delta.stop_reason');
     if StopReason = 'max_tokens' then FStopReason := nsrTokenLimit

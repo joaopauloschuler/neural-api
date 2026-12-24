@@ -454,6 +454,25 @@ type
   end;
   TWebUIImageSourceJobClass = class of TWebUIImageSourceJob;
 
+  // Makes a new result from the stored "input" companion of an earlier one,
+  // without a model; it keeps a copy of that input. Coded by Claude (AI).
+  TWebUIStoredInputJob = class(TWebUIOutputJob)
+  private
+    FInput: TWebUISourceFile;
+    FCheckpointId, FCheckpointName: string;
+  protected
+    // ReadSplitImage of the stored input into the "input" companion.
+    procedure ReadStoredInput(Color, Alpha: TNNetVolume; out HasAlpha: boolean);
+    function OutputCheckpointId(): string; override;
+    function OutputCheckpointName(): string; override;
+  public
+    // Stored is the earlier result of AKind (its checkpoint and source are
+    // kept); the job takes ASettings over.
+    constructor Create(const AKind, ATitlePrefix: string;
+      AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+      AStepDelayMs: integer);
+  end;
+
   // POST <Endpoint> {"upload" | "output", "name"?, "model"?} of Task: the
   // model, CheckOwnFields, the source, then CheckSourceShape; the job titled
   // "<TitlePrefix> · <ImageSourceTitleText>". The stores are not owned.
@@ -2051,12 +2070,17 @@ begin
   Body := UploadRequestBody(ARequest, AResponse, Kind);
   if Body = nil then exit;
   try
-    case Kind of
-      wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
-      // The route's body rule refused every video while ffmpeg is missing.
-      wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
-      else
-        Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+    try
+      case Kind of
+        wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
+        // The route's body rule refused every video while ffmpeg is missing.
+        wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
+        else
+          Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+      end;
+    finally
+      // Before the reply: the page may send its next picture at once (else 429).
+      (ARequest as TWebUIConnectionRequest).ReleaseBody();
     end;
   except
     on E: EWebUIUploadRefused do
@@ -2478,7 +2502,7 @@ begin
   else if Kind = 'cutout' then Result := 'cut-out image'
   else if Kind = 'colorize' then Result := 'colorized image'
   else if Kind = 'blur' then Result := 'blurred image'
-  else if Kind = 'detect' then Result := 'image with marked objects'
+  else if Kind = 'detect' then Result := 'image from Find Objects'
   else if Kind = 'erase' then Result := 'image with an erased part'
   else Result := 'enlarged image';
 end;
@@ -2687,6 +2711,45 @@ begin
     ReadSplitImage(FSource, Color, Alpha, HasAlpha,
       CompanionTempName('input.png'))
   else ReadSplitImage(FSource, Color, Alpha, HasAlpha, InputName);
+end;
+
+{ TWebUIStoredInputJob }
+
+constructor TWebUIStoredInputJob.Create(const AKind, ATitlePrefix: string;
+  AStore: TWebUIOutputStore; Stored, ASettings: TJSONObject;
+  AStepDelayMs: integer);
+var
+  Source, Checkpoint: TJSONObject;
+begin
+  Source := Stored.Objects['settings'].Objects['source'];
+  inherited Create(AKind, WebUIJobTitle(ATitlePrefix,
+    ImageSourceTitleText(Source)), AStore, ASettings, 'png', AStepDelayMs);
+  Settings.Add('source', Source.Clone());
+  FInput.FileName := AStore.ItemFileName(AKind, Stored.Get('id', ''),
+    'input.png');
+  Checkpoint := Stored.Get('checkpoint', TJSONObject(nil));
+  if Checkpoint <> nil then
+  begin
+    FCheckpointId := Checkpoint.Get('id', '');
+    FCheckpointName := Checkpoint.Get('name', '');
+  end;
+  AddCompanion('input', 'input.png');
+end;
+
+procedure TWebUIStoredInputJob.ReadStoredInput(Color, Alpha: TNNetVolume;
+  out HasAlpha: boolean);
+begin
+  ReadSplitImage(FInput, Color, Alpha, HasAlpha, CompanionTempName('input.png'));
+end;
+
+function TWebUIStoredInputJob.OutputCheckpointId(): string;
+begin
+  Result := FCheckpointId;
+end;
+
+function TWebUIStoredInputJob.OutputCheckpointName(): string;
+begin
+  Result := FCheckpointName;
 end;
 
 { TWebUIImageSourceFeature }

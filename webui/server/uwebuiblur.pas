@@ -115,15 +115,12 @@ type
   // Blurs the input of an earlier result with its depth and other settings into
   // a new result, which keeps copies of both files.
   // Coded by Claude (AI).
-  TWebUIBlurAdjustJob = class(TWebUIOutputJob)
+  TWebUIBlurAdjustJob = class(TWebUIStoredInputJob)
   private
-    FInput, FDepth: TWebUISourceFile;
-    FCheckpointId, FCheckpointName: string;
+    FDepth: TWebUISourceFile;
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
-    function OutputCheckpointId(): string; override;
-    function OutputCheckpointName(): string; override;
   public
     // Blurred is the earlier result (its checkpoint and source are kept);
     // ASettings, which the job takes over, holds strength and focus.
@@ -169,7 +166,7 @@ procedure BlurByDepth(Color, Alpha, Depth: TNNetVolume; MaxSigma,
 implementation
 
 uses
-  Math, neuraldatasets, neuralimageresize;
+  Math, neuraldatasets, neuralhostmemory, neuralimageresize;
 
 const
   csBlurTitlePrefix = 'Blur Background';
@@ -636,24 +633,11 @@ end;
 
 constructor TWebUIBlurAdjustJob.Create(AStore: TWebUIOutputStore; Blurred,
   ASettings: TJSONObject; AStepDelayMs: integer);
-var
-  BlurredId: string;
-  Source, Checkpoint: TJSONObject;
 begin
-  Source := Blurred.Objects['settings'].Objects['source'];
-  inherited Create('blur', WebUIJobTitle(csBlurTitlePrefix,
-    ImageSourceTitleText(Source)), AStore, ASettings, 'png', AStepDelayMs);
-  Settings.Add('source', Source.Clone());
-  BlurredId := Blurred.Get('id', '');
-  FInput.FileName := AStore.ItemFileName('blur', BlurredId, 'input.png');
-  FDepth.FileName := AStore.ItemFileName('blur', BlurredId, 'depth.png');
-  Checkpoint := Blurred.Get('checkpoint', TJSONObject(nil));
-  if Checkpoint <> nil then
-  begin
-    FCheckpointId := Checkpoint.Get('id', '');
-    FCheckpointName := Checkpoint.Get('name', '');
-  end;
-  AddCompanion('input', 'input.png');
+  inherited Create('blur', csBlurTitlePrefix, AStore, Blurred, ASettings,
+    AStepDelayMs);
+  FDepth.FileName := AStore.ItemFileName('blur', Blurred.Get('id', ''),
+    'depth.png');
   AddCompanion('depth', 'depth.png');
   FDoingText := 'blurring the image';
   FSmallerText := 'Choose a smaller image.';
@@ -674,8 +658,7 @@ begin
   Depth := TNNetVolume.Create;
   StoredDepth := TNNetVolume.Create;
   try
-    ReadSplitImage(FInput, Color, Alpha, HasAlpha,
-      CompanionTempName('input.png'));
+    ReadStoredInput(Color, Alpha, HasAlpha);
     // The grey PNG is read as four channels.
     ReadImageSource(FDepth, StoredDepth, CompanionTempName('depth.png'));
     Depth.CopyChannels(StoredDepth, [0]);
@@ -692,16 +675,6 @@ end;
 function TWebUIBlurAdjustJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := Format(csBlurFailureFormat, [Reason]);
-end;
-
-function TWebUIBlurAdjustJob.OutputCheckpointId(): string;
-begin
-  Result := FCheckpointId;
-end;
-
-function TWebUIBlurAdjustJob.OutputCheckpointName(): string;
-begin
-  Result := FCheckpointName;
 end;
 
 { TWebUIBlurAdjustFeature }

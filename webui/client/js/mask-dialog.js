@@ -93,10 +93,10 @@
     }
   }
 
-  function newCanvas() {
+  function newCanvas(size) {
     var made = document.createElement('canvas');
-    made.width = picture.width;
-    made.height = picture.height;
+    made.width = size.width;
+    made.height = size.height;
     return made;
   }
 
@@ -104,7 +104,7 @@
   function remember(operation) {
     operations.push(operation);
     if (operations.length > UNDO_MAX) {
-      baseCanvas = baseCanvas || newCanvas();
+      baseCanvas = baseCanvas || newCanvas(picture);
       drawOperation(baseCanvas.getContext('2d'), operations.shift());
     }
   }
@@ -341,6 +341,12 @@
 
   // ------------------------------------------------------------ the marking as a file
 
+  function canvasToFile(maskCanvas) {
+    return webui.imageChoice.bitmapToPng(maskCanvas, maskCanvas.width, maskCanvas.height).then(function (blob) {
+      return new File([blob], 'marking.png', { type: 'image/png' });
+    });
+  }
+
   // The marking as an opaque PNG of the picture's size: white where marked, black elsewhere.
   function makeFile() {
     var image = context.getImageData(0, 0, picture.width, picture.height);
@@ -352,16 +358,27 @@
       data[pixelPos + 2] = value;
       data[pixelPos + 3] = 255;
     }
-    var maskCanvas = newCanvas();
+    var maskCanvas = newCanvas(picture);
     maskCanvas.getContext('2d').putImageData(image, 0, 0);
-    return webui.imageChoice.bitmapToPng(maskCanvas, picture.width, picture.height).then(function (blob) {
-      return new File([blob], 'marking.png', { type: 'image/png' });
+    return canvasToFile(maskCanvas);
+  }
+
+  // A promise of the file makeFile gives, for a picture of this size with these boxes {x, y, width, height} marked.
+  function fileOfBoxes(width, height, boxes) {
+    var maskCanvas = newCanvas({ width: width, height: height });
+    var target = maskCanvas.getContext('2d');
+    target.fillStyle = '#000';
+    target.fillRect(0, 0, width, height);
+    target.fillStyle = '#fff';
+    boxes.forEach(function (box) {
+      target.fillRect(box.x, box.y, box.width, box.height);
     });
+    return canvasToFile(maskCanvas);
   }
 
   // baseCanvas from an earlier marking: bright pixels get the marking's colour, the others no colour.
   function takeStartMarking(bitmap) {
-    baseCanvas = newCanvas();
+    baseCanvas = newCanvas(picture);
     var target = baseCanvas.getContext('2d', { willReadFrequently: true });
     target.drawImage(bitmap, 0, 0, picture.width, picture.height);
     bitmap.close();
@@ -473,6 +490,7 @@
 
   webui.maskDialog = {
     open: open,
+    fileOfBoxes: fileOfBoxes,
     // Also ends an open() that is still reading.
     close: function () {
       if (!picture) {

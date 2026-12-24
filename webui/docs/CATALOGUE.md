@@ -159,7 +159,9 @@ the engine's own test, see
 `google/gemma-4-E4B-it`, Apache 2.0, not gated) gives `["image", "audio"]`
 and lists `chat_template.jinja` as required: these repositories keep the
 chat template only there, and without it the engine would fall back to
-ChatML.
+ChatML. The Qwen3.5, Qwen3.6 and Qwen3.8 groups give `["image"]` and list
+`preprocessor_config.json`: without it the model takes no pictures,
+and Chat offers to get it.
 
 `can_edit` says what the checkpoint is, not only what the code can do: set it
 on an image entry whose model was trained for editing as well as for drawing
@@ -370,6 +372,13 @@ with its `.part.info`), else `missing`. The bytes on disk of a `partial` entry
 include these parts, so the check of the free space asks only for the rest. A
 `.part` file without `.part.info` does not count.
 
+An `on_disk` entry may still lack files of its `optional_files`
+(`MissingFiles`); the page offers to download only those. When the repository
+answers 404 for one, the download leaves an empty `<file>.absent` beside its
+place, so it is not offered again; Delete, a refresh of the file list and the
+next download of the entry remove these marks. `missing_bytes` is `size_bytes` minus the bytes on disk, so
+`size_bytes` must be the sum of all files the entry names, optional ones too.
+
 The server keeps each entry's disk state (`missing`, `partial`, `on_disk`)
 and bytes on disk, and the bytes below the checkpoint folder
 (`TWebUICheckpointCatalogue.StoredDiskState`, `ReadScanTotals`). It reads
@@ -423,8 +432,8 @@ Limits:
   there is no token field on the page.
 - An added model has `"attachments": []` in the model list (its
   `added-models.json` item has no such field). Once it is downloaded, its
-  files decide: a `gemma4` checkpoint with a vision or audio tower reads
-  pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
+  files decide: a Gemma 4 or Qwen3.5 checkpoint with a vision or audio tower
+  reads pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
   engine's own test of `config.json` and the weights file), so the page
   should read that field, not the model list's.
 - The server builds every Hub address itself from the name it parsed; it
@@ -492,7 +501,8 @@ projector files and Hugging Face repositories with only GGUF files are refused.
    "size_bytes": 3123, "licence": "Licence on Hugging Face: llama3.2.",
    "sources": [{"repo": "hubtest/chat-sharded", "revision": "v1",
      "model_repo": true, "files": ["tokenizer.json"],
-     "optional_files": ["chat_template.jinja"]}],
+     "optional_files": ["chat_template.jinja"],
+     "absent_files": ["preprocessor_config.json"]}],
    "maker": "hubtest", "added_by_user": true, "added_ms": 1797252815822}]}
 ```
 
@@ -503,6 +513,11 @@ catalogue (`LoadAddedModels`) and prints "Models you added: <n>, listed from
 item's position): the fields above only, `added_by_user` true, `id` starting
 with `added.`, task `chat` or `classify`; an error names the item (`model 3 ("<id>"), field
 "name" is empty. The model is left out of the list.`).
+
+`absent_files` (only in this file) lists the optional files the program asked
+for that the repository did not have. An item in which a name of
+`csWebUIChatOptionalFiles` is in neither list was saved before the program
+asked for that file: its `file_list_outdated` is true.
 
 An image classifier trained here ([`API.md`](API.md#classifier-training)) is
 an item of task `classify`, family `cai-image-classifier`, without `maker`,
@@ -522,10 +537,18 @@ way (the first stays), but saved back with `"duplicate_id"` in place of
 `"id"`: it stays left out after the first is removed. A file that is not JSON,
 nests deeper than 64, is not an object, not `"version": 1` or has no `models`
 list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
-never over an earlier one) with one line, and the next add starts a new file;
+never over an earlier one) with one line, and the next change starts a new file;
 when even the rename fails, changes answer `added_models_not_saved`. A file
 that cannot be read (rights, another program holding it) or is larger than
 32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
 the models it holds are not listed and every change answers
-`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+`added_models_not_saved` with the reason, so the file is never overwritten.
+
+At start the server lists the trained classifiers again that a missing or
+renamed file no longer names ([`API.md`](API.md#classifier-training), "On
+disk"), so an item removed by hand comes back: remove a classifier on the
+Models screen. Models from Hugging Face or a folder do not come back; their
+files stay on disk.
+
+When a later catalogue ships a repository the user
 added, both entries are listed and share the files; the user may remove theirs.

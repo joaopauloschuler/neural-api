@@ -1669,6 +1669,27 @@ h4[tabindex="-1"]:focus {
 }
 
 /* Pictures and sounds: the cards above the message box and above a sent message. */
+.chat-missing:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+  font-size: 0.875rem;
+}
+
+.chat-missing > span {
+  flex: 1 1 14rem;
+}
+
+.chat-missing[data-tone="error"] > span {
+  color: var(--bs-danger-text-emphasis);
+}
+
 .chat-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -1866,10 +1887,27 @@ h4[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* A changed file: its lines with their "-", "+" or blank in front. */
+.coder-line {
+  display: block;
+  min-height: 1lh;
+}
+
+.coder-line-removed {
+  background: var(--bs-danger-bg-subtle);
+  color: var(--bs-danger-text-emphasis);
+}
+
+.coder-line-added {
+  background: var(--bs-success-bg-subtle);
+  color: var(--bs-success-text-emphasis);
+}
+
 /* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
 .coder-card-path,
 .coder-card-pictures,
 .coder-diff-text,
+.coder-line,
 .coder-card [data-field="content"] {
   direction: ltr;
   unicode-bidi: bidi-override;
@@ -1990,6 +2028,10 @@ h4[tabindex="-1"]:focus {
 
 .coder-card-actions .btn {
   min-width: 7rem;
+}
+
+.coder-card-change {
+  flex-basis: 100%;
 }
 
 .coder-card-hint,
@@ -3399,6 +3441,44 @@ button.transcript-cue .transcript-cue-time {
   overflow-wrap: anywhere;
 }
 
+/* The text of "Select all" starts where the list does. */
+#detect-choice-actions {
+  margin-left: -0.5rem;
+}
+
+/* A line that can be ticked; the whole line is the target. */
+.detect-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+  cursor: pointer;
+}
+
+.detect-choice .form-check-input {
+  position: relative;
+  top: 0.15em;
+  flex: none;
+  margin: 0;
+}
+
+/* The outlines of the ticked objects, over the compare view. */
+.detect-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* White inside, black outside: shows on any picture, also at its edge, where the black is cut. */
+.detect-mark {
+  position: absolute;
+  min-width: 6px;
+  min-height: 6px;
+  border: 2px solid #fff;
+  outline: 2px solid #000;
+  forced-color-adjust: none;
+}
+
 /* Blur Background: the picture with the pad that takes the point in focus; on a result the pad lies in the
    compare view, which shows the whole original meanwhile. */
 .focus-frame {
@@ -4050,6 +4130,11 @@ button.transcript-cue .transcript-cue-time {
 .checkpoint-variant[data-state="on-disk"] .checkpoint-variant-state,
 .checkpoint-variant[data-state="loaded"] .checkpoint-variant-state {
   color: var(--bs-success-text-emphasis);
+}
+
+.checkpoint-variant-missing {
+  margin: 0.4rem 0 0;
+  font-size: 0.875rem;
 }
 
 .checkpoint-variant-download {

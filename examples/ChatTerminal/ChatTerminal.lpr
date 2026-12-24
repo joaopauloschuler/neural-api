@@ -74,7 +74,8 @@ weight cache (FConcatedWeights) and computes per-neuron straight from the
 weights: less resident RAM, a somewhat slower forward. --max-fast-memory keeps
 the concatenated cache for a faster forward at the cost of more RAM. (The two
 settings are orthogonal; low memory only touches the forward weight cache,
-trainability only the backprop buffers.) Weight-only int8 storage
+trainability only the backprop buffers.) With --gpu, low memory also frees the
+FP32 weights from host memory once they are uploaded. Weight-only int8 storage
 (pQuantizeInt8) is the DEFAULT: less RAM AND faster than fp32 on both CPU
 (fused int8 kernels, AVX2-accelerated) and GPU. Pass --fp32 for
 full-precision FP32 weights (more RAM, slower). Combined with --gpu the
@@ -821,11 +822,34 @@ var
       end;
   end;
 
+  // OpenCL failed during a reply: the engine takes no more calls.
+  procedure HaltOnOpenCLFailure(const Problem: string);
+  begin
+    WriteLn;
+    WriteLn(StdErr, 'Error: ', Problem);
+    Halt(1);
+  end;
+
   function Reply1(const AMsgs: TChatMessages): string;
   begin
-    if Length(Attached) > 0 then
-      Result := Engine.ChatReply(AMsgs, Attached, Engine.Opt)
-    else Result := Engine.ChatReply(AMsgs, Engine.Opt);
+    Result := '';
+    try
+      if Length(Attached) > 0 then
+        Result := Engine.ChatReply(AMsgs, Attached, Engine.Opt)
+      else Result := Engine.ChatReply(AMsgs, Engine.Opt);
+    except
+      on E: EChatOpenCLFailure do HaltOnOpenCLFailure(E.Message);
+    end;
+  end;
+
+  function Complete(const Ids: TNeuralIntegerArray): string;
+  begin
+    Result := '';
+    try
+      Result := Engine.GenerateFromIds(Ids, Engine.Opt);
+    except
+      on E: EChatOpenCLFailure do HaltOnOpenCLFailure(E.Message);
+    end;
   end;
 
 begin
@@ -919,7 +943,7 @@ begin
     begin
       // Raw completion: the prompt is the document, continued verbatim.
       PromptIds := Engine.Tokenizer.Encode(Engine.Opt.Prompt);
-      Reply := Engine.GenerateFromIds(PromptIds, Engine.Opt);
+      Reply := Complete(PromptIds);
     end
     else if TypedMarker(Engine.Opt.Prompt) then
       OneShotOK := false
@@ -1021,7 +1045,7 @@ begin
       // reuse diff (CommonPrefixLen) prefills only the new tail for free.
       Transcript := Transcript + Line;
       PromptIds := Engine.Tokenizer.Encode(Transcript);
-      Reply := Engine.GenerateFromIds(PromptIds, Engine.Opt);
+      Reply := Complete(PromptIds);
       Transcript := Transcript + Reply;
       continue;
     end;

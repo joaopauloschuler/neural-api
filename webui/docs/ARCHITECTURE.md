@@ -894,8 +894,10 @@ blurred levels, each made on a picture halved until its sigma is at most 2.5 pix
 A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
 subject do not bleed into the blur. An edge between a nearer and a farther part
 passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
-`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIOutputJob` and not a
-`TWebUIGenerateJob`, so it never touches the slot. Two limits: a part in front of the focus is blurred within its own outline, and what
+`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIStoredInputJob`
+(`uwebuiuploads`): a `TWebUIOutputJob`, not a `TWebUIGenerateJob`, so it never touches
+the slot. That base reads the stored `input` of an earlier result, copies it to the new
+one and keeps the earlier `checkpoint` and `settings.source`. Two limits: a part in front of the focus is blurred within its own outline, and what
 the depth map misses at its size (a small dark head before dark trees) is blurred
 with the background. The selftest compares the stored depth of the pico fixture with
 the library's own calls.
@@ -910,6 +912,10 @@ square, as the model was trained. `FindObjects` turns the boxes of
 (`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
+`POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
+`HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
+opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks
+the boxes, because the record can be edited by hand.
 
 **Erase (`server/uwebuierase.pas`)**: `TWebUIEraseFeature` serves `POST /api/erase` for
 the entries of task `erase` (family `lama`) on the same bases, with a `CheckRequest` of
@@ -1030,7 +1036,7 @@ Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
 `classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
 `TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
 saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
-end. The job then writes `categories.json` and `training.json`,
+end. The job writes `categories.json` before it trains and `training.json` after,
 renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
 and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
@@ -1044,13 +1050,14 @@ reads a folder back, `ReadTrainedClassifierFacts` its names and record
 `uwebuiclassify` registers `TrainedClassifierProblem` through
 `RegisterWebUITrainedEntryProblem`, `DiskState` asks it once `classifier.nn`
 has its size, and `LocalFileUnusableText` gives its sentence
-(`TrainedEntryProblemText`). At start `RemoveUnusedClassifierFolders` deletes
-the `.partial` folders and the trained folders `added-models.json` does not
-list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
+(`TrainedEntryProblemText`). At start `RestoreClassifierFolders` lists the
+trained folders `added-models.json` lacks (`TrainedClassifierItem` builds the
+item, as for `Publish`), renames a network it cannot list to `<folder>.kept`
+and deletes only folders without a network. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
-after one epoch, after the last and inside the first, rename, remove, and a
-restart.
+after one epoch, after the last and inside the first, rename, remove, and
+starts with a missing, damaged, partly refused and unsavable list.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record

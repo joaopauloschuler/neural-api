@@ -30,7 +30,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  ncbackend, nccommand;
+  ncbackend, nccommand, ncoutput;
 
 const
   csPicturesVariable = 'NEURALCODER_PICTURES';
@@ -50,10 +50,8 @@ const
 function RunWithPictures(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent = nil; OnWait: TNCWaitEvent = nil): TNCCommandResult;
-// A new temporary folder for one command block that only this user can enter, with a
-// path delimiter; '' when there can be none.
-function CreateBlockFolder(const Prefix: string): string;
+  OnOutput: TNCTextEvent = nil; OnWait: TNCWaitEvent = nil;
+  OutputFiles: TNCOutputFiles = nil): TNCCommandResult;
 // Creates the first free numbered folder in Folder. Returns its path with a path
 // delimiter, or '' when there are csMaxBlockPictures already.
 function NewPictureFolder(const Folder: string; out Number: integer): string;
@@ -75,24 +73,6 @@ uses
 const
   csMaxNameBytes = 200;
   csMaxSourceFileBytes = 65536;
-
-function CreateBlockFolder(const Prefix: string): string;
-const
-  csMaxTries = 100; // another program may take the name first
-var
-  TryCnt: integer;
-begin
-  for TryCnt := 1 to csMaxTries do
-  begin
-    Result := GetTempFileName('', Prefix);
-    {$IFDEF UNIX}
-    if FpMkdir(Result, &700) = 0 then exit(Result + PathDelim);
-    {$ELSE}
-    if CreateDir(Result) then exit(Result + PathDelim);
-    {$ENDIF}
-  end;
-  Result := '';
-end;
 
 function IsRegularFile(const FileName: string; MaxBytes: Int64;
   FollowLink: boolean): boolean;
@@ -220,18 +200,19 @@ end;
 function RunWithPictures(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent; OnWait: TNCWaitEvent): TNCCommandResult;
+  OnOutput: TNCTextEvent; OnWait: TNCWaitEvent;
+  OutputFiles: TNCOutputFiles): TNCCommandResult;
 var
   Folder: string;
 begin
   Pictures := nil;
   Folder := '';
-  if TakesPictures then Folder := CreateBlockFolder('ncpictures');
+  if TakesPictures then Folder := CreatePrivateFolder('ncpictures');
   // Also without a folder: this program may itself be a command of a NeuralCoder.
   SetCommandVariable(csPicturesVariable, Folder);
   try
     Result := RunShellCommands(Commands, TimeoutSeconds, MaxOutputChars,
-      WorkingDirectory, StopCheck, OnOutput, OnWait);
+      WorkingDirectory, StopCheck, OnOutput, OnWait, OutputFiles);
     if (Folder <> '') and not Result.Stopped then Pictures := TakePictures(Folder);
   finally
     SetCommandVariable(csPicturesVariable, '');

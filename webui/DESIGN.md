@@ -134,7 +134,7 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
 `#cutout-enlarge-reason`, `#colorize-enlarge-reason`, `#colorize-cutout-reason`,
-`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, their Classify buttons
+`#blur-enlarge-reason`, `#blur-cutout-reason`, `#detect-enlarge-reason`, `#detect-cutout-reason`, `#erase-again-reason`, `#erase-enlarge-reason` and `#erase-cutout-reason`, "Hide selected" and "Erase…" `#detect-hide-reason`, their Classify buttons
 `#<prefix>-classify-reason`, the
 "Edit" buttons of a result `#image-edit-reason`, `#enlarge-edit-reason`,
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
@@ -250,7 +250,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image with marked objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image from Find Objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -708,14 +708,32 @@ the page part is in `chat.js`. A model reads the kinds in `attachments` of
   kind the model does not read: "Gemma 4 E2B cannot read sounds. Choose a
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
-  about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
-  when no such model is on the server). Announced: "Sending <name>…",
+  about a picture." ("… a sound." for a sound; "Download Gemma 4 E2B on the
+  Models screen …" when no such model is on the server); a model that
+  lacks a file it needs for them: the offer below. Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Shared files.** "Continue in a new chat" keeps the same upload ids in the
   copy; the question's files that are still on the server become cards. An
   upload is deleted only when no conversation, no card and no version that
   `#chat-undo` can bring back names it in this tab any more; this holds for
   every deletion named in this section.
+- **A model that lacks a file.** The paper clip shows as usual. A picture that
+  is chosen, dropped or pasted opens `#chat-missing` above the message box:
+  "Qwen3.5 4B needs one more file to read pictures (390 bytes)." with "Get it
+  and add the picture" and Close. While the file comes: "Getting what Qwen3.5
+  4B needs to read pictures…" and Send waits; Close cancels the download. Then
+  the kept picture becomes a card, and the box goes, or says "Qwen3.5 4B can
+  read pictures now. It is loaded again with your next message, so that reply
+  starts later." when the model is in memory. A failure shows the server's
+  sentence with "Try again". A conversation that already has pictures opens the
+  same box with "Get it". Send stays off while the box holds a picture: "The
+  picture is not added. Close the box above to send without it." When no file is
+  known to be missing: "Qwen3.5 4B cannot read pictures with its files on the
+  server. Hugging Face may have a file now that it did not have before." with
+  "Check again and add the picture". When that finds nothing the button goes:
+  "Qwen3.5 4B cannot read pictures with its files on the server, and Hugging
+  Face has no other file for it now. If a file is damaged, delete the model on
+  the Models screen and download it again."
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
   Remove, else the message box.
@@ -873,9 +891,9 @@ The coding agent, with the header, the message column and the composer of Chat.
 | `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
 | `#coder-new` | "New task": forgets the conversation; disabled during a turn |
 | `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
-| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
-| `.coder-card-target` | Under the path of a waiting file: "New file.", "Replaces existing file, 4,198 bytes.", "Adds to the end of the existing file, 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
-| `.coder-diff` | The changes line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
+| `.coder-card` | "Command", "Save file", "Append to file" or "Change file" with the target path, the whole content with long lines wrapped (of a changed file the removed lines in red and the added ones in green, each with its "-" or "+"), then the result. Above the buttons of a file, whether it is created or replaced, with its line counts. The waiting card has a blue frame, "Run", "Save file" or "Append", "Reject" and "Reject ends this task." |
+| `.coder-card-target` | Under the path of a waiting file: "The existing file has 4,198 bytes." or "Could not check what is there now."; also why there is no comparison, or that the save changes nothing or only the last line end; hidden for a new file. With a comparison, the switch "Changes" / "Whole file", "Changes" first |
+| `.coder-diff` | The changes of a save line by line: `-` on red and `+` on green, 3 unchanged lines around each change, the others behind "Show 40 unchanged lines" |
 | `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
 | `#coder-no-model` | Without a chat model on disk: a link to Models |
 | `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
@@ -1104,7 +1122,7 @@ shows only in the modes it names (CSS).
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason`, `#detect-edit`, `#detect-edit-reason`, `#erase-edit`, `#erase-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's, Blur Background's and Find Objects' result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`, `"detect"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image", "Edited from an image with marked objects" |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason`, `#colorize-edit`, `#colorize-edit-reason`, `#blur-edit`, `#blur-edit-reason`, `#detect-edit`, `#detect-edit-reason`, `#erase-edit`, `#erase-edit-reason` | The same on Image Enlarge's, Cut Out's, Colorize's, Blur Background's and Find Objects' result (`"kind": "upscale"`, `"cutout"`, `"colorize"`, `"blur"`, `"detect"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out", "Edited from a colorized image", "Edited from a blurred image", "Edited from an image from Find Objects" |
 | Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
@@ -1124,7 +1142,7 @@ image, without "Number of images" and "High res fix"; the button stays
 | `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
 | `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
 | `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
-| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image", "… an image with marked objects", "… an image with an erased part"); the card shows the description alone |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out", "… a colorized image", "… a blurred image", "… an image from Find Objects", "… an image with an erased part"); the card shows the description alone |
 | Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
 | Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
@@ -1424,16 +1442,23 @@ navigation link "Objects". It differs in:
 | `#detect-note` | "Finds 80 kinds of everyday things, for example people, cats and cars." above the drop area |
 | `#detect-confidence` | "Show objects at least this certain", 10% to 90% in steps of 5%, 50% at first; kept in the browser. Several pictures share it |
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
-| `#detect-error` | "The image was not searched for objects." and the server's sentence |
-| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked"; the slider starts at the left end, so every box shows |
-| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found." |
-| `#detect-list` | "cat · 95%", one line per object, the surest first |
+| `#detect-error` | "Find Objects did not make an image." and the server's sentence |
+| `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked", or "Hidden" for a result of "Hide selected"; the slider starts at the left end, so every box shows, and goes back there when a hidden result opens |
+| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found."; "Hidden: car × 2, person × 1." for a result of "Hide selected" |
+| `#detect-list` | "cat · 95%", one line per object, the surest first, each with a checkbox. A ticked object has a white and black outline in the picture (`#detect-marks`). A result without its input has no checkboxes and no "Hide" |
+| `#detect-select-all`, `#detect-select-none` | "Select all" and "Clear selection", above the list |
+| `#detect-hide` | "Hide": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised." |
+| `#detect-hide-apply` | "Hide selected" makes a new result with the ticked objects covered and no boxes drawn, and keeps this one; it needs no model. Disabled with "Select an object first." (`#detect-hide-reason`) |
+| `#detect-erase-selected` | "Erase…", with the same reason: opens Erase with the picture without boxes and the ticked objects marked, each a little over its edges. Nothing runs until Erase, which takes the focus ("Change marking" does while Erase cannot be pressed). "The chosen objects are marked. Press Erase, or change the marking." is announced; without the model the second sentence is "Download the model first, then press Erase." ("Press Erase when the download finishes.") |
+| `#detect-hide-error` | Why "Hide selected" or "Erase…" did nothing, until the next press, another choice of objects or another screen: "Wait until the image has been sent.", "Wait until Erase has finished, or press Stop on its screen.", "The original image could not be read. Try again." |
+| `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both." |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
-| `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png" |
-| `#detect-gallery` | "Recent images with marked objects": cards as on Colorize. The search also finds the names of the objects |
+| `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
+| `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects |
 
 The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
-objects found.". No result has a Find Objects button, its own included: its boxes
+objects found."; after "Hide selected" it is "2 objects were hidden. Check the
+picture before you share it.". No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
 
 ## Erase (`#screen-erase`)
@@ -1457,7 +1482,7 @@ The Home tile says "Remove a person or a thing from a photo.", the navigation li
 | `#erase-download` | The file is "<name>-erased.png", else "erased-<id>.png" |
 | `#erase-gallery` | "Recent images with an erased part": cards as on Colorize |
 
-No result of another screen has an Erase button.
+Of the other screens' results only those of Find Objects lead here, with "Erase…" (above).
 
 ### Actions on a picture result
 
@@ -1479,9 +1504,11 @@ Chat" and "Classify" (below). Enlarge and Cut out send `{"output": {"kind",
   image is in the drop area. Type what to cut out." is announced.
 - The list of models has not been read yet (just after a reload): the page
   switches to the screen and decides when the list arrives.
-- The target is sending a picture: nothing changes and "Wait until the image
-  has been sent." is announced; while it works through several, "Wait until the
-  images are finished, or press Stop."
+- The target is sending a picture: the page stays and "Wait until the image
+  has been sent." shows under the row of buttons, in the large view or on the card;
+  while it works through several, "Wait until the images are finished, or press
+  Stop." The sentence goes at the next press on a result and on another screen.
+  Edit and Classify show theirs in the same place.
 
 A button of the large view is disabled with a sentence in its reason element,
 and a card's button is hidden, when the result cannot go: the target's model is
@@ -1503,7 +1530,7 @@ blurred result, also while "Change blur" shows the original.
 - "Classify" opens the Classify view with the picture in its drop area and the model used
   last. Without a trained classifier it is disabled: "Train a classifier first on the Train
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
-  works through several, the page stays and `#<prefix>-classify-error` says so.
+  works through several, the page stays and the sentence shows under the buttons.
 
 "Save as JPEG" (`#<prefix>-save-jpeg`), after "Save image" in the large view, not on the cards,
 saves a smaller file, named as the PNG but ending in `.jpg`; "Save image" stays the PNG. See-through
@@ -2280,11 +2307,17 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `not-downloaded` | "Not downloaded" | Download |
 | `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte) | Continue download, plus a secondary "Delete files" |
 | `downloading` | "Downloading · 42%", plus bar, bytes, ETA, current file and the download note | Cancel download |
-| `on-disk` | "Downloaded" | Delete |
+| `on-disk` | "Downloaded", or "Downloaded · 1 file missing" | Get the missing file (only when one is missing), Delete |
 | `loading` | "Loading into memory" | Delete |
-| `loaded` | "Downloaded · in memory now" | Delete |
+| `loaded` | "Downloaded · in memory now", also with " · 1 file missing" | as `on-disk` |
 | `bundled` | “Ready”, “Loading into memory” or “Ready · in memory now” for built-in models, trained classifiers and folder imports | none |
 | `unusable` | “Model file missing” for built-in models or “Damaged: cannot be used” for trained classifiers and folder imports. The error field explains the problem. | none |
+
+`missing` stands above the buttons: "One file of this model is not on the
+server (390 bytes). It works, but may not do everything it can." A model added
+by an earlier version of the program, whose file list may lack a file, says
+that and has "Check for missing files", which also gets what it finds; when
+nothing is missing `note` says "No file is missing."
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of

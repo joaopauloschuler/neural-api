@@ -55,7 +55,7 @@ const
   // order, and the training record.
   csWebUIClassifierCategoriesFile = 'categories.json';
   csWebUIClassifierRecordFile = 'training.json';
-  // A folder of a training that has not ended yet; deleted at start.
+  // A folder of a training that has not ended yet.
   csWebUIPartialClassifierExtension = '.partial';
   // A folder whose network could not be listed; no start deletes it.
   csWebUIKeptClassifierExtension = '.kept';
@@ -101,6 +101,8 @@ type
   // What a trained classifier's folder says about it (ReadTrainedClassifierFacts).
   TWebUITrainedClassifierFacts = record
     CategoryNames: SysUtils.TStringArray;
+    // The name given to the training; '' when the record has none.
+    Name: string;
     InputWidth, InputHeight: integer;
     IsLegacyInput: boolean;
     // The held-out pass: each answer the average over the picture, its flip
@@ -188,11 +190,10 @@ function CheckClassifierSettings(RequestObject: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 // The defaults and limits shared by all GET /api/classifier-training replies.
 function ClassifierTrainingLimitsJSON(): TJSONObject;
-// Deletes below <DataDir>/classifiers the folders of trainings that never
-// ended and, when Catalogue.IsEveryAddedModelListed, the trained ones it lacks.
-procedure RemoveUnusedClassifierFolders(const DataDir: string;
-  Catalogue: TWebUICheckpointCatalogue; out PartialCount,
-  UnlistedCount: integer);
+// At start: lists the unlisted trained classifiers of <DataDir>/classifiers or
+// keeps them, deletes only folders without a network; the lines to print.
+function RestoreClassifierFolders(const DataDir: string;
+  Catalogue: TWebUICheckpointCatalogue; out RemovedCount: integer): string;
 
 implementation
 
@@ -207,6 +208,8 @@ const
 type
   // Raised with the sentence a failed training shows.
   EWebUITrainingError = class(Exception);
+  // A file is there but could not be read, perhaps only for now.
+  EWebUIFileReadError = class(EWebUITrainingError);
 
   // The library's loading fit with the hits of the batch that just ended (its
   // TrainingAccuracy is a running average over batches that trails the network).
@@ -260,8 +263,8 @@ type
     procedure AfterStep(Sender: TObject);
     procedure EpochBegan();
     procedure Evaluated(Epoch: integer; HeldOutLoss, HeldOutAccuracy: double);
-    // "95.8% on 24 of 24 pictures".
-    function HeldOutAccuracyText(Accuracy: double): string;
+    // HeldOutAccuracyText of Accuracy on this training's held-out pictures.
+    function AccuracyText(Accuracy: double): string;
     // {"kind": "ready_made" or "own", "layers"}: the record's and result's;
     // a continued training's is its starting model's (null when it had none).
     function NetworkJSON(): TJSONData;
@@ -277,8 +280,8 @@ type
     // The kept classifier's folder name below <data>/classifiers: lists it.
     function Publish(const PartialFolder, FolderName: string; Threads,
       BatchSize: integer): TWebUICheckpointEntry;
-    // Moves a network Publish could not list to <folder>.kept, away from the
-    // start's cleaning; the sentences that say so and where it is.
+    // Moves a network Publish could not list to <folder>.kept; the sentences
+    // that say so and where it is.
     function KeepUnlisted(const PartialFolder, FolderName: string;
       Failure: Exception): string;
   protected
@@ -318,15 +321,21 @@ const
   csFitFileBase = 'fit';
 
 // The JSON of FileName; raises EWebUITrainingError with a sentence when it
-// cannot be read.
+// cannot be read (EWebUIFileReadError when its content is not the reason).
 function ReadJSONFile(const FileName: string): TJSONData;
 begin
   try
     Result := uwebuioutputs.ReadJSONFile(FileName);
   except
     on E: Exception do
+    begin
+      if (E is EOutOfMemory) or
+        ((E is EStreamError) and not IsFileMissing(FileName)) then
+        raise EWebUIFileReadError.CreateFmt('%s could not be read (%s).',
+          [FileName, E.Message]);
       raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
         [FileName, E.Message]);
+    end;
   end;
 end;
 
@@ -440,6 +449,7 @@ begin
   try
     if not (Root is TJSONObject) then Malformed('it is not an object');
     TrainingRecord := TJSONObject(Root);
+    Result.Name := TrainingRecord.Get('name', '');
     Input := NeedObject(TrainingRecord, 'input');
     if (NeedWhole(Input, 'depth', 1, MaxInt) <> 3) or
       (Input.Get('encoding', '') <> 'csEncodeRGB') then
@@ -735,49 +745,196 @@ begin
     'cpu_threads', NeuralDefaultThreadCount]);
 end;
 
-procedure RemoveUnusedClassifierFolders(const DataDir: string;
-  Catalogue: TWebUICheckpointCatalogue; out PartialCount,
-  UnlistedCount: integer);
-var
-  Listed: TStringList;
-  Entries: TWebUICheckpointEntryArray;
-  Info: TSearchRec;
-  EntryPos: integer;
-  Root, Folder, UnsafePath: string;
+// "1 epoch", "6 epochs".
+function EpochCountText(Count: integer): string;
 begin
-  PartialCount := 0;
-  UnlistedCount := 0;
+  if Count = 1 then Result := '1 epoch'
+  else Result := Format('%d epochs', [Count]);
+end;
+
+function Percent(Rate: double): string;
+begin
+  Result := FormatFloat('0.#', Rate * 100) + '%';
+end;
+
+// "95.8% on 24 of 24 pictures".
+function HeldOutAccuracyText(Accuracy: double; Counted,
+  Count: integer): string;
+begin
+  Result := Format('%s on %d of %d pictures', [Percent(Accuracy), Counted,
+    Count]);
+end;
+
+// The added-models.json item (without "id" and "sources") of the trained
+// classifier in Folder, whose files ReadTrainedClassifierFacts read as Facts.
+function TrainedClassifierItem(const Folder, Name: string;
+  const Facts: TWebUITrainedClassifierFacts): TJSONObject;
+var
+  ContinuedText: string;
+begin
+  ContinuedText := '';
+  if Facts.StartId <> '' then
+    ContinuedText := Format(' Continued from %s after its epoch %d.',
+      [Facts.StartName, Facts.StartEpochs]);
+  Result := TJSONObject.Create([
+    'name', Name,
+    'task', csWebUIClassifyTask,
+    'family', csWebUIImageClassifierFamily,
+    'description', Format('Trained on %s: %d classes, %s, held-out' +
+      ' accuracy %s.%s', [Facts.DatasetName, Length(Facts.CategoryNames),
+      EpochCountText(Facts.EpochsDone), HeldOutAccuracyText(
+      Facts.HeldOutAccuracy, Facts.HeldOutCounted, Facts.HeldOutPictures),
+      ContinuedText]),
+    'added_by_user', true]);
+  Result.Add('size_bytes', TJSONInt64Number.Create(HubLocalFileSize(
+    IncludeTrailingPathDelimiter(Folder) + csWebUIClassifierModelFile)));
+  Result.Add('added_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+end;
+
+// Message without its last full stop, to go on inside a sentence.
+function WithoutFullStop(const Message: string): string;
+begin
+  Result := TrimRight(Message);
+  if (Result <> '') and (Result[Length(Result)] = '.') then
+    SetLength(Result, Length(Result) - 1);
+end;
+
+// Renames Folder to KeptFolder; false when that exists or the rename fails.
+function RenameToKept(const Folder, KeptFolder: string): boolean;
+begin
+  // A Unix rename would replace an empty folder.
+  Result := not DirectoryExists(KeptFolder) and
+    RenameFile(Folder, KeptFolder);
+end;
+
+function RestoreClassifierFolders(const DataDir: string;
+  Catalogue: TWebUICheckpointCatalogue; out RemovedCount: integer): string;
+var
+  Listed, Names, Lines: TStringList;
+  Entries: TWebUICheckpointEntryArray;
+  Entry: TWebUICheckpointEntry;
+  Info: TSearchRec;
+  ItemPos: integer;
+  Root, Folder, UnsafePath, Path, Id, ModelFile: string;
+  IsRestoring: boolean;
+
+  // An unreadable file counts as a network too.
+  function HasNetwork(): boolean;
+  begin
+    ModelFile := Path + PathDelim + csWebUIClassifierModelFile;
+    Result := not IsFileMissing(ModelFile) and
+      (HubLocalFileSize(ModelFile) <> 0);
+  end;
+
+  procedure Keep(const KeptText: string);
+  var
+    KeptFolder: string;
+  begin
+    KeptFolder := Folder + Id + csWebUIKeptClassifierExtension;
+    if RenameToKept(Path, KeptFolder) then
+      Lines.Add('Classifiers:       kept ' + KeptText + ' in ' + KeptFolder)
+    else
+      Lines.Add(Format('Classifiers:       kept %s in %s, which could not be' +
+        ' renamed to %s', [KeptText, Path, KeptFolder]));
+  end;
+
+  function ListAgain(): TWebUICheckpointEntry;
+  var
+    Facts: TWebUITrainedClassifierFacts;
+    Item: TJSONObject;
+    Name, ErrorText: string;
+  begin
+    if HubLocalFileSize(ModelFile) < 0 then
+      raise EWebUIFileReadError.CreateFmt('%s could not be opened.', [ModelFile]);
+    Facts := ReadTrainedClassifierFacts(Path);
+    Name := Facts.Name;
+    if not CheckAddedModelName(Name, ErrorText) then Name := Facts.DatasetName;
+    if not CheckAddedModelName(Name, ErrorText) then
+      Name := 'Trained classifier';
+    Item := TrainedClassifierItem(Path, Name, Facts);
+    try
+      Result := Catalogue.AddTrainedEntry(Item, Id);
+    finally
+      Item.Free;
+    end;
+  end;
+
+begin
+  Result := '';
+  RemovedCount := 0;
   Root := IncludeTrailingPathDelimiter(ExpandFileName(DataDir));
   Folder := Root + csWebUIClassifiersFolder;
   if IsSymbolicLink(Folder) then exit;
   Folder := Folder + PathDelim;
+  IsRestoring := not Catalogue.MayHideAddedModels();
   Listed := TStringList.Create;
+  Names := TStringList.Create;
+  Lines := TStringList.Create;
   try
     Listed.Sorted := true;
     Entries := Catalogue.Entries();
-    for EntryPos := 0 to High(Entries) do
-      if Entries[EntryPos].IsTrainedByUser() then
-        Listed.Add(Entries[EntryPos].Sources[0].TrainedFolderName);
+    for ItemPos := 0 to High(Entries) do
+      if Entries[ItemPos].IsTrainedByUser() then
+        Listed.Add(Entries[ItemPos].Sources[0].TrainedFolderName);
+    // Only a folder name the training gives; a link is never followed.
     if FindFirst(Folder + '*', faDirectory or faSymLink, Info) = 0 then
     try
       repeat
-        if (Info.Attr and (faDirectory or faSymLink)) = 0 then continue;
-        if (ExtractFileExt(Info.Name) = csWebUIPartialClassifierExtension) and
-          IsWebUITimeId(ChangeFileExt(Info.Name, '')) then
-        begin
-          if RemoveFolderTree(Folder + Info.Name) then Inc(PartialCount);
-        end
-        // Only a folder name the training gives; a link is never followed.
-        else if Catalogue.IsEveryAddedModelListed and IsWebUITimeId(Info.Name)
-          and (Listed.IndexOf(Info.Name) < 0) and IsSafeCheckpointPath(Root,
+        if ((Info.Attr and faDirectory) <> 0) and IsSafeCheckpointPath(Root,
           Folder + Info.Name + PathDelim + csWebUIClassifierModelFile,
-          UnsafePath) and RemoveFolderTree(Folder + Info.Name) then
-          Inc(UnlistedCount);
+          UnsafePath) then Names.Add(Info.Name);
       until FindNext(Info) <> 0;
     finally
       FindClose(Info);
     end;
+    Names.Sort;
+    for ItemPos := 0 to Names.Count - 1 do
+    begin
+      Path := Folder + Names[ItemPos];
+      Id := Names[ItemPos];
+      if ExtractFileExt(Id) = csWebUIPartialClassifierExtension then
+      begin
+        Id := ChangeFileExt(Id, '');
+        if not IsWebUITimeId(Id) then continue;
+        if HasNetwork() then Keep('the network of an unfinished training')
+        else if RemoveFolderTree(Path) then Inc(RemovedCount);
+      end
+      else if IsRestoring and IsWebUITimeId(Id) and (Listed.IndexOf(Id) < 0) then
+      begin
+        if not HasNetwork() then
+        begin
+          if RemoveFolderTree(Path) then Inc(RemovedCount);
+          continue;
+        end;
+        try
+          Entry := ListAgain();
+          Lines.Add(Format('Classifiers:       "%s" was missing in %s and is' +
+            ' listed again (%s)', [Entry.Name, csWebUIAddedModelsFile, Path]));
+        except
+          on E: EWebUIAddedModelsSaveError do
+          begin
+            IsRestoring := false;
+            Lines.Add(Format('Classifiers:       the trained classifiers in %s' +
+              ' that %s does not name are not listed. %s', [Folder,
+              csWebUIAddedModelsFile, E.Message]));
+          end;
+          on E: Exception do
+            // Only invalid content: any other failure may be gone next time.
+            if ((E is EWebUITrainingError) or (E is EWebUICatalogueError)) and
+              not (E is EWebUIFileReadError) then
+              Keep(Format('a trained classifier that cannot be listed (%s)',
+                [WithoutFullStop(E.Message)]))
+            else
+              Lines.Add(Format('Classifiers:       the trained classifier in' +
+                ' %s is not listed (%s). The next start tries again.', [Path,
+                WithoutFullStop(E.Message)]));
+        end;
+      end;
+    end;
+    Result := Lines.Text;
   finally
+    Lines.Free;
+    Names.Free;
     Listed.Free;
   end;
 end;
@@ -835,18 +992,6 @@ begin
   else
     Result := TNeuralOptimizerLion.Create();
   end;
-end;
-
-// "1 epoch", "6 epochs".
-function EpochCountText(Count: integer): string;
-begin
-  if Count = 1 then Result := '1 epoch'
-  else Result := Format('%d epochs', [Count]);
-end;
-
-function Percent(Rate: double): string;
-begin
-  Result := FormatFloat('0.#', Rate * 100) + '%';
 end;
 
 { TWebUITrainingCallback }
@@ -940,11 +1085,9 @@ begin
   if not FIsMeasuring then FFit.ShouldQuit := true;
 end;
 
-function TWebUIClassifierTrainingJob.HeldOutAccuracyText(
-  Accuracy: double): string;
+function TWebUIClassifierTrainingJob.AccuracyText(Accuracy: double): string;
 begin
-  Result := Format('%s on %d of %d pictures', [Percent(Accuracy),
-    FHeldOutCounted, FHeldOutCount]);
+  Result := HeldOutAccuracyText(Accuracy, FHeldOutCounted, FHeldOutCount);
 end;
 
 procedure TWebUIClassifierTrainingJob.EpochBegan();
@@ -1168,19 +1311,15 @@ end;
 function TWebUIClassifierTrainingJob.Publish(const PartialFolder,
   FolderName: string; Threads, BatchSize: integer): TWebUICheckpointEntry;
 var
-  Categories: TJSONArray;
   TrainingRecord, Item: TJSONObject;
   Network: TJSONData;
-  CategoryPos, EpochCount: integer;
-  FinalFolder, ContinuedText: string;
+  FinalFolder: string;
 begin
-  Categories := TJSONArray.Create;
   TrainingRecord := TJSONObject.Create;
   Item := nil;
   FinalFolder := WebUIClassifierFolder(FDataDir, FolderName);
   try
-    for CategoryPos := 0 to High(FDataset.Categories) do
-      Categories.Add(FDataset.Categories[CategoryPos].Name);
+    TrainingRecord.Add('name', FName);
     TrainingRecord.Add('dataset', TJSONObject.Create(['id', FDataset.Id,
       'name', FDataset.Name]));
     TrainingRecord.Add('settings', SettingsJSON(FSettings, BatchSize));
@@ -1194,8 +1333,7 @@ begin
     TrainingRecord.Add('input', InputJSON(FSettings));
     TrainingRecord.Add('held_out_pass', HeldOutPassJSON(FFit, FHeldOutCounted,
       FHeldOutCount));
-    EpochCount := FStartEpochs + FEpochList.Count;
-    TrainingRecord.Add('epochs_done', EpochCount);
+    TrainingRecord.Add('epochs_done', FStartEpochs + FEpochList.Count);
     TrainingRecord.Add('best_epoch', FBestEpoch);
     TrainingRecord.Add('best_held_out_accuracy',
       WebUISettingNumber(FBestAccuracy));
@@ -1203,44 +1341,20 @@ begin
     if FEarlyEndReason <> '' then
       TrainingRecord.Add('ended_early', FEarlyEndReason);
     TrainingRecord.Add('trained_ms', TJSONInt64Number.Create(WebUIUnixMs()));
-    if not WriteFileReplacing(PartialFolder + csWebUIClassifierCategoriesFile,
-      Categories.FormatJSON()) or not WriteFileReplacing(PartialFolder +
-      csWebUIClassifierRecordFile, TrainingRecord.FormatJSON()) or
+    if not WriteFileReplacing(PartialFolder + csWebUIClassifierRecordFile,
+      TrainingRecord.FormatJSON()) or
       not RenameFile(ExcludeTrailingPathDelimiter(PartialFolder),
       ExcludeTrailingPathDelimiter(FinalFolder)) then
       raise EWebUITrainingError.CreateFmt('Its files could not be written in' +
         ' %s. Check the free space and the rights of that folder.',
         [ExtractFileDir(ExcludeTrailingPathDelimiter(FinalFolder))]);
-    ContinuedText := '';
-    if FStartId <> '' then
-      ContinuedText := Format(' Continued from %s after its epoch %d.',
-        [FStartName, FStartEpochs]);
-    Item := TJSONObject.Create([
-      'name', FName,
-      'task', csWebUIClassifyTask,
-      'family', csWebUIImageClassifierFamily,
-      'description', Format('Trained on %s: %d classes, %s, held-out' +
-        ' accuracy %s.%s', [FDataset.Name, Length(FDataset.Categories),
-        EpochCountText(EpochCount), HeldOutAccuracyText(FBestAccuracy),
-        ContinuedText]),
-      'added_by_user', true]);
-    Item.Add('size_bytes', TJSONInt64Number.Create(HubLocalFileSize(
-      FinalFolder + csWebUIClassifierModelFile)));
-    Item.Add('added_ms', TJSONInt64Number.Create(WebUIUnixMs()));
+    Item := TrainedClassifierItem(FinalFolder, FName,
+      ReadTrainedClassifierFacts(FinalFolder));
     Result := FCatalogue.AddTrainedEntry(Item, FolderName);
   finally
     Item.Free;
     TrainingRecord.Free;
-    Categories.Free;
   end;
-end;
-
-// Message without its last full stop, to go on inside a sentence.
-function WithoutFullStop(const Message: string): string;
-begin
-  Result := TrimRight(Message);
-  if (Result <> '') and (Result[Length(Result)] = '.') then
-    SetLength(Result, Length(Result) - 1);
 end;
 
 function TWebUIClassifierTrainingJob.KeepUnlisted(const PartialFolder,
@@ -1256,11 +1370,11 @@ begin
   Result := Format('The trained classifier could not be added to the models:' +
     ' %s. The network of epoch %d (held-out accuracy %s) is ',
     [WithoutFullStop(Failure.Message), FBestEpoch,
-    HeldOutAccuracyText(FBestAccuracy)]);
-  if RenameFile(Folder, KeptFolder) then
+    AccuracyText(FBestAccuracy)]);
+  if RenameToKept(Folder, KeptFolder) then
     Result := Result + 'in the folder ' + KeptFolder + '.'
-  else Result := Result + 'in the folder ' + Folder + '. Copy that folder' +
-    ' before you restart this program: its start deletes it.';
+  else Result := Result + 'in the folder ' + Folder + '. The next start of' +
+    ' this program keeps it.';
 end;
 
 procedure TWebUIClassifierTrainingJob.Execute();
@@ -1279,6 +1393,24 @@ var
     Result := DirectoryExists(ClassifiersFolder + Id) or
       DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension)
       or DirectoryExists(ClassifiersFolder + Id + csWebUIKeptClassifierExtension);
+  end;
+
+  procedure WriteCategoryNames(const FileName: string);
+  var
+    Categories: TJSONArray;
+    CategoryPos: integer;
+  begin
+    Categories := TJSONArray.Create;
+    try
+      for CategoryPos := 0 to High(FDataset.Categories) do
+        Categories.Add(FDataset.Categories[CategoryPos].Name);
+      if not WriteFileReplacing(FileName, Categories.FormatJSON()) then
+        raise EWebUITrainingError.CreateFmt('The file %s could not be written.' +
+          ' Check the free space and the rights of %s.', [FileName,
+          ClassifiersFolder]);
+    finally
+      Categories.Free;
+    end;
   end;
 
 begin
@@ -1350,6 +1482,8 @@ begin
         raise EWebUITrainingError.CreateFmt('The folder %s could not be made.' +
           ' Check the free space and the rights of %s.', [PartialFolder,
           ClassifiersFolder]);
+      // Now, not at the end: a network left by a crash has its class names.
+      WriteCategoryNames(PartialFolder + csWebUIClassifierCategoriesFile);
       FModelFile := PartialFolder + csWebUIClassifierModelFile;
       FFit := TWebUIClassifierFit.Create();
       FFit.HideMessages();
@@ -1448,7 +1582,7 @@ begin
           FSettings.Epochs])
       else Summary := 'Trained ' + EpochCountText(FEpochList.Count) + '.';
       Summary := Summary + Format(' Kept the network of epoch %d (held-out' +
-        ' accuracy %s) as "%s".', [FBestEpoch, HeldOutAccuracyText(
+        ' accuracy %s) as "%s".', [FBestEpoch, AccuracyText(
         FBestAccuracy), Entry.Name]);
       if FStartId <> '' then
         Summary := Summary + Format(' "%s" is unchanged.', [FStartName]);

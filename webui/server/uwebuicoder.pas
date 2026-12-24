@@ -119,8 +119,8 @@ type
     FIsAppend: boolean;
   public
     constructor Create(ASession: TWebUICoderSession);
-    function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; override;
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
     // JSON has no place for a byte that is not UTF-8: the card would hide it.
     function WriteProblem(const Content, WriteTarget: string): string; override;
     function ChangeProblem(const WriteTarget: string): string; override;
@@ -172,7 +172,7 @@ type
     function StateName(): string;
     procedure TakeAgentEvent(const Event: TNCAgentEvent);
     // Target is of a file tag, else ignored.
-    function WaitForApproval(const TagType, Content, WriteTarget: string;
+    function WaitForApproval(const TagType, Content, WriteTarget, Change: string;
       const Target: TNCTargetInfo): boolean;
     procedure RunTask(const Task: string);
   public
@@ -232,7 +232,7 @@ type
 implementation
 
 uses
-  neuralchatengine, neuralpretrained, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, uwebuiuploads, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -271,9 +271,10 @@ begin
   Result := Length(JSONString(Text)) = Length(Text);
 end;
 
-// Adds what a write to Target replaces or extends to the pending approval.
+// Adds what is at the Target of a write to the pending approval, and with IsSave the
+// text that it replaces.
 procedure AddTargetFields(Approval: TJSONObject; const Target: TNCTargetInfo;
-  IsAppend: boolean);
+  IsSave: boolean);
 var
   Problem: string;
 begin
@@ -281,7 +282,7 @@ begin
   if Target.State = ntsExists then Approval.Add('target_size', Target.Size)
   else Approval.Add('target_size', TJSONNull.Create());
   Problem := '';
-  if not IsAppend and (Target.State <> ntsNew) then
+  if IsSave and (Target.State <> ntsNew) then
   begin
     if not Target.IsRead then Problem := 'unreadable'
     else if (Target.Digest = '') or (Target.Size > csMaxOldTextBytes) then
@@ -289,22 +290,10 @@ begin
     else if (Pos(#0, Target.Text) > 0) or not IsUtf8(Target.Text) then
       Problem := 'not_text';
   end;
-  if IsAppend or (Target.State = ntsNew) or (Problem <> '') then
+  if not IsSave or (Target.State = ntsNew) or (Problem <> '') then
     Approval.Add('old_text', TJSONNull.Create())
   else Approval.Add('old_text', JSONString(Target.Text));
   Approval.Add('old_text_problem', TextOrNull(Problem));
-end;
-
-// Whether the files in ModelDir have a vision tower, by the engine's own test. Not
-// ChatAttachmentKindsOnDisk: that one knows the Gemma 4 family only.
-function HasVisionOnDisk(const ModelDir: string): boolean;
-var
-  Config: TChatAttachmentConfig;
-  Problem: string;
-begin
-  Result := ReadChatAttachmentConfig(ModelDir, ReadModelType(
-    IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config, Problem) and
-    Config.HasVision;
 end;
 
 // The "pictures" of an output event: names and sizes, no pixels.
@@ -419,13 +408,15 @@ var
   ErrorText: string;
 begin
   FJobTitle := WebUIJobTitle('Coder', Task);
+  // The system prompt is written before the first reply loads the model. Read
+  // for every task: a file the model lacked may be there now.
+  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
+    IsStringInList(csWebUIAttachmentKindNames[wukImage],
+    ChatAttachmentKindsOnDisk(Local.SourceDirs[0]));
   if FModelId = ModelId then exit;
   FModelId := ModelId;
   FContextLength := 0;
   FTokensPerByte := 0;
-  // The system prompt is written before the first reply loads the model.
-  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
-    HasVisionOnDisk(Local.SourceDirs[0]);
 end;
 
 function TWebUICoderBackend.TakesPictures(): boolean;
@@ -508,13 +499,14 @@ begin
 end;
 
 function TWebUICoderApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
   FIsAppend := TagType = csTagNames[ntkAppendToFile];
   FShownTarget := Default(TNCTargetInfo);
   if WriteTarget <> '' then
     FShownTarget := InspectWriteTarget(WriteTarget, {ReadsContent=}not FIsAppend);
-  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, FShownTarget);
+  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, Change,
+    FShownTarget);
   FShownTarget.Text := '';
 end;
 
@@ -697,8 +689,8 @@ begin
   FAnswered.SetEvent;
 end;
 
-function TWebUICoderSession.WaitForApproval(const TagType, Content,
-  WriteTarget: string; const Target: TNCTargetInfo): boolean;
+function TWebUICoderSession.WaitForApproval(const TagType, Content, WriteTarget,
+  Change: string; const Target: TNCTargetInfo): boolean;
 var
   Fields: TJSONObject;
 begin
@@ -711,6 +703,7 @@ begin
       'tag', TagType]);
     FPendingApproval.Add('content', JSONString(Content));
     FPendingApproval.Add('write_target', TextOrNull(WriteTarget));
+    FPendingApproval.Add('change', TextOrNull(Change));
     Fields := TJSONObject(FPendingApproval.Clone);
     Fields.Delete('id');
     Fields.Add('approval', FLastApprovalId);
@@ -718,7 +711,7 @@ begin
     // After the clone: the event log keeps no old text.
     if WriteTarget <> '' then
       AddTargetFields(FPendingApproval, Target,
-        TagType = csTagNames[ntkAppendToFile]);
+        TagType = csTagNames[ntkSaveToFile]);
   finally
     FLock.Leave;
   end;

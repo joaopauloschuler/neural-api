@@ -553,6 +553,11 @@
             <p class="swap-note" id="chat-swap-note" hidden></p>
             <ul class="chat-attachments" id="chat-attachments" aria-label="Pictures and sounds to send" hidden></ul>
             <div class="form-error" id="chat-attach-error" role="alert"></div>
+            <div class="chat-missing" id="chat-missing" hidden>
+              <span id="chat-missing-text" role="status"></span>
+              <button type="button" class="btn btn-sm btn-primary" id="chat-missing-get"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span id="chat-missing-get-label"></span></button>
+              <button type="button" class="icon-button" id="chat-missing-close" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+            </div>
             <div class="chat-composer-row">
               <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" title="Add a text file">
                 <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a text file</span>
@@ -1481,7 +1486,6 @@
                 <div class="disabled-reason" id="image-cutout-reason"></div>
                 <div class="disabled-reason" id="image-edit-reason"></div>
                 <div class="disabled-reason" id="image-classify-reason"></div>
-                <div class="form-error" id="image-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1607,7 +1611,6 @@
                 <div class="disabled-reason" id="enlarge-cutout-reason"></div>
                 <div class="disabled-reason" id="enlarge-edit-reason"></div>
                 <div class="disabled-reason" id="enlarge-classify-reason"></div>
-                <div class="form-error" id="enlarge-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -1856,7 +1859,6 @@
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
                 <div class="disabled-reason" id="cutout-classify-reason"></div>
-                <div class="form-error" id="cutout-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2085,7 +2087,6 @@
                 <div class="disabled-reason" id="colorize-cutout-reason"></div>
                 <div class="disabled-reason" id="colorize-edit-reason"></div>
                 <div class="disabled-reason" id="colorize-classify-reason"></div>
-                <div class="form-error" id="colorize-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2234,7 +2235,6 @@
                 <div class="disabled-reason" id="blur-cutout-reason"></div>
                 <div class="disabled-reason" id="blur-edit-reason"></div>
                 <div class="disabled-reason" id="blur-classify-reason"></div>
-                <div class="form-error" id="blur-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -2337,6 +2337,7 @@
                   <img id="detect-result-image" alt="">
                   <img class="compare-before" id="detect-input-image" alt="" aria-hidden="true">
                   <span class="compare-line" aria-hidden="true"></span>
+                  <div class="detect-marks" id="detect-marks" aria-hidden="true"></div>
                 </div>
                 <div class="compare-control" id="detect-compare-control">
                   <label class="form-label" for="detect-compare-range">Compare with the original</label>
@@ -2349,8 +2350,23 @@
                 </figcaption>
                 <div class="detect-objects" id="detect-objects">
                   <p class="detect-counts" id="detect-counts"></p>
+                  <p class="form-text" id="detect-check-note" hidden>Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both.</p>
                   <p class="form-text" id="detect-most-note" hidden>Only the 100 surest objects are shown.</p>
+                  <div id="detect-choice-actions" hidden>
+                    <button type="button" class="text-button" id="detect-select-all">Select all</button>
+                    <button type="button" class="text-button" id="detect-select-none">Clear selection</button>
+                  </div>
                   <ul class="detect-list" id="detect-list" aria-label="Objects found, the surest first"></ul>
+                  <fieldset class="mb-3" id="detect-hide" aria-describedby="detect-hide-hint" hidden>
+                    <legend class="form-label">Hide</legend>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-solid" value="solid" checked autocomplete="off"><label class="form-check-label" for="detect-hide-solid">Solid</label></div>
+                    <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-hide-style" id="detect-hide-pixels" value="pixels" autocomplete="off"><label class="form-check-label" for="detect-hide-pixels">Coarse pixels</label></div>
+                    <p class="form-text mt-0 mb-2" id="detect-hide-hint">Solid is safer: coarse pixels can sometimes be recognised.</p>
+                    <button type="button" class="btn btn-primary" id="detect-hide-apply" aria-describedby="detect-hide-reason">Hide selected</button>
+                    <button type="button" class="btn btn-outline-secondary" id="detect-erase-selected" aria-describedby="detect-hide-reason">Erase…</button>
+                    <div class="disabled-reason" id="detect-hide-reason"></div>
+                    <p class="form-error mb-0" id="detect-hide-error" role="alert"></p>
+                  </fieldset>
                 </div>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="detect-download" href="#" download="objects.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
@@ -2368,12 +2384,11 @@
                 <div class="disabled-reason" id="detect-cutout-reason"></div>
                 <div class="disabled-reason" id="detect-edit-reason"></div>
                 <div class="disabled-reason" id="detect-classify-reason"></div>
-                <div class="form-error" id="detect-classify-error" role="alert"></div>
               </figure>
             </div>
 
             <section class="recent" id="detect-recent" aria-labelledby="detect-recent-heading" hidden>
-              <h2 class="recent-heading" id="detect-recent-heading">Recent images with marked objects</h2>
+              <h2 class="recent-heading" id="detect-recent-heading">Recent images from Find Objects</h2>
               <ul class="image-gallery" id="detect-gallery">
               </ul>
               <p class="recent-note" id="detect-recent-note"></p>
@@ -2495,7 +2510,6 @@
                 <div class="disabled-reason" id="erase-cutout-reason"></div>
                 <div class="disabled-reason" id="erase-edit-reason"></div>
                 <div class="disabled-reason" id="erase-classify-reason"></div>
-                <div class="form-error" id="erase-classify-error" role="alert"></div>
               </figure>
             </div>
 
@@ -4082,6 +4096,7 @@
     <p class="checkpoint-variant-state" data-field="state-text"></p>
     <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
     <p class="checkpoint-licence" data-field="licence" hidden></p>
+    <p class="checkpoint-variant-missing" data-field="missing" data-show-when="on-disk loaded" hidden></p>
     <div class="checkpoint-variant-download" data-show-when="downloading">
       <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
       <div class="progress-caption"><span data-field="bytes"></span><span data-field="eta"></span></div>
@@ -4095,6 +4110,7 @@
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download</button>
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="partial"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Continue download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
+      <button type="button" class="btn btn-primary" data-action="get-missing" data-show-when="on-disk loaded" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="get-missing-label"></span></button>
       <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
       <button type="button" class="btn btn-link btn-sm text-danger" data-action="delete" data-show-when="partial">Delete files</button>
     </div>
@@ -4261,6 +4277,7 @@
     <div class="coder-diff" data-field="changes" role="group" aria-label="Changes" tabindex="-1" hidden></div>
     <pre data-field="content-block"><code data-field="content"></code></pre>
     <div class="coder-card-actions" data-show-when="waiting">
+      <div class="coder-card-change" data-field="change" hidden></div>
       <button type="button" class="btn btn-primary" data-action="approve"></button>
       <button type="button" class="btn btn-outline-secondary" data-action="reject">Reject</button>
       <span class="coder-card-hint">Reject ends this task.</span>
