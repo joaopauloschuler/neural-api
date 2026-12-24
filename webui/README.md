@@ -50,7 +50,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
   refines it. Stable Diffusion can also start from a picture you choose: "How
   much to change" sets whether the result stays close to it or follows the
-  description.
+  description, and "Change only a part" changes only what you paint over.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video

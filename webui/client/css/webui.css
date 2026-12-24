@@ -3161,6 +3161,89 @@ button.transcript-cue .transcript-cue-time {
   cursor: nesw-resize;
 }
 
+/* The marking dialog ("Change only a part") shows its picture in the crop dialog's frame and shade. */
+.mask-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+}
+
+.mask-size {
+  flex: 1 1 10rem;
+  max-width: 20rem;
+}
+
+.mask-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.mask-stage {
+  height: max(12rem, 100vh - 20rem);
+  padding: 0.75rem 0;
+}
+
+.mask-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.6;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.mask-canvas:focus-visible {
+  outline: none;
+}
+
+/* On the frame, because the canvas is see-through. */
+.crop-frame:has(.mask-canvas:focus-visible) {
+  outline: 3px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.mask-shade {
+  pointer-events: none;
+}
+
+/* The brush, a black and white ring that shows on any picture. */
+.mask-cursor {
+  position: absolute;
+  display: none;
+  border-radius: 50%;
+  outline: 1px solid #000;
+  box-shadow: inset 0 0 0 1px #fff;
+  transform: translate(-50%, -50%);
+}
+
+.mask-canvas:hover ~ .mask-shade .mask-cursor,
+.mask-canvas:focus ~ .mask-shade .mask-cursor {
+  display: block;
+}
+
+.image-mask-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.5rem;
+  font-size: 0.875rem;
+}
+
+/* The two stay together when the line wraps. */
+.image-mask-buttons {
+  white-space: nowrap;
+}
+
+/* A touch screen has no use for the keys; the canvas still names them for screen readers. */
+@media (hover: none) {
+  .mask-keys {
+    display: none;
+  }
+}
+
 .picture-card-size {
   color: var(--bs-secondary-color);
 }

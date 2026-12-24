@@ -1230,6 +1230,14 @@
                     <button type="button" class="text-button" id="image-choice-uncrop" aria-describedby="image-choose-reason" hidden>Undo crop</button>
                     <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
                     <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
+                    <button type="button" class="text-button" id="image-mask-mark" aria-haspopup="dialog" aria-describedby="image-choose-reason" hidden>Change only a part</button>
+                  </div>
+                  <div class="image-mask-note" id="image-mask-note" hidden>
+                    <span>Only the marked part changes.</span>
+                    <span class="image-mask-buttons">
+                      <button type="button" class="text-button" id="image-mask-edit" aria-haspopup="dialog" aria-describedby="image-choose-reason">Edit<span class="visually-hidden"> the marking</span></button>
+                      <button type="button" class="text-button" id="image-mask-remove" aria-describedby="image-choose-reason">Remove<span class="visually-hidden"> the marking</span></button>
+                    </span>
                   </div>
                 </figure>
                 <div class="disabled-reason" id="image-choose-reason"></div>
@@ -3018,6 +3026,53 @@
   </div>
 </div>
 
+<!-- ============================== Marking dialog ============================== -->
+<div class="modal" id="mask-dialog" tabindex="-1" data-bs-backdrop="static" aria-labelledby="mask-title" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-fullscreen-sm-down">
+    <form class="modal-content" id="mask-form" novalidate>
+      <div class="modal-header py-2">
+        <h2 class="modal-title h5" id="mask-title">Change only a part</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body crop-body">
+        <p class="form-text mt-0 mb-1">Paint over what should change. <span class="mask-keys" id="mask-keys">On the keyboard, the arrow keys move the brush, Space paints, [ and ] change the brush size, and Ctrl+Z undoes.</span></p>
+        <div class="mask-tools">
+          <div class="btn-group" role="group" aria-label="Tool">
+            <input type="radio" class="btn-check" name="mask-tool" id="mask-brush" value="brush" autocomplete="off" checked><label class="btn btn-outline-secondary" for="mask-brush">Brush</label>
+            <input type="radio" class="btn-check" name="mask-tool" id="mask-erase" value="erase" autocomplete="off"><label class="btn btn-outline-secondary" for="mask-erase">Erase</label>
+          </div>
+          <div class="mask-size">
+            <label class="form-label slider-label mb-0" for="mask-size"><span>Brush size</span><output id="mask-size-value" for="mask-size"></output></label>
+            <input type="range" class="form-range" id="mask-size" min="1" max="50" step="1" value="8" autocomplete="off">
+          </div>
+          <div class="mask-actions">
+            <button type="button" class="btn btn-outline-secondary" id="mask-undo">Undo</button>
+            <button type="button" class="btn btn-outline-secondary" id="mask-clear">Clear</button>
+            <button type="button" class="btn btn-outline-secondary" id="mask-invert">Invert</button>
+          </div>
+        </div>
+        <div class="crop-stage mask-stage">
+          <div class="crop-frame" id="mask-frame">
+            <img id="mask-image" alt="" draggable="false">
+            <canvas class="mask-canvas" id="mask-canvas" tabindex="0" role="application" aria-label="Image to mark" aria-describedby="mask-keys"></canvas>
+            <div class="crop-shade mask-shade" aria-hidden="true"><div class="crop-area-hole"></div><div class="mask-cursor" id="mask-cursor"></div></div>
+          </div>
+        </div>
+        <p class="form-text mt-0 mb-0" id="mask-cut-note" hidden>The dark part is cut off to fit the chosen size.</p>
+        <div class="visually-hidden" id="mask-spoken" role="status"></div>
+      </div>
+      <div class="modal-footer py-2">
+        <div class="crop-state">
+          <div id="mask-state"></div>
+          <div class="disabled-reason" id="mask-reason"></div>
+        </div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="mask-submit" aria-describedby="mask-reason">Use the marking</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- ============================== One of several classified pictures ============================== -->
 <div class="modal" id="classify-picture-dialog" tabindex="-1" aria-labelledby="classify-picture-title" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
@@ -4173,6 +4228,7 @@
 <script src="js/file-choice.js"></script>
 <script src="js/image-choice.js"></script>
 <script src="js/crop-dialog.js"></script>
+<script src="js/mask-dialog.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
 <script src="js/chat.js"></script>
