@@ -1379,7 +1379,7 @@ navigation link "Objects". It differs in:
 | `#detect-submit` | "Find objects"; "Find objects in 3 images" with several |
 | `#detect-error` | "The image was not searched for objects." and the server's sentence |
 | `#detect-compare` | As `#cutout-compare`, ends "Original" and "Marked"; the slider starts at the left end, so every box shows |
-| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage." |
+| `#detect-counts` | "cat × 2, sofa × 1", the most frequent first; without objects "No objects found. Try a lower percentage.", at 10% only "No objects found." |
 | `#detect-list` | "cat · 95%", one line per object, the surest first |
 | `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
 | `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png" |

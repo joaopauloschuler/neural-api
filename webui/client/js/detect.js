@@ -37,8 +37,9 @@
 
   function renderAnswer(output) {
     var detections = detectionsOf(output);
+    var canLower = (output.settings || {}).min_confidence > Number(slider.min);
     webui.setTextIfChanged(byId('detect-counts'), detections.length ? countsText(detections)
-      : 'No objects found. Try a lower percentage.');
+      : 'No objects found.' + (canLower ? ' Try a lower percentage.' : ''));
     byId('detect-most-note').hidden = detections.length < OBJECTS_MAX;
     var list = byId('detect-list');
     list.hidden = !detections.length;
