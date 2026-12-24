@@ -5801,6 +5801,3 @@ reviewer.
 - [ ] NC25 — Host memory of FP32 models on OpenCL: Qwen3.5-4B with
       `--fp32 --gpu` passed 52 GB of host memory with no picture, about three
       times its weights. Measure where the copies are, then remove them.
-- [ ] NC26 — On PoCL the whole OpenCL run of `TTestNeuralNumerical` crashes
-      with an invalid-operation trap in the kernels `cai_roi_align` and
-      `cai_grid_sample_3d`; their tests pass outside the whole run.

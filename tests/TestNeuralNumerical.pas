@@ -657,6 +657,9 @@ type
     // too small for a normal scale: unit scale, zero codes and no PoCL trap; a
     // row just above that limit is coded as on the host.
     procedure FusedSDPAInt8AppendTinyRowsOpenCL;
+    // The int8 append kernel on K and V rows with a maximum near MaxSingle, with
+    // infinities and with NaNs: scale and codes match the host quantizer.
+    procedure FusedSDPAInt8AppendExtremeRowsOpenCL;
     // CachedForwardNonCausal flash vs the CPU: head dims 5 to 260, GQA,
     // windows, soft-cap, ragged tiles, the int8 cache, and host-path cases.
     procedure FusedSDPANonCausalOpenCLParity;
@@ -97812,6 +97815,97 @@ begin
               IntToStr(Codes[Part].DataPtr^[StepPos * Dk + D]) + ', host ' +
               IntToStr(HostCodes[D]),
               Abs(Codes[Part].DataPtr^[StepPos * Dk + D] - HostCodes[D]) <= 1);
+      end;
+    Attn.EndIncrementalDecode();
+  finally
+    Codes[1].Free;
+    Codes[0].Free;
+    StepIn.Free;
+    NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.FusedSDPAInt8AppendExtremeRowsOpenCL;
+{$IFDEF OpenCL}
+const
+  // Dk under csMinAvxSize: the host quantizes with its scalar code.
+  Dk = 6; StepCnt = 6;
+  cRows: array[0..StepCnt - 1, 0..Dk - 1] of TNeuralFloat = (
+    (0, 8.5e37, -1.36e38, 3.4e38, -3.4e38, 2.38e38),
+    (Infinity, NegInfinity, Infinity, NegInfinity, Infinity, NegInfinity),
+    (0, Infinity, -0.4, 1, NegInfinity, 0.7),
+    (0, NaN, -0.4, 1, -1, 0.7),
+    (NaN, NaN, NaN, NaN, NaN, NaN),
+    (NaN, 0, Infinity, NegInfinity, 0, NaN));
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  NN: TNNet;
+  Attn: TNNetFusedSDPA;
+  StepIn: TNNetVolume;
+  Codes: array[0..1] of TNNetVolumeQuant8;
+  HostCodes: array[0..StepCnt - 1, 0..Dk - 1] of ShortInt;
+  HostScales: array[0..StepCnt - 1] of TNeuralFloat;
+  Part, StepPos, D, CacheLen, SinkCnt, Window, Code: integer;
+  MaxAbs: TNeuralFloat;
+  RowName: string;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NN := TNNet.Create();
+  // The zero query keeps the attention over these rows finite.
+  StepIn := TNNetVolume.Create(1, 1, 3 * Dk);
+  Codes[0] := TNNetVolumeQuant8.Create();
+  Codes[1] := TNNetVolumeQuant8.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, 3 * Dk, 1));
+    Attn := TNNetFusedSDPA.Create({QHeads=}1, {KVHeads=}1, Dk, True, 0, 0);
+    NN.AddLayer(Attn);
+    NN.SetTrainable(False, False);
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Attn.BeginIncrementalDecode(StepCnt, {pInt8KV=}True);
+    for StepPos := 0 to StepCnt - 1 do
+    begin
+      for D := 0 to Dk - 1 do
+      begin
+        StepIn.FData[Dk + D] := cRows[StepPos, D];
+        StepIn.FData[2 * Dk + D] := cRows[StepPos, D];
+        HostCodes[StepPos, D] := 0;
+      end;
+      MaxAbs := TNNetVolume.MaxAbsFinite(
+        TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk);
+      if MaxAbs > 0
+        then HostScales[StepPos] := MaxAbs / 127
+        else HostScales[StepPos] := 1;
+      TNNetVolume.QuantizeInt8(TNeuralInt8ArrPtr(@HostCodes[StepPos, 0]),
+        TNeuralFloatArrPtr(@StepIn.FData[Dk]), Dk, MaxAbs);
+      NN.Compute(StepIn);
+    end;
+    AssertEquals('every append must have run on OpenCL', StepCnt,
+      Attn.ForwardGPUCnt);
+    Attn.CaptureCacheStateInt8(Codes[0], Codes[1], CacheLen, SinkCnt, Window);
+    AssertEquals('cached rows', StepCnt, CacheLen);
+    for Part := 0 to 1 do
+      for StepPos := 0 to StepCnt - 1 do
+      begin
+        RowName := 'part ' + IntToStr(Part) + ' row ' + IntToStr(StepPos);
+        AssertEquals(RowName + ' scale / host scale', 1.0,
+          Codes[Part].ScalePtr^[StepPos] / HostScales[StepPos], 1e-6);
+        for D := 0 to Dk - 1 do
+        begin
+          Code := Codes[Part].DataPtr^[StepPos * Dk + D];
+          AssertTrue(RowName + ' code ' + IntToStr(D) + ' = ' + IntToStr(Code) +
+            ', host ' + IntToStr(HostCodes[StepPos, D]),
+            Abs(Code - HostCodes[StepPos, D]) <= 1);
+        end;
       end;
     Attn.EndIncrementalDecode();
   finally

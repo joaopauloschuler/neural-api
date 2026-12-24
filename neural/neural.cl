@@ -7805,20 +7805,26 @@ __kernel void cai_sam_window_merge(
 // TNNetScaledDotProductAttention.QuantizeCacheRow writes them, so the cache
 // stays byte-comparable with FKCacheQ/FVCacheQ.
 //
-// Three deliberate choices:
-//   - rint, not round: OpenCL's round is half-away-from-zero while FPC's Round
-//     is half-to-even, and rint is half-to-even under the default rounding mode.
-//   - a row maximum below CAI_INT8_MIN_ROW_MAX emits zero codes and unit scale:
-//     its scale would be denormal, which devices may flush to zero, and
-//     127/maxabs may overflow. The host still codes such a row; the values
-//     involved are below 2e-36.
-//   - the reciprocal is taken of SafeMax, never of a zero or tiny maximum: the
-//     compiler evaluates it for unusable rows too, where PoCL would trap, and
-//     relaxed math merges it with the 127 whatever the order written here.
-// Finiteness is tested on the bit pattern rather than with isnan, because
-// -cl-fast-relaxed-math implies -cl-finite-math-only and may fold isnan away.
-// FScratch is LocalSize floats. Coded by Claude (AI).
-#define CAI_INT8_MIN_ROW_MAX (128.0f * FLT_MIN)
+// Four deliberate choices:
+//   - magnitudes are compared as integers, on the bits: -cl-fast-relaxed-math
+//     implies -cl-finite-math-only and may fold isnan away, and no NaN or
+//     infinity reaches a floating point instruction, where PoCL would trap. As
+//     on the host, NaN gets code 0, an infinity +/-127, and a row without a
+//     finite nonzero value unit scale and zero codes.
+//   - a row maximum below CAI_INT8_MIN_ROW_MAX_BITS (128 * FLT_MIN) emits zero
+//     codes and unit scale: its scale would be denormal, which devices may flush
+//     to zero. The host still codes such a row; the values involved are below
+//     2e-36.
+//   - v * 127 / maxabs is formed as v * (128 / maxabs) * (127 / 128), which stays
+//     finite in every order relaxed math may pick. The powers of two are applied
+//     on the exponent bits, since relaxed division may return 0 for a divisor
+//     above 2^126.
+//   - adding 2^23 rounds half to even like FPC's Round and leaves the integer in
+//     the low mantissa bits; OpenCL's round is half-away-from-zero, and PoCL's
+//     rint traps on stale vector lanes. The fmin before the addition keeps the
+//     product from fusing with it, which would round once instead of twice.
+// FScratch is LocalSize 4-byte words. Coded by Claude (AI).
+#define CAI_INT8_MIN_ROW_MAX_BITS 0x04000000u
 __kernel void cai_sdpa_append_kv_int8
 (
   const int FKVHeads,
@@ -7834,7 +7840,7 @@ __kernel void cai_sdpa_append_kv_int8
   __global float* FKScales,
   __global char* FVCodes,
   __global float* FVScales,
-  __local float* FScratch
+  __local uint* FScratch
 )
 {
   const int gid = get_group_id(1);
@@ -7851,39 +7857,43 @@ __kernel void cai_sdpa_append_kv_int8
   for (part = 0; part < 2; part++)
   {
     const int base = (part == 0) ? kBase : (kBase + FKW);
+    __global const uint* RowBits = (__global const uint*)(FX + base);
     __global char* codes = (part == 0) ? FKCodes : FVCodes;
     __global float* scales = (part == 0) ? FKScales : FVScales;
 
     // ---- the row maximum over finite magnitudes, MaxAbsFinite's rule ----
-    float m = 0.0f;
+    uint m = 0u;
     for (d = lid; d < FDk; d += lsize)
     {
-      const float a = fabs(FX[base + d]);
-      if (as_uint(a) <= 0x7F7FFFFFu) m = fmax(m, a);
+      const uint a = RowBits[d] & 0x7FFFFFFFu;
+      if (a <= 0x7F7FFFFFu) m = max(m, a);
     }
     FScratch[lid] = m;
     barrier(CLK_LOCAL_MEM_FENCE);
     for (s = lsize >> 1; s > 0; s >>= 1)
     {
-      if (lid < s) FScratch[lid] = fmax(FScratch[lid], FScratch[lid + s]);
+      if (lid < s) FScratch[lid] = max(FScratch[lid], FScratch[lid + s]);
       barrier(CLK_LOCAL_MEM_FENCE);
     }
-    const float MaxAbs = FScratch[0];
+    const uint MaxBits = FScratch[0];
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    const int Usable = (MaxAbs >= CAI_INT8_MIN_ROW_MAX);
-    const float SafeMax = fmax(MaxAbs, CAI_INT8_MIN_ROW_MAX);
-    const float RowScale = Usable ? (MaxAbs / 127.0f) : 1.0f;
-    const float Recip = Usable ? (1.0f / SafeMax) : 0.0f;
-    if (lid == 0) scales[slot] = RowScale;
+    const int Usable = (MaxBits >= CAI_INT8_MIN_ROW_MAX_BITS);
+    const uint SafeBits = max(MaxBits, CAI_INT8_MIN_ROW_MAX_BITS);
+    // 128 / maximum.
+    const float Recip = as_float(
+      as_uint(1.0f / as_float(SafeBits - 0x01800000u)) + 0x02000000u);
+    // An unusable row has every magnitude capped at 0.
+    const uint CapBits = Usable ? MaxBits : 0u;
+    if (lid == 0) scales[slot] = Usable ? (as_float(SafeBits) / 127.0f) : 1.0f;
     for (d = lid; d < FDk; d += lsize)
     {
-      const float v = FX[base + d];
-      float scaled = v * Recip * 127.0f;
-      // NaN maps to code 0 and an infinity clamps to +/-127, both matching the
-      // host quantizer.
-      if (as_uint(fabs(v)) > 0x7F800000u) scaled = 0.0f;
-      codes[dst + d] = (char)clamp(rint(scaled), -127.0f, 127.0f);
+      const uint Bits = RowBits[d];
+      const uint a = Bits & 0x7FFFFFFFu;
+      const uint Kept = (a > 0x7F800000u) ? 0u : min(a, CapBits);
+      const float Scaled = fmin(as_float(Kept) * Recip * 0.9921875f, 127.0f);
+      const int Code = as_int(Scaled + 8388608.0f) - 0x4B000000;
+      codes[dst + d] = (char)((Bits >> 31) ? -Code : Code);
     }
   }
 }
