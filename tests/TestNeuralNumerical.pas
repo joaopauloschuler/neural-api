@@ -75421,11 +75421,13 @@ begin
     // (a clamped corner), whose |weight|s sum to at most 3.723^2 = 13.9. With the
     // roundings of the weight and of the product, a float32 sum taken in any
     // order, fused or not, is within 227 * 2^-24 * 13.9 * max|gradient| of the
-    // exact one; the CPU and OpenCL sums may err in opposite directions.
+    // exact one; the CPU and OpenCL sums may err in opposite directions. The
+    // gradients differ too: each forward output is a sum of 16 products whose
+    // |weight|s sum to at most (4/3)^2 = 1.78.
     MaxGrad := 0;
     for i := 0 to Desired.Size - 1 do
       MaxGrad := Max(MaxGrad, Abs(NN.GetLastLayer.Output.Raw[i] - Desired.Raw[i]));
-    Bound := 2 * 227 * 5.97e-8 * 13.9 * MaxGrad;
+    Bound := 2 * 5.97e-8 * 13.9 * (227 * MaxGrad + 18 * 1.78 * Input.GetMaxAbs());
     NN.Layers[0].OutputError.Fill(0);
     NN.Backpropagate(Desired);
     PrevErrCPU.Copy(NN.Layers[0].OutputError);
@@ -80323,9 +80325,13 @@ begin
         HostValue := OutCPU.Raw[Pos];
         if HostRaised or IsNan(HostValue) or IsInfinite(HostValue) then continue;
         if IsPeriodic and (Abs(Input.Raw[Pos]) > 1e8) then continue;
-        // The AVX host exp saturates near e^88 without raising, and the kernel
-        // caps its exponent: there both stand for an overflow.
-        if Abs(HostValue) > 1e37 then continue;
+        // exp(x / 2) overflows here: the AVX host exp saturates near e^88 without
+        // raising and the kernel caps its exponent, at different huge values.
+        if (VariantName = 'SoftExponential alpha 0.5') and (HostValue > 1e37) then
+        begin
+          if DeviceValue < 1e37 then MaxDiff := 1;
+          continue;
+        end;
         RefMagnitude := Abs(HostValue);
         if RefMagnitude < 1 then RefMagnitude := 1;
         Diff := Abs(HostValue - DeviceValue) / RefMagnitude;
@@ -94774,10 +94780,10 @@ var
   KVRows: TNNetKVRowsOnOpenCL;
   InDepth, KW, Pass, Pos, SnapLen, SnapSinks, SnapWindow: integer;
   MaxPrefixPos, MaxStepInPos, MaxOutputPos: integer;
-  Diff, MaxDiff, MaxAbsCpu, ScoreBound, Bound: TNeuralFloat;
+  Diff, MaxDiff, MaxAbsCpu, Bound, WorstRatio, WorstBound: TNeuralFloat;
   What: string;
   SnapK, SnapV: TNNetVolumeQuant8;
-  Reference: TNNetVolume;
+  Reference, ScoreBounds: TNNetVolume;
   CompareToCodes: boolean;
 
   // Row amplitude of the int8 cases: 0.5 .. 2.0, so row scales differ by 4x.
@@ -94843,20 +94849,24 @@ var
         + StepInOffset + G * Dk]);
   end;
 
-  // Largest difference that float32 rounding of the scores alone allows between
-  // two correct attention outputs. A score q.k / sqrt(Dk) summed in any order,
-  // fused or not, is within e = (Dk + 5) * 2^-24 * sum|q[i] * k[i]| / sqrt(Dk) of
-  // the exact one, and the soft-cap only shrinks e. Score errors e[j] move an
-  // output y = sum p[j] * v[j] by at most sum p[j] * e[j] * |v[j] - y| (first
-  // order), and both sides may err, in opposite directions.
-  function ScoreRoundingBound(): TNeuralFloat;
+  // ScoreBounds := for each output, the largest difference that float32 rounding
+  // of the scores alone allows between two correct attentions. A score
+  // q.k / sqrt(Dk) summed in any order, fused or not, is within
+  // e = (Dk + 5) * 2^-24 * sum|q[i] * k[i]| / sqrt(Dk) of the exact one, and the
+  // soft-cap only shrinks e. Score errors e[j] <= E move an output
+  // y = sum p[j] * v[j] by at most exp(2 * E) * sum p[j] * e[j] * |v[j] - y|, and
+  // both sides may err, in opposite directions. Each output has its own bound:
+  // the few rows whose best keys nearly tie must not loosen the others.
+  procedure ComputeScoreBounds();
   var
     T, H, G, J, D, KeyLo, KeyHi, GroupSize: integer;
-    Score, AbsScore, MaxScore, SumExp, Product, InvSqrtDk: double;
+    Score, AbsScore, MaxScore, MaxAbsScore, SumExp, Product, InvSqrtDk: double;
+    RelativeError, Factor: double;
     Scores, AbsScores, Mean, Moved: array of double;
     Q, K, V: TNeuralFloatArrPtr;
   begin
-    Result := 0;
+    ScoreBounds.ReSize(LCpu.Output);
+    RelativeError := (Dk + 5) * 5.97e-8;
     Scores := nil;
     AbsScores := nil;
     Mean := nil;
@@ -94876,6 +94886,7 @@ var
         else KeyHi := PrefixLen + StepTokens;
         if Window > 0 then KeyLo := Max(0, KeyHi - Window) else KeyLo := 0;
         MaxScore := -1e300;
+        MaxAbsScore := 0;
         if HasSinks then MaxScore := Logits.FData[H];
         for J := KeyLo to KeyHi - 1 do
         begin
@@ -94892,6 +94903,7 @@ var
           if SoftCap > 0 then Score := SoftCap * Tanh(Score / SoftCap);
           Scores[J] := Score;
           AbsScores[J] := AbsScore * InvSqrtDk;
+          MaxAbsScore := Max(MaxAbsScore, AbsScores[J]);
           MaxScore := Max(MaxScore, Score);
         end;
         SumExp := 0;
@@ -94916,8 +94928,9 @@ var
           for D := 0 to Dk - 1 do
             Moved[D] := Moved[D] + Score * Abs(V^[D] - Mean[D]);
         end;
+        Factor := 2 * RelativeError * Exp(2 * RelativeError * MaxAbsScore) / SumExp;
         for D := 0 to Dk - 1 do
-          Result := Max(Result, 2 * (Dk + 5) * 5.97e-8 * Moved[D] / SumExp);
+          ScoreBounds.FData[(T * QHeads + H) * Dk + D] := Factor * Moved[D];
       end;
   end;
 
@@ -94941,6 +94954,7 @@ begin
   SnapK := TNNetVolumeQuant8.Create();
   SnapV := TNNetVolumeQuant8.Create();
   Reference := TNNetVolume.Create();
+  ScoreBounds := TNNetVolume.Create();
   Logits := TNNetVolume.Create(QHeads, 1, 1);
   try
     NNCpu.AddLayer(TNNetInput.Create(StepTokens, 1, InDepth, 1));
@@ -94992,14 +95006,14 @@ begin
     MaxOutputPos := LCpu.Output.Size - 1;
     MaxDiff := 0;
     MaxAbsCpu := 0;
-    ScoreBound := 0;
+    WorstRatio := 0;
+    WorstBound := 0;
     for Pass := 0 to 1 do
     begin
       for Pos := 0 to MaxStepInPos do
         StepIn.FData[Pos] := RowAmplitude(Pos div InDepth) * InputAmplitude *
           (Random - 0.5) + Ord(KeyRamp <> 0);
-      if ExpectedPath <> sdpaPathNone then
-        ScoreBound := Max(ScoreBound, ScoreRoundingBound());
+      ComputeScoreBounds();
       LCpu.TruncateCache(0);
       LCpu.AppendCacheRowsFrom(PrefixK, PrefixV);
       LGpu.TruncateCache(0);
@@ -95018,18 +95032,22 @@ begin
         ComputeCodesReference();
       end
       else Reference.Copy(LCpu.Output);
+      MaxAbsCpu := Max(MaxAbsCpu, Reference.GetMaxAbs());
       for Pos := 0 to MaxOutputPos do
       begin
         Diff := Abs(Reference.FData[Pos] - LGpu.Output.FData[Pos]);
         if IsNan(Diff) or (Diff > MaxDiff) then MaxDiff := Diff;
-        if Abs(Reference.FData[Pos]) > MaxAbsCpu then
-          MaxAbsCpu := Abs(Reference.FData[Pos]);
+        // 1e-5 is for the roundings after the scores: exp, the sums, the division.
+        Bound := 1e-5 * Max(1, MaxAbsCpu) + ScoreBounds.FData[Pos];
+        if IsNan(Diff) or (Diff / Bound > WorstRatio) then
+        begin
+          WorstRatio := Diff / Bound;
+          WorstBound := Bound;
+        end;
       end;
     end;
-    // 1e-5 covers the roundings after the scores: exp, the sums, the division.
-    Bound := 1e-5 * Max(1, MaxAbsCpu) + ScoreBound;
     WriteLn('  FusedSDPA OpenCL flash ', What, ': max|diff|=', MaxDiff:0:9,
-      ' bound=', Bound:0:9,
+      ' max diff/bound=', WorstRatio:0:4, ' (bound ', WorstBound:0:9, ')',
       ' max|y|=', MaxAbsCpu:0:4, ' gpu forwards=', LGpu.ForwardGPUCnt,
       ' path=', Ord(LGpu.FusedSDPACL.LastPath), ' splits=',
       LGpu.FusedSDPACL.LastFlashSplits);
@@ -95040,8 +95058,9 @@ begin
         MaxDiff, 0);
       exit;
     end;
-    TAssert.AssertTrue(What + ': max|diff| ' + FloatToStr(MaxDiff) +
-      ' must be < ' + FloatToStr(Bound), MaxDiff < Bound);
+    TAssert.AssertTrue(What + ': a difference is ' + FloatToStr(WorstRatio) +
+      ' times its bound of ' + FloatToStr(WorstBound) + '; max|diff| ' +
+      FloatToStr(MaxDiff), WorstRatio < 1);
     TAssert.AssertEquals(What + ': both forwards ran on OpenCL', 2,
       LGpu.ForwardGPUCnt);
     TAssert.AssertTrue(What + ': the output stays in OpenCL memory',
@@ -95075,7 +95094,7 @@ begin
   finally
     if Assigned(KVRows.Buffer) then clReleaseMemObject(KVRows.Buffer);
     Logits.Free;
-    Reference.Free; SnapV.Free; SnapK.Free;
+    ScoreBounds.Free; Reference.Free; SnapV.Free; SnapK.Free;
     PrefixV.Free; PrefixK.Free; StepIn.Free; NNGpu.Free; NNCpu.Free;
   end;
 end;
@@ -95865,9 +95884,9 @@ begin
 end;
 {$ENDIF}
 
-// Tolerance: 1e-5 of max(1, max|y|) plus the score rounding (ScoreRoundingBound):
-// the kernel sums the same products as the host in another order; a wrong row,
-// head, tile edge or rescale moves the output by order 1e-1.
+// Tolerance: 1e-5 of max(1, max|y|) plus the score rounding of each output
+// (ComputeScoreBounds): the kernel sums the same products as the host in another
+// order; a wrong row, head, tile edge or rescale moves the output by order 1e-1.
 procedure TTestNeuralNumerical.FusedSDPANonCausalOpenCLParity;
 {$IFDEF OpenCL}
 var
