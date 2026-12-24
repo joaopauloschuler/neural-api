@@ -23984,8 +23984,9 @@ type
       // neurons' weights and the FP32 table of an inference-only embedding are
       // freed too, so OpenCL memory holds the only copy.
       // They come back (EnsureHostWeights) for a host forward, a weight update,
-      // DisableOpenCL, SaveToString, CopyWeights and Clone; other code that
-      // reads Neurons[].Weights calls EnsureHostWeights first.
+      // SetTrainable(true), DisableOpenCL, and the savers, copies, weight
+      // statistics and reports of this library; other code that reads
+      // Neurons[].Weights calls EnsureHostWeights first.
       property ReleaseUploadedHostWeights: boolean
         read FReleaseUploadedHostWeights write FReleaseUploadedHostWeights;
       // Read when armed: dead outputs' OpenCL buffers are reused (one shared
@@ -94723,8 +94724,11 @@ procedure TNNetConvolutionBase.UploadAndReleaseWeightCaches();
 var
   NeuronPos, MaxNeuronPos: integer;
 begin
-  // A low-memory host forward reads the neurons, never these copies.
-  if (not FPointwise) or (not FLowMemory) or (not SupportsLowMemory()) or
+  // A low-memory host forward reads the neurons, never these copies. The class
+  // test keeps out descendants with a Compute of their own, such as
+  // TNNetQuaternionConv: it reads both on the host whatever WillOpenCL says.
+  if (not FPointwise) or (not FLowMemory) or
+    (not NeuralInt8QuantizableClass(Self)) or
     FWeightCachesFromOwner or (not Assigned(LendOpenCLWeights())) then exit;
   FConcatedWeights.ReleaseData();
   FConcatedWInter.ReleaseData();
@@ -97436,6 +97440,9 @@ var
 begin
   if (BaseLayer = nil) or (ADown = nil) or (BUp = nil) then
     FErrorProc('MergeLoRA requires non-nil BaseLayer, ADown and BUp layers.');
+  BaseLayer.EnsureHostWeights();
+  ADown.EnsureHostWeights();
+  BUp.EnsureHostWeights();
   Rank := ADown.Neurons.Count;
   if Rank < 1 then
     FErrorProc('MergeLoRA: ADown has no neurons (Rank=' + IntToStr(Rank) + ').');
@@ -126309,7 +126316,16 @@ begin
   // (PrepareChunkedForward) runs byte-identical setup. Does NOT gather the
   // im2col (PrepareInputForConvolutionFast): Compute()'s OpenCL branch skips it
   // when the device builds FInputPrepared, so the caller owns that step.
-  {$IFDEF OpenCL} if not WillOpenCL() then EnsureHostWeights(); {$ENDIF}
+  {$IFDEF OpenCL}
+  if not WillOpenCL() then
+  begin
+    EnsureHostWeights();
+    // SetTrainable can end low memory after UploadAndReleaseWeightCaches freed
+    // the copies the faster host forward reads.
+    if (not FConcatedWeights.HasData()) and (not ActiveLowMemory()) then
+      AfterWeightUpdate();
+  end;
+  {$ENDIF}
   RefreshCalculatePrevLayerError();
   // The OpenCL gather (cai_im2col of a bound source, or the implicit GEMM)
   // pads the source itself, so FInputCopy is neither built nor read.
@@ -130666,6 +130682,7 @@ var
   DoublingFound: boolean;
   RangeStr: string;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Restored := false;
@@ -135868,6 +135885,7 @@ var
   NumClassesM1, NM1, DM1: integer;
   LastLayerIdx: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   try
@@ -136690,6 +136708,7 @@ var
   ShapeStr, Bar: string;
   LastLayerIdx, BinsM1: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   try
@@ -137735,6 +137754,7 @@ var
   Neurons: TNNetNeuronList;
   VPtr, UPtr: TNeuralFloatArrPtr;
 begin
+  if Assigned(Layer) then Layer.EnsureHostWeights();
   Result := 0;
   if Layer = nil then Exit;
   Neurons := Layer.Neurons;
@@ -137811,6 +137831,7 @@ var
   Neurons: TNNetNeuronList;
   VPtr, UPtr: TNeuralFloatArrPtr;
 begin
+  if Assigned(Layer) then Layer.EnsureHostWeights();
   Result := 0;
   if Layer = nil then Exit;
   Neurons := Layer.Neurons;
@@ -137900,6 +137921,7 @@ var
   MinR, MaxR, RRange, BinLo, BinHi: TNeuralFloat;
   MaxBin, BarLen: integer;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -138247,6 +138269,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -140807,6 +140830,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snapshot := '';
@@ -141291,6 +141315,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snapshot := '';
@@ -141589,6 +141614,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   NetB := nil;
@@ -141987,6 +142013,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   NetB := nil;
@@ -142777,6 +142804,7 @@ var
   Wv, TgtVol, BaseVol: TNNetVolume;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Flags := TStringList.Create();
@@ -143216,6 +143244,7 @@ var
   AllAbs: array of TNeuralFloat;
   Threshold: TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := 0;
   if Sparsity <= 0 then
   begin
@@ -143426,6 +143455,7 @@ var
   KneeSparsity: TNeuralFloat;
   LayerAbs: array of TNeuralFloat;
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   SetLength(Baseline, 0);
@@ -145954,6 +145984,7 @@ var
   end;
 
 begin
+  if Assigned(NN) then NN.EnsureHostWeights();
   Result := '';
   Lines := TStringList.Create();
   Snap := '';
@@ -156609,6 +156640,8 @@ begin
   // Error-only reads those weights and trains nothing.
   if pTrainable and (not FErrorOnlyPending) and
     ((not FIsTrainable) or FErrorOnly) and HasInferenceOnlyWeights() then exit;
+  // Every backward pass, error-only included, reads the host weights.
+  if pTrainable then EnsureHostWeights();
   MaxLayer := FNeurons.Count - 1;
   // A repeated inference-only call finds every neuron already freed. Neurons are
   // only appended to (or popped from) the end, so the last one decides for all.
@@ -157054,6 +157087,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if (FNeurons.Count > 0) then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -157170,16 +157204,19 @@ end;
 
 function TNNetLayer.GetMaxWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMaxWeight();
 end;
 
 function TNNetLayer.GetMaxAbsWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMaxAbsWeight();
 end;
 
 function TNNetLayer.GetMinWeight(): TNeuralFloat;
 begin
+  EnsureHostWeights();
   Result := FNeurons.GetMinWeight();
 end;
 
@@ -157270,6 +157307,7 @@ var
   MaxNeurons: integer;
   Neuron: TNNetNeuron;
 begin
+  EnsureHostWeights();
   MaxNeurons := FNeurons.Count - 1;
   TotalNorm := 0;
   if MaxNeurons >= 0 then
@@ -157382,6 +157420,7 @@ var
   Cnt: integer;
   localMin, localMax: TNeuralFloat;
 begin
+  EnsureHostWeights();
   if FNeurons.Count > 0 then
   begin
     FNeurons[0].Weights.GetMinMaxAtDepth(pDepth, localMin, localMax);
@@ -157405,6 +157444,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   Result := 0;
   if FNeurons.Count > 0 then
   begin
@@ -157509,6 +157549,7 @@ var
   Cnt: integer;
   N: TNNetNeuron;
 begin
+  EnsureHostWeights();
   if FNeurons.Count > 0 then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -157920,6 +157961,8 @@ var
   N, O: TNNetNeuron;
 begin
   if FLinkedNeurons then exit;
+  EnsureHostWeights();
+  Origin.EnsureHostWeights();
   if Neurons.Count = Origin.Neurons.Count then
   begin
     if FNeurons.Count > 0 then
@@ -157995,6 +158038,8 @@ var
   N, O: TNNetNeuron;
 begin
   if FLinkedNeurons then exit;
+  EnsureHostWeights();
+  Origin.EnsureHostWeights();
   if Neurons.Count = Origin.Neurons.Count then
   begin
     if FNeurons.Count > 0 then
@@ -158228,6 +158273,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if (FLinkedNeurons) or not(FCanNormalizeDelta) then exit;
   if FNeurons.Count > 0 then
   begin
@@ -158245,6 +158291,7 @@ var
   MaxNeuronPos: integer;
   Cnt: integer;
 begin
+  EnsureHostWeights();
   if FLinkedNeurons and not(FCanNormalizeDelta) then exit;
   if FNeurons.Count > 0 then
   begin
@@ -158825,6 +158872,7 @@ var
   Neuron: TNNetNeuron;
   Mask: TNNetVolume;
 begin
+  EnsureHostWeights();
   Result := 0;
   if FNeurons.Count = 0 then Exit;
   if (FNeurons[0].Weights = nil) or (FNeurons[0].Weights.Size = 0) then Exit;
@@ -158866,6 +158914,7 @@ var
   ZeroDelta, ZeroInertia, ZeroInertia2: boolean;
 begin
   if not Assigned(FPruneMask) then Exit;
+  EnsureHostWeights();
   MaxNeuronPos := FNeurons.Count - 1;
   for NeuronCnt := 0 to MaxNeuronPos do
   begin

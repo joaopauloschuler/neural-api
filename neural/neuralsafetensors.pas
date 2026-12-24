@@ -1660,6 +1660,7 @@ var
   end;
 
 begin
+  NN.EnsureHostWeights();
   Reader := TNNetSafeTensorsReader.Create(pFileName);
   Tmp := TNNetVolume.Create;
   // Build the fast neuron mirror so the indexed FArrNeurons access below is

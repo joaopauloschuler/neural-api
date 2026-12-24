@@ -46661,6 +46661,7 @@ const
   TokenCount = 5;
   VocabSize = 11;
   EmbeddingDepth = 16;
+  LongDepth = 150;
   LastLayer = 3;
 var
   ContextNet, KeepingNet, ReleasingNet, OtherNet: TNNet;
@@ -46669,7 +46670,7 @@ var
   LayerPos, NeuronPos, WeightPos: integer;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
-  WasRaised: boolean;
+  WasRaised, WasArmed: boolean;
 
   function BuildNet(WeightOwner: TNNet): TNNet;
   begin
@@ -46736,6 +46737,9 @@ begin
           for WeightPos := 0 to Weights.Size - 1 do
             Weights.FData[WeightPos] :=
               0.2 * Sin(LayerPos * 1.3 + NeuronPos * 0.7 + WeightPos * 0.31);
+      // Values a conversion would lose: a denormal and the negative zero.
+      KeepingNet.Layers[LayerPos].Neurons[0].Weights.FData[1] := 1e-42;
+      KeepingNet.Layers[LayerPos].Neurons[0].Weights.FData[2] := -0.0;
       KeepingNet.Layers[LayerPos].FlushWeightCache();
     end;
     for WeightPos := 0 to TokenCount - 1 do
@@ -46756,6 +46760,15 @@ begin
     AssertFalse('the forwards bring no weights back',
       ReleasingNet.Layers[2].Neurons[0].Weights.HasData());
 
+    ReleasingNet.EnsureHostWeights();
+    for LayerPos := 1 to LastLayer do
+      for NeuronPos := 0 to KeepingNet.Layers[LayerPos].Neurons.Count - 1 do
+        with KeepingNet.Layers[LayerPos].Neurons[NeuronPos] do
+          AssertEquals('same bytes', 0, CompareByte(Weights.FData[0],
+            ReleasingNet.Layers[LayerPos].Neurons[NeuronPos].Weights.FData[0],
+            Weights.GetMemSize()));
+    ReleasingNet.DisableOpenCL();
+    Arm();
     AssertTrue('SaveDataToString',
       ExpectedData = ReleasingNet.SaveDataToString());
     ReleasingNet.DisableOpenCL();
@@ -46795,6 +46808,82 @@ begin
     KeepingNet.Compute(Tokens);
     ExpectedOutput.Copy(KeepingNet.GetLastLayer().Output);
     CheckForward(ReleasingNet, 'row override', true);
+    ReleasingNet.DisableOpenCL();
+
+    // Weight statistics and layer arithmetic read the host weights.
+    for LayerPos := 1 to LastLayer do
+    begin
+      Arm();
+      AssertEquals('GetWeightSum', KeepingNet.Layers[LayerPos].GetWeightSum(),
+        ReleasingNet.Layers[LayerPos].GetWeightSum(), 0);
+      ReleasingNet.DisableOpenCL();
+      Arm();
+      ReleasingNet.Layers[LayerPos].SumWeights(KeepingNet.Layers[LayerPos]);
+      ReleasingNet.Layers[LayerPos].MulWeights(0.5);
+      ReleasingNet.DisableOpenCL();
+    end;
+    AssertTrue('SumWeights and MulWeights',
+      ExpectedData = ReleasingNet.SaveDataToString());
+
+    // An error-only backward reads the rows on the host.
+    Arm();
+    ReleasingNet.Layers[2].SetErrorOnlyBackprop(true, nil);
+    AssertTrue('error-only', ReleasingNet.Layers[2].Neurons[0].Weights.HasData());
+    ReleasingNet.Layers[2].SetErrorOnlyBackprop(false, nil);
+    ReleasingNet.DisableOpenCL();
+
+    // An armed layer that runs on the host, once low memory ended: the
+    // overridden embedding output is in host memory and the rows are too long
+    // for the size verdict.
+    OtherNet := TNNet.Create();
+    OtherNet.AddLayer(TNNetInput.Create(TokenCount, 1, 1));
+    OtherNet.AddLayer(TNNetEmbedding.Create(VocabSize, LongDepth, 1));
+    OtherNet.AddLayer(TNNetPointwiseConvLinear.Create(7));
+    OtherNet.SetTrainable(false);
+    OverrideRow.ReSize(LongDepth, 1, 1);
+    OverrideRow.Fill(0.25);
+    for WasArmed := false to true do
+    begin
+      if WasArmed then
+      begin
+        OtherNet.ReleaseUploadedHostWeights := true;
+        OtherNet.EnableOpenCLInContextOf(ContextNet, true);
+        AssertFalse('long rows: released',
+          OtherNet.Layers[2].Neurons[0].Weights.HasData());
+        OtherNet.SetTrainable({pTrainable=}false, {pLowMemory=}false);
+      end;
+      TNNetEmbedding(OtherNet.Layers[1]).OverrideNextRows([2],
+        [OverrideRow.GetRawPtr(0)]);
+      OtherNet.Compute(Tokens);
+      if not WasArmed then ExpectedOutput.Copy(OtherNet.GetLastLayer().Output);
+    end;
+    AssertEquals('long rows: OpenCL forwards', 0,
+      OtherNet.GetLastLayer().ForwardGPUCnt);
+    AssertEquals('long rows: output', 0,
+      MaxAbsVolumeDiff(ExpectedOutput, OtherNet.GetLastLayer().Output), 1e-5);
+    FreeAndNil(OtherNet);
+
+    // A 1x1 class with a host Compute of its own keeps its weights.
+    OtherNet := TNNet.Create();
+    OtherNet.AddLayer(TNNetInput.Create(TokenCount, 1, 4));
+    OtherNet.AddLayer(TNNetWeightStandardizationConv.Create(6, 1, 0, 1));
+    for NeuronPos := 0 to 5 do
+      for WeightPos := 0 to 3 do
+        OtherNet.Layers[1].Neurons[NeuronPos].Weights.FData[WeightPos] :=
+          Sin(NeuronPos * 0.7 + WeightPos * 1.31);
+    OtherNet.Layers[1].FlushWeightCache();
+    OtherNet.SetTrainable(false);
+    Tokens.ReSize(TokenCount, 1, 4);
+    for WeightPos := 0 to Tokens.Size - 1 do
+      Tokens.FData[WeightPos] := Cos(WeightPos * 0.9);
+    OtherNet.Compute(Tokens);
+    ExpectedOutput.Copy(OtherNet.GetLastLayer().Output);
+    OtherNet.ReleaseUploadedHostWeights := true;
+    OtherNet.EnableOpenCLInContextOf(ContextNet, true);
+    OtherNet.Compute(Tokens);
+    AssertEquals('own Compute: output', 0,
+      MaxAbsVolumeDiff(ExpectedOutput, OtherNet.GetLastLayer().Output), 1e-5);
+    FreeAndNil(OtherNet);
 
     // Weights that are nowhere raise instead of reading as zeros.
     for LayerPos := 1 to 2 do

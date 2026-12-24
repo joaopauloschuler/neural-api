@@ -3547,7 +3547,8 @@ begin
   // OpenCL offload of the conv/linear matmuls. Enabling it builds each FP32
   // layer's concatenated weight cache for the upload; low memory frees it and
   // the host weights again layer by layer (ReleaseUploadedHostWeights), and a
-  // pass that stays on the CPU reads them back. With --int8 the layers instead arm the resident int8 device mode (cai_dot_product_int8): the quantized
+  // pass that stays on the CPU reads them back. With --int8 the layers instead
+  // arm the resident int8 device mode (cai_dot_product_int8): the quantized
   // codes + per-row scales are uploaded once and stay on the device.
   if Assigned(GpuCL) then
   begin

@@ -20471,6 +20471,7 @@ var
   CountLayersM1, NLayersM1: integer;
   BlockPrefix: string;
 begin
+  Net.EnsureHostWeights();
   // Recover the named layers by walking the net in the importer's build order:
   // the only TNNetTokenLayerNorm layers are LN1/LN2 per block then ln_f, and
   // the only TNNetPointwiseConvLinear layers are c_attn, attn.c_proj, mlp.c_fc,
@@ -27926,6 +27927,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   UsablePositions := Config.MaxPositions - Config.PositionOffset;
@@ -28231,6 +28233,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   if Config.NumHeads < 1 then
@@ -28430,6 +28433,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   if Config.NumHeads < 1 then
@@ -37763,6 +37767,7 @@ begin
   VocabRows := Embedding.VocabSize;
   EmbDimM1B := EmbDim - 1;
   VocabRowsM1 := VocabRows - 1;
+  Embedding.EnsureHostWeights();
   Weights := Embedding.FArrNeurons[0].Weights;
   FS := DefaultFormatSettings;
   FS.DecimalSeparator := '.'; // the format is locale-independent
@@ -39307,6 +39312,8 @@ var
   EncRelHeads0, DecRelHeads0: TT5ExportLayerArray;
   i, EncCountM1, DecCountM1, NumHeadsM1, NumBucketsM1: integer;
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   NumHeadsM1 := Config.NumHeads - 1;
@@ -39534,6 +39541,8 @@ var
   end;
 
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   VocabSizeM1 := Config.VocabSize - 1;
@@ -39801,6 +39810,8 @@ var
   EncEmbLN, DecEmbLN, EncFinalLN, DecFinalLN, EncPos, DecPos,
     EncLMHeadUnused: TNNetLayer;
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   VocabSizeM1 := VocabSize - 1;
@@ -41007,6 +41018,7 @@ var
   NumVisualM1, NumTaskM1, NumDecLayersM1: integer;
   dstBase, srcBase: integer;
 begin
+  DecoderNet.EnsureHostWeights();
   D := Config.Bart.DModel;
   EncSeqLen := EncoderNet.GetFirstLayer().Output.SizeX;
   // 1) project the DaViT feature map into visual tokens.
@@ -61470,6 +61482,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   DI := Config.DInner;
   NS := Config.StateSize;
@@ -61703,6 +61716,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   AH := Config.AttentionHiddenSize;
   IM := Config.IntermediateSize;
@@ -109277,6 +109291,7 @@ var
   SeqLenM1: integer;
   EmbWeights: TNNetVolume;
 begin
+  TextNet.EnsureHostWeights();
   EmbeddingLayer := nil;
   if (TextNet.Layers.Count > 1) and (TextNet.Layers[1] is TNNetEmbedding) then
     EmbeddingLayer := TextNet.Layers[1]
