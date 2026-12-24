@@ -4163,6 +4163,15 @@ begin
   Check((Pos('--prompt-cache off', Shown) > 0) and (Pos('--pictures', Shown) = 0),
     'advice when the server refuses the cache field: ' + Shown);
 
+  // The cache of a request with pictures serves the next one.
+  Shown := RunProvider(Options, Messages, [AnthropicAnswer('x')]).Body;
+  SetLength(Messages, 4);
+  Messages[2] := NCMessage(nrAssistant, 'x');
+  Messages[3] := NCMessage(nrUser, 'three');
+  AddPictures(Messages[3].Pictures, [TestPicture('c', 1, 1)]);
+  Check(AnsiStartsStr(TrimRightSet(Shown, [' ', ']', '}']), RunProvider(Options,
+    Messages, [AnthropicAnswer('x')]).Body), 'a request with pictures goes on');
+
   Options := TestOptions(npOpenAI);
   with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
   begin
@@ -4915,9 +4924,9 @@ procedure TestMemberArguments();
 begin
   Check(MemberArguments(TStringArray.Create('listen', 'm', '-p', 'x', '--ctx', '9',
     '--grammar', 'g', '--auto-approve', 'on', '--system', 'a'#10'b', '--gpu',
-    '--pictures', 'on'), 'm') =
+    '--pictures', 'on', '--prompt-cache', '1h'), 'm') =
     ExpandFileName('m') + #10'--ctx'#10'9'#10'--grammar'#10 + ExpandFileName('g') +
-    #10'--gpu'#10'--pictures'#10'on', 'arguments of a member');
+    #10'--gpu'#10'--pictures'#10'on'#10'--prompt-cache'#10'1h', 'arguments of a member');
   {$IFDEF UNIX}
   ExportMemberSettings('--model'#10'a', 'K');
   ExportMemberModel('b');
