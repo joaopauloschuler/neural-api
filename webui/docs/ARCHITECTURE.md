@@ -719,6 +719,9 @@ strip cannot grow to a huge picture, and lays it over white
 image only. The pipeline gets the steps asked, the progress counts the steps
 that run (`PlannedStepCount`). With `mask_upload` the same job calls
 `GenerateInpaint` instead, which sets a `TStableDiffusionInpainter`.
+The pipeline class seeds the picture's sample noise (`SetSampleNoise`) and,
+at the first denoise phase, the step noise itself, because the tokenizer load
+and the UNet build also draw from the global `RandSeed`.
 `TWebUIImageFeature.CheckRequest` first checks the source (`IsCheckOnly`) and
 the mask (`CheckMask`, which decodes and fits it) and only then takes both
 uploads. `FitMask` and `FitStartImage` share the crop rectangle

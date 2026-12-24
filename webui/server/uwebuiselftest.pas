@@ -9980,6 +9980,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "stable-diffusion", "description": "d", "recommended": false,' +
       ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-odd", "files":' +
       ' ["model_index.json"]}]},' +
+      '{"id": "pico-sd-inpaint", "name": "Pico SD Inpaint", "task": "image",' +
+      ' "family": "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-inpaint",' +
+      ' "files": ["model_index.json"]}], "sizes": ' + SdSizes + '},' +
+      '{"id": "pico-sd-euler-a", "name": "Pico SD Euler a", "task": "image",' +
+      ' "family": "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-euler-a",' +
+      ' "files": ["model_index.json"]}], "sizes": ' + SdSizes + '},' +
       '{"id": "absent-sd", "name": "Absent SD", "task": "image", "family":' +
       ' "stable-diffusion", "description": "d", "recommended": false,' +
       ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
@@ -10482,6 +10490,60 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       MaskChecks();
     end;
 
+    // The same seed gives the same PNG bytes from the first image after a load
+    // on, also after another size and after the high res fix.
+    procedure SeedRepeatChecks(const Model: string; WithPicture, WithMask,
+      WithHighResFix: boolean);
+    var
+      RepeatFailures, SeedBytes: string;
+
+      // The PNG at Width x 16 from freshly uploaded sources; '' when it failed.
+      function SeedImage(Width: integer): string;
+      var
+        Fields: string;
+      begin
+        Result := '';
+        Fields := '';
+        if WithPicture then Fields := ', "strength": 0.8, "upload": "' +
+          Server.PostUpload(SamplePng(Width, 16, false)) + '"';
+        if WithMask then Fields := Fields + ', "mask_upload": "' +
+          Server.PostUpload(MaskPng(Width, 16, 4, 4, 11, 11)) + '"';
+        if GenerateImage('{"prompt": "a red cat", "model": "' + Model + '",' +
+          ' "steps": 4, "seed": 7, "width": ' + IntToStr(Width) +
+          ', "height": 16' + Fields + '}', 'done') then
+          Result := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      end;
+
+      procedure Compare(const Moment: string);
+      begin
+        if SeedImage(16) <> SeedBytes then
+          RepeatFailures := RepeatFailures + ' ' + Moment + ';';
+      end;
+
+    begin
+      // Without this the kept tokenizer and UNet hide the first image's draws.
+      IsDone := Server.WaitJob(Server.Submit('/api/unload', ''), 'done', 10000);
+      RepeatFailures := '';
+      SeedBytes := SeedImage(16);
+      IsDone := IsDone and (Pos('"Loaded ', Phases) > 0) and (SeedBytes <> '');
+      Compare('the second image');
+      if SeedImage(32) = '' then
+        RepeatFailures := RepeatFailures + ' the 32 x 16 image;';
+      Compare('after another size');
+      if WithHighResFix then
+      begin
+        if not GenerateImage('{"prompt": "a red cat", "model": "' + Model +
+          '", "steps": 4, "seed": 7, "highres_fix": {"scale": 2}}', 'done') then
+          RepeatFailures := RepeatFailures + ' the high res fix;';
+        Compare('after the high res fix');
+      end;
+      Check(IsDone and (RepeatFailures = ''), Format('image: %s, picture %s,' +
+        ' mask %s: the first image after a load and the later ones with its' +
+        ' seed have identical PNG bytes; failed:%s %s', [Model,
+        BoolToStr(WithPicture, 'yes', 'no'), BoolToStr(WithMask, 'yes', 'no'),
+        RepeatFailures, Phases]));
+    end;
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -10507,6 +10569,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "beta_schedule": "scaled_linear", "beta_start": 0.00085,' +
       ' "num_train_timesteps": 1000, "prediction_type": "epsilon",' +
       ' "steps_offset": 1, "timestep_spacing": "leading"}');
+    CopyFixtureTree(FixtureDir + 'tiny_sd15_inpaint', ExtractFileDir(
+      HubLocalPath('test/pico-sd-inpaint', 'model_index.json')));
+    // The model's own scheduler Euler a draws noise each step.
+    Body := ExtractFileDir(HubLocalPath('test/pico-sd-euler-a',
+      'model_index.json'));
+    CopyFixtureTree(FixtureDir + 'tiny_sd15', Body);
+    CopyFixture(FixtureDir + 'tiny_sd15_ip2p/scheduler/scheduler_config.json',
+      Body + '/scheduler/scheduler_config.json');
     CopyFixtureTree(FixtureDir + 'tiny_qwenimage21', QwenDir);
     // Test seam: the pico Qwen-Image has no word list; a WordPiece one whose
     // 255 ids fit its 300-id text encoder stands in for Qwen's BPE tokenizer.
@@ -11205,6 +11275,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'image: the next request loads Stable Diffusion again, built at its own' +
         ' size 32 x 16 (no second build), and makes the same image (identical' +
         ' PNG bytes) ' + Phases);
+
+      SeedRepeatChecks('pico-sd', false, false, true);
+      SeedRepeatChecks('pico-sd', true, false, true);
+      SeedRepeatChecks('pico-sd', true, true, true);
+      SeedRepeatChecks('pico-sd-inpaint', true, true, false);
+      SeedRepeatChecks('pico-sd-euler-a', false, false, true);
+      SeedRepeatChecks('pico-sd-euler-a', true, false, true);
+      SeedRepeatChecks('pico-sd-euler-a', true, true, true);
     finally
       Server.Free;
       Uploads.Free;

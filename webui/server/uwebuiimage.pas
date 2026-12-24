@@ -143,6 +143,12 @@ type
     FModelSampler: TNNetSamplerMethod;
     FModelAlgorithm: TNNetDPMSolverAlgorithm;
     FIsModelKarras: boolean;
+    // Restarts the global RNG at the first denoise: the step noise's seed.
+    FStepNoiseSeed: cardinal;
+    // Gives Conditioner the image sample noise of FStepNoiseSeed, then sets
+    // FStepNoiseSeed to a seed drawn after that noise.
+    procedure SetSampleNoise(Conditioner: TStableDiffusionImg2Img; Width,
+      Height: integer);
     procedure PipelinePhase(Phase: TStableDiffusionPipelinePhase);
     // Generate at Source's size with Conditioner, given Source and Strength,
     // as the pipeline's Conditioner; the caller frees Conditioner.
@@ -1049,7 +1055,13 @@ begin
   case Phase of
     sdphLoadTextEncoder: DoStage(wisReadTextEncoder);
     sdphEncodePrompt: DoStage(wisEncodePrompt);
-    sdphDenoise: FIsEncodingImage := false;
+    sdphDenoise:
+      begin
+        FIsEncodingImage := false;
+        // The tokenizer load and the UNet build before it draw from the global
+        // RNG. The library seeds the high res fix's second pass itself.
+        if FPipeline.GeneratePassIndex = 0 then RestartRandSeed(FStepNoiseSeed);
+      end;
     // A start image is encoded in the load phases, also when no net is rebuilt.
     sdphLoadUNet:
       if FIsEncodingImage then DoStage(wisEncodeImage)
@@ -1069,6 +1081,33 @@ begin
   FIsLoaded := true;
 end;
 
+procedure TWebUIStableDiffusionPipeline.SetSampleNoise(
+  Conditioner: TStableDiffusionImg2Img; Width, Height: integer);
+var
+  ImageNoise, MaskedImageNoise: TNNetVolume;
+begin
+  ImageNoise := TNNetVolume.Create();
+  MaskedImageNoise := TNNetVolume.Create();
+  try
+    // For the latent size only; the draws below replace the values.
+    FPipeline.MakeInitialLatents(Width, Height, FStepNoiseSeed, ImageNoise);
+    MaskedImageNoise.ReSize(ImageNoise);
+    RestartRandSeed(FStepNoiseSeed);
+    ImageNoise.RandomizeGaussian(1.0);
+    if Conditioner is TStableDiffusionInpainter then
+    begin
+      MaskedImageNoise.RandomizeGaussian(1.0);
+      TStableDiffusionInpainter(Conditioner).SetSampleNoise(ImageNoise,
+        MaskedImageNoise);
+    end
+    else Conditioner.SetSampleNoise(ImageNoise);
+    FStepNoiseSeed := cardinal(Random(High(integer)));
+  finally
+    MaskedImageNoise.Free;
+    ImageNoise.Free;
+  end;
+end;
+
 procedure TWebUIStableDiffusionPipeline.Generate(const Prompt,
   NegativePrompt: string; Width, Height, StepCount: integer; Guidance: double;
   Seed: cardinal; Image: TNNetVolume);
@@ -1077,7 +1116,10 @@ begin
   FPipeline.NegativePrompt := NegativePrompt;
   // As examples/StableDiffusion: the samplers that add noise each step (Euler
   // a, DPM++ 2M SDE, LCM) draw it from the global RNG, the latents from Seed.
-  RandSeed := Seed xor $9E3779B9;
+  FStepNoiseSeed := Seed xor $9E3779B9;
+  if FPipeline.Conditioner is TStableDiffusionImg2Img then
+    SetSampleNoise(TStableDiffusionImg2Img(FPipeline.Conditioner), Width,
+      Height);
   FPipeline.Generate(Prompt, Width, Height, StepCount, Seed, Image);
   // CFG runs when the scale is above 1 (an LCM UNet: never).
   FAppliedGuidance := Max(1, FPipeline.CFGGuidanceScale);
