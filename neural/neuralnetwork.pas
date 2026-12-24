@@ -124631,10 +124631,28 @@ end;
 
 procedure TNNetConvolution.AddNeuronBiasToRange(FirstPosition,
   LastPosition: integer);
+const
+  // Below it a plain loop is faster than one TNNetVolume.Add per position.
+  csMinNeuronsForAdd = 8;
 var
-  PositionIdx, NeuronCount: integer;
+  PositionIdx, NeuronCount, NeuronIdx, MaxNeuronPos: integer;
+  OutputPtr: TNeuralFloatPtr;
 begin
   NeuronCount := FNeurons.Count;
+  if NeuronCount < csMinNeuronsForAdd then
+  begin
+    MaxNeuronPos := NeuronCount - 1;
+    OutputPtr := FOutputRaw.GetRawPtr(FirstPosition * NeuronCount);
+    for PositionIdx := FirstPosition to LastPosition do
+    begin
+      for NeuronIdx := 0 to MaxNeuronPos do
+      begin
+        OutputPtr^ := OutputPtr^ + FNeuronBias.FData[NeuronIdx];
+        Inc(OutputPtr);
+      end;
+    end;
+    exit;
+  end;
   for PositionIdx := FirstPosition to LastPosition do
     TNNetVolume.Add(FOutputRaw.GetRawPtr(PositionIdx * NeuronCount),
       FNeuronBias.DataPtr, NeuronCount);
