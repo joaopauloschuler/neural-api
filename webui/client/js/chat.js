@@ -1422,9 +1422,12 @@
       waitingFileCount++;
       showAttachError('');
       renderAttachControls();
-      Promise.all([webui.fileChoice.fetchFile(url, name), waitForDefaults()]).then(function (results) {
-        waitingFileCount--;
-        addFiles([results[0]], switchCount);
+      webui.fileChoice.fetchFile(url, name).then(function (file) {
+        // After the fetch: the user may have chosen another model during it.
+        return (switchCount === conversationSwitchCount ? waitForDefaults() : Promise.resolve()).then(function () {
+          waitingFileCount--;
+          addFiles([file], switchCount);
+        });
       }, function () {
         waitingFileCount--;
         renderAttachControls();
