@@ -2096,12 +2096,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       a lost connection for the page, so it still ends the import and deletes
       the pictures sent (`postPicture` and `finishDataset`,
       `webui/client/js/classifiers.js`).
-- [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
-      `webui/client/js/webui.js`) has no retry: after one failed 8 MiB chunk or
-      a lost last reply, its `finally` sends DELETE, which removes everything
-      sent, and also a dataset that the server had already finished
-      (`TWebUIFolderImports.Handle`, `uwebuidatasetimports.pas`); a finished
-      model stays.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).

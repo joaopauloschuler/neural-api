@@ -278,8 +278,9 @@ route `#checkpoints/add` opens it, any other route closes it, so Back closes it
 on a phone. For chat models, choose a folder on the server, a folder on this
 computer or Hugging Face. WebUI registers absolute server paths in place.
 For browser folders it sends the supported files at the top level in chunks to
-`/api/model-imports`. Closing the dialog asks, then cancels the
-upload; a route change cancels it at once. Removing
+`/api/model-imports` with `webui.uploadFolder` (see [Datasets](#datasets)).
+Closing the dialog asks, then cancels the upload; a route change cancels it at
+once. A model that had already finished stays and is announced. Removing
 a server reference leaves its files intact. Removing an uploaded model deletes
 its server copy.
 
@@ -1382,6 +1383,20 @@ Download… opens a separate dialog and looks up the selected repository.
 Both stay on Datasets. Each dialog has its own copy of the image import
 controls, form state and download watcher. The dialogs use the shared
 `tpl-image-import-controls` template.
+
+**Folder uploads.** `webui.uploadFolder` (`client/js/webui.js`) sends the
+chunks for Datasets and for "Add a chat model". Each chunk has 150 s. After no
+answer, 408, 429 `busy`, 502, 503, 504 or 409 `upload_position` it waits, reads
+the [upload's position](API.md#folder-imports) and continues there. The waits
+are 1, 2, 4, 8, 15 and then 30 s, at most 10 in a row; an accepted chunk starts
+the count again. The status line says "Lost contact. Trying again (3 of 10)…".
+Any other error, a chosen file the browser can no longer read, and the end of
+the tries stop the upload. **Cancel** in Datasets and closing either dialog end
+a wait or a request at once. Every way out without a saved dataset or model
+sends `DELETE` with `?unfinished=1`, never the plain form, which would remove a
+finished one. If the server answers `upload_finished`, the page reads the saved
+entry and shows it as added. The first `POST` is not repeated, because without
+its reply the page has no upload id.
 
 Closing the dialog after a save, including with **Show in Datasets**, calls
 `reveal(id)`. Closing during a server download leaves it running. Activity
