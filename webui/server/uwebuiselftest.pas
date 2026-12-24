@@ -4822,8 +4822,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
       ' "height": 512}]}';
 
-  // The chat feature end to end on tests/fixtures' tiny random-weight
-  // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
   // The grammars of the answer formats, on whole texts, without a model.
   procedure AnswerFormatChecks();
   var
@@ -4927,6 +4925,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' characters, bytes that are not UTF-8, bad escapes and loose commas');
   end;
 
+  // The chat feature end to end on tests/fixtures' tiny random-weight
+  // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
   procedure ChatLoopbackChecks(const ClientDir: string);
   const
     csTinyFiles: array[0..2] of string = ('tiny_qwen3_5_w32.safetensors',

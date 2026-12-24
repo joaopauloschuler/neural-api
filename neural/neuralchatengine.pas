@@ -659,6 +659,8 @@ type
     // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
     // a hard error (no tokenizer, unknown --format name). Call once.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
+    // The single tokens that end a reply; empty when only a token sequence does.
+    function GrammarStopIds(): TNeuralIntegerArray;
     // A processor for Grammar that holds replies to GBNFText; the caller owns
     // it. Raises on a malformed grammar or when no single token ends a reply.
     function CreateGrammarProcessor(const GBNFText: string): TChatGrammarProcessor;
@@ -3068,21 +3070,25 @@ begin
   ActiveSession := Session;
 end;
 
+function TChatEngine.GrammarStopIds(): TNeuralIntegerArray;
+begin
+  Result := nil;
+  if Length(MarkerIds) = 1 then Result := Copy(MarkerIds);
+  if Tokenizer.EosId >= 0 then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Tokenizer.EosId;
+  end;
+end;
+
 function TChatEngine.CreateGrammarProcessor(
   const GBNFText: string): TChatGrammarProcessor;
 var
   StopIds: TNeuralIntegerArray;
 begin
-  StopIds := nil;
-  if Length(MarkerIds) = 1 then StopIds := Copy(MarkerIds);
-  if Tokenizer.EosId >= 0 then
-  begin
-    SetLength(StopIds, Length(StopIds) + 1);
-    StopIds[High(StopIds)] := Tokenizer.EosId;
-  end;
+  StopIds := GrammarStopIds();
   if Length(StopIds) = 0 then
-    raise ENeuralChatError.Create('a grammar needs a tokenizer with a single' +
-      ' token that ends a reply');
+    raise ENeuralChatError.Create('it has no single token that ends a reply');
   Result := TChatGrammarProcessor.Create(GBNFText, Tokenizer, StopIds);
 end;
 
@@ -3948,7 +3954,10 @@ begin
   if Opt.GrammarFile <> '' then
   begin
     try
-      Grammar := CreateGrammarProcessor(ReadGrammarFile(Opt.GrammarFile));
+      // No stop id is no error here: the user's grammar may spell the
+      // end-of-turn marker out, and GenerateFromIds stops on its tokens.
+      Grammar := TChatGrammarProcessor.Create(
+        ReadGrammarFile(Opt.GrammarFile), Tokenizer, GrammarStopIds());
     except
       on E: Exception do
       begin

@@ -935,7 +935,7 @@ begin
   except
     on E: ENeuralChatError do
     begin
-      RefusalText := Format('%s cannot keep to an answer format (%s). Choose' +
+      RefusalText := Format('%s cannot keep to an answer format: %s. Choose' +
         ' free text, or another model.', [FEntry.Name, E.Message]);
       SendError(FResponse, 400, RefusalText, csAnswerFormatNotSupported);
       raise Exception.Create(RefusalText);

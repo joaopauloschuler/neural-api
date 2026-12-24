@@ -678,7 +678,8 @@ free text.
   text-direction mark.
 - `max_tokens`, the context length or a stop can still cut the reply. JSON is
   whole only when `finish_reason` is `stop`.
-- The prompt turns reasoning off, because the format holds from the first token.
+- The format holds from the first token, so the reply has no reasoning, also for
+  a model with `"reasoning_in_prompt": true`: the prompt turns reasoning off.
 - The server does not tell the model about the format: name the format or the
   choices in the last message.
 
