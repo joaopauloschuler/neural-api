@@ -130,7 +130,9 @@ var
   CoderFeature: TWebUICoderFeature;
   Ffmpeg: TWebUIFfmpeg;
   VideoProber: TWebUIVideoProber;
-  OutputsDir, SettingsFileNote, AddedModelsNote: string;
+  // Open until the program ends, which releases the lock.
+  DataFolderLock: THandle;
+  OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
     UnreadableDatasetCount, PartialClassifierCount,
     UnlistedClassifierCount: integer;
@@ -171,11 +173,27 @@ begin
       Halt(1);
     end;
   end;
+  if not ForceDirectories(Opt.DataDir) then
+  begin
+    WriteLn(StdErr, 'Error: ', DataFolderCreateErrorText(Opt.DataDir));
+    Halt(1);
+  end;
+  // Before anything changes in the data folder: the cleanups below would
+  // delete the files another server is using.
+  if not LockDataFolder(Opt.DataDir, DataFolderLock, DataFolderLockText) then
+  begin
+    WriteLn(StdErr, 'Error: ', DataFolderLockText);
+    Halt(1);
+  end;
+  if DataFolderLockText <> '' then
+  begin
+    WriteLn(StdErr, 'Warning: ', DataFolderLockText);
+    Flush(StdErr); // buffered when it goes to a log file
+  end;
   OutputsDir := IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIOutputsFolder;
   if not ForceDirectories(OutputsDir) then
   begin
-    WriteLn(StdErr, 'Error: cannot create the data folder ', OutputsDir,
-      '; choose another with --data-dir');
+    WriteLn(StdErr, 'Error: ', DataFolderCreateErrorText(OutputsDir));
     Halt(1);
   end;
   // After the data folder exists: an unreadable file is renamed there.

@@ -533,6 +533,7 @@ option, and how a choice on the page and a flag combine, is in
   `examples/` programs share this folder.
 - **Results and settings**: `--data-dir`, else `NEURAL_API_WEBUI_DATA`, else
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
+  One server at a time can use this folder; a second one says so and stops.
   Synth Music keeps projects and takes in `synth-sessions/`. Temporary
   previews share a configurable limit of 250 MiB by default.
   For other results in `outputs/`, the program holds up to 200 of each

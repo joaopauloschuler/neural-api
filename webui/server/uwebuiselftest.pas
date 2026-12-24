@@ -47,7 +47,7 @@ uses
   neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, neuralsafetensors,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
@@ -2050,6 +2050,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'paths: percent escapes decode once');
     Check(PercentDecode('%252e', Decoded) and (Decoded = '%2e'),
       'paths: a double-encoded escape decodes to literal text only');
+  end;
+
+  procedure DataFolderLockChecks();
+  var
+    TempRoot, LockFileName, FirstText, SecondText: string;
+    FirstLock, SecondLock: THandle;
+    IsFirstLocked, IsSecondLocked: boolean;
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-lock-%d', [GetProcessID()]);
+    LockFileName := TempRoot + PathDelim + csWebUIDataFolderLockFile;
+    ForceDirectories(TempRoot);
+    try
+      IsFirstLocked := LockDataFolder(TempRoot, FirstLock, FirstText);
+      if IsFirstLocked and (FirstLock = feInvalidHandle) then
+      begin
+        Skip('paths: the data folder lock', FirstText);
+        exit;
+      end;
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(IsFirstLocked and (FirstText = '') and not IsSecondLocked and
+        (SecondLock = feInvalidHandle) and (SecondText = 'another WebUIServer' +
+        ' is using the data folder ' + TempRoot + '. Close it, or start this' +
+        ' one with another folder, for example --data-dir ' + TempRoot + '-2.'),
+        'paths: a second lock of the data folder is refused: ' + SecondText);
+      if IsSecondLocked then FileClose(SecondLock);
+      {$IFDEF UNIX}
+      Check(IsFirstLocked and (FpFcntl(FirstLock, F_GETFD) = 1),
+        'paths: a child process does not inherit the data folder lock');
+      {$ENDIF}
+      if IsFirstLocked then FileClose(FirstLock);
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(IsSecondLocked and (SecondText = '') and FileExists(LockFileName),
+        'paths: the data folder can be locked again once the first lock is' +
+        ' closed');
+      if IsSecondLocked then FileClose(SecondLock);
+      DeleteFile(LockFileName);
+      CreateDir(LockFileName);
+      IsSecondLocked := LockDataFolder(TempRoot, SecondLock, SecondText);
+      Check(not IsSecondLocked and
+        (SecondText = DataFolderCreateErrorText(TempRoot)),
+        'paths: a lock file that cannot be opened is not reported as another' +
+        ' server: ' + SecondText);
+      if IsSecondLocked then FileClose(SecondLock);
+    finally
+      RemoveFolderTree(TempRoot);
+    end;
   end;
 
   procedure ContentTypeChecks();
@@ -22012,6 +22059,7 @@ begin
       ' program''s folder: ' + ClientDir);
     if IsAsked('options') then OptionChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('paths') then PathChecks(ClientDir);
+    if IsAsked('paths') then DataFolderLockChecks();
     if IsAsked('content-types') then ContentTypeChecks();
     if IsAsked('jobs') then JobChecks();
     if IsAsked('slot') then SlotChecks();
