@@ -2136,6 +2136,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Chat, offer to get a missing model file: after Close, Send still says "The
+      picture is not added..." until something else redraws it
+      (`closeMissingOffer`, `webui/client/js/chat.js`).
 - [ ] Speak, "Make one file" (`webui/client/js/speak.js`): when the joined file
       already exists but is not among the listed clips, it opens without
       playing. A newly joined file plays.
