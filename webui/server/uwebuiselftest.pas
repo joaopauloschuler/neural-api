@@ -2767,13 +2767,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'colorize') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'blur') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), colorize last; Qwen3 has' +
+        ' pictures and sounds), blur last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -16445,7 +16445,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "resample": 3, "rescale_factor": 0.00392156862745098, "size":' +
       ' {"height": 518, "width": 518}}';
   var
-    Catalogue: TWebUICheckpointCatalogue;
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Entry: TWebUICheckpointEntry;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, BlurDir, Body,
@@ -16667,6 +16668,20 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   begin
     BlurByDepthChecks();
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('blur');
+      Check((Entry <> nil) and (Entry.Id = 'depth-anything-v2-small') and
+        (Entry.RamBytes > 0) and (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIDepthConfigFile + ' ' + csWebUIDepthPreprocessorFile + ' ' +
+        csWebUIDepthWeightsFile),
+        'blur: webui/catalogue recommends Depth Anything V2 Small (the three' +
+        ' files the loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
     FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures/');
     BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +

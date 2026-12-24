@@ -781,8 +781,9 @@
 
     // makeBody() returns the body or a promise of it (Image Enlarge uploads first);
     // a refusal on the way shows in the error area. A running job gives way to the new one.
-    function send(makeBody, hadFocus) {
-      var entry = config.task ? webui.checkpoints.selected(config.task) : null;
+    // isWithoutModel: a job that needs no model (Change blur) names none.
+    function send(makeBody, hadFocus, isWithoutModel) {
+      var entry = config.task && !isWithoutModel ? webui.checkpoints.selected(config.task) : null;
       var sentBody = null;
       var bodies = [];
       isSending = true;
@@ -2094,13 +2095,13 @@
       showError: showError,
       // Starts a job with this body, not from the form (Enlarge again); the
       // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
-      sendBody: function (body) {
+      sendBody: function (body, isWithoutModel) {
         if (isSending) {
           return Promise.resolve(null);
         }
         return send(function () {
           return body;
-        }, true);
+        }, true, isWithoutModel === true);
       },
       isSending: function () {
         return isSending;
@@ -2287,7 +2288,7 @@
   }
 
   // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
-  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize', id}; {} when it has none.
+  // or {kind: 'image' | 'upscale' | 'cutout' | 'colorize' | 'blur', id}; {} when it has none.
   function outputSource(output) {
     return (output.settings && output.settings.source) || {};
   }

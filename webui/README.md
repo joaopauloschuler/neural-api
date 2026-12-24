@@ -85,6 +85,13 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   are a guess, not the real ones, and a colour photo is coloured again. The
   result keeps the photo's size and detail. Up to 20 pictures chosen at once are
   colorized one after another.
+- **Blur Background**: blurs what is nearer or farther than the part in focus,
+  using a depth estimated by Depth Anything V2 Small. The nearest part stays
+  sharp, or the part you click. **Change blur** on a result tries another
+  strength or point without the model and keeps the first result. The depth is
+  coarse: hair and other thin edges are soft, and small or dark details can be
+  blurred with the background. Up to 20 pictures chosen at once are blurred one
+  after another.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a

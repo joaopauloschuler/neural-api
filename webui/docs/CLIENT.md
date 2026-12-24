@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Transcribe, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Transcribe, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -34,6 +34,7 @@ folder.
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
 - [Colorize](#colorize)
+- [Blur Background](#blur-background)
 - [Transcribe](#transcribe)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
@@ -180,12 +181,12 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>` and `#transcribe/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>` and `#transcribe/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
 names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
-`upscale`, `cutout`, `colorize`, `transcribe` or `classify` selected. Entering a task
+`upscale`, `cutout`, `colorize`, `blur`, `transcribe` or `classify` selected. Entering a task
 from another screen clears the search. `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open the model’s pane. `#checkpoints/add`
 opens **Add a chat model** over the current list. Other sub-paths open All.
@@ -387,7 +388,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -413,7 +414,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize and Transcribe screens. Ele
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `unsentText(unsentCount)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
@@ -855,7 +856,7 @@ image), so both count alike. The result goes through
 `settings.strength` makes the caption start with "Edited from photo.jpg" and
 the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
-Image Enlarge, Cut Out and Colorize) chooses a model that edits when the selected one does not, puts the
+Image Enlarge, Cut Out, Colorize and Blur Background) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
 focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
@@ -1100,30 +1101,34 @@ Scores rendered through `POST /api/synth` (kind
 
 ## Picture screens (`client/js/picture-screen.js`)
 
-Loaded after `taskscreen.js` and before `image.js`. Image Enlarge, Cut Out and Colorize
-have one shape: one picture in, one picture out, no form values. The Classify
+Loaded after `taskscreen.js` and before `image.js`. Image Enlarge, Cut Out, Colorize
+and Blur Background have one shape: one picture in, one picture out; only Blur Background has
+form values. The Classify
 view in Train takes one picture and returns a list of classes (see the optional
 keys below).
 `webui.createPictureScreen(config)` builds such a screen from the shared
 picture choice (below), the task screen (above) and the compare view, with
 the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
-prefix; `enlarge.js`, `cutout.js` and `colorize.js` only configure it:
+prefix; `enlarge.js`, `cutout.js`, `colorize.js` and `blur.js` configure it:
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize` |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Classify; not Image Enlarge) |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body) |
+| Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
+| Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
+| Optional: `readForm()`, `writeForm(values)` | Passed to the task screen: the values kept in the browser |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Classify; not Image Enlarge) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
-| `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; the others have none) |
+| `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; the others have none) |
 | Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
-| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
+| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `severalLabel` (optional, in its place before "3 images"), `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
-Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out and Colorize):
+Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize and Blur Background):
 `webui.createPictureSeveral(config)` returns `{takeFiles, isOpen, reason, render, clear, firstBody,
 batchBodies}`. `takeFiles` leaves one file to the picture choice and opens the list
 `#<prefix>-several` for 2 to 20. Each file is opened once for its size and closed again; `render`
-decides the refusals from the limits known at that time. `firstBody` uploads the first
+decides the refusals from the limits known at that time. `firstBody(fields)` uploads the first
 usable picture for `requestBody`; `batchBodies` gives the entries of the named run (see
 [Task screens](#task-screens-clientjstaskscreenjs)) only for that body, so "Enlarge
 again" stays one job. A picture is read again at its turn (`blobWithinLimits`) and leaves the list
@@ -1141,7 +1146,7 @@ bar of the task screen). The result shows in the compare view with its
 caption ("640 × 480 → 1280 × 960 · took 2 s" for Image Enlarge).
 Classify shows only the size of the picture it received in the caption and the input size
 beside the answering model. On every one of these screens the cards are `tpl-picture-card`, whose icon button
-of the screen's own action (Colorize has none) is removed and whose text button `again` reads
+of the screen's own action (Colorize and Blur Background have none) is removed and whose text button `again` reads
 `againLabel` (removed too without `hasAgainAction`). "Edit" calls `webui.imageEdit.editOutput(kind, ...)`.
 
 Actions on results: `webui.pictureScreens.wireResultActions(prefix,
@@ -1149,7 +1154,7 @@ sourceKind, outputOf, nameOf)` wires the large view's `#<prefix>-enlarge` and
 `#<prefix>-cutout` (`#<prefix>-again` for the screen's own kind), and
 `.wireCardActions(card, sourceKind, output, name)` a card's
 `data-action="enlarge"`, `"cutout"` and `"again"`, each when present; Image,
-Image Enlarge, Cut Out and Colorize use both. A press calls the target screen's
+Image Enlarge, Cut Out, Colorize and Blur Background use both. A press calls the target screen's
 `takeOutput(sourceKind, output, name)`. While the target sends a picture
 (`isSending`, `isUploading`) it only announces "Wait until the image has been
 sent.", and during a run of several (`isBatchRunning`) "Wait until the images are finished,
@@ -1180,8 +1185,8 @@ can open is drawn into a canvas and sent as PNG, then `POST /api/upscale`
 gets the `upload` id and the file `name`. The page refuses an image above
 `limits.pixels_max` or `side_max`, or a file above `upload_bytes_max`, before
 any upload, with a sentence in pixels (and MB of file), never memory.
-"Enlarge" on a result of Image, Cut Out or Colorize and "Enlarge again" on its own
-result post `{"output": {"kind": "image" | "cutout" | "colorize" | "upscale", "id"}}`. The
+"Enlarge" on a result of Image, Cut Out, Colorize or Blur Background and "Enlarge again" on its own
+result post `{"output": {"kind": "image" | "cutout" | "colorize" | "blur" | "upscale", "id"}}`. The
 input from `input_url` lies over the result with a slider that wipes between
 them (`--compare-wipe` cuts the input with `clip-path`), and the sizes come
 from `info`. A saved file is named after the chosen file ("photo-enlarged.png").
@@ -1335,6 +1340,26 @@ kind `colorize`, the checkpoint panel of a downloaded model as on Cut Out, no
 Video mode. `PICTURE_ACTIONS` lists it so that it takes several pictures and a
 file from Home; no result carries a Colorize button. A saved file is named
 "photo-colorized.png".
+
+## Blur Background
+
+Blur Background (`client/js/blur.js`, [`DESIGN.md`](../DESIGN.md) "Blur Background")
+is a picture screen (above) with a strength slider and a point in focus.
+`createBlurControls(prefix)` wires one set of these controls and
+gives them as request fields (`focus` only when there is a point, as fractions of
+the picture); the screen has two sets:
+
+- `blur`: the chosen picture. The browser keeps the strength, not the point.
+  `onChoice` clears the point when the picture changes; a picture made smaller
+  keeps it.
+- `blur-change`: "Change blur" on a result, filled from its `settings`. While the
+  panel is open, `data-picking="on"` on `#blur-compare` shows the whole original
+  and hides the compare slider. Apply posts `{id, strength, focus}` with
+  `taskScreen.sendBody(body, true)`: `true` sends no `model` and asks nothing about
+  memory, so it also works after the model was deleted. Another result closes
+  the panel.
+
+A saved file is named "photo-blurred.png".
 
 ## Transcribe
 
@@ -1697,7 +1722,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Image edit) and Transcribe's sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -1715,7 +1740,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
 | Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
-| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
+| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Blur Background, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
@@ -1757,7 +1782,7 @@ the drag rule; Chat uses both.
 ## Picture choice (`client/js/image-choice.js`)
 
 Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
-Enlarge, Cut Out, Colorize and Image edit, on the file choice above, whose picture functions Chat
+Enlarge, Cut Out, Colorize, Blur Background and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -1768,8 +1793,8 @@ the preview `<prefix>-choice-image` besides its ids:
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Colorize, Image edit); called when the user crops or undoes a crop |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Colorize, Blur Background, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
