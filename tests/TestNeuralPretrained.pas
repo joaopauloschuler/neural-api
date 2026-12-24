@@ -718,6 +718,7 @@ type
     procedure TestLlamaLogitParity;
     procedure TestNoPELayerWithPartialRotaryCarriesNoRoPE;
     procedure TestGGUFReaderMetadataAndTensors;
+    procedure TestGGUFReaderRefusesFalseCounts;
     procedure TestGGUFTensorDecodeParity;
     procedure TestGGUFKQuantDecodeParity;
     procedure TestGGUFQ3KAndLegacyDecodeParity;
@@ -8156,6 +8157,106 @@ begin
   end;
 end;
 
+// Counts, shapes and offsets a damaged or hostile .gguf may claim raise a
+// sentence before anything is sized by them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFReaderRefusesFalseCounts;
+var
+  Path: string;
+
+  // The error of reading the file at Path as a Llama-family model, else ''.
+  function ReadError(): string;
+  var
+    Config: TLlamaConfig;
+  begin
+    Result := '';
+    try
+      CreateLlamaGGUFReader(Path, Config).Free;
+    except
+      on E: Exception do Result := E.ClassName + ' ' + E.Message;
+    end;
+  end;
+
+  // Expects Expected of FixtureName with ByteCount bytes of Value written
+  // SkipBytes after the first Mark ('': after the start of the file).
+  procedure CheckPatched(const FixtureName, Mark: string; SkipBytes: integer;
+    Value: QWord; ByteCount: integer; const Expected: string;
+    PatchCount: integer = 1);
+  var
+    Stream: TMemoryStream;
+    Text, Message: string;
+    PatchPos: integer;
+  begin
+    Stream := TMemoryStream.Create;
+    try
+      Stream.LoadFromFile(FixturePath(FixtureName));
+      SetString(Text, PChar(Stream.Memory), Stream.Size);
+      if Mark = '' then Stream.Position := SkipBytes
+      else
+      begin
+        AssertTrue('the fixture has ' + Mark, Pos(Mark, Text) > 0);
+        Stream.Position := Pos(Mark, Text) - 1 + Length(Mark) + SkipBytes;
+      end;
+      for PatchPos := 1 to PatchCount do Stream.WriteBuffer(Value, ByteCount);
+      Stream.SaveToFile(Path);
+    finally
+      Stream.Free;
+    end;
+    Message := ReadError();
+    AssertTrue(FixtureName + ' ' + Mark + ' gives "' + Expected + '": ' + Message,
+      Pos(Expected, Message) > 0);
+  end;
+
+const
+  csLlama = 'tiny_llama_f32.gguf';
+  csManyElements = QWord(High(integer));
+var
+  Writer: TNNetGGUFWriter;
+  Weights: TNNetVolume;
+begin
+  Path := GetTempDir(false) + 'cai_gguf_false_counts_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  try
+    CheckPatched(csLlama, '', 8, csManyElements, 8, 'implausible header counts');
+    CheckPatched(csLlama, '', 16, csManyElements, 8, 'implausible header counts');
+    // After an array key: u32 type, u32 element type, u64 count.
+    CheckPatched(csLlama, 'tokenizer.ggml.tokens', 8, csManyElements, 8,
+      'elements) runs past the end of file');
+    CheckPatched('tiny_llama_chat.gguf', 'tokenizer.ggml.token_type', 8,
+      csManyElements, 8, 'elements) runs past the end of file');
+    // After a tensor name: u32 n_dims, two u64 dimensions, u32 dtype, u64 offset.
+    CheckPatched(csLlama, 'token_embd.weight', 4, csManyElements, 8,
+      'too many elements', 2);
+    CheckPatched(csLlama, 'token_embd.weight', 24, QWord(High(Int64)) - 7, 8,
+      'implausible data offset');
+    // After a scalar key: u32 type, the value.
+    CheckPatched(csLlama, 'llama.embedding_length', 4, High(cardinal), 4,
+      'not an integer from 1 to');
+    CheckPatched(csLlama, 'llama.block_count', 4, 1000, 4,
+      'llama.block_count=1000 exceeds the 21 tensors');
+    CheckPatched(csLlama, 'llama.vocab_size', 4, 12, 4,
+      '"token_embd.weight" the shape [12, 8]');
+    CheckPatched(csLlama, 'llama.feed_forward_length', 4, 13, 4,
+      '"blk.0.ffn_down.weight" the shape [8, 13]');
+    CheckPatched('tiny_gemma3_f32.gguf', 'gemma3.attention.key_length', 4,
+      1000000000, 4, '"blk.0.attn_output.weight" the shape');
+    Writer := TNNetGGUFWriter.Create(Path);
+    Weights := TNNetVolume.Create(4, 1, 1);
+    try
+      Writer.AddMetaUInt32('split.count', 2);
+      Writer.AddTensorFlat('blk.1.attn_q.weight', [2, 2], Weights, gwF32);
+      Writer.SaveToFile;
+    finally
+      Weights.Free;
+      Writer.Free;
+    end;
+    AssertEquals('a later part of a split model', 'EPretrainedImportError ' +
+      'This is one part of a split GGUF model. Choose a model in a single file.',
+      ReadError());
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
 // Tensor decode parity against the safetensors twin of the same weights:
 // F32 must be bit-exact, F16 within half-precision rounding, Q8_0 within
 // the block-quantization error - and llama.cpp's q/k row permute must
@@ -9944,8 +10045,8 @@ var
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
-    cPhi3BlockTensors: array[0..5] of string = ('attn_norm', 'attn_qkv',
-      'attn_output', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cPhi3BlockTensors: array[0..4] of string = ('attn_norm', 'attn_qkv',
+      'ffn_up', 'ffn_down', 'ffn_norm');
     cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
   var
     Writer: TNNetGGUFWriter;
@@ -9976,9 +10077,16 @@ var
       if ExtraTensor <> '' then
         Writer.AddTensorFlat(ExtraTensor, [4], Dummy, gwF32);
       if Arch = 'phi3' then
+      begin
         for TensorName in cPhi3BlockTensors do
           Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
-            Dummy, gwF32)
+            Dummy, gwF32);
+        // One head: as wide as attention.key_length, else embedding_length.
+        if KeyLength = 0 then KeyLength := 2;
+        Dummy.ReSize(2 * KeyLength, 1, 1);
+        Writer.AddTensorFlat('blk.0.attn_output.weight', [2, KeyLength],
+          Dummy, gwF32);
+      end
       else
         for TensorName in cBlockTensors do
           Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],

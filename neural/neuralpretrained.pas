@@ -26128,10 +26128,24 @@ var
     V: Int64;
   begin
     V := Reader.GetMetaInt(MetaKey(Suffix), -1);
-    if V <= 0 then
+    if (V <= 0) or (V > High(integer)) then
       ImportError('GGUF import: metadata key "' + MetaKey(Suffix) +
-        '" is missing or not a positive integer in ' + FileName + '.');
+        '" is missing or not an integer from 1 to ' +
+        IntToStr(High(integer)) + ' in ' + FileName + '.');
     Result := integer(V);
+  end;
+
+  // Raises when a present tensor is not a Rows x Columns matrix. The builder
+  // refuses it too, but only after it has sized the layers by the metadata.
+  procedure CheckMatrixShape(const GGUFName: string; Rows, Columns: Int64);
+  begin
+    if Reader.HasTensor(GGUFName) and ((Reader.DimCount(GGUFName) <> 2) or
+      (Reader.DimSize(GGUFName, 0) <> Rows) or
+      (Reader.DimSize(GGUFName, 1) <> Columns)) then
+      ImportError('GGUF import: the metadata gives "' + GGUFName +
+        '" the shape [' + IntToStr(Rows) + ', ' + IntToStr(Columns) +
+        '], the tensor has ' + Reader.ShapeAsString(GGUFName) + ': ' +
+        FileName);
   end;
 
   // Optional=true makes a missing tensor a no-op (the core builder reports
@@ -26184,6 +26198,10 @@ var
 begin
   Reader := TNNetGGUFReader.Create(FileName);
   try
+    // Later parts carry no architecture key, so this test comes first.
+    if Reader.GetMetaInt('split.count', 0) > 1 then
+      ImportError('This is one part of a split GGUF model. Choose a model ' +
+        'in a single file.');
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3') and
@@ -26201,6 +26219,10 @@ begin
     Config.HiddenSize := RequiredMetaInt('embedding_length');
     Config.IntermediateSize := RequiredMetaInt('feed_forward_length');
     Config.NumLayers := RequiredMetaInt('block_count');
+    if Config.NumLayers > Reader.Count then
+      ImportError('GGUF import: ' + MetaKey('block_count') + '=' +
+        IntToStr(Config.NumLayers) + ' exceeds the ' +
+        IntToStr(Reader.Count) + ' tensors of ' + FileName + '.');
     Config.NumHeads := RequiredMetaInt('attention.head_count');
     Config.NumKVHeads := integer(Reader.GetMetaInt(
       MetaKey('attention.head_count_kv'), Config.NumHeads));
@@ -26249,6 +26271,11 @@ begin
           '.');
       HeadDim := Config.HiddenSize div Config.NumHeads;
     end;
+    CheckMatrixShape('token_embd.weight', Config.VocabSize, Config.HiddenSize);
+    CheckMatrixShape('blk.0.ffn_down.weight', Config.HiddenSize,
+      Config.IntermediateSize);
+    CheckMatrixShape('blk.0.attn_output.weight', Config.HiddenSize,
+      Int64(Config.NumHeads) * HeadDim);
 
     if Arch = 'llama' then
       ReadRopeScalingMeta
