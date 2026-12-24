@@ -9574,6 +9574,7 @@ type
     procedure EnableOpenCLInContextOf(ContextNet: TNNet;
       pHasSharedKernel: boolean);
     // Back to the CPU forward; frees Net and WeightOwner's OpenCL buffers.
+    // Raises when the weights cannot be read back: the tower is then unusable.
     procedure DisableOpenCL();
     function OpenCLEnabled(): boolean;
     {$ENDIF}

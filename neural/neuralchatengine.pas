@@ -831,6 +831,8 @@ type
       const GenOpt: TChatOptions; var Source: TChatSoftSource);
     // Source.Tokens: the retained soft tokens of its key, else the tower's.
     procedure EncodeSoftSource(var Source: TChatSoftSource);
+    // Loads Qwen3VLVisionTower from MMConfig.WeightsFile.
+    procedure LoadQwen3VLVisionTower();
     // Qwen3VLVisionTower on OpenCL in NN's context when NN is armed; an image
     // whose OpenCL forward fails is encoded again on the CPU, with a notice.
     procedure EncodeQwen3VLPatches(Patches: TNNetVolume; GridH, GridW: integer;
@@ -850,6 +852,13 @@ type
     // PromptIds with the attachment keys back to their placeholder ids.
     function PlaceholderPromptIds(
       const PromptIds: TNeuralIntegerArray): TNeuralIntegerArray;
+  {$IFDEF OpenCL}
+  protected
+    // The OpenCL forward of EncodeQwen3VLPatches; virtual so that a test can
+    // make it fail.
+    procedure EncodeQwen3VLPatchesOnOpenCL(Patches: TNNetVolume;
+      GridH, GridW: integer; Merged: TNNetVolume); virtual;
+  {$ENDIF}
   public
     // The Qwen3.5 vision tower; nil before the first image attachment.
     property QwenVisionTower: TQwen3VLVisionTower read Qwen3VLVisionTower;
@@ -4406,18 +4415,18 @@ begin
       (Qwen3VLVisionTower = nil)) or
     ((Source.Kind = cakAudio) and (AudioTower = nil)) then
   begin
-    Reader := CreatePretrainedTensorReader(MMConfig.WeightsFile);
-    try
-      if Source.Kind = cakAudio then
-        AudioTower := TGemma4AudioTower.Create(Reader, MMConfig.Gemma4)
-      else if MMConfig.Family = cafQwen3VL then
-        // FP32, with the processor of the checkpoint folder; on OpenCL in
-        // NN's context when NN is (EncodeQwen3VLPatches).
-        Qwen3VLVisionTower := TQwen3VLVisionTower.CreateFromReader(Reader,
-          MMConfig.Qwen3VL.Vision, MMConfig.Qwen3VLProcessor)
-      else VisionTower := TGemma4VisionTower.Create(Reader, MMConfig.Gemma4);
-    finally
-      Reader.Free;
+    if (Source.Kind = cakImage) and (MMConfig.Family = cafQwen3VL) then
+      LoadQwen3VLVisionTower()
+    else
+    begin
+      Reader := CreatePretrainedTensorReader(MMConfig.WeightsFile);
+      try
+        if Source.Kind = cakAudio then
+          AudioTower := TGemma4AudioTower.Create(Reader, MMConfig.Gemma4)
+        else VisionTower := TGemma4VisionTower.Create(Reader, MMConfig.Gemma4);
+      finally
+        Reader.Free;
+      end;
     end;
     LoadMs := GetTickCount64() - StartMs;
     if Source.Kind = cakImage then What := 'vision' else What := 'audio';
@@ -4482,6 +4491,28 @@ begin
     Source.Count, (GetTickCount64() - StartMs) / 1000]));
 end;
 
+// FP32, with the processor of the checkpoint folder.
+procedure TChatEngine.LoadQwen3VLVisionTower();
+var
+  Reader: TNNetSafeTensorsReader;
+begin
+  Reader := CreatePretrainedTensorReader(MMConfig.WeightsFile);
+  try
+    Qwen3VLVisionTower := TQwen3VLVisionTower.CreateFromReader(Reader,
+      MMConfig.Qwen3VL.Vision, MMConfig.Qwen3VLProcessor);
+  finally
+    Reader.Free;
+  end;
+end;
+
+{$IFDEF OpenCL}
+procedure TChatEngine.EncodeQwen3VLPatchesOnOpenCL(Patches: TNNetVolume;
+  GridH, GridW: integer; Merged: TNNetVolume);
+begin
+  Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);
+end;
+{$ENDIF}
+
 procedure TChatEngine.EncodeQwen3VLPatches(Patches: TNNetVolume;
   GridH, GridW: integer; Merged: TNNetVolume);
 {$IFDEF OpenCL}
@@ -4494,13 +4525,28 @@ begin
   begin
     Qwen3VLVisionTower.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
     FailureMark := OpenCLFailureCount();
-    Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);
-    if OpenCLFailureCount() = FailureMark then exit;
+    try
+      EncodeQwen3VLPatchesOnOpenCL(Patches, GridH, GridW, Merged);
+      if OpenCLFailureCount() = FailureMark then exit;
+    except
+      // A layer left on the CPU could not read its weights from the GPU.
+      if OpenCLFailureCount() = FailureMark then raise;
+    end;
     // Error -4 or -5 is OpenCL memory running out; the next image tries again.
     Notice(Format('[vision tower: %d OpenCL call(s) failed on the %dx%d ' +
       'patch grid (the ERROR lines above); this image is encoded on the CPU]',
       [OpenCLFailureCount() - FailureMark, GridH, GridW]));
-    Qwen3VLVisionTower.DisableOpenCL();
+    try
+      Qwen3VLVisionTower.DisableOpenCL();
+    except
+      on E: Exception do
+      begin
+        Notice('[vision tower: ' + E.Message + ' Reading them from the' +
+          ' checkpoint again]');
+        FreeAndNil(Qwen3VLVisionTower);
+        LoadQwen3VLVisionTower();
+      end;
+    end;
   end;
   {$ENDIF}
   Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);

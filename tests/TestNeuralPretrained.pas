@@ -31,6 +31,8 @@ uses
 type
   // One greedy chat turn through TChatEngine, as the --prefill-window parity
   // harnesses compare it: the reply, its token count and the cached ids.
+  TChatEngineClass = class of TChatEngine;
+
   TChatTurnRecord = record
     Reply: string;
     Completion: integer;
@@ -434,7 +436,8 @@ type
     // A loaded tiny_<Dir> chat engine: greedy, fp32, CPU, serial, --ctx Ctx,
     // two new tokens per reply, --kv-slots KVSlots, then ExtraArgs.
     function NewChatSlotEngine(const Dir: string; Ctx, KVSlots: integer;
-      const ExtraArgs: array of string): TChatEngine;
+      const ExtraArgs: array of string;
+      EngineClass: TChatEngineClass = nil): TChatEngine;
     // Msgs rendered as cfQwen3_5 (thinking generation prompt) with Engine's
     // tokenizer, ids mapped into a Vocab-sized pico vocab (id mod Vocab); the
     // boundary counts come from the unmapped ids.
@@ -967,6 +970,9 @@ type
     // two_images through ChatReply under --gpu against the CPU engine, token
     // by token and with windows 4 + tail 2: same ids, final logits within 1e-3.
     procedure TestQwen35VLChatOpenCLParity;
+    // An image whose OpenCL forward fails is encoded on the CPU, with the
+    // weights read back from OpenCL memory or, when that fails, loaded again.
+    procedure TestQwen35VLChatVisionFallback;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
@@ -16936,7 +16942,8 @@ begin
 end;
 
 function TTestNeuralPretrained.NewChatSlotEngine(const Dir: string;
-  Ctx, KVSlots: integer; const ExtraArgs: array of string): TChatEngine;
+  Ctx, KVSlots: integer; const ExtraArgs: array of string;
+  EngineClass: TChatEngineClass): TChatEngine;
 var
   Args: TStringList;
   Opt: TChatOptions;
@@ -16944,7 +16951,8 @@ var
   ParsedOK, LoadedOK: boolean;
   ArgPos: integer;
 begin
-  Result := TChatEngine.Create();
+  if not Assigned(EngineClass) then EngineClass := TChatEngine;
+  Result := EngineClass.Create();
   Result.OnNotice := @CaptureNotice;
   Args := TStringList.Create();
   try
@@ -48381,6 +48389,148 @@ procedure TTestNeuralPretrained.TestQwen35VLChatPrefillWindowInt8Parity;
 begin
   RunQwen35VLChatPrefillWindowParity(['--int8', '--kv-int8']);
 end;
+
+{$IFDEF OpenCL}
+type
+  TLayerOpenCLAccess = class(TNNetLayer);
+
+  TVisionFailure = (vfNone, vfForward, vfForwardAndReadBack, vfRaised);
+
+  TVisionFailureEngine = class(TChatEngine)
+  protected
+    procedure EncodeQwen3VLPatchesOnOpenCL(Patches: TNNetVolume;
+      GridH, GridW: integer; Merged: TNNetVolume); override;
+  public
+    // Of the next image.
+    Failure: TVisionFailure;
+  end;
+
+procedure TVisionFailureEngine.EncodeQwen3VLPatchesOnOpenCL(
+  Patches: TNNetVolume; GridH, GridW: integer; Merged: TNNetVolume);
+var
+  EasyCL: TEasyOpenCL;
+  LayerPos: integer;
+  Current: TVisionFailure;
+begin
+  inherited EncodeQwen3VLPatchesOnOpenCL(Patches, GridH, GridW, Merged);
+  Current := Failure;
+  Failure := vfNone;
+  if Current = vfNone then exit;
+  Merged.Fill(1000);
+  // Counts one OpenCL failure: a buffer asked of no context.
+  EasyCL := TEasyOpenCL.Create();
+  EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4);
+  EasyCL.Free;
+  if Current = vfForward then exit;
+  // Without its OpenCL helper a layer has nothing to read its weights from.
+  for LayerPos := 1 to QwenVisionTower.WeightOwner.GetLastLayerIdx() do
+    TLayerOpenCLAccess(QwenVisionTower.WeightOwner.Layers[LayerPos])
+      .ReleaseDotProductCL();
+  if Current = vfRaised then raise Exception.Create('forced');
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestQwen35VLChatVisionFallback;
+{$IFDEF OpenCL}
+var
+  Dir, Content, Mode: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  CPUEngine: TChatEngine;
+  Engine: TVisionFailureEngine;
+  Expected, Actual: TChatTurnRecord;
+  Failure: TVisionFailure;
+  LayerPos, NeuronPos: integer;
+  Layer: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  procedure Reply(ChatEngine: TChatEngine; out Turn: TChatTurnRecord);
+  begin
+    Turn.Reply := ChatEngine.ChatReply([ChatMessage('user', Content)],
+      Attachments, ChatEngine.Opt);
+    Turn.Completion := ChatEngine.LastCompletionTokens;
+    Turn.Cached := Copy(ChatEngine.CachedTokens);
+  end;
+
+  function OwnerHasHostWeights(): boolean;
+  var
+    OwnerPos: integer;
+  begin
+    Result := false;
+    for OwnerPos := 1 to Engine.QwenVisionTower.WeightOwner.GetLastLayerIdx() do
+      if (Engine.QwenVisionTower.WeightOwner.Layers[OwnerPos] is
+        TNNetPointwiseConvLinear) and Engine.QwenVisionTower.WeightOwner.
+        Layers[OwnerPos].Neurons[0].Weights.HasData() then Result := true;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Dir := MakeQwen35VLChatModelDir();
+  CPUEngine := nil;
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'two_images'), Content, Images, Attachments);
+    CPUEngine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Reply(CPUEngine, Expected);
+    for Failure := Low(TVisionFailure) to High(TVisionFailure) do
+    begin
+      WriteStr(Mode, Failure);
+      Engine := TVisionFailureEngine(NewChatSlotEngine(Dir, 128, 0,
+        ['--format', 'qwen3_5', '--max-new-tokens', '6', '--gpu'],
+        TVisionFailureEngine));
+      Engine.Failure := Failure;
+      FNotices := '';
+      Reply(Engine, Actual);
+      AssertSameChatTurn(Expected, Actual, Mode);
+      AssertEquals(Mode + ': encoded on the CPU', Failure <> vfNone,
+        Pos('encoded on the CPU', FNotices) > 0);
+      AssertEquals(Mode + ': loaded again', Failure > vfForward,
+        Pos('checkpoint again', FNotices) > 0);
+      AssertTrue(Mode + ': the second image is on OpenCL again',
+        Engine.QwenVisionTower.OpenCLEnabled());
+      AssertFalse(Mode + ': no host weights', OwnerHasHostWeights());
+      Engine.QwenVisionTower.DisableOpenCL();
+      for LayerPos := 1 to Engine.QwenVisionTower.WeightOwner.GetLastLayerIdx() do
+      begin
+        Layer := Engine.QwenVisionTower.WeightOwner.Layers[LayerPos];
+        for NeuronPos := 0 to Layer.Neurons.Count - 1 do
+          AssertEquals(Mode + ': weights of layer ' + IntToStr(LayerPos), 0,
+            MaxAbsVolumeDiff(Layer.Neurons[NeuronPos].Weights,
+            CPUEngine.QwenVisionTower.WeightOwner.Layers[LayerPos].
+            Neurons[NeuronPos].Weights), 0);
+      end;
+      FreeAndNil(Engine);
+    end;
+  finally
+    Engine.Free;
+    CPUEngine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 procedure TTestNeuralPretrained.TestQwen35VLChatOpenCLParity;
 {$IFDEF OpenCL}
