@@ -24,7 +24,7 @@ Coded by Claude (AI).
 // uwebuidetect -- the Find Objects feature of WebUIServer:
 //   POST /api/detect  {"upload": "<id>", "name"?, "model"?, "min_confidence"?}
 //                  or {"output": {"kind": "image"|"upscale"|"cutout"|
-//                      "colorize"|"blur"|"detect", "id"}, "model"?,
+//                      "colorize"|"blur"|"detect"|"erase", "id"}, "model"?,
 //                      "min_confidence"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIDetectJob
 // (a TWebUIGenerateJob of kind "detect") loads the catalogue entry of task

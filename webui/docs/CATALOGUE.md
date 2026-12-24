@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -220,6 +220,7 @@ the program at start with a sentence that names the allowed ones:
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
+| `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)

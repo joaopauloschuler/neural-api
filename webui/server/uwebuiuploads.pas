@@ -373,6 +373,28 @@ function ImageSourceTitleText(Source: TJSONObject): string;
 function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
 // Deletes the file of an upload source; an output source stays.
 procedure DeleteSourceUpload(const Source: TWebUISourceFile);
+// CheckImageSourceRequest with a "mask_upload", refused with EmptyText when its
+// CentredCrop for UsedWidth x UsedHeight (0: the whole mask) marks nothing.
+function CheckMaskedImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName, EmptyText: string; UsedWidth, UsedHeight: integer;
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// The mask CheckMaskedImageSourceRequest put into Settings, taken out of it;
+// FileName '': none.
+function TakeMaskFileSettings(Settings: TJSONObject): TWebUISourceFile;
+// The largest centred part of a SourceWidth x SourceHeight picture with the
+// shape of Width x Height.
+procedure CentredCrop(SourceWidth, SourceHeight, Width, Height: integer;
+  out CropX, CropY, CropWidth, CropHeight: integer);
+// Fitted := that part of Mask at Width x Height, Depth channels of 0 or 255:
+// white where any pixel it covers is (128 up). False: nothing white.
+function FitMaskPart(Mask: TNNetVolume; CropX, CropY, CropWidth,
+  CropHeight: integer; Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+// FitMaskPart of Mask's CentredCrop.
+function FitMask(Mask, Fitted: TNNetVolume; Width, Height: integer;
+  Depth: integer = 3): boolean;
 // Reads the source into Image (0..255, alpha kept); the file stays. Raises
 // EWebUIOutputError with the sentence for the user.
 procedure LoadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume);
@@ -2096,8 +2118,11 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..5] of string = ('image', 'upscale', 'cutout',
-    'colorize', 'blur', 'detect');
+  csMaskFileField = '_mask_file';
+  csMaskGoneText = 'The marking is no longer on the server. Mark the part' +
+    ' again.';
+  csImageSourceKinds: array[0..6] of string = ('image', 'upscale', 'cutout',
+    'colorize', 'blur', 'detect', 'erase');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -2254,6 +2279,166 @@ begin
   Result := true;
 end;
 
+procedure CentredCrop(SourceWidth, SourceHeight, Width, Height: integer;
+  out CropX, CropY, CropWidth, CropHeight: integer);
+begin
+  CropWidth := EnsureRange(Round(SourceHeight * Width / Height), 1, SourceWidth);
+  CropHeight := EnsureRange(Round(SourceWidth * Height / Width), 1,
+    SourceHeight);
+  CropX := (SourceWidth - CropWidth) div 2;
+  CropY := (SourceHeight - CropHeight) div 2;
+end;
+
+function FitMaskPart(Mask: TNNetVolume; CropX, CropY, CropWidth,
+  CropHeight: integer; Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+var
+  X, Y, MaxX, MaxY, Channel, MaxChannel, SourceY, LastSourceY, PixelPos,
+    LastPixelPos, FittedPos: integer;
+  IsMarked: boolean;
+begin
+  Fitted.ReSize(Width, Height, Depth);
+  Result := false;
+  FittedPos := 0;
+  MaxX := Width - 1;
+  MaxY := Height - 1;
+  MaxChannel := Depth - 1;
+  for Y := 0 to MaxY do
+    for X := 0 to MaxX do
+    begin
+      IsMarked := false;
+      SourceY := CropY + Y * CropHeight div Height;
+      LastSourceY := CropY + ((Y + 1) * CropHeight - 1) div Height;
+      while (SourceY <= LastSourceY) and not IsMarked do
+      begin
+        PixelPos := SourceY * Mask.SizeX + CropX + X * CropWidth div Width;
+        LastPixelPos := SourceY * Mask.SizeX + CropX +
+          ((X + 1) * CropWidth - 1) div Width;
+        while (PixelPos <= LastPixelPos) and not IsMarked do
+        begin
+          IsMarked := MaskPixelLuma(Mask, PixelPos) >= 128;
+          Inc(PixelPos);
+        end;
+        Inc(SourceY);
+      end;
+      for Channel := 0 to MaxChannel do
+        Fitted.FData[FittedPos + Channel] := 255 * Ord(IsMarked);
+      Inc(FittedPos, Depth);
+      if IsMarked then Result := true;
+    end;
+end;
+
+function FitMask(Mask, Fitted: TNNetVolume; Width, Height,
+  Depth: integer): boolean;
+var
+  CropX, CropY, CropWidth, CropHeight: integer;
+begin
+  CentredCrop(Mask.SizeX, Mask.SizeY, Width, Height, CropX, CropY, CropWidth,
+    CropHeight);
+  Result := FitMaskPart(Mask, CropX, CropY, CropWidth, CropHeight, Fitted,
+    Width, Height, Depth);
+end;
+
+// "mask_upload" for a source of SourceWidth x SourceHeight, without taking it;
+// EmptyText, UsedWidth, UsedHeight: see CheckMaskedImageSourceRequest.
+function CheckMaskUpload(RequestObject: TJSONObject; Uploads: TWebUIUploadStore;
+  const EmptyText: string; SourceWidth, SourceHeight: int64; UsedWidth,
+  UsedHeight: integer; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  MaskNode, SourceNode: TJSONData;
+  Upload: TWebUIUpload;
+  MaskFile: TWebUISourceFile;
+  Mask, Fitted: TNNetVolume;
+  IsMarked: boolean;
+begin
+  MaskNode := FindRequestValue(RequestObject, 'mask_upload');
+  SourceNode := FindRequestValue(RequestObject, 'upload');
+  if MaskNode = nil then
+    Exit(WebUIRefuse(400, 'mask_empty', EmptyText, Status, ErrorCode, ErrorText));
+  if not (MaskNode is TJSONString) or ((SourceNode is TJSONString) and
+    (SourceNode.AsString = MaskNode.AsString)) then
+    Exit(WebUIRefuse(400, 'mask_invalid', '"mask_upload" must be the id that' +
+      ' POST /api/uploads gave for the marking, not that of the image. Mark' +
+      ' the part again.', Status, ErrorCode, ErrorText));
+  if not Uploads.Find(MaskNode.AsString, Upload) or (Upload.Kind <> wukImage)
+  then
+    Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+      ErrorText));
+  if (Upload.Width <> SourceWidth) or (Upload.Height <> SourceHeight) then
+    Exit(WebUIRefuse(400, 'mask_size_mismatch', Format('The marking is %d × %d' +
+      ' pixels and the image is %d × %d. Mark the part again.', [Upload.Width,
+      Upload.Height, SourceWidth, SourceHeight]), Status, ErrorCode, ErrorText));
+  if UsedWidth = 0 then
+  begin
+    UsedWidth := SourceWidth;
+    UsedHeight := SourceHeight;
+  end;
+  MaskFile := Default(TWebUISourceFile);
+  MaskFile.FileName := Upload.FileName;
+  Mask := TNNetVolume.Create();
+  Fitted := TNNetVolume.Create();
+  try
+    try
+      LoadImageSource(MaskFile, Mask);
+    except
+      // The upload went away since Find (DELETE, or ten newer ones).
+      on E: EWebUIOutputError do
+        Exit(WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status, ErrorCode,
+          ErrorText));
+    end;
+    IsMarked := FitMask(Mask, Fitted, UsedWidth, UsedHeight, 1);
+  finally
+    Fitted.Free;
+    Mask.Free;
+  end;
+  if not IsMarked then
+    Exit(WebUIRefuse(400, 'mask_empty', EmptyText, Status, ErrorCode, ErrorText));
+  Result := true;
+end;
+
+function CheckMaskedImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName, EmptyText: string; UsedWidth, UsedHeight: integer;
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Source: TWebUISourceFile;
+  Mask: TWebUIUpload;
+  Width, Height: int64;
+
+  function CheckSource(IsCheckOnly: boolean): boolean;
+  begin
+    Result := CheckImageSourceRequest(RequestObject, Outputs, Uploads,
+      ActionWord, ButtonName, Settings, Source, Width, Height, Status,
+      ErrorCode, ErrorText, IsCheckOnly);
+  end;
+
+begin
+  // Every check before the first take.
+  Result := CheckSource({IsCheckOnly=}true) and CheckMaskUpload(RequestObject,
+    Uploads, EmptyText, Width, Height, UsedWidth, UsedHeight, Status, ErrorCode,
+    ErrorText) and CheckSource({IsCheckOnly=}false);
+  if not Result then exit;
+  if Uploads.Take(RequestObject.Get('mask_upload', ''), wukImage, Mask) then
+    Settings.Add(csMaskFileField, Mask.FileName)
+  else
+  begin
+    DeleteSourceUpload(Source);
+    Result := WebUIRefuse(404, 'mask_unknown', csMaskGoneText, Status,
+      ErrorCode, ErrorText);
+  end;
+end;
+
+function TakeMaskFileSettings(Settings: TJSONObject): TWebUISourceFile;
+begin
+  Result := Default(TWebUISourceFile);
+  if Settings = nil then exit;
+  Result.FileName := Settings.Get(csMaskFileField, '');
+  Result.IsUpload := true;
+  Settings.Delete(csMaskFileField);
+end;
+
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
@@ -2294,6 +2479,7 @@ begin
   else if Kind = 'colorize' then Result := 'colorized image'
   else if Kind = 'blur' then Result := 'blurred image'
   else if Kind = 'detect' then Result := 'image with marked objects'
+  else if Kind = 'erase' then Result := 'image with an erased part'
   else Result := 'enlarged image';
 end;
 

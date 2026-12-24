@@ -26,6 +26,7 @@ them too. The request checks every route passes are in
 - [Colorize](#colorize)
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
+- [Erase](#erase)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -204,7 +205,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -349,7 +350,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Find Objects entries (family `rt_detr`) carry the picture limits. Transcribe entries
+Background entries (family `depth_anything_v2`), Find Objects entries (family `rt_detr`) and Erase entries (family `lama`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -359,7 +360,7 @@ Background entries (family `depth_anything_v2`) and Find Objects entries (family
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -946,7 +947,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -1012,7 +1013,8 @@ Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`, and with a
 marked part `"mask_url": "/files/image/<id>.mask.png"`; the Cut Out,
 Colorize and Find Objects inputs: `"input_url": "/files/cutout/<id>.input.png"`; the Blur
-Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the score of a Synth
+Background input and `"depth_url": "/files/blur/<id>.depth.png"`; the Erase
+input and its `mask_url`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
@@ -1754,7 +1756,7 @@ the next request). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1763,7 +1765,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image", "Enlarge · blurred image" and "Enlarge · image with marked objects" for an output source). Refusals
+colorized image", "Enlarge · blurred image", "Enlarge · image with marked objects" and "Enlarge · image with an erased part" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1771,7 +1773,7 @@ colorized image", "Enlarge · blurred image" and "Enlarge · image with marked o
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize", "blur" or "detect", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale", "cutout", "colorize", "blur", "detect" or "erase", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1822,7 +1824,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}` (an output enlarged again, or a Cut Out
+"upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}` (an output enlarged again, or a Cut Out
 result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
@@ -1936,7 +1938,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -2015,7 +2017,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`). A record with `source` and
+`{"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}`). A record with `source` and
 `strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -2334,7 +2336,7 @@ Body, one source as Image Enlarge, and `words` for CLIPSeg:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "rvm-mobilenetv3"}                                    // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
 {"upload": "...", "model": "clipseg-rd64-refined", "words": "the red car"}  // words: CLIPSeg only
 ```
 
@@ -2433,7 +2435,7 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale" | "cutout" | "colorize" | "blur" | "detect", "id"}`. `has_alpha` is always true; `input_has_alpha`
+"upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
 backbone (`swin_v1_t` for BiRefNet lite); `downsample_ratio` is only in RVM's
 records. The server keeps up to 200 and deletes the oldest not marked Keep.
@@ -2569,7 +2571,7 @@ colours are replaced. The body, the answer and the refusals are those of
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "ddcolor-paper-tiny"}                                 // optional
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
 ```
 
 The job has the kind `colorize` and the title "Colorize · <name>". `limits` of
@@ -2603,7 +2605,7 @@ with two more fields:
  "model": "<entry id>",                  // optional
  "strength": 50,                         // optional, 1 to 100
  "focus": {"x": 0.45, "y": 0.8}}         // optional: a point, 0 to 1 from the top left
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "strength": 50}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "strength": 50}
 ```
 
 | Status | `error.code` | When |
@@ -2660,7 +2662,7 @@ Finds things in a picture and marks each with a labelled box
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "<entry id>",                  // optional
  "min_confidence": 50}                   // optional: percent, 1 to 99
-{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect", "id": "<output id>"}, "min_confidence": 50}
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "min_confidence": 50}
 ```
 
 | Status | `error.code` | When |
@@ -2687,6 +2689,53 @@ it. A class without a name in the model's `config.json` is "class N". An empty l
 a successful result: nothing was sure enough. `settings` holds
 `min_confidence` (the default when none was sent) and `source` as Image
 Enlarge's. The result is a source for the other picture routes too.
+
+## Erase
+
+### `POST /api/erase`
+
+Removes what the user marked from a picture (`server/uwebuierase.pas`): LaMa
+fills the marked pixels from what is around them, and every other pixel and the
+alpha of the picture stay as they are. The net always runs on the CPU. The body
+is that of [`POST /api/colorize`](#colorize) with a marking, which is required:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "mask_upload": "<id from POST /api/uploads>",
+ "model": "<entry id>"}                  // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "mask_upload": "..."}
+```
+
+`mask_upload` is a picture of exactly the source's size: a pixel is marked from
+gray 128 up, and alpha is ignored. The model and source refusals of Colorize come
+first, then:
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `mask_empty` | No `mask_upload`, or no pixel is marked: "Nothing is marked. Mark what to erase, then press Erase." |
+| 400 | `mask_invalid` | `mask_upload` is not text, or is the id in `upload` |
+| 404 | `mask_unknown` | The mask upload is gone: "The marking is no longer on the server. Mark the part again." |
+| 400 | `mask_size_mismatch` | The mask and the source differ in size |
+
+A refusal leaves both uploads waiting; the job deletes both when it ends.
+
+The job has the kind `erase` and the title "Erase · <name>". Its phases are
+`Reading the image`, `Erasing` and `Saving the image`; Stop does not interrupt
+the one pass of the net.
+
+How it computes (`TWebUILaMaEraser.Erase`): the net has one fixed input of
+224 × 224 (`csWebUIEraseNetSide`). It sees a square part of the picture around the
+marking: twice the longer side of the marking, at least 224 pixels, moved inside the
+picture and mirrored where the picture is smaller. A larger part is made smaller, and
+what the net drew is enlarged again, so a marking longer than 112 pixels is filled
+with less detail than the picture has. Marks far apart share one part: one thing at a
+time gives the best result.
+
+Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
+`<id>.input.png` (`input_url`) and the marking `<id>.mask.png` (`mask_url`, gray, 0 or
+255). `info` is `{"width", "height", "has_alpha", "elapsed_seconds"}`, and
+`settings.source` is Image Enlarge's. The result is a source for the other picture
+routes and for Erase itself.
 
 ## Datasets
 
@@ -3876,7 +3925,7 @@ optional.
 ```
 
 For an existing output, use `output` with its `kind` (`image`, `upscale`,
-`cutout`, `colorize`, `blur` or `detect`) and `id`.
+`cutout`, `colorize`, `blur`, `detect` or `erase`) and `id`.
 
 ```json
 {"model": "added.trained-20261215-141500-500",
