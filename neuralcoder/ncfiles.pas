@@ -32,7 +32,8 @@ type
   // What a write does to the lines of its target.
   TNCWriteChange = record
     IsAppend, IsNewFile: boolean;
-    HasOldLines: boolean; // false for a file that is not text or cannot be read
+    // False for a file that is not text, is very large or cannot be read.
+    HasOldLines: boolean;
     OldLines: Int64;
     NewLines: Int64;      // of the content alone without HasOldLines
   end;
@@ -122,17 +123,25 @@ begin
   end;
 end;
 
-// Not a pipe or a device: reading it could wait or never end.
-function IsRegularFile(const FileName: string): boolean;
+// Not a pipe or a device, where reading could wait or never end, nor a very large file:
+// a write counts the lines twice, for the approval and before it writes.
+function IsQuickToRead(const FileName: string): boolean;
+const
+  csMaxCountedBytes = 64 * 1024 * 1024;
 {$IFDEF UNIX}
 var
   Info: TStat;
 begin
-  Result := (FpStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+  Result := (FpStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode) and
+    (Info.st_size <= csMaxCountedBytes);
 end;
 {$ELSE}
+var
+  Found: TSearchRec;
 begin
-  Result := FileExists(FileName);
+  Result := (FindFirst(FileName, faAnyFile, Found) = 0) and
+    (Found.Size <= csMaxCountedBytes);
+  FindClose(Found);
 end;
 {$ENDIF}
 
@@ -146,7 +155,7 @@ begin
   Result.NewLines := LineCount(Content);
   Result.IsNewFile := not FileExists(WriteTarget);
   if Result.IsNewFile then exit;
-  Result.HasOldLines := IsRegularFile(WriteTarget) and
+  Result.HasOldLines := IsQuickToRead(WriteTarget) and
     (CountFileLines(WriteTarget, Result.OldLines, HasOpenEnd) = fkText);
   if not Result.HasOldLines or not IsAppend then exit;
   Inc(Result.NewLines, Result.OldLines);
