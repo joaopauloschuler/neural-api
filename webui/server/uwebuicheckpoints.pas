@@ -100,8 +100,9 @@ const
   csWebUICAISuperResolutionFamily = 'cai-super-resolution';
   // The catalogue "family" of the Transcribe feature (uwebuitranscribe).
   csWebUIWhisperFamily = 'whisper';
-  // The catalogue "family" of the Cut Out feature (uwebuicutout).
+  // The catalogue "families" of the Cut Out feature (uwebuicutout).
   csWebUIRVMFamily = 'rvm';
+  csWebUIBiRefNetFamily = 'birefnet';
   // The catalogue "family" of the Colorize feature (uwebuicolorize).
   csWebUIDDColorFamily = 'ddcolor';
   // The catalogue "family" of the Blur Background feature (uwebuiblur).
@@ -659,6 +660,9 @@ function WebUITaskListText(IsQuoted: boolean): string;
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
 function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for an entry the video features (uwebuivideo) load: Image Enlarge's
+// models and Robust Video Matting; "takes_video" of the catalogue reply.
+function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
   out Info: TWebUIImageFamilyInfo): boolean;
@@ -1024,13 +1028,14 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..10, 0..2] of string = (
+  csWebUITaskFamilies: array[0..11, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
     ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''),
+    ('cutout', csWebUIBiRefNetFamily, ''),
     ('colorize', csWebUIDDColorFamily, ''),
     ('blur', csWebUIDepthAnythingV2Family, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
@@ -1180,6 +1185,13 @@ var
 begin
   Result := (Entry <> nil) and (Entry.Task = 'image') and
     FindWebUIImageFamily(Entry.Family, Info);
+end;
+
+function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and
+    ((Entry.Family = csWebUICAISuperResolutionFamily) or
+    (Entry.Family = csWebUIRVMFamily));
 end;
 
 function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
@@ -2086,6 +2098,7 @@ begin
     Result.Add('external', not IsUploadedModel);
   end;
   Result.Add('can_edit', CanEdit);
+  Result.Add('takes_video', IsWebUIVideoEntry(Self));
   Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
 

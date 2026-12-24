@@ -15517,9 +15517,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/cutout with the pico RVM fixture: catalogue, limits, refusals,
-  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads;
-  // with ffmpeg, POST /api/cutout/video on a 5-frame clip.
+  // POST /api/cutout with the pico RVM and BiRefNet fixtures: catalogue,
+  // limits, refusals, records and pixels (kept net, rebuild, refiner), one
+  // family after the other, Enlarge, Stop, uploads; with ffmpeg, POST
+  // /api/cutout/video on a 5-frame clip.
   procedure CutoutChecks(const ClientDir: string);
   const
     csPicoRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -15527,14 +15528,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "rvm", "description": "d", "recommended": %s, "size_bytes": 3,' +
       ' "sources": [{"repo": "test/%s", "revision": "%s", "files":' +
       ' ["rvm_mobilenetv3.pth"]}]}';
+    csBiRefNetEntry = '{"id": "pico-birefnet", "name": "Pico BiRefNet",' +
+      ' "task": "cutout", "family": "birefnet", "description": "d",' +
+      ' "recommended": false, "size_bytes": 3, "sources": [{"repo":' +
+      ' "test/pico-birefnet", "files": ["model.safetensors"]}]}';
   var
     DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     Entry: TWebUICheckpointEntry;
     Served, Frame, Expected: TNNetVolume;
-    FixtureFile, TempRoot, OldCacheDir, CatDir, BundledFile, Body, ErrorText,
-      UploadId, NarrowId, FirstId, Phases, CutoutDir: string;
+    FixtureFile, BiRefNetFile, TempRoot, OldCacheDir, CatDir, BundledFile, Body,
+      ErrorText, UploadId, NarrowId, FirstId, Phases, CutoutDir: string;
     JobId: integer;
     Output, Info: TJSONObject;
     MaxDiff: double;
@@ -15607,9 +15612,132 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
     end;
 
+    // Max |served - expected| of a BiRefNet output: the input's RGB with
+    // BiRefNetRemoveBackground's mask, on a net without shared outputs, times
+    // the input's alpha; 99 when unreadable.
+    function BiRefNetMaxDiff(Item: TJSONObject): double;
+    var
+      NN: TNNet;
+      Config: TBiRefNetConfig;
+      Mask: TNNetVolume;
+      Width, Height, PixelPos, ChannelPos: integer;
+    begin
+      Result := 99;
+      if (Item = nil) or not LoadServed(Item.Get('input_url', '')) then exit;
+      Width := Served.SizeX;
+      Height := Served.SizeY;
+      Expected.ReSize(Width, Height, 4);
+      Frame.ReSize(Width, Height, 3);
+      for PixelPos := 0 to Width * Height - 1 do
+      begin
+        for ChannelPos := 0 to 2 do
+          Frame.FData[PixelPos * 3 + ChannelPos] :=
+            Served.FData[PixelPos * Served.Depth + ChannelPos];
+        Expected.FData[PixelPos * 4 + 3] := 255;
+        if Served.Depth = 4 then
+          Expected.FData[PixelPos * 4 + 3] := Served.FData[PixelPos * 4 + 3];
+      end;
+      Mask := TNNetVolume.Create;
+      NN := BuildBiRefNetFromSafeTensors(BiRefNetFile, Config,
+        {pTrainable=}false, '', csWebUIBiRefNetInputSize);
+      try
+        BiRefNetRemoveBackground(NN, Config, Frame, Mask);
+        for PixelPos := 0 to Width * Height - 1 do
+        begin
+          for ChannelPos := 0 to 2 do
+            Expected.FData[PixelPos * 4 + ChannelPos] :=
+              Frame.FData[PixelPos * 3 + ChannelPos];
+          Expected.FData[PixelPos * 4 + 3] := Expected.FData[PixelPos * 4 + 3] *
+            Mask.FData[PixelPos] / 255;
+        end;
+      finally
+        NN.Free;
+        Mask.Free;
+      end;
+      if not LoadServed(Item.Get('url', '')) or (Served.SizeX <> Width) or
+        (Served.SizeY <> Height) or (Served.Depth <> 4) then exit;
+      Result := 0;
+      for PixelPos := 0 to Served.Size - 1 do
+        Result := Max(Result, Abs(Served.FData[PixelPos] -
+          EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
+    end;
+
     function UploadGone(const Id: string): boolean;
     begin
       Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // The "takes_video" of the entry Id in GET /api/catalogue; '' when absent.
+    function TakesVideoText(const Id: string): string;
+    var
+      Reply: TJSONObject;
+      Items: TJSONArray;
+      EntryPos: integer;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('GET', '/api/catalogue', ''));
+      if Reply = nil then exit;
+      Items := Reply.Arrays['checkpoints'];
+      for EntryPos := 0 to Items.Count - 1 do
+        if (Items.Objects[EntryPos].Get('id', '') = Id) and
+          (Items.Objects[EntryPos].Find('takes_video') <> nil) then
+          Result := Items.Objects[EntryPos].Find('takes_video').AsJSON;
+      Reply.Free;
+    end;
+
+    // The pico BiRefNet: limits, a transparent and a narrow picture, and the
+    // one checkpoint slot shared with RVM.
+    procedure BiRefNetChecks();
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-birefnet', '');
+      Check((Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432, "backgrounds" : [', Body) > 0) and
+        (Pos('"video"', Body) = 0) and (TakesVideoText('pico-birefnet') =
+        'false') and (TakesVideoText('pico-rvm') = 'true') and
+        (TakesVideoText('upscale-main') = 'true') and
+        (TakesVideoText('gen-chat') = 'false'),
+        'cutout: BiRefNet''s limits have the backgrounds and no video limits,' +
+        ' and "takes_video" is true for RVM and Image Enlarge only: ' +
+        Copy(Body, Pos('"limits"', Body), 200));
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "name": "cat.png", "model": "pico-birefnet"}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := BiRefNetMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and UploadGone(UploadId) and
+        (Pos('"Loaded Pico BiRefNet"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('Preparing the model for this size', Phases) = 0) and
+        (Output.Objects['info'].Get('variant', '') = 'swin') and
+        (Output.Objects['info'].Find('downsample_ratio') = nil) and
+        Output.Objects['info'].Get('input_has_alpha', false),
+        Format('cutout: BiRefNet''s PNG is the picture''s own colours with' +
+        ' BiRefNetRemoveBackground''s mask (a net without shared outputs)' +
+        ' times the input''s alpha (max |diff| %g): %s', [MaxDiff, Phases]));
+
+      UploadId := Server.PostUpload(SamplePng(1000, 2, false));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "model": "pico-birefnet"}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := BiRefNetMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and
+        (Pos('Reading the model', Phases) = 0),
+        Format('cutout: BiRefNet takes the 1000 x 2 picture RVM refuses, on' +
+        ' the kept net (max |diff| %g): %s', [MaxDiff, Phases]));
+
+      IsDone := RunJob(csWebUICutoutPath, '{"output": {"kind": "cutout",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (MaxDiff <= 1) and
+        (Pos('"Unloaded Pico BiRefNet"', Phases) > 0) and
+        (Pos('"Loaded Pico RVM"', Phases) > 0),
+        Format('cutout: RVM after BiRefNet takes the loaded-model slot over' +
+        ' (max |diff| %g): %s', [MaxDiff, Phases]));
     end;
 
     // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
@@ -15815,6 +15943,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
           ' a background name not in the list, a number and a part after the' +
           ' video''s end are refused, the upload stays: ' + ErrorText);
+        ErrorText := Server.Call('POST', csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "model": "pico-birefnet"}');
+        Check((Server.Code = 400) and (Pos('wrong_model', ErrorText) > 0) and
+          (Pos('Pico BiRefNet can cut out images, not videos. Choose Pico RVM.',
+          ErrorText) > 0) and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' BiRefNet is refused with the model to choose, the upload stays: ' +
+          ErrorText);
         StartTick := GetTickCount64();
         IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
           '", "name": "clip.mp4", "background": "blue"}', 'done');
@@ -15975,6 +16111,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Entry <> nil then
         RealModelFile := HubLocalPath(Entry.Sources[0].RepoId,
           Entry.Sources[0].FileNames[0], Entry.Sources[0].Revision);
+      Entry := DefaultCatalogue.FindById('birefnet-lite');
+      Check((Entry <> nil) and (Entry.Family = csWebUIBiRefNetFamily) and
+        (Entry.LicenceKind = 'open') and (Pos('MIT', Entry.Licence) > 0) and
+        (Entry.SizeBytes = 177634392) and not Entry.IsRecommended and
+        (Entry.Sources[0].RepoId = 'ZhengPeng7/BiRefNet_lite') and
+        (Length(Entry.Sources[0].Revision) = 40),
+        'cutout: webui/catalogue lists BiRefNet lite, not recommended (family' +
+        ' birefnet, MIT licence line, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -15992,10 +16136,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       '../../tests/fixtures/tiny_rvm_mobilenetv3.pth');
     BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
       'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
-    if not (FileExists(FixtureFile) and FileExists(BundledFile)) then
+    BiRefNetFile := ExtractFilePath(FixtureFile) + 'tiny_birefnet.safetensors';
+    if not (FileExists(FixtureFile) and FileExists(BiRefNetFile) and
+      FileExists(BundledFile)) then
     begin
-      Check(false, 'cutout: the pico RVM fixture ' + FixtureFile + ' and ' +
-        BundledFile + ' exist');
+      Check(false, 'cutout: the pico fixtures ' + FixtureFile + ' and ' +
+        BiRefNetFile + ', and ' + BundledFile + ' exist');
       exit;
     end;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
@@ -16008,6 +16154,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       csPicoRevision));
     SaveBytes(HubLocalPath('test/broken-rvm', 'rvm_mobilenetv3.pth',
       csPicoRevision), 'not a checkpoint');
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/pico-birefnet',
+      'model.safetensors')));
+    CopyFixture(BiRefNetFile, HubLocalPath('test/pico-birefnet',
+      'model.safetensors'));
     RealModelEntry := '';
     if FileExists(RealModelFile) then
     begin
@@ -16046,7 +16196,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
       csPicoRevision]) + ', ' +
       Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
-      csPicoRevision]) + RealModelEntry + ']}',
+      csPicoRevision]) + ', ' + csBiRefNetEntry + RealModelEntry + ']}',
       [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16153,6 +16303,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('cutout: a cutout result is cut out again on the kept net of' +
         ' its size, equal to a new net from an empty state (max |diff| %g),' +
         ' its file kept: %s', [MaxDiff, Phases]));
+
+      BiRefNetChecks();
 
       UploadId := Server.PostUpload(SamplePng(600, 40, false));
       IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId + '"}',

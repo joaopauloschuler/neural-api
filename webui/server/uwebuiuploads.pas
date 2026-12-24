@@ -445,8 +445,9 @@ type
     function CheckOwnFields(RequestObject: TJSONObject;
       Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; virtual;
-    // A refusal of a picture size the upload limits allow; true: accepted.
-    function CheckSourceShape(Width, Height: int64; out Status: integer;
+    // A refusal by Entry of a picture size the upload limits allow; true: accepted.
+    function CheckSourceShape(Entry: TWebUICheckpointEntry; Width,
+      Height: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; virtual;
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -2475,7 +2476,7 @@ var
 begin
   AddPhase('Reading the model');
   Session := CreateSession(Local, OpenCLChoice());
-  // Cut Out arms its net at the first Build and reports then.
+  // RVM (Cut Out) arms its net at the first Build and reports then.
   ReportSessionCompute(Session);
   try
     Loaded := FCheckpointClass.Create(Local.Entry.Id, Local.Entry.Name);
@@ -2528,8 +2529,9 @@ begin
   Result := true;
 end;
 
-function TWebUIImageSourceFeature.CheckSourceShape(Width, Height: int64;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+function TWebUIImageSourceFeature.CheckSourceShape(Entry: TWebUICheckpointEntry;
+  Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 begin
   Status := 200;
   ErrorCode := '';
@@ -2559,8 +2561,8 @@ begin
   Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
     FActionWord, FButtonName, Settings, Source, Width, Height, Status,
     ErrorCode, ErrorText);
-  if Result and not CheckSourceShape(Width, Height, Status, ErrorCode,
-    ErrorText) then
+  if Result and not CheckSourceShape(Entry, Width, Height, Status,
+    ErrorCode, ErrorText) then
   begin
     DeleteSourceUpload(Source);
     Result := false;

@@ -319,7 +319,7 @@ published file nor a `.tmp` file. A session descends from
 nets themselves and arm each with `EnableOpenCLOn(Net)` after
 `SetTrainable(false)`; a net the OpenCL program did not take turns the session
 into a CPU session ("CPU (the OpenCL program did not build)"), and
-`ReportSessionCompute` reports once the outcome is known (Cut Out: after its
+`ReportSessionCompute` reports once the outcome is known (Cut Out with RVM: after its
 first `Build`). The Image pipelines take only the device from it and pass it
 to their library pipeline's `EnableOpenCL`. Speak and Music pass the choice to
 their library session's `Gpu` options instead.
@@ -651,11 +651,13 @@ The features share `TWebUIVideoSourceFeature` (the order of the request
 checks; `video_jobs_busy` counts both kinds together, and a start that
 passed the count holds a reservation, under one lock, until its job is
 submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
-take the last place). `TWebUIVideoUpscaleJob`
+take the last place). They take only entries that pass `IsWebUIVideoEntry`
+(`takes_video` of the catalogue reply), so a BiRefNet model is refused with
+the name of the model to choose. `TWebUIVideoUpscaleJob`
 takes the checkpoint class and session of Image Enlarge through
 `CreateUpscaleSession`, so the loaded model is shared with the picture mode,
 and enlarges with `TWebUIUpscaler.Upscale` (the tile callback checks Stop).
-`TWebUIVideoCutoutJob` takes Cut Out's through `CreateRVMSession`; its
+`TWebUIVideoCutoutJob` takes Cut Out's through `CreateMatterSession`; its
 `PrepareVideo` makes the size even (an odd last column or row is cropped
 from each frame, since H.264 and VP9 in 4:2:0 need even sides), refuses a
 size RVM cannot take (`CutoutShapeText`, shared with the picture's
@@ -811,15 +813,25 @@ item's, so a failure before that leaves the old set. It never changes the origin
 which a restore names again.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
-/api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
+/api/cutout` for the entries of task `cutout` (families `rvm` and `birefnet`), shaped as Image
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
-the upload), then its `CheckSourceShape`, `IsRVMFrameTooNarrow` (a side
+the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
 the upload is deleted). Image Enlarge, Cut Out, Colorize and Blur Background share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
-`uwebuiuploads`. `TWebUICutoutJob` loads the entry into a `TWebUIRVMMatter`,
+`uwebuiuploads`. The two families differ only in a `TWebUIMatter` subclass
+(`NeedsBuild`, `Build`, `ResetState`, `CutOut`, `ReleaseOutputs`, `AddInfo`),
+which `CreateMatterSession` makes. The picture and the video job share the
+loaded-checkpoint slot, so both name the one class `TWebUICutoutCheckpoint`,
+whose session is a `TWebUIMatter`: a checkpoint class per family would make
+`Loaded as ...` raise. `TWebUIBiRefNetMatter` builds its net while loading, at
+512 × 512, with `pShareHostOutputs`: the builder then frees the training
+buffers and the outputs of the layers built so far after the backbone, the
+squeeze block and each decoder level, which lowers the peak of the load; its
+`CutOut` keeps the picture's own colours (`BiRefNetComposeRGBA`).
+`TWebUICutoutJob` loads an `rvm` entry into a `TWebUIRVMMatter`,
 kept in the slot between requests: the load opens the checkpoint and reads
 its config (`InferRVMConfigFromTensors`); since an RVM net is built for one
 frame size, `Generate` builds the net for the picture's size when none of
@@ -843,8 +855,11 @@ shared outputs from an empty state (equal after rounding): the first picture,
 the same size again on the kept net, and a 600 × 40 picture that rebuilds the
 net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
 picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
+With `tests/fixtures/tiny_birefnet.safetensors` it compares the PNGs of a
+transparent and of a 1000 × 2 picture with `BiRefNetRemoveBackground` on a net
+without shared outputs, and runs RVM, BiRefNet and RVM again in the one slot.
 Its video part (48 × 32, 5 frames with sound) checks `ComposeOverBackground`,
-the colour refusals, the result's facts read back by ffprobe, the decoded
+the colour refusals, the refusal of BiRefNet, the result's facts read back by ffprobe, the decoded
 frames of the MP4 and the WebM's alpha against `TRVMMatting.Step` with the
 state carried, and Stop; with the downloaded RVM MobileNetV3 present it also
 checks that the carried state is the one used (closer than an empty state

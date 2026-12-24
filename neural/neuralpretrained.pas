@@ -16713,8 +16713,10 @@ procedure InferBiRefNetConfigFromTensors(Reader: TNNetSafeTensorsReader;
 function BiRefNetConfigToString(const Config: TBiRefNetConfig): string;
 
 // Builds BiRefNet and loads every weight from Reader (caller owns Reader).
+// pShareHostOutputs (inference-only): ShareHostOutputsByLiveness from the first layer on.
 function BuildBiRefNet(Reader: TNNetSafeTensorsReader;
-  const Config: TBiRefNetConfig; pTrainable: boolean = true): TNNet;
+  const Config: TBiRefNetConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 // Same from a model.safetensors / .pth / .bin file.
 function BuildBiRefNetFromSafeTensorsEx(const FileName: string;
@@ -16724,7 +16726,8 @@ function BuildBiRefNetFromSafeTensorsEx(const FileName: string;
 // defaults), shape fields from the checkpoint; pInputSize > 0 sets a square input.
 function BuildBiRefNetFromSafeTensors(const FileName: string;
   out Config: TBiRefNetConfig; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pInputSize: integer = 0): TNNet;
+  const ConfigFileName: string = ''; pInputSize: integer = 0;
+  pShareHostOutputs: boolean = false): TNNet;
 
 // Image (W, H, 3) RGB 0..255 -> NetInput: PIL bilinear byte resize to the
 // config size, /255, ImageNet mean/std (the official transform_image).
@@ -92849,7 +92852,7 @@ begin
 end;
 
 function BuildBiRefNet(Reader: TNNetSafeTensorsReader;
-  const Config: TBiRefNetConfig; pTrainable: boolean): TNNet;
+  const Config: TBiRefNetConfig; pTrainable, pShareHostOutputs: boolean): TNNet;
 var
   NN: TNNet;
   Input, Half, Current, Patches, Decoded, Lateral: TNNetLayer;
@@ -92859,6 +92862,15 @@ var
   Channels, MapW, MapH: array[0..3] of integer;
   StagePos, Level, CurrentCh, PatchCh, DecodedCh: integer;
   LevelText: string;
+
+  // The layers built so far drop their training buffers and planned outputs.
+  procedure ReleaseBuiltLayers();
+  begin
+    if not NN.ShareHostOutputsByLiveness then exit;
+    NN.SetTrainable();
+    NN.ReleaseHostOutputs();
+  end;
+
 begin
   if (Length(Config.Depths) <> 4) or (Length(Config.NumHeads) <> 4) then
     ImportError(csBiRefNetImporter + ': the Swin backbone needs 4 stages.');
@@ -92868,6 +92880,7 @@ begin
       'x' + IntToStr(Config.InputHeight) + ' must be multiples of 32.');
   NN := TNNet.Create();
   try
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     Input := NN.AddLayer(TNNetInput.Create(Config.InputWidth,
       Config.InputHeight, 3));
     Half := NN.AddLayer(TNNetBilinearResize.Create(Config.InputWidth div 2,
@@ -92875,6 +92888,7 @@ begin
     AddSwinMultiImageBackbone(NN, Reader, 'bb.', [Input, Half], Config.EmbedDim,
       Config.Depths, Config.NumHeads, Config.WindowSize, Config.MlpRatio,
       csBiRefNetLnEps, StageMaps);
+    ReleaseBuiltLayers();
     // x1..x4: full-size stage map ++ the half-size one resized onto it.
     for StagePos := 0 to 3 do
     begin
@@ -92893,6 +92907,7 @@ begin
     Current := AddBiRefNetBasicDecBlk(NN, Reader, NN.GetLastLayer(),
       'squeeze_module.0.', Channels[0] + Channels[1] + Channels[2] +
       Channels[3], Channels[3], Config);
+    ReleaseBuiltLayers();
     CurrentCh := Channels[3];
     // Level L decodes at stage L-1 with Grid = 2^(L+1) image tiles per side.
     for Level := 4 downto 1 do
@@ -92922,6 +92937,7 @@ begin
       else
         Current := AddBiRefNetResize(NN, Decoded, Config.InputWidth,
           Config.InputHeight);
+      ReleaseBuiltLayers();
       CurrentCh := DecodedCh;
     end;
     PatchCh := Channels[0] div 8;
@@ -92955,7 +92971,8 @@ end;
 
 function BuildBiRefNetFromSafeTensors(const FileName: string;
   out Config: TBiRefNetConfig; pTrainable: boolean;
-  const ConfigFileName: string; pInputSize: integer): TNNet;
+  const ConfigFileName: string; pInputSize: integer;
+  pShareHostOutputs: boolean): TNNet;
 var
   ConfigPath: string;
   Reader: TNNetSafeTensorsReader;
@@ -92974,7 +92991,7 @@ begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
     InferBiRefNetConfigFromTensors(Reader, Config);
-    Result := BuildBiRefNet(Reader, Config, pTrainable);
+    Result := BuildBiRefNet(Reader, Config, pTrainable, pShareHostOutputs);
   finally
     Reader.Free;
   end;

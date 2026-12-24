@@ -271,7 +271,7 @@ type
     procedure AdoptSession(ASession: TObject); override;
   end;
 
-  // Builds a model's net for one frame size (TWebUIRVMMatter.Build).
+  // Builds a model's net for one frame size (TWebUIMatter.Build).
   TWebUISizeBuild = procedure(Width, Height: integer) of object;
 
   // A compute job that writes one output of its kind: Execute runs WriteOutput

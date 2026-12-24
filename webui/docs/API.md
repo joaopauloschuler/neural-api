@@ -256,7 +256,7 @@ body stays the same.
    "licence_kind": "non-commercial", "recommended": false,
    "added_by_user": false, "bundled": false, "trained_by_user": false,
    "repo": "Qwen/Qwen2.5-3B-Instruct",
-   "can_edit": false}]}
+   "can_edit": false, "takes_video": false}]}
 ```
 
 `catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
@@ -278,6 +278,9 @@ it and says "Part of the program" instead of a download size.
 removed through `/api/added-models/<id>`. `can_edit` is
 the catalogue's `can_edit` (false when absent): true for an image model that
 changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
+`takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
+/api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
+and Robust Video Matting, not BiRefNet.
 
 ### `GET /api/checkpoint-states`
 
@@ -340,9 +343,9 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "upload_bytes_max": 33554432, "video": {"upload_bytes_max": 536870912,
 "seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
-`POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (family
-`rvm`) carry the picture limits, the same `video` object and `backgrounds`
-(see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) and Blur
+`POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
+`rvm` and `birefnet`) carry the picture limits and `backgrounds`, and `rvm`
+also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`) and Blur
 Background entries (family `depth_anything_v2`) carry the picture limits. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
@@ -2271,10 +2274,17 @@ deleted. The `result.output` of the job does not follow. Refusals:
 
 ### `POST /api/cutout`
 
-Cut Out: removes the background of a picture with Robust Video Matting (RVM,
-`server/uwebuicutout.pas`), on the graphics card or the CPU as
-`use_graphics_card` says. RVM is trained on people: other
-subjects may come out wrong. Body, one source, exactly as Image Enlarge:
+Cut Out: removes the background of a picture (`server/uwebuicutout.pas`), on
+the graphics card or the CPU as `use_graphics_card` says. The model's family
+decides how:
+
+- `rvm`, Robust Video Matting (RVM): trained on people; other subjects may
+  come out wrong. The recommended model.
+- `birefnet`, BiRefNet: the main subject, also an animal or a thing. It needs
+  more memory and time ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)),
+  and takes pictures only.
+
+Body, one source, exactly as Image Enlarge:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
@@ -2293,14 +2303,14 @@ Enlarge (`name_invalid`, `source_missing`, `source_invalid`,
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `image_shape_not_supported` | a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
+| 400 | `image_shape_not_supported` | RVM only (BiRefNet takes every shape): a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
 
 `limits` of `GET /api/checkpoints/<id>`: `{"side_max": 4096, "pixels_max":
 4194304, "upload_bytes_max": 33554432}` (the upload store's picture limits,
 `UploadedImageLimitsJSON`). The shape rule is not a limit the page checks:
 the page shows the refusal's sentence.
 
-Phases: the load adds `Loading <name>`, `Reading the model` (the file is
+Phases with RVM: the load adds `Loading <name>`, `Reading the model` (the file is
 opened and its tensor shapes are checked: an RVM MobileNetV3 or ResNet-50
 checkpoint), `Running on CPU`, `Loaded <name>`; each request adds `Reading
 the image`, `Preparing the model for this size` (when no net of the picture's
@@ -2308,13 +2318,15 @@ size is kept: the net is built for one size, from the open file without
 parsing it again), and `Saving the image`. With the graphics card asked,
 `Running on <OpenCL device>` (or `Running on CPU (<why>)`) comes after the
 first `Preparing the model for this size` instead, when the first net shows
-whether the OpenCL program took it. Progress: one pass of the net, so `detail`
+whether the OpenCL program took it. BiRefNet's net has one size, so `Reading
+the model` builds it, `Running on ...` always comes with the load, and
+`Preparing the model for this size` never comes. Progress: one pass of the net, so `detail`
 "Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
 until it ends; `generating_started_ms` is set when the pass starts. Stop is
 checked before the image is read, before the net is built and before the
 pass; the pass itself is not interrupted.
 
-How it computes (as `examples/VideoMatting` with one frame): the picture's
+How RVM computes (as `examples/VideoMatting` with one frame): the picture's
 RGB in [0, 1] goes through `TRVMMatting.Step` with an empty recurrent state
 (`ResetState`); the downsample ratio is `RVMDefaultDownsampleRatio`
 (`neural/neuralpretrained.pas`, the example's default): 1 up to 512 pixels on
@@ -2323,7 +2335,17 @@ guided-filter refiner brings the matte back to full size. The output is RVM's
 foreground colours and its alpha (the example's `_rgba.png`), × 255; when the
 input has transparency its alpha multiplies RVM's.
 
-Memory between requests (`TWebUIRVMMatter`): the open checkpoint (a file
+How BiRefNet computes (as `examples/BackgroundRemoval --size 512`):
+`BiRefNetRemoveBackground` resizes the picture to 512 × 512
+(`csWebUIBiRefNetInputSize`), whatever its aspect, and resizes the net's mask
+back to the picture's size; `BiRefNetComposeRGBA` stores the mask as the alpha
+of the picture's own colours. An input alpha multiplies the mask. The colours
+of soft edges stay mixed with the old background (RVM estimates foreground
+colours instead), so a thin rim of it can show over another colour.
+
+Memory between requests with BiRefNet (`TWebUIBiRefNetMatter`): the net's
+weights and the outputs that cannot share memory; `ReleaseHostOutputs` frees
+the others after each picture. With RVM (`TWebUIRVMMatter`): the open checkpoint (a file
 handle and its tensor table; the weights are read into a net only when one is
 built) and its config. After a picture of at most 512 pixels on its longest
 side, the net of that size is kept too: its weights and the outputs of the
@@ -2352,11 +2374,12 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout" | "colorize" | "blur", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
-backbone. The server keeps up to 200 and deletes the oldest not marked Keep.
+backbone (`swin_v1_t` for BiRefNet lite); `downsample_ratio` is only in RVM's
+records. The server keeps up to 200 and deletes the oldest not marked Keep.
 A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
 read; "The server ran out of memory while cutting out the image. Choose a
-smaller image."; another failure of the pass "The image could not be cut out
+smaller image." (BiRefNet: "Choose a smaller model."); another failure of the pass "The image could not be cut out
 (<reason>). Choose another image and try again."; a damaged or other model
 file, also when it fails while the net is built for a new size, "<name> could
 not be loaded (<reason>). ..." as the other features.
@@ -2389,7 +2412,7 @@ not be loaded (<reason>). ..." as the other features.
 ### `POST /api/cutout/video`
 
 Video Cut Out (`server/uwebuivideo.pas` `TWebUIVideoCutoutJob`): every frame
-of a video upload goes through the Cut Out model, as `POST /api/cutout` does
+of a video upload goes through RVM, as `POST /api/cutout` does
 one picture (`TWebUIRVMMatter.CutOut`, called per frame), with RVM's
 recurrent state carried from frame to frame of the video (`ResetState` once
 at its start, so each video starts empty). The result is put over a colour
@@ -2409,7 +2432,10 @@ the user chooses. Body:
 {"name": "black", "color": "#000000"}, {"name": "grey", "color": "#808080"}]`;
 absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
 `video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
-`ffmpeg_missing`; the model refusals of `POST /api/cutout`; 429
+`ffmpeg_missing`; the model refusals of `POST /api/cutout`, with
+`wrong_model` also for a BiRefNet model ("BiRefNet lite can cut out images, not
+videos. Choose Robust Video Matting MobileNetV3."; without `model` the first
+Cut Out model with `takes_video` serves, the recommended one before others); 429
 `video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
 together, "... then press Cut out video again."); the refusals of a part, as there; 400
 `background_not_supported` for another name or a value that is not a string

@@ -2075,6 +2075,7 @@ type
     // equals pasting each face through ParseNetFaceMaskOfFace by hand.
     procedure TestRestoreFacesInImageParseNet;
     procedure TestBiRefNetParity;
+    procedure TestBiRefNetSharedHostOutputs;
     procedure TestBiRefNetInfersConfig;
     procedure TestBiRefNetPrepareAndCompose;
     // The tiny fixture with EnableOpenCL against the host net, every layer.
@@ -76852,6 +76853,46 @@ begin
     NetInput.Free;
     Reloaded.Free;
     IO.Free;
+    NN.Free;
+  end;
+end;
+
+// pShareHostOutputs changes the memory the net takes, never its mask: not on
+// the first forward, the next, or one after ReleaseHostOutputs.
+procedure TTestNeuralPretrained.TestBiRefNetSharedHostOutputs;
+var
+  Config: TBiRefNetConfig;
+  NN, Shared: TNNet;
+  IO: TNNetSafeTensorsReader;
+  NetInput: TNNetVolume;
+  ForwardPos: integer;
+begin
+  NN := BuildBiRefNetFromSafeTensors(FixturePath('tiny_birefnet.safetensors'),
+    Config, {pTrainable=}false, FixturePath('tiny_birefnet_config.json'));
+  Shared := nil;
+  IO := TNNetSafeTensorsReader.Create(FixturePath('tiny_birefnet_io.safetensors'));
+  NetInput := TNNetVolume.Create;
+  try
+    Shared := BuildBiRefNetFromSafeTensors(
+      FixturePath('tiny_birefnet.safetensors'), Config, {pTrainable=}false,
+      FixturePath('tiny_birefnet_config.json'), 0, {pShareHostOutputs=}true);
+    AssertFalse('off by default', NN.ShareHostOutputsByLiveness);
+    AssertTrue('on when asked', Shared.ShareHostOutputsByLiveness);
+    LoadDDColorTorchImage(IO, 'input', NetInput);
+    NN.Compute(NetInput);
+    for ForwardPos := 1 to 3 do
+    begin
+      Shared.Compute(NetInput);
+      AssertEquals('the mask of forward ' + IntToStr(ForwardPos), 0,
+        MaxAbsVolumeDiff(Shared.GetLastLayer().Output,
+        NN.GetLastLayer().Output), 0);
+      AssertTrue('layers share storage', Shared.HostSharedOutputLayerCount() > 0);
+      if ForwardPos = 2 then Shared.ReleaseHostOutputs();
+    end;
+  finally
+    NetInput.Free;
+    IO.Free;
+    Shared.Free;
     NN.Free;
   end;
 end;

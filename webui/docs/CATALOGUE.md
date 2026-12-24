@@ -215,6 +215,7 @@ the program at start with a sentence that names the allowed ones:
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
+| `cutout` | `birefnet` | `server/uwebuicutout.pas` (`TWebUIBiRefNetMatter`); one source with one file, the `model.safetensors` of a BiRefNet repository (`ZhengPeng7/BiRefNet_lite`, `ZhengPeng7/BiRefNet`), read by `BuildBiRefNetFromSafeTensors`, which takes every shape from the tensors. Pictures only |
 | `colorize` | `ddcolor` | `server/uwebuicolorize.pas` (`TWebUIDDColorizer`); one source with `config.json` and `pytorch_model.bin` of a DDColor repository, read by `BuildDDColorFromSafeTensors` |
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
@@ -253,7 +254,7 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none, except `rvm-mobilenetv3` below.
+Apache 2.0 and have none, except `rvm-mobilenetv3` and `birefnet-lite` below.
 `facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
 licence on its Hub page.
 
@@ -272,8 +273,14 @@ code and the weights under GPL-3.0, which the entry's `licence` sentence
 says (`licence_kind` `open`). No Hub copy of `rvm_resnet50.pth` was found,
 so the larger variant is not listed.
 
+`birefnet-lite` (Cut Out) comes from its author's own repository,
+`ZhengPeng7/BiRefNet_lite`, whose page states the MIT licence. The entry pins
+the commit `2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc`; its `model.safetensors`
+has 177,634,392 bytes and the SHA-256
+`4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815`.
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
-entry without a `licence` sentence; GPL-3.0 for RVM), `non-commercial` (Qwen Research, CC BY-NC
+entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
 rules are neither). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
@@ -329,6 +336,7 @@ for memory. Where the two image numbers come from:
 | `qwen-image-2.1` | 17000000000 | The web UI server process's peak (VmHWM) after each picture, with the parts kept loaded (task Q6 of `tasklist.md`, 2026-12-19, Colab L4, OpenCL on, int4 transformer and int8 text encoder, 18 steps): 16535272, 16560616 and 16581900 KiB for 1024 x 1024, 1024 x 1024 and 256 x 256 pictures in one server (16.98 GB at most), in the image decoder's stage with all three parts resident. A CPU-only run was not measured |
 | `ddcolor-paper-tiny` | 4600000000 | The peak RSS of `examples/ColorizePhoto` (which does not share layer outputs) at `--size 256` on a 941 × 518 photo: 4366 MB (AVX2, CPU). The server exceeds a 3 GB address-space cap while it loads the model |
 | `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
+| `birefnet-lite` | 7900000000 | The peak RSS of `examples/BackgroundRemoval` at `--size 512`, the server's input size, on a 640 × 480 photo: 7514 MiB (AVX2, CPU, FP32), at 45 to 49 s per photo after a load of 5 s. The peak is in the load. The example does not share layer outputs and the server does (`pShareHostOutputs` of `BuildBiRefNetFromSafeTensors`), so the number is high for the server: at an input size of 256 sharing lowers the peak RSS from 2507 to 1881 MiB, at 288 from 2935 to 2077 MiB, with identical masks |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

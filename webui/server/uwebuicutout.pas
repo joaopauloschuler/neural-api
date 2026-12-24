@@ -27,14 +27,18 @@ Coded by Claude (AI).
 //                      "colorize"|"blur", "id"}, "model"?}
 // The HTTP thread checks the request and takes the upload; a TWebUICutoutJob
 // (a TWebUIGenerateJob of kind "cutout") loads the catalogue entry of task
-// "cutout" (family "rvm") into a kept TWebUIRVMMatter when needed, runs Robust
-// Video Matting once on the picture (examples/VideoMatting with one frame: the
-// recurrent state starts empty) and writes an RGBA PNG of the picture's size:
-// RVM's foreground colours with its alpha. The input stays beside it
-// (<id>.input.png, "input_url"); the upload is deleted when the job ends
-// (TWebUIImageSourceJob). Videos (uwebuivideo, TWebUIVideoCutoutJob) call
-// TWebUIRVMMatter.CutOut per frame with the recurrent state carried, and
-// ComposeOverBackground for the MP4 over one of csWebUICutoutBackgrounds.
+// "cutout" into a kept TWebUIMatter of its family when needed, runs it once on
+// the picture and writes an RGBA PNG of the picture's size:
+//   "rvm"       TWebUIRVMMatter: Robust Video Matting (examples/VideoMatting
+//               with one frame), its foreground colours with its alpha;
+//   "birefnet"  TWebUIBiRefNetMatter: BiRefNet at 512 x 512
+//               (examples/BackgroundRemoval), the picture's own colours with
+//               the net's mask as alpha.
+// The input stays beside it (<id>.input.png, "input_url"); the upload is
+// deleted when the job ends (TWebUIImageSourceJob). Videos (uwebuivideo,
+// TWebUIVideoCutoutJob; "rvm" only) call TWebUIMatter.CutOut per frame with the
+// recurrent state carried, and ComposeOverBackground for the MP4 over one of
+// csWebUICutoutBackgrounds.
 
 {$mode objfpc}{$H+}
 
@@ -47,6 +51,9 @@ uses
 
 const
   csWebUICutoutPath = '/api/cutout';
+  // The sides of BiRefNet's input: 1024, its training size, needs about 4 times
+  // the memory and the time.
+  csWebUIBiRefNetInputSize = 512;
 
 type
   // A plain colour a cut-out video is put over (MP4 has no transparency).
@@ -65,9 +72,27 @@ const
     (Name: 'grey'; Red: 128; Green: 128; Blue: 128));
 
 type
+  // A loaded model that cuts the subject out of a picture. This class builds
+  // for no size and carries no state: a net with a fixed input needs neither.
+  TWebUIMatter = class(TWebUIOpenCLSession)
+  public
+    function NeedsBuild(Width, Height: integer): boolean; virtual;
+    // Builds the net for Width x Height, when NeedsBuild.
+    procedure Build(Width, Height: integer); virtual;
+    // Empties a recurrent state: before a picture or a video's first frame.
+    procedure ResetState(); virtual;
+    // Color (W, H, 3 of 0..255; it may be changed) -> CutoutImage (W, H, 4 of
+    // 0..255): RGB and alpha.
+    procedure CutOut(Color, CutoutImage: TNNetVolume); virtual; abstract;
+    // After a picture or a video's last frame: frees what is not kept.
+    procedure ReleaseOutputs(); virtual; abstract;
+    // Adds what the model says of itself to an output's "info".
+    procedure AddInfo(Info: TJSONObject); virtual; abstract;
+  end;
+
   // An open RVM checkpoint (reader and config) and, after a picture whose
   // longest side is at most 512 px, the net built for that picture's size.
-  TWebUIRVMMatter = class(TWebUIOpenCLSession)
+  TWebUIRVMMatter = class(TWebUIMatter)
   private
     FReader: TNNetSafeTensorsReader;
     FConfig: TRVMConfig;          // the frame size and ratio are set per build
@@ -77,23 +102,40 @@ type
     // nets run on OpenCL's device. Raises when it is not an RVM checkpoint.
     constructor Create(const FileName: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
-    function NeedsBuild(Width, Height: integer): boolean;
+    function NeedsBuild(Width, Height: integer): boolean; override;
     // Builds the net for Width x Height with RVMDefaultDownsampleRatio.
-    procedure Build(Width, Height: integer);
-    // Empties the recurrent state: before a picture or a video's first frame.
-    procedure ResetState();
-    // Color (W, H, 3 of 0..255, the built size; scaled to [0, 1] in place) ->
-    // CutoutImage (W, H, 4 of 0..255): foreground RGB and alpha; state carried.
-    procedure CutOut(Color, CutoutImage: TNNetVolume);
-    // After the last frame: frees the net of a large frame size, else the
-    // outputs that share memory.
-    procedure ReleaseOutputs();
-    function Variant(): string;
-    function DownsampleRatio(): double;
+    procedure Build(Width, Height: integer); override;
+    procedure ResetState(); override;
+    // Color has the built size and is scaled to [0, 1] in place; RGB is the
+    // foreground RVM estimates. The state is carried to the next call.
+    procedure CutOut(Color, CutoutImage: TNNetVolume); override;
+    // Frees the net of a large frame size, else the outputs that share memory.
+    procedure ReleaseOutputs(); override;
+    // "variant" (the backbone) and "downsample_ratio".
+    procedure AddInfo(Info: TJSONObject); override;
   end;
 
-  // A loaded Cut Out checkpoint: owns its matter.
-  TWebUIRVMCheckpoint = specialize TWebUISessionCheckpoint<TWebUIRVMMatter>;
+  // A BiRefNet net of csWebUIBiRefNetInputSize, which cuts out pictures of any
+  // size and shape.
+  TWebUIBiRefNetMatter = class(TWebUIMatter)
+  private
+    FConfig: TBiRefNetConfig;
+    FNet: TNNet;
+  public
+    // Builds the net from FileName (a BiRefNet model.safetensors), on OpenCL's
+    // device. Raises when it is not a BiRefNet checkpoint.
+    constructor Create(const FileName: string; const OpenCL: TWebUIOpenCLChoice);
+    destructor Destroy; override;
+    // Color is kept: its RGB with BiRefNet's mask as alpha.
+    procedure CutOut(Color, CutoutImage: TNNetVolume); override;
+    // Frees the outputs that share memory.
+    procedure ReleaseOutputs(); override;
+    // "variant": the backbone.
+    procedure AddInfo(Info: TJSONObject); override;
+  end;
+
+  // A loaded Cut Out checkpoint of either family: owns its matter.
+  TWebUICutoutCheckpoint = specialize TWebUISessionCheckpoint<TWebUIMatter>;
 
   // Cuts the subject of the source picture out into an RGBA PNG.
   TWebUICutoutJob = class(TWebUIImageSourceJob)
@@ -113,8 +155,9 @@ type
   // POST /api/cutout. The catalogue and the stores are not owned.
   TWebUICutoutFeature = class(TWebUIImageSourceFeature)
   protected
-    // image_shape_not_supported when IsRVMFrameTooNarrow.
-    function CheckSourceShape(Width, Height: int64; out Status: integer;
+    // image_shape_not_supported when IsRVMFrameTooNarrow for an RVM entry.
+    function CheckSourceShape(Entry: TWebUICheckpointEntry; Width,
+      Height: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -133,12 +176,12 @@ function CutoutBackgroundIndex(const Name: string): integer;
 // Output (W, H, 3 of 0..255): foreground x alpha + colour x (1 - alpha).
 procedure ComposeOverBackground(CutoutImage: TNNetVolume;
   const Background: TWebUICutoutBackground; Output: TNNetVolume);
-// "limits" of a cutout entry: the picture limits, "video" (videos' limits)
-// and "backgrounds" ([{"name", "color": "#rrggbb"}]).
+// "limits" of a cutout entry: the picture limits, "video" (videos' limits, only
+// with IsWebUIVideoEntry) and "backgrounds" ([{"name", "color": "#rrggbb"}]).
 function CutoutLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
-// The session of a TWebUIRVMCheckpoint for Local's entry (Cut Out of a
-// picture and of a video): its one file opened; raises with the reason.
-function CreateRVMSession(const Local: TWebUICheckpointLocal;
+// The TWebUIMatter of Local's entry by its family, for a TWebUICutoutCheckpoint
+// (Cut Out of a picture and of a video); raises with the reason.
+function CreateMatterSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 
 implementation
@@ -196,7 +239,8 @@ var
   BackgroundPos: integer;
 begin
   Result := UploadedImageLimitsJSON();
-  Result.Add('video', UploadedVideoLimitsJSON());
+  if IsWebUIVideoEntry(Entry) then
+    Result.Add('video', UploadedVideoLimitsJSON());
   Backgrounds := TJSONArray.Create;
   Result.Add('backgrounds', Backgrounds);
   for BackgroundPos := 0 to High(csWebUICutoutBackgrounds) do
@@ -213,6 +257,21 @@ begin
   RVMDownsampledSize(Width, Height, RVMDefaultDownsampleRatio(Width, Height),
     LowWidth, LowHeight);
   Result := (LowWidth < 1) or (LowHeight < 1);
+end;
+
+{ TWebUIMatter }
+
+function TWebUIMatter.NeedsBuild(Width, Height: integer): boolean;
+begin
+  Result := false;
+end;
+
+procedure TWebUIMatter.Build(Width, Height: integer);
+begin
+end;
+
+procedure TWebUIMatter.ResetState();
+begin
 end;
 
 { TWebUIRVMMatter }
@@ -273,14 +332,50 @@ begin
   else FMatting.Net.ReleaseHostOutputs();
 end;
 
-function TWebUIRVMMatter.Variant(): string;
+procedure TWebUIRVMMatter.AddInfo(Info: TJSONObject);
 begin
-  Result := FConfig.Variant;
+  Info.Add('variant', FConfig.Variant);
+  Info.Add('downsample_ratio', FConfig.DownsampleRatio);
 end;
 
-function TWebUIRVMMatter.DownsampleRatio(): double;
+{ TWebUIBiRefNetMatter }
+
+constructor TWebUIBiRefNetMatter.Create(const FileName: string;
+  const OpenCL: TWebUIOpenCLChoice);
 begin
-  Result := FConfig.DownsampleRatio;
+  inherited Create(OpenCL);
+  FNet := BuildBiRefNetFromSafeTensors(FileName, FConfig, {pTrainable=}false,
+    '', csWebUIBiRefNetInputSize, {pShareHostOutputs=}true);
+  EnableOpenCLOn(FNet);
+end;
+
+destructor TWebUIBiRefNetMatter.Destroy;
+begin
+  FNet.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIBiRefNetMatter.CutOut(Color, CutoutImage: TNNetVolume);
+var
+  Mask: TNNetVolume;
+begin
+  Mask := TNNetVolume.Create;
+  try
+    BiRefNetRemoveBackground(FNet, FConfig, Color, Mask);
+    BiRefNetComposeRGBA(Color, Mask, CutoutImage);
+  finally
+    Mask.Free;
+  end;
+end;
+
+procedure TWebUIBiRefNetMatter.ReleaseOutputs();
+begin
+  FNet.ReleaseHostOutputs();
+end;
+
+procedure TWebUIBiRefNetMatter.AddInfo(Info: TJSONObject);
+begin
+  Info.Add('variant', FConfig.Backbone);
 end;
 
 { TWebUICutoutJob }
@@ -290,39 +385,47 @@ constructor TWebUICutoutJob.CreateForSource(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create('cutout', ATitle, TWebUIRVMCheckpoint, ACatalogue, ASlot,
+  inherited Create('cutout', ATitle, TWebUICutoutCheckpoint, ACatalogue, ASlot,
     AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'cutting out the image';
-  FSmallerText := 'Choose a smaller image.';
+  // The size of the image hardly changes what BiRefNet's fixed input needs.
+  if AEntry.Family = csWebUIBiRefNetFamily then
+    FSmallerText := 'Choose a smaller model.'
+  else FSmallerText := 'Choose a smaller image.';
 end;
 
 function TWebUICutoutJob.CreateSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateRVMSession(Local, OpenCL);
+  Result := CreateMatterSession(Local, OpenCL);
 end;
 
-function CreateRVMSession(const Local: TWebUICheckpointLocal;
+function CreateMatterSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
+var
+  FileName: string;
 begin
   if (Length(Local.Entry.Sources) <> 1) or
     (Length(Local.Entry.Sources[0].FileNames) <> 1) then
     raise Exception.Create('a cutout entry needs one source with one file');
-  Result := TWebUIRVMMatter.Create(IncludeTrailingPathDelimiter(
-    Local.SourceDirs[0]) + Local.Entry.Sources[0].FileNames[0], OpenCL);
+  FileName := IncludeTrailingPathDelimiter(Local.SourceDirs[0]) +
+    Local.Entry.Sources[0].FileNames[0];
+  if Local.Entry.Family = csWebUIBiRefNetFamily then
+    Result := TWebUIBiRefNetMatter.Create(FileName, OpenCL)
+  else Result := TWebUIRVMMatter.Create(FileName, OpenCL);
 end;
 
 procedure TWebUICutoutJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
-  Matter: TWebUIRVMMatter;
+  Matter: TWebUIMatter;
   Color, InputAlpha, CutoutImage: TNNetVolume;
   PixelPos, MaxPixelPos: integer;
   HasInputAlpha: boolean;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
-  Matter := (Loaded as TWebUIRVMCheckpoint).Session;
+  Matter := (Loaded as TWebUICutoutCheckpoint).Session;
   AddPhase('Reading the image');
   ReportStep(-1, 0, 0, 'Reading the image');
   Color := TNNetVolume.Create;
@@ -345,8 +448,7 @@ begin
     FreeAndNil(Color);
     AddPhase('Saving the image');
     ReportProgress(1, 1, 1, 'Saving the image');
-    // RVM's foreground colours (examples/VideoMatting's _rgba.png); an input
-    // alpha multiplies RVM's.
+    // An input alpha multiplies the model's.
     if HasInputAlpha then
     begin
       MaxPixelPos := InputAlpha.Size - 1;
@@ -359,8 +461,7 @@ begin
     Info.Add('height', CutoutImage.SizeY);
     Info.Add('has_alpha', true);
     Info.Add('input_has_alpha', HasInputAlpha);
-    Info.Add('variant', Matter.Variant());
-    Info.Add('downsample_ratio', Matter.DownsampleRatio());
+    Matter.AddInfo(Info);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
     CutoutImage.Free;
@@ -385,12 +486,13 @@ begin
     'Cut Out');
 end;
 
-function TWebUICutoutFeature.CheckSourceShape(Width, Height: int64;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+function TWebUICutoutFeature.CheckSourceShape(Entry: TWebUICheckpointEntry;
+  Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 begin
-  Result := true;
-  Status := 200;
-  ErrorCode := '';
+  Result := inherited CheckSourceShape(Entry, Width, Height, Status, ErrorCode,
+    ErrorText);
+  if Entry.Family <> csWebUIRVMFamily then exit;
   // The upload limits keep both sides within integer.
   ErrorText := CutoutShapeText('image', Width, Height, Width, Height);
   if ErrorText <> '' then
@@ -403,4 +505,5 @@ end;
 
 initialization
   RegisterWebUIEntryLimits(csWebUIRVMFamily, @CutoutLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUIBiRefNetFamily, @CutoutLimitsJSON);
 end.
