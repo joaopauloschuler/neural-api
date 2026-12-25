@@ -31,7 +31,9 @@
     var isQuoted = false;
     for (var charPos = 0; charPos < text.length; charPos++) {
       var char = text[charPos];
-      if (char === '"' && (isQuoted || charPos === 0 || text[charPos - 1] in counts)) {
+      if (char === '"' && isQuoted && text[charPos + 1] === '"') {
+        charPos++;
+      } else if (char === '"' && (isQuoted || charPos === 0 || text[charPos - 1] in counts)) {
         isQuoted = !isQuoted;
       } else if (!isQuoted && (char === '\r' || char === '\n')) {
         break;
