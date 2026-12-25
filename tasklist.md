@@ -1986,7 +1986,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       and `TNNetSamplerWeightedTopK` draws each token from the global `Random`.
       `TStringList.Sort` on the HTTP threads draws from it too, so a request during
       the steps can give another clip. Read in the code. Fix: a private generator in
-      the sampler. The samplers Image offers add no step noise.
+      the sampler.
+- [ ] Image, same seed: the same happens to the step noise of a model whose own
+      scheduler adds it (Euler a, SDE, LCM), under "Model's own". Read in the code.
+      Fix: `OnAncestralNoise` with a private generator.
 - [ ] Erase runs on the CPU only, but a change of the graphics card settings
       loads its net again (`webui/server/uwebuierase.pas`).
 - [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s

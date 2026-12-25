@@ -2267,7 +2267,7 @@ the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language, and when no
-language was asked for and no part gave text); both are
+language was asked for, no earlier section gave one and no part gave text); both are
 the spoken language, also for a translation. `settings.task` is `transcribe` or
 `translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),
