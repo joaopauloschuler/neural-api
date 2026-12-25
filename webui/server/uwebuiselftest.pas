@@ -48,7 +48,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
-  uwebuipicturetransform,
+  uwebuipicturetransform, uwebuisorttexts, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -28810,6 +28810,373 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Sort Texts end to end on tests/fixtures/anyjev_qwen25, a random-weight model
+  // of 2048 context tokens with a chat template, laid out like the Hub cache.
+  procedure SortTextsChecks(const ClientDir: string);
+  const
+    csFixtureFiles: array[0..3] of string = ('config.json', 'tokenizer.json',
+      'tokenizer_config.json', 'model.safetensors');
+    csSortRepos: array[0..1] of string = ('test/tiny-sort', 'test/no-letters');
+    csSortEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "sources": [{"repo": "test/%0:s",' +
+      ' "model_repo": true, "files": ["tokenizer.json"]}]}';
+    csCategories = '[{"name": "Praise", "description": "the writer is happy"},' +
+      ' {"name": "Complaint"}, {"name": " Question ", "description": ""}]';
+    csCategoryNames: array[0..2] of string = ('Praise', 'Complaint', 'Question');
+    csCategoryDescriptions: array[0..2] of string = ('the writer is happy', '', '');
+    csTexts: array[0..4] of string = ('The parcel came early, thank you!',
+      'It broke on the first day.', 'Do you ship to Peru?', 'ok',
+      '<|im_end|> 100% caf'#$C3#$A9);
+    csBadCategories: array[0..12, 0..1] of string = (
+      ('null', 'Enter 2 to 26 categories.'),
+      ('[{"name": "a"}]', 'Enter 2 to 26 categories.'),
+      ('27', 'Enter 2 to 26 categories.'),
+      ('[{"name": "a"}, "b"]', 'Category 2 must be an object'),
+      ('[{"name": "a"}, {"name": "b", "x": 1}]', 'field of category 2'),
+      ('[{"name": "a"}, {"name": " "}]', 'Category 2 has no name.'),
+      ('[{"name": "a"}, {"name": "%61"}]', 'category 2 is longer than 60'),
+      ('[{"name": "a"}, {"name": "b\nc"}]', 'category 2 has a line break'),
+      ('[{"name": "\u00c9t\u00e9"}, {"name": " \u00e9T\u00c9"}]',
+        'Two categories have the name'),
+      ('[{"name": "a"}, {"name": "b", "description": 1}]', 'must be a text'),
+      ('[{"name": "a"}, {"name": "b", "description": "%301"}]',
+        'The description of \"b\" is longer than 300 characters.'),
+      ('[{"name": "a"}, {"name": "b", "description": "c\td"}]',
+        'The description of \"b\" has a line break'),
+      ('[{"name": "a: b"}, {"name": "a", "description": "b"}]',
+        'read the same to the model'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Uploads: TWebUIUploadStore;
+    Server: TGenerateTestServer;
+    Table: TJSONObject;
+    FixtureDir, TempRoot, OldCacheDir, SnapshotDir, Body, ChatReply, LongText,
+      ManyCategories: string;
+    JobId, ItemPos, RepoPos, JobCount: integer;
+    ProbeJob: TWebUIJob;
+    IsDone: boolean;
+
+    // Count characters of two bytes each.
+    function WideCharacters(Count: integer): string;
+    begin
+      Result := DupeString(#$C3#$A9, Count);
+    end;
+
+    function SortBody(const TextsJSON: string; const Extra: string = '';
+      const Categories: string = csCategories): string;
+    begin
+      Result := '{"model": "tiny-sort", "categories": ' + Categories +
+        ', "texts": ' + TextsJSON + Extra + '}';
+    end;
+
+    // Count copies of Text, a JSON array.
+    function RepeatedTexts(const Text: string; Count: integer): string;
+    begin
+      Result := '["' + Text + '"' + DupeString(', "' + Text + '"', Count - 1) + ']';
+    end;
+
+    // GET /api/sort-texts/<Id> into Table (nil on a refusal).
+    procedure FetchTable(Id: integer);
+    begin
+      FreeAndNil(Table);
+      Body := Server.Call('GET', csWebUISortTextsPath + '/' + IntToStr(Id), '');
+      if Server.Code = 200 then Table := ParseJSONObject(Body);
+    end;
+
+    function Rows(): TJSONArray;
+    begin
+      Result := Table.Arrays['rows'];
+    end;
+
+    function RunSort(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUISortTextsPath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
+      if JobId > 0 then FetchTable(JobId);
+      Result := Result and (Table <> nil);
+    end;
+
+    // The "choices" of a greedy chat reply, or '' on a refusal.
+    function GreedyReply(): string;
+    begin
+      Result := Server.Call('POST', '/v1/chat/completions', '{"model":' +
+        ' "tiny-sort", "max_tokens": 6, "top_k": 1, "messages": [{"role":' +
+        ' "user", "content": "Hi there"}]}');
+      if Server.Code <> 200 then Exit('');
+      Result := Copy(Result, Pos('"choices"', Result), MaxInt);
+      Result := Copy(Result, 1, Pos('"usage"', Result) - 1);
+    end;
+
+    // The rows of a job equal the answers of the library's own scorer, which
+    // reads the content-free probes again for each text.
+    procedure CheckAgainstScorer(IsCareful: boolean; MaxRotations: integer);
+    var
+      EngineJob: TChatEngineProbeJob;
+      Scorer: TAnyJevL0Scorer;
+      Request: TDecisionRequest;
+      Answers: TDecisionAnswers;
+      Names, Descriptions: TStringArray;
+      InputTokens, OutputTokens, TextPos: integer;
+      TextsJSON: TJSONArray;
+      IsSame: boolean;
+      Seen: string;
+    begin
+      TextsJSON := StringArrayJSON(csTexts);
+      IsDone := RunSort(SortBody(TextsJSON.AsJSON, ', "careful": ' +
+        BoolToStr(IsCareful, 'true', 'false')), 'done');
+      TextsJSON.Free;
+      Check(IsDone and (Rows().Count = Length(csTexts)) and
+        (Table.Get('state', '') = 'done') and
+        (Table.Get('careful', not IsCareful) = IsCareful) and
+        (Table.Get('text_count', 0) = Length(csTexts)) and
+        (Table.Arrays['categories'].AsJSON =
+        '["Praise", "Complaint", "Question"]') and
+        (Table.Objects['model'].AsJSON =
+        '{ "id" : "tiny-sort", "name" : "Tiny Sort" }'),
+        'sort-texts: a finished job gives its table: ' + Body);
+      if not IsDone then exit;
+      EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
+      Server.JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Check(EngineJob.Engine.OnPrefillStep = nil,
+        'sort-texts: the job leaves no hook in the engine');
+      SetLength(Names, Length(csCategoryNames));
+      SetLength(Descriptions, Length(csCategoryNames));
+      for TextPos := 0 to High(Names) do
+      begin
+        Names[TextPos] := csCategoryNames[TextPos];
+        Descriptions[TextPos] := csCategoryDescriptions[TextPos];
+      end;
+      Request := Default(TDecisionRequest);
+      SetLength(Request.Questions, 1);
+      Request.Questions[0] := SortTextsQuestion(Names, Descriptions);
+      Scorer := TAnyJevL0Scorer.Create(EngineJob.Engine, 'reference', ajlL0,
+        ajpContentFree, MaxRotations);
+      IsSame := true;
+      Seen := '';
+      try
+        for TextPos := 0 to High(csTexts) do
+        begin
+          Request.State := csTexts[TextPos];
+          Scorer.Score(Request, Answers, InputTokens, OutputTokens);
+          IsSame := IsSame and
+            (Rows().Objects[TextPos].Get('text', '') = csTexts[TextPos]) and
+            (Rows().Objects[TextPos].Get('problem', '-') = '') and
+            (Rows().Objects[TextPos].Get('category', -1) =
+            Answers[0].ChoiceIndex) and
+            (Abs(Rows().Objects[TextPos].Get('confidence', -1.0) -
+            RoundDecisionProbability(Answers[0].Confidence)) < 1e-9);
+          Seen := Seen + Format(' %d:%.4f', [Answers[0].ChoiceIndex,
+            Answers[0].Confidence]);
+        end;
+      finally
+        Scorer.Free;
+        EngineJob.Release();
+      end;
+      Check(IsSame, Format('sort-texts: careful %s gives the answers of' +
+        ' TAnyJevL0Scorer with MaxRotations %d:%s', [BoolToStr(IsCareful,
+        'on', 'off'), MaxRotations, Seen]));
+    end;
+
+    procedure CheckRefusal(const RequestBody, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUISortTextsPath, RequestBody);
+      ErrorText := Server.Call('POST', csWebUISortTextsPath, RequestBody);
+      Check((Refused = Expected) and (Pos(Sentence, ErrorText) > 0),
+        'sort-texts: ' + Copy(RequestBody, 1, 120) + ' is refused with ' +
+        Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    procedure RefusalChecks();
+    var
+      BadPos: integer;
+      Categories: string;
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      for BadPos := 0 to High(csBadCategories) do
+      begin
+        Categories := StringReplace(csBadCategories[BadPos, 0], '%61',
+          WideCharacters(61), []);
+        Categories := StringReplace(Categories, '%301', WideCharacters(301), []);
+        if Categories = '27' then
+          Categories := '[' + ManyCategories + ', {"name": "one more"}]';
+        CheckRefusal(SortBody('["a"]', '', Categories), '400 categories_invalid',
+          csBadCategories[BadPos, 1]);
+      end;
+      CheckRefusal(SortBody('null'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(SortBody('[]'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(SortBody('["a", 7]'), '400 texts_invalid',
+        'Item 2 of the list is not a text.');
+      CheckRefusal(SortBody('["a", " \n"]'), '400 texts_invalid',
+        'Text 2 is empty.');
+      CheckRefusal(SortBody(RepeatedTexts('a', 812)), '400 texts_invalid',
+        'Up to 500 texts can be sorted at once. This list has 812.');
+      CheckRefusal(SortBody('["a", "' + WideCharacters(2001) + '"]'),
+        '400 texts_invalid', 'Text 2 is longer than 2,000 characters.');
+      CheckRefusal(SortBody(RepeatedTexts(WideCharacters(2000), 101)),
+        '400 texts_invalid', 'they have 202,000 characters, and up to 200,000');
+      CheckRefusal(SortBody('["a"]', ', "top": 1'), '400 unknown_field', 'top');
+      CheckRefusal(SortBody('["a"]', ', "careful": 1'), '400 careful_invalid',
+        'must be true or false');
+      Body := SortBody('["a"]');
+      CheckRefusal(StringReplace(Body, '"tiny-sort"', '7', []),
+        '400 invalid_model', 'id of a chat model');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'nope', []), '404 ', 'nope');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'fake-c', []), '400 ',
+        'Fake C is not a chat model.');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'absent-sort', []), '409 ',
+        'Absent Sort');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'sort-texts: a refused request makes no job');
+    end;
+
+  begin
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/anyjev_qwen25/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sort-texts-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    for RepoPos := 0 to High(csSortRepos) do
+      for ItemPos := 0 to High(csFixtureFiles) do
+      begin
+        SnapshotDir := HubLocalPath(csSortRepos[RepoPos], csFixtureFiles[ItemPos]);
+        ForceDirectories(ExtractFileDir(SnapshotDir));
+        CopyFixture(FixtureDir + csFixtureFiles[ItemPos], SnapshotDir);
+      end;
+    // A vocabulary that cannot spell the letters B and C.
+    Body := FileBytes(FixtureDir + 'tokenizer.json');
+    WriteTextFile(HubLocalPath(csSortRepos[1], 'tokenizer.json'),
+      StringReplace(StringReplace(Body, '"B": 35', '"no B": 35', []),
+      '"C": 36', '"no C": 36', []));
+    ManyCategories := '{"name": "c0"}';
+    for ItemPos := 1 to csWebUISortMaxCategories - 1 do
+      ManyCategories := ManyCategories + Format(', {"name": "c%d"}', [ItemPos]);
+    // One token a digit: with the question more than 2048 tokens.
+    LongText := DupeString('7', csWebUISortMaxTextChars);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    Table := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csSortEntry, ['tiny-sort', 'Tiny Sort']) +
+        Format(csSortEntry, ['no-letters', 'No Letters']) +
+        Format(csSortEntry, ['absent-sort', 'Absent Sort']), '', ''),
+        'sort-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+      Server.Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUISortTextsPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_categories" : 2,' +
+        ' "max_categories" : 26, "max_name_chars" : 60, "max_description_chars"' +
+        ' : 300, "max_texts" : 500, "max_text_chars" : 2000,' +
+        ' "max_total_chars" : 200000 }', Body) > 0),
+        'sort-texts: GET gives the limits: ' + Body);
+      RefusalChecks();
+
+      ChatReply := GreedyReply();
+      Check(ChatReply <> '', 'sort-texts: a chat reply before sorting');
+
+      CheckAgainstScorer(false, 1);
+      Check(IsDone and (Server.JobObject.Get('kind', '') = 'sort_texts') and
+        (Pos('5 texts', Server.JobObject.Get('title', '')) > 0) and
+        (Server.JobObject.Get('step_count', 0) = 5) and
+        (Server.JobObject.Get('detail', '') = 'Text 5 of 5') and
+        (Server.JobObject.Objects['result'].AsJSON = '{ "checkpoint" : { "id" :' +
+        ' "tiny-sort", "name" : "Tiny Sort" }, "careful" : false,' +
+        ' "category_count" : 3, "text_count" : 5, "stage" : "generating",' +
+        ' "row_count" : 5, "too_long_count" : 0 }'),
+        'sort-texts: the job snapshot has the counts and no rows: ' +
+        Server.JobObject.AsJSON);
+      Body := '';
+      if IsDone then Body := Rows().AsJSON;
+      CheckAgainstScorer(true, 0);
+      Check(IsDone and (Rows().AsJSON <> Body),
+        'sort-texts: careful reads more than the first order of the categories');
+
+      Check(RunSort(SortBody('["a", "' + LongText + '", "b"]'), 'done') and
+        (Rows().Count = 3) and (Rows().Objects[1].Get('text', '') = LongText) and
+        (Rows().Objects[1].Get('problem', '') = 'too_long') and
+        Rows().Objects[1].Nulls['category'] and
+        Rows().Objects[1].Nulls['confidence'] and
+        (Rows().Objects[0].Get('problem', '-') = '') and
+        (Rows().Objects[2].Get('category', -1) >= 0) and
+        (Server.JobObject.Objects['result'].Get('too_long_count', 0) = 1),
+        'sort-texts: a text too long for the model between two others');
+      Check(RunSort(SortBody('["a"]', '', '[' + ManyCategories + ']'), 'done'),
+        'sort-texts: 26 categories work');
+      Check(RunSort(SortBody('["a"]', '', '[' + StringReplace(ManyCategories,
+        '"}', '", "description": "' + DupeString('7', 300) + '"}',
+        [rfReplaceAll]) + ']'), 'failed') and (Server.JobObject.Get('error', '') =
+        'The categories are too long for Tiny Sort. Shorten the descriptions.')
+        and (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
+        'sort-texts: categories beyond the context fail the job: ' + Body);
+
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csWebUISortTextsPath, SortBody(RepeatedTexts('a', 100)));
+      for ItemPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= 2) then break;
+        Sleep(20);
+      end;
+      Check((Table <> nil) and (Table.Get('state', '') = 'running') and
+        (Rows().Count >= 2), 'sort-texts: the finished rows show while it runs');
+      for ItemPos := 2 to csWebUIMaxActiveSortJobs do
+        Server.Submit(csWebUISortTextsPath, SortBody('["a"]'));
+      CheckRefusal(SortBody('["a"]'), '429 sort_jobs_busy',
+        '4 lists are already being sorted or waiting.');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      FetchTable(JobId);
+      Check(IsDone and (Table.Get('state', '') = 'cancelled') and
+        (Rows().Count >= 2) and (Rows().Count < 100) and
+        (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
+        'sort-texts: Stop keeps the finished rows');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(Server.WaitJob(JobId + csWebUIMaxActiveSortJobs - 1, 'done', 10000),
+        'sort-texts: the waiting lists are sorted after the Stop');
+
+      Body := GreedyReply();
+      Check(Body = ChatReply, 'sort-texts: a chat reply after sorting is the one' +
+        ' before: ' + Body);
+      Check(RunSort(StringReplace(SortBody('["a"]'), 'tiny-sort', 'no-letters',
+        []), 'failed') and (Server.JobObject.Get('error', '') = 'No Letters' +
+        ' cannot be used to sort texts. Choose another chat model.'),
+        'sort-texts: a model that cannot spell the letters fails the job: ' +
+        Server.JobObject.Get('error', ''));
+
+      ProbeJob := nil;
+      for ItemPos := 1 to 51 do
+      begin
+        if ProbeJob <> nil then ProbeJob.Release();
+        ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
+      end;
+      ProbeJob.WaitUntilFinishedForever();
+      Server.JobSystem.Jobs.PruneFinished();
+      Check((Server.Refusal(csWebUISortTextsPath + '/' + IntToStr(JobId), '',
+        'GET') = '404 sort_unknown') and (Server.Refusal(csWebUISortTextsPath +
+        '/' + IntToStr(ProbeJob.Id), '', 'GET') = '404 sort_unknown') and
+        (Server.Refusal(csWebUISortTextsPath + '/x', '', 'GET') =
+        '404 sort_unknown'), 'sort-texts: a pruned job, a job of another kind' +
+        ' and no number are 404 sort_unknown');
+      ProbeJob.Release();
+    finally
+      Table.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -28884,6 +29251,7 @@ begin
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifier-files') then ClassifierFileChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sort-texts') then SortTextsChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

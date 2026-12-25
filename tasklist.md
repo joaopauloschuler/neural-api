@@ -1963,6 +1963,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Sort Texts: a chat model whose folder has no `tokenizer_config.json`
+      (many `.gguf` models) gets the plain AnyJev prompt instead of its chat
+      template, so its guesses may be worse. `TAnyJevL0Scorer.Create`
+      (`neural/neuralanyjev.pas`) reads the template from that file only; the
+      `.gguf` holds one too (`ReadGGUFChatSettings`).
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention

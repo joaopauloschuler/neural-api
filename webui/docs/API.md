@@ -29,6 +29,7 @@ them too. The request checks every route passes are in
 - [Erase](#erase)
 - [Translate](#translate)
 - [Describe Pictures](#describe-pictures)
+- [Sort Texts](#sort-texts)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -210,7 +211,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -219,7 +220,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -3045,6 +3046,74 @@ removes the field. The answer is `{"now_ms", "output"}` with the item as
 | 400 `description_invalid` | "The description must be one line of 1 to 500 characters, with no control characters or text-direction marks." Also when `description` is missing or not a text |
 | 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
 | 500 `description_not_saved` | "The description could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." The old text stays |
+
+## Sort Texts
+
+A chat model puts each text of a list into one of the user's categories. It
+writes no text: the server reads how strongly the model prefers the letter of
+each category.
+
+### `POST /api/sort-texts`
+
+```json
+{"model": "qwen2.5-0.5b-instruct", "careful": false,
+ "categories": [{"name": "Praise", "description": "the writer is happy"}, {"name": "Complaint"}],
+ "texts": ["The parcel came early, thank you!", "It broke on the first day."]}
+```
+
+`categories` and `texts` are required. Without `model`: the chat model in
+memory, else the recommended one. By default the model reads each text once.
+With `careful` it reads each text once per category, with the categories in
+another order each time, so the order counts less and the job takes about as
+many times as long as there are categories.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `sort_texts` titled
+"Sort · 340 texts". Refusals; every message names the category or text it is
+about, counted from 1. Lengths are in characters, not bytes:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `invalid_model`, `careful_invalid` | another field; `model` is not a text; `careful` is not `true` or `false` |
+| 400 | `categories_invalid` | not 2 to 26 categories; a name that is not 1 to 60 characters, or that another category has (upper and lower case are the same); a description above 300 characters; a line break, control character or text-direction mark in either; two categories that read the same to the model ("a: b" and "a" with the description "b") |
+| 400 | `texts_invalid` | not 1 to 500 texts; a text that is empty or above 2,000 characters; more than 200,000 characters in all |
+| 400, 404, 409 | none | not a chat model, an unknown model, a model that is not downloaded |
+| 429 | `sort_jobs_busy` | 4 of these jobs are waiting or running |
+
+The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
+`result` holds `checkpoint` (`{id, name}`), `careful`, `category_count`,
+`text_count`, `row_count` (finished rows), `too_long_count` and `stage`, but no
+rows. [Stop](#jobs) also works inside a long text. Failures (job `error`):
+"<Model> cannot be used to sort texts. Choose another chat model." (its
+tokenizer cannot write the letters); "The categories are too long for <Model>.
+Shorten the descriptions."; numbers that are not valid; too little memory; and
+the load failures of Chat.
+
+### `GET /api/sort-texts`
+
+`{"now_ms", "limits": {"min_categories": 2, "max_categories": 26, "max_name_chars": 60, "max_description_chars": 300, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000}}`
+
+### `GET /api/sort-texts/<job id>`
+
+```json
+{"now_ms": 1797200497123, "state": "done",
+ "model": {"id": "qwen2.5-0.5b-instruct", "name": "Qwen2.5 0.5B Instruct"},
+ "careful": false, "categories": ["Praise", "Complaint"], "text_count": 2,
+ "rows": [
+  {"text": "The parcel came early, thank you!", "category": 0, "confidence": 0.8412, "problem": ""},
+  {"text": "It broke on the first day.", "category": 1, "confidence": 0.6021, "problem": ""}]}
+```
+
+`state` is the job's. `rows` are the finished rows in the order of the texts,
+also while the job runs, after Stop and after a failure. `category` counts from
+0. `confidence` is 0 when the model prefers no category and 1 when it sees only
+one choice, for any number of categories; it is not the chance that the
+category is right. A text that does not fit into the model's context with the
+categories has `category` and `confidence` `null` and `problem` `"too_long"`.
+
+The rows are kept in memory with the job: they go when 50 newer jobs have
+finished or the program ends. Then, and for a job of another kind, the answer
+is 404 `sort_unknown`: "This table is no longer on the server. Sort the texts
+again."
 
 ## Datasets
 
