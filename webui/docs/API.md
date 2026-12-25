@@ -27,6 +27,7 @@ them too. The request checks every route passes are in
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Translate](#translate)
 - [Describe Pictures](#describe-pictures)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
@@ -207,7 +208,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -363,13 +364,14 @@ Background entries (family `depth_anything_v2`), Erase entries (family `lama`) a
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
-`POST /api/transcribe`. Trained classifiers (family
+`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000}`.
+Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuidescribe` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuitranslate`, `uwebuidescribe` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -978,7 +980,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -2896,6 +2898,52 @@ Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
 255). `info` is `{"width", "height", "has_alpha", "elapsed_seconds"}`, and
 `settings.source` is Image Enlarge's. The result is a source for the other picture
 routes and for Erase itself.
+
+## Translate
+
+### `POST /api/translate`
+
+Translates a text with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+model translates from one language into another: `defaults.source_language` and
+`defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
+translation can be wrong.
+
+```jsonc
+{"text": "The cat sleeps.\nIt is late.",  // 1 to 5000 characters (limits.max_text_chars)
+ "model": "opus-mt-en-de"}                // optional: the recommended model
+```
+
+The job has the kind `translation` and the title "Translate · <text>". Its `detail` is
+"Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
+
+How it computes: the server keeps the line breaks, the spaces and list or heading marks at
+the start of a line, and lines without a letter or digit. It translates each line sentence by
+sentence (`SplitIntoSentences`); a sentence of more than 256 tokens is split at the space
+nearest to its middle. The decoder takes the likeliest token each time, at most three
+times the tokens of the source plus 20, and never more than 511.
+
+Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
+`{"text", "source_language", "target_language"}`. `info`:
+
+```json
+{"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
+ "cut_sentence_count": 0, "token_count": 9, "elapsed_seconds": 1.2}
+```
+
+`cut_sentence_count` counts the sentences whose translation reached that token limit and
+ends too early.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
+| 400 `text_too_long` | More than 5000 characters |
+| 400 `invalid_model`, `wrong_model` | `model` is not a text, or is a model of another task |
+| 404 `unknown_model` | No such model, or the catalogue has no translation model |
+| 409 `model_not_downloaded` | The model is not on disk |
+
+A job without a translation fails: "The model gave no translation of this text. Change the
+text and try again." Any other failure: "The text could not be translated (<reason>).
+Change the text, then press Translate again."
 
 ## Describe Pictures
 

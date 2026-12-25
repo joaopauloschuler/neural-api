@@ -1963,6 +1963,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
+      200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
+      `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
+      layers that see the same encoder states at each token.
 - [ ] A `.gguf` model with a `rope_freqs.weight` tensor (Llama 3.1 and later)
       runs one rotary and one attention layer per head: `LlamaAttnHoistPlan`
       never hoists `rsmLongRoPE`, because

@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "group": "opus-mt",
+  "name": "OPUS-MT",
+  "maker": "Helsinki-NLP",
+  "task": "translate",
+  "family": "marian",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "opus-mt-en-de",
+      "variant": "English to German",
+      "name": "OPUS-MT English to German",
+      "description": "Translates English text into German. The translation can be wrong, so check it before you use it.",
+      "recommended": true,
+      "licence": "Licence: CC BY 4.0. Made by Jörg Tiedemann and the Language Technology Research Group at the University of Helsinki (OPUS-MT).",
+      "size_bytes": 299971265,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-en-de", "revision": "6183067f769a302e3861815543b9f312c71b0ca4", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "en", "target_language": "de"}
+    },
+    {
+      "id": "opus-mt-de-en",
+      "variant": "German to English",
+      "name": "OPUS-MT German to English",
+      "description": "Translates German text into English. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 299999667,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-de-en", "revision": "1a922f3b32a8e809e17a47d4b32142d8105924e5", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "de", "target_language": "en"}
+    },
+    {
+      "id": "opus-mt-en-fr",
+      "variant": "English to French",
+      "name": "OPUS-MT English to French",
+      "description": "Translates English text into French. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 302946662,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-en-fr", "revision": "dd7f6540a7a48a7f4db59e5c0b9c42c8eea67f18", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "en", "target_language": "fr"}
+    },
+    {
+      "id": "opus-mt-fr-en",
+      "variant": "French to English",
+      "name": "OPUS-MT French to English",
+      "description": "Translates French text into English. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 302970664,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-fr-en", "revision": "c4aed37b318c763fd177aa449b44e3b783cc6c02", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "fr", "target_language": "en"}
+    },
+    {
+      "id": "opus-mt-en-es",
+      "variant": "English to Spanish",
+      "name": "OPUS-MT English to Spanish",
+      "description": "Translates English text into Spanish. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 314480672,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-en-es", "revision": "5bc4493d463cf000c1f0b50f8d56886a392ed4ab", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "en", "target_language": "es"}
+    },
+    {
+      "id": "opus-mt-es-en",
+      "variant": "Spanish to English",
+      "name": "OPUS-MT Spanish to English",
+      "description": "Translates Spanish text into English. The translation can be wrong, so check it before you use it.",
+      "recommended": false,
+      "size_bytes": 314504925,
+      "ram_bytes": 950000000,
+      "sources": [
+        {"repo": "Helsinki-NLP/opus-mt-es-en", "revision": "c96e2c5399ebfae4fc43d9669556b9afa74bb69d", "files": ["config.json", "pytorch_model.bin", "source.spm", "vocab.json"]}
+      ],
+      "defaults": {"source_language": "es", "target_language": "en"}
+    }
+  ]
+}

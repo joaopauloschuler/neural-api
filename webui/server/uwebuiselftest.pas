@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -20312,6 +20312,329 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // SplitIntoSentences on text of the four source languages.
+  procedure SentenceSplitChecks();
+  const
+    // A line and its sentences, joined with '|'.
+    csLines: array[0..23, 0..1] of string = (
+      ('One. Two! Three? Four', 'One.|Two!|Three?|Four'),
+      ('  One.   Two.  ', 'One.|Two.'),
+      ('Wait... Now. Hm… Yes', 'Wait...|Now.|Hm…|Yes'),
+      ('Well... maybe. Well… maybe.', 'Well... maybe.|Well… maybe.'),
+      ('What?! No.', 'What?!|No.'),
+      ('hello. how are you?', 'hello.|how are you?'),
+      ('Dr. Smith met J. R. Smith. They left.',
+       'Dr. Smith met J. R. Smith.|They left.'),
+      ('The U.S. Army, e.g. here. End', 'The U.S. Army, e.g. here.|End'),
+      ('No. I mean No. 5. Pens etc. and ink. Ink etc. Then.',
+       'No.|I mean No. 5. Pens etc. and ink.|Ink etc.|Then.'),
+      ('Pi is 3.14 at example.com. Good.', 'Pi is 3.14 at example.com.|Good.'),
+      ('It was 2020. Then it ended.', 'It was 2020.|Then it ended.'),
+      ('Am 5. Mai kam z. B. Herr Müller. Er ging.',
+       'Am 5. Mai kam z. B. Herr Müller.|Er ging.'),
+      ('Das gilt bzw. Vgl. Seite 3. Ende. Gut.',
+       'Das gilt bzw. Vgl. Seite 3. Ende.|Gut.'),
+      ('Er sagte: „Komm!“ Sie kam.', 'Er sagte: „Komm!“|Sie kam.'),
+      ('Er kam. »Hallo.« Sie ging.', 'Er kam.|»Hallo.«|Sie ging.'),
+      ('Il dit : « Viens ! » Elle vient.', 'Il dit : « Viens ! »|Elle vient.'),
+      ('M. Dupont et Mme. Dupont. Oui !', 'M. Dupont et Mme. Dupont.|Oui !'),
+      ('El Sr. García. ¿Viene? ¡Sí!', 'El Sr. García.|¿Viene?|¡Sí!'),
+      ('"Really?" he asked. "Yes." She left.',
+       '"Really?" he asked.|"Yes."|She left.'),
+      ('(It rained.) We left.', '(It rained.)|We left.'),
+      ('One.'#$C2#$A0'Two.', 'One.|Two.'),
+      ('...', '...'), ('a', 'a'), (' ', ''));
+  var
+    LinePos: integer;
+    Sentences: string;
+  begin
+    for LinePos := 0 to High(csLines) do
+    begin
+      Sentences := string.Join('|', SplitIntoSentences(csLines[LinePos, 0]));
+      Check(Sentences = csLines[LinePos, 1], 'translate: the sentences of "' +
+        csLines[LinePos, 0] + '": ' + Sentences);
+    end;
+  end;
+
+  // POST /api/translate with the pico Marian fixture: refusals, record, line
+  // breaks, long sentences, the kept model, failures, Stop inside a sentence.
+  procedure TranslateChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csMarianEntry = ', {"id": "%0:s", "name": "%1:s", "task": "translate",' +
+      ' "family": "marian", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "pytorch_model.bin",' +
+      ' "source.spm", "vocab.json"]}], "defaults": {"source_language": "en",' +
+      ' "target_language": "de"}}';
+    // The 13 ids of the pico net.
+    csVocab = '{"</s>": 0, "<unk>": 1, "▁the": 2, "▁cat": 3, "▁a": 4, "▁s": 5,' +
+      ' "at": 6, ".": 7, "▁": 8, "a": 9, "t": 10, "▁Katze": 11, "<pad>": 12}';
+    csPadId = 12;
+    csPositionCount = 16;
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Entry: TWebUICheckpointEntry;
+    Tokenizer: TNeuralMarianTokenizer;
+    FixturesDir, TempRoot, OldCacheDir, CatDir, OutputDir, Body, ErrorText,
+      Phases, Expected, Id, LongText: string;
+    JobId, EntryPos, PairCount, ExpectedTokens, ExpectedCuts: integer;
+    Output: TJSONObject;
+    IsDone, IsRight: boolean;
+    StartTick: QWord;
+
+    procedure PlaceModel(const Repo, WeightsFixture, VocabText: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIMarianVocabFile, csRevision),
+        VocabText);
+      CopyFixture(FixturesDir + 'tiny_marian_config.json', HubLocalPath(Repo,
+        csWebUIMarianConfigFile, csRevision));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIMarianWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_marian_source.spm', HubLocalPath(Repo,
+        csWebUIMarianSourceSpmFile, csRevision));
+    end;
+
+    // csVocab with the ids of the end token and of Token (TokenId) exchanged.
+    function VocabWithEndAt(const Token: string; TokenId: integer): string;
+    begin
+      Result := StringReplace(csVocab, '"</s>": 0', '"</s>": ' +
+        IntToStr(TokenId), []);
+      Result := StringReplace(Result, '"' + Token + '": ' + IntToStr(TokenId),
+        '"' + Token + '": 0', []);
+    end;
+
+    function RunJob(const Text, Model, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUITranslatePath, '{"text": "' + Text +
+        '", "model": "' + Model + '"}', State, JobId, Output, Phases);
+    end;
+
+    // The translation of Sentence by the library's calls on new nets of its
+    // length; counts its tokens and whether it was cut.
+    function Reference(const Sentence: string): string;
+    var
+      Encoder, Decoder: TNNet;
+      Config: TMarianConfig;
+      Source: TNNetVolume;
+      SourceIds, TokenIds: TNeuralIntegerArray;
+      TokenPos, TokenCount: integer;
+    begin
+      SourceIds := Tokenizer.Encode(Sentence);
+      BuildMarianFromSafeTensors(FixturesDir + 'tiny_marian.safetensors',
+        Encoder, Decoder, Config, Length(SourceIds), {DecSeqLen=}1,
+        {pTrainable=}false, FixturesDir + 'tiny_marian_config.json',
+        {pQuantizeInt8=}false, {pFullPositionTables=}true);
+      Source := TNNetVolume.Create(Length(SourceIds), 1, 1);
+      try
+        for TokenPos := 0 to High(SourceIds) do
+          Source.FData[TokenPos] := SourceIds[TokenPos];
+        Encoder.Compute(Source);
+        TokenIds := DecodeSeq2SeqForcedPrefixCached(Decoder,
+          Encoder.GetLastLayer().Output, [csPadId], Tokenizer.EosId,
+          csPositionCount - 1, csPadId);
+      finally
+        Source.Free;
+        Decoder.Free;
+        Encoder.Free;
+      end;
+      TokenCount := Length(TokenIds);
+      if TokenIds[TokenCount - 1] = Tokenizer.EosId then Dec(TokenCount)
+      else Inc(ExpectedCuts);
+      Inc(ExpectedTokens, TokenCount);
+      Result := Tokenizer.Decode(TokenIds);
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended(csWebUITranslateTask);
+      Check((Entry <> nil) and (Entry.Id = 'opus-mt-en-de') and
+        (Pos('CC BY 4.0', Entry.Licence) > 0),
+        'translate: webui/catalogue recommends English to German, whose licence' +
+        ' names its authors');
+      PairCount := 0;
+      IsRight := true;
+      for EntryPos := 0 to DefaultCatalogue.Count() - 1 do
+      begin
+        Entry := DefaultCatalogue.Entries()[EntryPos];
+        if Entry.Task <> csWebUITranslateTask then continue;
+        Inc(PairCount);
+        IsRight := IsRight and (Entry.Defaults <> nil) and
+          (Length(Entry.Sources[0].Revision) = 40) and
+          (Entry.Sources[0].RepoId = 'Helsinki-NLP/opus-mt-' +
+          Entry.Defaults.Get('source_language', '') + '-' +
+          Entry.Defaults.Get('target_language', '')) and
+          (string.Join(' ', Entry.Sources[0].FileNames) =
+          csWebUIMarianConfigFile + ' ' + csWebUIMarianWeightsFile + ' ' +
+          csWebUIMarianSourceSpmFile + ' ' + csWebUIMarianVocabFile);
+      end;
+      Check(IsRight and (PairCount = 6), Format('translate: %d pairs, each with' +
+        ' its languages and the four files the loader reads, at a pinned' +
+        ' revision', [PairCount]));
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-translate-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-marian', 'tiny_marian.bin', csVocab);
+    // The weights of another model; a word list that is no JSON.
+    PlaceModel('test/wrong-marian', 'tiny_ddcolor.pth', csVocab);
+    // The end token is one the pico net gives: after some tokens, at once.
+    PlaceModel('test/ending-marian', 'tiny_marian.bin', VocabWithEndAt('a', 9));
+    PlaceModel('test/mute-marian', 'tiny_marian.bin', VocabWithEndAt('at', 6));
+    PlaceModel('test/broken-marian', 'tiny_marian.bin', Copy(csVocab, 1, 40));
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    WriteTextFile(CatDir + 'translate-test.json', TestCatalogueText(
+      Format(csMarianEntry, ['pico-marian', 'Pico Marian', 'true']) +
+      Format(csMarianEntry, ['wrong-marian', 'Wrong Marian', 'false']) +
+      Format(csMarianEntry, ['ending-marian', 'Ending Marian', 'false']) +
+      Format(csMarianEntry, ['mute-marian', 'Mute Marian', 'false']) +
+      Format(csMarianEntry, ['broken-marian', 'Broken Marian', 'false']) +
+      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']),
+      '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Tokenizer := TNeuralMarianTokenizer.Create();
+    Server := nil;
+    try
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/pico-marian', csWebUIMarianVocabFile, csRevision));
+      Catalogue.LoadFromFile(CatDir + 'translate-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUITranslateFeature.Create(Catalogue,
+        Server.Store));
+      OutputDir := Server.Store.KindDir(csWebUITranslationKind);
+      Server.Start(csWebUITranslationKind);
+      Check(Server.Code = 200, 'translate: GET /api/outputs/translation answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-marian', '');
+      Check((Pos('"limits" : { "max_text_chars" : 5000 }', Body) > 0) and
+        (Pos('"source_language" : "en"', Body) > 0), 'translate: GET' +
+        ' /api/checkpoints/<id> gives the text limit and the languages');
+
+      LongText := DupeString(#$C3#$A9, csWebUITranslateMaxTextChars + 1);
+      ErrorText := Server.Refusal(csWebUITranslatePath, '{}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": " \n "}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": 5}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": "' + LongText + '"}') +
+        '|' + Server.Refusal(csWebUITranslatePath, '{"text": "a", "model":' +
+        ' "fake-c"}') + '|' + Server.Refusal(csWebUITranslatePath,
+        '{"text": "a", "model": "nope"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": "a", "model":' +
+        ' "missing-marian"}');
+      Check(ErrorText = '400 text_empty|400 text_empty|400 text_empty|400' +
+        ' text_too_long|400 wrong_model|404 unknown_model|409' +
+        ' model_not_downloaded', 'translate: the refusals: ' + ErrorText);
+
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the cat sat.') + #10#10'  - ' + Reference('a cat.') +
+        ' ' + Reference('the cat') + #10'***'#10;
+      IsDone := RunJob('the cat sat.\r\n\r\n  - a cat. the cat\n***\n',
+        'pico-marian', 'done');
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Output.Objects['info'].Get('sentence_count', 0) = 3) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens) and
+        (Output.Objects['info'].Get('cut_sentence_count', -1) = ExpectedCuts),
+        Format('translate: three sentences have the text of the library''s own' +
+        ' calls on new nets, the line breaks, the list mark and the line without words' +
+        ' stay; %d tokens, %d cut: %s', [ExpectedTokens, ExpectedCuts, Expected]));
+      Check(IsDone and (Output.Objects['info'].Find('elapsed_seconds') is
+        TJSONNumber) and (Output.Objects['settings'].AsJSON = '{ "text" :' +
+        ' "the cat sat.\r\n\r\n  - a cat. the cat\n***\n", "source_language" :' +
+        ' "en", "target_language" : "de" }') and
+        (Output.Get('url', '') = '/files/translation/' + Id + '.txt') and
+        (Pos('"Loaded Pico Marian"', Phases) > 0) and
+        (Pos('"Translating the text"', Phases) > 0) and
+        (Pos('Translate · the cat sat.', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: the record, phases and title: ' + Phases);
+
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the cat sat.');
+      IsDone := RunJob('the cat sat.', 'pico-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (Pos('Loading', Phases) = 0),
+        'translate: the model is kept for the next text');
+      // 41 tokens; the net has 16 positions.
+      IsDone := RunJob(Trim(DupeString('the cat ', 20)), 'pico-marian', 'done');
+      Expected := Reference(Trim(DupeString('the cat ', 5)));
+      Expected := Expected + ' ' + Expected + ' ' + Expected + ' ' + Expected;
+      Check(IsDone and (Output.Objects['info'].Get('sentence_count', 0) = 4) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: a sentence of too many tokens is split at spaces: ' + Phases);
+
+      IsDone := RunJob('the cat', 'mute-marian', 'failed');
+      Check(IsDone and (Pos('The model gave no translation of this text. Change' +
+        ' the text and try again.', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: an empty translation fails with its sentence: ' + Phases);
+      IsDone := RunJob('the cat', 'wrong-marian', 'failed');
+      Check(IsDone and (Pos('Wrong Marian could not be loaded', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''), 'translate: the file of another' +
+        ' model fails the load with its sentence: ' + Phases);
+      IsDone := RunJob('the cat', 'broken-marian', 'failed');
+      Check(IsDone and (Pos('Broken Marian could not be loaded', Phases) > 0),
+        'translate: a damaged word list fails the load with its sentence: ' +
+        Phases);
+
+      // Every token waits, so Stop comes inside the one sentence.
+      RunJob('the cat', 'pico-marian', 'done');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUITranslatePath, '{"text": "the cat sat."}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Server.WaitJob(JobId, 'running', 5000);
+      until (Server.JobObject.Get('fraction', double(0)) > 0) or
+        (GetTickCount64() - StartTick > 5000);
+      IsRight := Server.JobObject.Get('detail', '') = 'Sentence 1 of 1';
+      StartTick := GetTickCount64();
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000) and
+        (GetTickCount64() - StartTick < 1500);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsRight and IsDone and (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: Stop inside a sentence ends the job cancelled, no temporary' +
+        ' file');
+      Expected := Reference('the cat sat.');
+      IsDone := RunJob('the cat sat.', 'pico-marian', 'done');
+      Check(IsDone and (Pos('Loading', Phases) = 0) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: after Stop the kept model translates as before');
+
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the');
+      IsDone := RunJob('the', 'ending-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (ExpectedCuts = 0) and
+        (Output.Objects['info'].Get('cut_sentence_count', -1) = 0) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens),
+        Format('translate: a translation that ends by itself is not counted as' +
+        ' cut, nor its end token as a token: %d of "%s"', [ExpectedTokens,
+        Expected]));
+    finally
+      Server.Free;
+      Tokenizer.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // POST /api/describe with the pico BLIP fixture: refusals, records and texts,
   // alpha, an output as source, failures, Stop, then the user's own description.
   procedure DescribeChecks(const ClientDir: string);
@@ -27605,6 +27928,8 @@ begin
     if IsAsked('detect') then FacesToCoverChecks();
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
+    if IsAsked('translate') then SentenceSplitChecks();
+    if (ClientDir <> '') and IsAsked('translate') then TranslateChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
