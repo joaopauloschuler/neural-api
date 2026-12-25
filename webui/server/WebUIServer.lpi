@@ -118,7 +118,7 @@
         <PackageName Value="multithreadprocslaz"/>
       </Item1>
     </RequiredPackages>
-    <Units Count="25">
+    <Units Count="26">
       <Unit0>
         <Filename Value="WebUIServer.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -219,6 +219,10 @@
         <Filename Value="uwebuitexttables.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit24>
+      <Unit25>
+        <Filename Value="uwebuisavedtables.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit25>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

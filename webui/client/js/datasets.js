@@ -770,7 +770,7 @@
   search.addEventListener('change', filter);
   document.addEventListener('webui:route', open);
   document.addEventListener('webui:server-restart', open);
-  // View pictures moved or removed a picture.
+  // View pictures or Classify added, moved or removed pictures.
   document.addEventListener('webui:dataset-changed', function () {
     if (!screen.hidden) {
       refresh();

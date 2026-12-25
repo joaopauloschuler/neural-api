@@ -96,7 +96,7 @@ scripts loaded after it.
 | `webui.formatBytes`, `formatFileBytes` (a small file: "441 bytes", "12 KB"), `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as [`DESIGN.md`](../DESIGN.md) words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Activity uses these helpers for progress, timing, row type and links. Model downloads link to the model’s pane when known. Other model downloads and “Free memory” open Models. Dataset downloads open [Datasets](#datasets), a `classifier_check` its dataset's row there. Training runs open [Train](#classifiers). |
 | `webui.jobLinkHash(job)`, `webui.closeActivity()` | Where a job's title in Activity and its notification lead: its result once there is one, else its screen; closes Activity when it is open and leaves the focus to the screen that opens |
-| `webui.outputHash(kind, outputId)`, `webui.outputIdOfHash(kind)` | The address of a result on its screen (without `outputId` the screen's own); the output id in the page's address when it opens a result of that kind, else `''`. The Activity title of a `done` job with such a result links there; `jobScreenHash` stays the screen's address |
+| `webui.outputHash(kind, outputId)`, `webui.outputIdOfHash(kind)` | The address of a result on its screen (without `outputId` the screen's own); the output id in the page's address when it opens a result of that kind, else `''`. The Activity title of an ended job with such a result, also a stopped or failed one, links there; `jobScreenHash` stays the screen's address |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
 | Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
@@ -201,8 +201,8 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
-[Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+[Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
@@ -248,7 +248,7 @@ when its screen opens one result by its address.
 | Address | `#results/<kind or all>/<all or kept>/<encoded query>`, plain `#results` without filters. `writeAddress` uses `history.replaceState`: 200 ms after typing, at once for the other filters |
 | Back | A click on any link first writes the address and `history.state.resultsPlace` = `{drawnMax, scrollTop, openedHash}`; `openScreen` restores it |
 | Drawing | Rows are kept by address and days by date, so an update leaves the focus where it is |
-| Several results | `selectedHashes` holds the ticks by address, not stored; `renderSelection` drops those of results that are gone. `runSelection` takes the ticked results one after another; a connection error ends the run, any other failure does not. At its end `updateToolLists` gives the changes to the task screens, once per kind (`forgetOutputs`, `replaceOutputs`), and reads the kind again. A reply that was asked for before such a change is dropped |
+| Several results | `selectedHashes` holds the ticks by address, not stored; `renderSelection` drops those of results that are gone. `runSelection` takes the ticked results one after another; a connection error ends the run, any other failure does not. Save waits for `saveFile`, which may read the file first. At its end `updateToolLists` gives the changes to the task screens, once per kind (`forgetOutputs`, `replaceOutputs`), and reads the kind again. A reply that was asked for before such a change is dropped |
 
 ## Models screen
 
@@ -458,7 +458,7 @@ shownIds() (the rows a search leaves visible, and the result shown large), isBus
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
-Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
+Each screen, and each [kept table](#kept-tables), also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
 fileName(output), saveFile (null without it), deletionQuestion(output), requestDeletion(output), requestKeep(outputId, isKept),
 forgetOutputs(deleted), replaceOutputs(changed)}`
 to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
@@ -598,13 +598,14 @@ the other sections of a recording show it too.
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
 
-**Rename.** `wireRename` clones `tpl-result-rename` and `tpl-result-rename-form` and
-runs them with `webui.wireNameBox`. `saveName(outputId, name)` posts
+**Rename.** `webui.taskScreen.createNameForm` clones `tpl-result-rename` and `tpl-result-rename-form` and
+runs them with `webui.wireNameBox`. It and the requests `.requestKeep(kind, id, isKept)`, `.requestName(kind, id, name)` and
+`.requestDeletion(kind, output)` also serve the [kept tables](#kept-tables). `saveName(outputId, name)` posts
 `/api/outputs/<kind>/<id>/name` for the id the form was opened with, then does as
 `setKept` does, so the other sections of a recording follow. The server checks the
 name; the box sets no `maxlength`, which would count an emoji as two. A name with only
 spaces or invisible characters is sent as an empty one, since it would look blank. `showResult` of
-another result closes the form (`endRenaming`) and puts the focus on
+another result closes the form (`end()`) and puts the focus on
 `#<screen>-result`, not on a button that the next key would press.
 Every title and file name takes the name from two helpers of `webui.taskScreen`:
 `.shownName(output, automaticName)` ("Interview Ana, section 2 of 3") and
@@ -1567,8 +1568,8 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts and Make a Table from Texts use it too): `save(lines, fileName)` saves UTF-8 with a
-byte order mark and CRLF; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts and Make a Table from Texts use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
 line has most often outside quotes; without one there, each line is one field.
@@ -1705,10 +1706,11 @@ all translation models, only for a transcript. The user can then choose another 
 ## Sort Texts
 
 `client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") has the categories, the rows and the CSV file; the
-rest is `webui.textJob` below. It is not a shared task screen, because the job stores no output. Routes:
+rest is `webui.textJob` below. It is not a shared task screen, because a stopped job also has an output. Routes:
 [`API.md`](API.md#sort-texts).
 
 - `categoriesProblem` gives the submit reason, with the lengths counted as the server counts them.
+- `is-just-corrected` keeps a row that is no longer unsure in the filtered table until the filter changes.
 - `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
 
 ### Text list
@@ -1726,28 +1728,42 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 - **Limits** come from `GET <path>` when the screen first shows; `onLimits(limits)` gets them.
 - **Submit** posts the model, the texts and `settings()`; its reason is the model's, the texts', then `settingsProblem(limits)`.
 - **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
-- **Tables**: `keptTable` holds them; `draw(reply)` draws one and returns its detail line. The screen calls
-  `keptTable.markSaved()` after a save.
-- `words` has the sentences that differ. `onRender(job, isRunning)` and `onRestart()` are optional.
+- **Tables**: a [kept table](#kept-tables) lists them; `draw(table)` draws one and returns its detail line, `csvLines(table)`
+  gives its CSV file. At the end of a job the screen shows the table of that job.
+- **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
+  the ending program saved (made after the start of the run, with the same number of texts), and tells `onLostRun(isSaved)`.
+- `words` has the sentences that differ. `onRender(job, isRunning, isWaiting)` and `onLostRun(isSaved)` are optional.
 - `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
-least and the most.
+least and the most. `reuse(items, current, write, opener)` fills them from another table and asks first when they hold other
+entries.
 
 ### Kept tables
 
-`client/js/kept-table.js`: `webui.keptTable.create({jobKind, path, isShown, draw, onChange})` keeps the finished tables of one
-kind of job whose rows only the job list of the server holds. The job snapshot needs `result.row_count`, and
-`GET <path>/<job id>` answers the table.
+`client/js/kept-table.js`: `webui.keptTable.create(prefix, options)` shows one of the saved tables of an output `kind` in
+`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Rename, Keep and Delete. The options are described at `create`.
+It is not the shared task screen, because a stopped or failed job also has an output. The screen calls `start()` once,
+`render()` at each drawing, `showJob(job)` at the end of a job and `onRestart()` on `webui:server-restart`.
 
-- `readNewest()` reads the table of the newest ended job with rows, once, while `isShown()` is true, and shows it. The tables
-  from before stay on the page.
-- `step()` shows the table before the shown one, and after the oldest the newest; `nextStep()` tells the button which
-  (`'before'`, `'newest'` or `''`). A table this page does not hold, such as after a reload, is read from the server then.
-- `add(reply)` keeps and shows a table the page read itself and the server no longer has.
-- `onRestart()`: the screen calls it on `webui:server-restart`. Each `jobId` becomes 0, because the restarted program gives the
-  job ids again; the tables stay on the page.
-- `webui.askBeforeUnload` asks while a table without `markSaved()` is no longer in `webui.jobs`, so only on this page.
+- **List**: `refresh()` reads `GET /api/outputs/<kind>?limit=200` at the start, after each ended job of the kind (also of
+  another tab), after each change and when the connection is back. It then fires `webui:outputs`. The entry in
+  `webui.taskScreen.resultLists` is that of a task screen; its `saveFile` reads the table and saves the CSV file.
+- **Table**: `current` is the item to show, `drawn` what the page shows. `readCurrent` reads `output.url` once the screen shows,
+  and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
+  and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
+- **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
+- **Correction**: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
+  fields; the option `cell(table, row, column)` describes one. `correctCell` posts it
+  ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
+  and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
+  correction, an earlier try whose answer was lost had arrived, and it counts as saved. A table drawn again keeps its scroll
+  position and the focused cell. Tables not on the server's disk have no buttons. A changed field
+  must be saved or cancelled before another cell or saved table; when a run or an address shows another table the page says that
+  the correction was not saved, and `webui.askBeforeUnload` asks while a field is changed.
+- **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
+  `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
+  `webui.askBeforeUnload` asks until such a table is saved as a CSV file.
 
 ## Make a Table from Texts
 
@@ -1756,10 +1772,12 @@ kind of job whose rows only the job list of the server holds. The job snapshot n
 
 - **Rows while the job runs**: `live` holds them. Each update of the jobs whose `row_count` is above the rows held reads
   `?from=<rows held>`, one request at a time and only while the screen shows; an answer for an older `live` is dropped.
-- **At the end** `keptTable` reads the whole table, which takes the place of the live rows at the same scroll position. Until
-  then the live rows stay.
-- **Restart in the middle of a run**: `keepLiveRows` gives the live rows to `keptTable.add`, so they can still be saved.
-- `numberText` writes a number without an exponent.
+- **At the end** the saved table takes the place of the live rows at the same scroll position. Until it is read the live rows
+  stay.
+- **Without a saved table** (a killed program, or a table the server no longer has) the live rows become a table that only the
+  page has (`addOnlyHere`), so they can still be saved as a CSV file.
+- `cellValue` gives the user's value, else the model's; the table and the CSV file both use it. `webui.cellEdit.numberText` writes a
+  number without an exponent.
 
 ## Subtitles into a video
 
@@ -1891,6 +1909,24 @@ get. When an image fails to load, a second request tells by its `error.code` a
 moved or removed picture and a deleted dataset from an unreadable picture. Each
 change fires `webui:dataset-changed` on `document`, and `datasets.js` reads the
 lists again.
+
+**Add pictures.** `webui.createDatasetAdd(host, config)`
+(`client/js/dataset-add.js`) returns `{start(datasetId, part, pictures), stop,
+clear, isRunning}` and puts `tpl-dataset-add-run` (progress, Stop, result) into
+`host`. View pictures and [Classify](#classifiers) each make one. A picture is
+`{name, classIndex}` with a `file`, or with a `url` of the server that is fetched
+at its turn. Each goes through `webui.classifiers.preparePicture` and
+`webui.fileChoice.uploadBlob` (retries on 429 `busy`) to the [picture
+route](API.md#post-apidatasetspicturesidcategorymax_siden--addpart) with `add`,
+the next one after the reply. `retryOnce` covers `dataset_busy`.
+`isPictureRefusal` tells a refusal of one picture from one that ends the run.
+After lost contact `settleLostPicture` sends nothing again: it reads the dataset,
+twice 1 s apart, or again after 1 to 15 s without an answer. A higher
+`revision` with one picture more in the class means that the picture arrived.
+Stop lets the picture on its way arrive. `config.onAdded` gets each new dataset
+object, `config.onEnd` the result; an added picture fires `webui:dataset-changed`.
+In View pictures `webui.guardUpload(dialog, questionText)` asks before the dialog
+closes during a run; a route change stops the run without asking.
 
 **Full held-out check.** `client/js/dataset-check.js` gives
 `webui.datasetCheck` `{show(dataset), update(dataset), hide()}`; `dataset-pictures.js` calls
@@ -2070,7 +2106,7 @@ that ends while another model is open gets no comparison.
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Why this answer? | `client/js/classify-explanation.js` (loaded before `classifiers-classify.js`) gives `webui.classifyExplanation.show(output)`, which `renderAnswer` calls, and `.drop()`, which `open` with another model and `close` call. `explain(category)` posts `/api/classify-explanation` unless `maps` holds the finished map of this output and class or a job already makes it. `maps` keeps every finished map seen in `webui.jobs` until the page reloads. Choosing another class leaves the earlier job running. A reply that comes after another choice changes nothing shown; one that comes after Stop cancels its job. `drawMap` writes one pixel per map cell, the value as alpha; CSS scales the canvas over the picture box, whose shape is `--picture-ratio`. The canvas is `aria-hidden` and `webui.announce` reads the note. |
-| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, onModel, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. A row that is not Done is left (`isLeft`) and keeps its `file`; a row with `url` is fetched again. `start` runs the rows left: `prepareRows` sets them to waiting. `firstModel` is the model of the Done rows; `renderSubmit` writes the button’s label and disables it for another model once a row is Done, or without contact, at each opening of the view (`onModel`), each change of contact and in `start`. The first run empties the kept job ids; `keepJob` appends to them while they are of the same `started_ms`. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` with `webui.csvFile` (see [Describe Pictures](#describe-pictures)). |
+| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, onModel, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. A row that is not Done is left (`isLeft`) and keeps its `file`; a row with `url` is fetched again. `start` runs the rows left: `prepareRows` sets them to waiting. `firstModel` is the model of the Done rows; `renderSubmit` writes the button’s label and disables it for another model once a row is Done, or without contact, at each opening of the view (`onModel`), each change of contact and in `start`. The first run empties the kept job ids; `keepJob` appends to them while they are of the same `started_ms`. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` with `webui.csvFile` (see [Describe Pictures](#describe-pictures)). `openAdd` offers `datasets` of `GET /api/classifier-training?start_from=<model id>` without the external ones of `GET /api/datasets`. The rows keep `rightClass`, `isClassSet`, `isTicked` and `isAdded`, also while the panel is closed. `startAdd` gives the ticked rows with `output.url`, because a Done row has no `file`, to `createDatasetAdd` (see [Datasets](#datasets)). `refusalText` refuses other pictures while it runs. `trainMore(modelId, datasetId)` opens the form on the dataset that got the pictures. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Training details, Save to a file, Rename and Delete. For a damaged model the only action is Delete. |
 | Classifier files | `client/js/classifiers-file.js` (loaded before `classifiers-details.js`). `webui.classifierFile.wireSaveButton(button, modelId, showError)` makes a button fetch `GET /api/classifiers/<id>/file`, one at a time in the page; `renderSaveButtons()` sets their reasons after a list or view changed. The dialog `#add-classifier-dialog` posts the file to `/api/uploads/classifier` and its id to `/api/classifiers`, then calls `store.applyListChange`. `sendWithRetries` tries up to 10 more times, a second apart, after `classifier_file_busy` and, for the upload, after a lost connection. The Pascal example stands in `index.html`; its answers must equal those of `TWebUIImageClassifier.Classify`. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |

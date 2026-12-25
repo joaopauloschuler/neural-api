@@ -88,11 +88,12 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
-  guesses, so check them. The table is lost when the program restarts.
+  guesses, so check them. You can correct a category, bring the
+  model's answer back and use the categories again for a new list. The tables stay on the server: open, rename, keep or delete them there or in Results.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
-  while it works; save the table as a CSV file. The answers are guesses, so check them. The table is lost when the
-  program restarts.
+  while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
+  the tables stay on the server, as those of Sort Texts do.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
@@ -294,7 +295,10 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    **Check all … held-out pictures** in the same dialog counts the correct
    answers per class over every held-out picture and shows the wrong ones.
    **Move or remove…** under a picture there corrects a wrong class or removes
-   the picture.
+   the picture. **Add pictures…** adds up to 100 files to a class of the dataset.
+   After several of your own pictures, **Add to a dataset…** puts the ones you
+   tick, with the class you checked, into a dataset of the same classes and
+   picture size. **Train more** then continues the model on it.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

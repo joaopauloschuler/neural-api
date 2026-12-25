@@ -265,8 +265,10 @@
     });
   }
 
-  function trainMore(modelId) {
-    window.location.hash = '#classifiers/continue/' + encodeURIComponent(modelId);
+  // Without datasetId the form takes the first dataset that fits, the original before the others.
+  function trainMore(modelId, datasetId) {
+    window.location.hash = datasetId ? parts().trainHash(datasetId, modelId)
+      : '#classifiers/continue/' + encodeURIComponent(modelId);
   }
 
   // The starting point cards that take a trained model: the list of the server's answer each offers.

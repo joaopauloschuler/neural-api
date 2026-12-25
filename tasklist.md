@@ -1967,14 +1967,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       default and with "More careful" (the test fixture has random weights).
 - [ ] Sort Texts: a model whose chat template the program does not recognise gets the ChatML prompt, as in Chat, even
       when its tokenizer lacks the ChatML marks (`TChatEngine.LoadModel`, `neural/neuralchatengine.pas`).
-- [ ] Sort Texts (`webui/client/js/kept-table.js`): when the server refuses the only older table after a reload, the
-      focused button hides and the focus is lost. The note "Save it before you close the page" stays after the save.
 - [ ] Table from texts: each row takes one of the engine's saved conversation slots, so after a table of more than about
       4 texts the next Chat reply reads its whole history again. `TChatEngine` (`neural/neuralchatengine.pas`) needs an
       option that keeps a reply out of the slots. Read in the code.
 - [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
-      the CSV file; the hint of the type "Number" is not linked to its field for screen readers; when the server no
-      longer has a table at the end of its run (404), the visible rows cannot be saved.
+      the CSV file; the hint of the type "Number" is not linked to its field for screen readers.
 - [ ] The navigation bar takes three rows from 1200 to about 1235 px width with no task running (`webui/client/css/webui.css`).
 - [ ] Datasets: `WriteFileReplacing` does not flush to disk, so a power cut can leave `dataset.json` unreadable on some
       file systems: the pictures stay, but the dataset leaves the list. Read in the code.
@@ -2102,10 +2099,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
       (`uwebuiselftest.pas`, `uwebuisettings.pas`).
-- [ ] `WebUIServer --selftest=datasets,folder-uploads` fails now and then on a
-      loaded computer: a request sent right after another can still get
-      `429 busy` (seen in the picture and model upload checks). It passes when
-      it runs alone.
+- [ ] Folder uploads (datasets, models, picture styles) answer a refused part, or
+      one of an upload that is complete, before they free the upload slot
+      (`ReceiveChunk` in `uwebuidatasetimports.pas`): a part sent right after can
+      get `429 busy`. `WebUIServer --selftest=datasets,folder-uploads` then
+      fails now and then on a loaded computer.
 - [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
       violation after the first `upscale:` checks: an allocation that fails
       there is not reported as such. It completes under the limit as

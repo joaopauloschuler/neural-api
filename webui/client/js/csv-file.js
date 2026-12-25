@@ -18,10 +18,13 @@
   }
 
   // The browser saves the lines as fileName. The byte order mark tells a spreadsheet that the text is UTF-8.
-  function save(lines, fileName) {
+  // isQuiet: the caller tells the user about the save.
+  function save(lines, fileName, isQuiet) {
     webui.taskScreen.saveBlob(new window.Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'],
       { type: 'text/csv;charset=utf-8' }), fileName);
-    webui.announce('CSV file saved.');
+    if (!isQuiet) {
+      webui.announce('CSV file saved.');
+    }
   }
 
   // The separator the first line has most often outside quotes; '' when it has none, so that the commas of a

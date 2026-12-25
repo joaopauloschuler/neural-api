@@ -1008,7 +1008,7 @@ compares the texts of `tests/fixtures/tiny_blip.bin` with the library's own call
 nets.
 
 **Sort Texts (`server/uwebuisorttexts.pas`)**: the [routes](API.md#sort-texts) submit a
-`TWebUISortTextsJob`, a `TWebUIChatEngineJob`, so it shares the loaded chat model with Chat.
+`TWebUISortTextsJob`, a `TWebUISavedTableJob`, so it shares the loaded chat model with Chat.
 The categories are one `dqkChoice` question of `TAnyJevL0Scorer` (`neural/neuralanyjev.pas`).
 The scorer renders its prompt in the model's chat format; only a model without a chat template
 (`TChatEngine.ChatTemplate`, from the `.gguf` or `tokenizer_config.json`) gets a plain prompt. `PromptIds`
@@ -1016,14 +1016,13 @@ encodes the texts and categories as ordinary text, so none of them can hold a co
 That scorer reads three content-free probes again for each text; the job creates it with
 `ajpNone`, reads the probes once (`ReadPrior`) and applies the prior itself, which gives the
 same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
-categories. The rows live in the job under their own lock, because HTTP threads read them while
-it runs and a job snapshot would copy them at every poll. The selftest compares the rows with
+categories. The selftest compares the rows with
 `TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
 list of texts for this job and the next one.
 
 **Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
 [routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a
-`TWebUIChatEngineJob`. `TableRowSchema` makes the JSON Schema of a row from the column types
+`TWebUISavedTableJob`. `TableRowSchema` makes the JSON Schema of a row from the column types
 of Chat's answer fields (`AnswerFieldTypeSchema`), each with `null` as another choice. The job
 compiles it into one grammar processor for all texts, because the processor decodes the whole
 vocabulary, and lends it to the engine as `TChatEngine.Grammar` until it ends. Each row is a
@@ -1031,8 +1030,19 @@ greedy `ChatReply` with `PlainTextContent`, so a text cannot hold a control toke
 instructions are the system turn, or the start of the user turn for a chat format without one
 (`InstructedChatMessages`, `neural/neuralchat.pas`). `MaxRowTokens` bounds a row, because a
 JSON Schema text has no length limit here. An error of one row is its `problem`; only Stop, a
-failed OpenCL call and too little memory end the job. As in Sort Texts, the rows live in the job
-under their own lock.
+failed OpenCL call and too little memory end the job.
+
+**Saved tables (`server/uwebuisavedtables.pas`)**: `TWebUISavedTableJob`, a
+`TWebUIChatEngineJob`, is the base of the two jobs above. The finished rows live in the job under
+`FRowsLock`, because HTTP threads read them while it runs and a job snapshot would copy them at
+every poll. `Execute` calls `SaveTable` in a `finally` around the row loop: it publishes the rows as
+an output of the job's kind ([`API.md`](API.md#saved-table)). `SaveTable` never raises and does not
+check for a cancel, so the job keeps its own error and state. At a clean stop the program cancels
+the jobs and waits for the workers before it frees the store, so the finished rows are saved then
+too. The main file cannot have the extension `json`, because `<id>.json` is the sidecar.
+`TWebUISavedTablesFeature` corrects a cell ([route](API.md#post-apisaved-tableskindidcell)):
+it changes the row's `corrected` and gives the whole table to
+`TWebUIOutputStore.ReplaceItemFiles`, which checks the revision again under its lock.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
@@ -1047,7 +1057,8 @@ splits. `Reserve` and `Unreserve` protect ready datasets from deletion and chang
 a training, transform or check job needs them. `ListPictures` verifies both splits
 in category order, including for registered server folders, which it checks
 with `ListExternalPictures`. `ChangePicture` moves one picture of a ready
-dataset to another category or removes it: `IsChanging` keeps `Reserve`,
+dataset to another category or removes it, and `AddToReady` adds one, fitted
+by `FitDatasetPicture` when all pictures have one size: `IsChanging` keeps `Reserve`,
 `Delete` and other changes out while `ApplyPictureChange` works outside the
 lock, and `SettlePendingChange` finishes or drops a change that a stopped
 server left (the steps are in [`API.md`](API.md#image-classification-datasets)).

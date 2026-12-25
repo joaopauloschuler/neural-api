@@ -9,11 +9,15 @@
   var byId = webui.byId;
   var count = webui.textList.count;
 
-  var KEEP_NOTE = 'Save the tables you want to keep. The program forgets them when it restarts.';
-  var ONLY_HERE_NOTE = 'The program no longer has this table, so it is only on this page now. Save it before you close the page.';
+  var ONLY_HERE_NOTE = 'The program no longer has this table, so it is only on this page now.';
+
+  // "340 texts", or "40 of 340 texts" when the table has fewer rows than the list had texts.
+  function countText(rowCount, textCount) {
+    return (rowCount < textCount ? rowCount.toLocaleString('en-US') + ' of ' : '') + count(textCount, 'text');
+  }
 
   // The rows of fields in list, made from a template with [data-part="name"] and [data-action="remove"]. options: list;
-  // templateId; addButton; min() and max(); mostText(max); label(row, number); onChange() after a row came or went.
+  // templateId; noun ('columns'); addButton; min() and max(); mostText(max); label(row, number); onChange() after a row came or went.
   function createEntries(options) {
     function rows() {
       return Array.from(options.list.children);
@@ -53,13 +57,38 @@
       render();
       row.querySelector('[data-part="name"]').focus();
     });
-    return { add: add, rows: rows, render: render };
+
+    // Fills the form with items, the values of the rows of another table. current: those of the rows now, empty ones
+    // left out; the user is asked before they go. write(row, item) sets the fields. opener: the pressed button.
+    function reuse(items, current, write, opener) {
+      var isOther = current.length > 0 && JSON.stringify(current) !== JSON.stringify(items);
+      return (isOther ? webui.confirm({ title: 'Replace the ' + options.noun + ' in the form?',
+        text: 'The form has other ' + options.noun + ' now.', acceptLabel: 'Replace', cancelLabel: 'Cancel' })
+        : Promise.resolve(true)).then(function (isAccepted) {
+        if (!isAccepted) {
+          opener.focus();
+          return false;
+        }
+        options.list.replaceChildren();
+        items.forEach(function (item) {
+          write(add(), item);
+        });
+        render();
+        rows()[0].querySelector('[data-part="name"]').focus();
+        webui.announce('The form has the ' + options.noun + ' of this table now.');
+        return true;
+      });
+    }
+
+    return { add: add, rows: rows, render: render, reuse: reuse };
   }
 
   // The screen #screen-<prefix>, whose elements have ids that start with prefix. options: jobKind; path of the routes;
   // words (the sentences that differ); settings() to send beside the model and the texts; settingsProblem(limits), a
-  // sentence or ''; onLimits(limits); draw(reply), which returns the detail line. Optional: onRender(job,
-  // isRunning); onRestart(), which returns whether it kept rows of the run that the restart ended.
+  // sentence or ''; onLimits(limits); csvLines(table); csvName; draw, drawRow, cell, hasColumns and reuse of
+  // webui.keptTable. Optional:
+  // onRender(job, isRunning, isWaiting for the job's table), which returns whether it hides the saved tables;
+  // onLostRun(isSaved), which returns whether it kept rows of the run that a restart ended.
   function create(prefix, options) {
     var words = options.words;
     var screen = byId('screen-' + prefix);
@@ -67,7 +96,6 @@
     var stopButton = byId(prefix + '-stop');
     var errorAlert = byId(prefix + '-error');
     var stoppedLine = byId(prefix + '-stopped');
-    var beforeButton = byId(prefix + '-before');
 
     var limits = null;          // of GET <path>
     var limitsProblem = '';
@@ -76,12 +104,32 @@
     var wasActive = false;
     var isSending = false;
     var problem = '';           // a refused start, or a run that a restart ended
+    var lostRun = null;         // the job a restart ended, until the list tells whether its table was saved
     var hasRowsOfLostRun = false;
     var shownErrorText = '';
     var textList = webui.textList.create(prefix, { screen: screen, onChange: renderForm, doneWord: words.doneWord,
       smallerHint: words.smallerHint });
-    var keptTable = webui.keptTable.create({ jobKind: options.jobKind, path: options.path, draw: drawTable, onChange: render,
-      isShown: function () { return !screen.hidden; } });
+    var keptTable = webui.keptTable.create(prefix, {
+      kind: options.jobKind,
+      isShown: function () { return !screen.hidden; },
+      isBusy: isActive,
+      automaticName: function (info) { return countText(info.row_count, info.text_count); },
+      draw: options.draw,
+      drawRow: options.drawRow,
+      cell: options.cell,
+      hasColumns: options.hasColumns,
+      reuse: options.reuse,
+      heading: function (isNewest) {
+        // An older table also stays when a newer job made no row.
+        return isNewest && !(shownJob && !isActive() && !(shownJob.result || {}).row_count) ? words.heading : words.headingBefore;
+      },
+      csvLines: options.csvLines,
+      csvName: options.csvName,
+      deleteText: 'The table and its texts are deleted from the server.',
+      readUnsaved: function (jobId) { return webui.api.get(options.path + '/' + jobId); },
+      onChange: render,
+      onListRead: settleLostRun
+    });
 
     function isActive() {
       return shownJob !== null && webui.isActiveJob(shownJob);
@@ -131,12 +179,15 @@
           return null;
         }
         problem = '';
+        lostRun = null;
         hasRowsOfLostRun = false;
         webui.setDisabledReason(submitButton, 'sending', true);
         return webui.api.post(options.path, Object.assign({ model: entry.id, texts: textList.texts() },
           options.settings())).then(function (reply) {
           webui.checkpoints.noteUsed('chat', entry.id);
           shownJob = reply.job || shownJob;
+          // A list of jobs read meanwhile may already have its end.
+          wasActive = true;
         });
       }).catch(function (error) {
         problem = error.message;
@@ -152,29 +203,6 @@
         }
         webui.jobs.refresh().catch(function () {});
       });
-    }
-
-    // ---------------------------------------------------------------- the table
-
-    function drawTable(reply, isAskedByUser) {
-      var detail = options.draw(reply);
-      byId(prefix + '-result-detail').textContent = detail;
-      if (isAskedByUser) {
-        webui.announce((keptTable.isNewestShown() ? 'Newest table: ' : 'Table from before: ') + detail + '.');
-      }
-    }
-
-    function renderKeptTable(job) {
-      var table = keptTable.shown();
-      byId(prefix + '-result-body').hidden = !table;
-      if (table) {
-        // An older table also stays when a newer job made no row.
-        webui.setTextIfChanged(byId(prefix + '-result-heading'), !keptTable.isNewestShown() || (job && table.jobId !== job.id)
-          ? words.headingBefore : words.heading);
-        webui.setTextIfChanged(byId(prefix + '-keep-note'), keptTable.isShownOnlyHere() ? ONLY_HERE_NOTE : KEEP_NOTE);
-        beforeButton.hidden = !keptTable.nextStep();
-        webui.setTextIfChanged(beforeButton, keptTable.nextStep() === 'before' ? 'Show the table before' : 'Show the newest table');
-      }
     }
 
     // ---------------------------------------------------------------- the screen
@@ -219,6 +247,9 @@
         // The alert of a hidden screen is not spoken.
         webui.announce(words.notDone + ' ' + job.error);
       }
+      if (job.result.save_error) {
+        webui.announce(job.result.save_error);
+      }
     }
 
     function render() {
@@ -236,17 +267,16 @@
       if (isRunning) {
         webui.jobs.follow(job.id);
         renderProgress(job);
-      } else {
-        keptTable.readNewest();
+      } else if (hasEnded && job) {
+        keptTable.showJob(job);
       }
+      var isTableHidden = Boolean(options.onRender) && options.onRender(job, isRunning,
+        lostRun !== null || (job !== null && keptTable.isWaitingForJob(job.id)));
       renderError();
       stoppedLine.hidden = isRunning || !job || job.state !== 'cancelled' || Boolean(problem);
       stoppedLine.textContent = stoppedLine.hidden ? '' : stoppedText(job);
-      byId(prefix + '-empty').hidden = Boolean(keptTable.shown()) || !stoppedLine.hidden || Boolean(shownErrorText);
-      renderKeptTable(job);
-      if (options.onRender) {
-        options.onRender(job, isRunning);
-      }
+      byId(prefix + '-empty').hidden = isTableHidden || keptTable.hasTables() || !stoppedLine.hidden || Boolean(shownErrorText);
+      keptTable.render(isTableHidden);
       // The focused button gives its place to the other one.
       if (!screen.hidden && (focused === stopButton || focused === submitButton)) {
         var successor = isRunning ? stopButton : submitButton.disabled ? byId(prefix + '-heading') : submitButton;
@@ -257,12 +287,40 @@
       }
     }
 
+    // A program that ended in good order saved the table of the lost run, which takes the place of its live rows.
+    function settleLostRun(outputs) {
+      var run = lostRun;
+      if (!run) {
+        return;
+      }
+      lostRun = null;
+      var output = outputs.find(function (saved) {
+        return saved.created_ms >= run.created_ms && saved.info.text_count === run.result.text_count;
+      });
+      if (output) {
+        keptTable.showOutput(output);
+      }
+      if (output && output.info.row_count === output.info.text_count) {
+        problem = '';
+      }
+      hasRowsOfLostRun = Boolean(options.onLostRun && options.onLostRun(Boolean(output))) || Boolean(output);
+    }
+
     function onRestart() {
-      problem = isActive() ? words.lost : '';
+      if (isActive()) {
+        lostRun = shownJob;
+        problem = words.lost;
+      } else if (!lostRun) {
+        problem = '';
+        if (options.onLostRun) {
+          // The run had ended before, so its table is saved.
+          options.onLostRun(true);
+        }
+      }
       shownJob = null;
-      keptTable.onRestart();
       wasActive = false;
-      hasRowsOfLostRun = Boolean(options.onRestart && options.onRestart());
+      hasRowsOfLostRun = false;
+      keptTable.onRestart();
       render();
     }
 
@@ -290,15 +348,21 @@
         webui.jobs.cancel(shownJob.id).catch(function () {});
       }
     });
-    beforeButton.addEventListener('click', keptTable.step);
 
     return {
-      keptTable: keptTable,
+      keptTable: {
+        drawnTable: keptTable.drawnTable,
+        hasTableOfJob: keptTable.hasTableOfJob,
+        updateTabStop: keptTable.updateTabStop,
+        // Keeps and shows rows that only this page has.
+        addOnlyHere: function (table) { keptTable.add(table, ONLY_HERE_NOTE); }
+      },
       render: render,
       renderForm: renderForm,
       // Shows the screen and follows the program; the owner calls it once, when its own fields are there.
       start: function () {
         textList.update();
+        keptTable.start();
         webui.jobs.subscribe(render);
         webui.checkpoints.subscribe(renderModels);
         webui.connection.subscribe(function (isLost) {
@@ -313,5 +377,5 @@
     };
   }
 
-  webui.textJob = { create: create, createEntries: createEntries };
+  webui.textJob = { create: create, createEntries: createEntries, countText: countText };
 })();

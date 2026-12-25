@@ -60,10 +60,10 @@ const
   csWebUISynthRenderKind = 'synth_render';
   // The kind of the Translate feature (uwebuitranslate).
   csWebUITranslationKind = 'translation';
-  csWebUIOutputKinds: array[0..20] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..22] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
     csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'video_subtitle', 'synth', 'synth_sound', csWebUISynthRenderKind,
-    'sound_check', csWebUITranslationKind);
+    'sound_check', csWebUITranslationKind, 'sort_texts', 'text_table');
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -503,6 +503,9 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 // The field Name of a request; nil when absent or null (the default applies).
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
+// True when a number too large for a double (1e999) was parsed: its node holds
+// a stray value, and x87 raises only at its next operation.
+function HasPendingMathError(): boolean;
 // The entry of a generation request's "model" (absent or null: the
 // recommended entry of Task, else its first IsUsable one); false with the refusal.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
@@ -564,10 +567,9 @@ function IsRegularFile(const FileName: string): boolean;
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  Math;
 
 // Whether FileName is a regular file itself (a link, a FIFO or a device is not).
 function IsRegularFile(const FileName: string): boolean;
@@ -736,6 +738,16 @@ function FindRequestValue(RequestObject: TJSONObject; const Name: string):
 begin
   Result := RequestObject.Find(Name);
   if Result is TJSONNull then Result := nil;
+end;
+
+function HasPendingMathError(): boolean;
+begin
+  Result := false;
+  try
+    ClearExceptions(true);
+  except
+    on E: EMathError do Result := true;
+  end;
 end;
 
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;

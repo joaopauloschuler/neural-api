@@ -428,8 +428,8 @@
   }
 
   // Asks above the footer of the dialog before an upload is thrown away. The upload code calls
-  // setSending as its transfer starts and ends; hide() closes the dialog without asking.
-  function guardUpload(dialogElement) {
+  // setSending as its transfer starts and ends; hide() closes the dialog without asking. questionText is optional.
+  function guardUpload(dialogElement, questionText) {
     var modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
     var question = cloneTemplate('tpl-upload-question');
     var keepButton = field(question, 'keep');
@@ -477,7 +477,15 @@
       modal.hide();
     }
 
-    dialogElement.querySelector('.modal-footer').before(question);
+    if (questionText) {
+      field(question, 'question').textContent = questionText;
+    }
+    var footer = dialogElement.querySelector('.modal-footer');
+    if (footer) {
+      footer.before(question);
+    } else {
+      dialogElement.querySelector('.modal-content').appendChild(question);
+    }
     keepButton.addEventListener('click', closeQuestion);
     stopButton.addEventListener('click', function () { stopUpload(); });
     dialogElement.addEventListener('hide.bs.modal', function (event) {
@@ -1131,6 +1139,7 @@
   }
 
   webui.isUploadRetryable = isUploadRetryable;
+  webui.waitOrAbort = waitOrAbort;
 
   // Resolves after the time, or at once when the signal aborts.
   function waitOrAbort(milliseconds, signal) {
@@ -1473,7 +1482,8 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true
+    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true,
+    sort_texts: true, text_table: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
@@ -1489,9 +1499,9 @@
     return isResultAddress ? shownHash.slice(outputHash(kind).length + 1) : '';
   }
 
-  // Where a job's Activity title leads: its result once there is one, else its screen.
+  // Where a job's Activity title leads: its result once there is one, else its screen. A stopped or failed job may have one.
   function jobLinkHash(job) {
-    var output = job.state === 'done' && job.result && job.result.output;
+    var output = !isActiveJob(job) && job.result && job.result.output;
     return output && RESULT_ADDRESS_KINDS[job.kind] ? outputHash(job.kind, output.id) : jobScreenHash(job);
   }
 

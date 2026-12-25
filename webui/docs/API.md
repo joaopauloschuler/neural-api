@@ -985,7 +985,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -3083,7 +3083,7 @@ about, counted from 1. Lengths are in characters, not bytes:
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `careful`, `category_count`,
 `text_count`, `row_count` (finished rows), `too_long_count` and `stage`, but no
-rows. [Stop](#jobs) also works inside a long text. Failures (job `error`):
+rows, and at the end `output` or `save_error` ([Saved table](#saved-table)). [Stop](#jobs) also works inside a long text. Failures (job `error`):
 "<Model> cannot be used to sort texts. Choose another chat model." (its
 tokenizer cannot write the letters); "The categories are too long for <Model>.
 Shorten the descriptions."; numbers that are not valid; too little memory; and
@@ -3111,10 +3111,74 @@ one choice, for any number of categories; it is not the chance that the
 category is right. A text that does not fit into the model's context with the
 categories has `category` and `confidence` `null` and `problem` `"too_long"`.
 
-The rows are kept in memory with the job: they go when 50 newer jobs have
-finished or the program ends. Then, and for a job of another kind, the answer
-is 404 `sort_unknown`: "This table is no longer on the server. Sort the texts
-again."
+The job keeps its rows in memory until 50 newer jobs have finished or the
+program ends. Then, and for a job of another kind, the answer is 404
+`sort_unknown`: "This table is no longer on the server. Sort the texts again."
+The saved table stays.
+
+### Saved table
+
+When a job of Sort Texts or Make a Table from Texts ends with at least one
+finished row, also after Stop, after a failure and at a clean stop of the
+program, it saves the finished rows as an [output](#outputs) of the kind
+`sort_texts` or `text_table` and puts the item in `result.output`. A job without
+rows saves nothing. A program that is killed loses the table it was making.
+
+The main file is `<id>.table.json`, at the item's `url`:
+
+```json
+{"version": 1, "model": {"id": "qwen2.5-0.5b-instruct", "name": "Qwen2.5 0.5B Instruct"},
+ "text_count": 2, "careful": false, "categories": ["Praise", "Complaint"],
+ "descriptions": ["the writer is happy", ""],
+ "rows": [{"text": "It broke on the first day.", "category": 1, "confidence": 0.6021, "problem": ""}]}
+```
+
+`rows` are those of `GET /api/sort-texts/<job id>`. A `text_table` has `columns`
+instead of `careful`, `categories` and `descriptions`; its `columns` and `rows`
+are those of `GET /api/text-tables/<job id>`. A row the user corrected also has
+[`corrected`](#post-apisaved-tableskindidcell).
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `sort_texts`: `careful` and `categories` (`[{name, description}]`); `text_table`: `columns` |
+| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), and `preview`, the first text on one line, cut after 200 bytes |
+
+When the table cannot be saved, the job has `result.save_error` instead of
+`output`: "The output could not be written to <folder>. Free some disk space or
+check the folder's rights, then try again." Its state and `error` do not change,
+and its rows stay readable at the job's route.
+
+### `POST /api/saved-tables/<kind>/<id>/cell`
+
+Corrects one cell of a saved table; `<kind>` is `sort_texts` or `text_table`.
+
+```json
+{"revision": 0, "row": 1, "column": 2, "value": true}
+```
+
+`revision` is the item's `correction.revision`, 0 without one. `row` and `column` count from 0; `sort_texts` takes no
+`column`. `"restore": true` instead of `value` brings the model's answer back.
+
+| Cell of | `value` |
+| --- | --- |
+| `sort_texts` | the position of the category in `categories` |
+| `text_table` | for `text` up to 2,000 characters without control characters (the server removes the spaces around it, and an empty text counts as `null`), for `number` a number, for `yes_no` `true` or `false`, for `choice` one of the choices; `null` makes the cell empty |
+
+Answer: `{"now_ms", "output", "row"}`, the item and the row as they now are. The row keeps the model's answer and
+`problem` and gets `corrected`: for `sort_texts` the category, for `text_table` an object such as `{"2": true}` with a value
+for each corrected column. Without a correction it has no `corrected`. A row with a `problem` can be corrected too.
+
+As for a [transcript](#get-apitranscribeidlines-post-apitranscribeidlines), each change adds 1 to the revision and writes `<id>.r<revision>.table.json`, which
+the item's `url` then names; the first one also marks the table Keep, and `keep_limit_reached` is `true` when no place for that
+is free. When the last correction is removed the item has its original file again.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `revision_invalid`, `row_invalid`, `column_invalid` | another field (also `column` for `sort_texts`); not a whole number in the range |
+| 400 | `value_invalid` | a value that does not fit the cell; both or neither of `value` and `restore` |
+| 404 | `unknown_output` | no such table |
+| 409 | `table_changed` | another revision: "This table was changed somewhere else. It was read again; make your correction once more." |
+| 500 | `table_not_saved` | the file could not be written; the table stays as it was |
 
 ## Make a Table from Texts
 
@@ -3149,7 +3213,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `column_count`, `text_count`,
 `row_count` (finished rows), `problem_count` (those without values) and `stage`,
-but no rows. [Stop](#jobs) also works inside a row. Failures (job `error`):
+but no rows, and at the end `output` or `save_error` ([Saved table](#saved-table)). [Stop](#jobs) also works inside a row. Failures (job `error`):
 "<Model> cannot be used to make a table. Choose another chat model." (its
 tokenizer has no single token that ends a reply); "The columns are too long for
 <Model>. Use fewer columns, fewer choices or shorter names."; too little memory;
@@ -3184,8 +3248,8 @@ failure. `row_count` counts all finished rows. `values` follow the order of
 | `cut_off` | The model wrote more than a row may have |
 | `failed` | The model gave no usable answer |
 
-A `from` that is not a whole number is refused with 400. The rows are kept as
-long as those of Sort Texts; then, and for a job of another kind, the answer is
+A `from` that is not a whole number is refused with 400. The job keeps its rows
+as long as a job of Sort Texts; then, and for a job of another kind, the answer is
 404 `table_unknown`: "This table is no longer on the server. Make the table
 again."
 
@@ -3341,6 +3405,7 @@ WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 | `training/<nnn>/<pppppp>.png` | The training pictures of the category at position `<nnn>` (`000` first) |
 | `held-out/<nnn>/<pppppp>.png` | The pictures training never sees, for the held-out accuracy |
 | `removed.png` | Only during a removal: the removed picture, until the record no longer counts it |
+| `added.png` | Only while a ready dataset gets a picture: the new picture, until it has its place |
 
 Every folder and file name is made by the server: `<id>` is a time id
 (`NewWebUITimeId`), `<nnn>` the category's position in three digits and
@@ -3369,7 +3434,7 @@ Record:
  "revision": 0}
 ```
 
-`revision` counts the pictures moved or removed since the finish; an older
+`revision` counts the pictures added, moved or removed since the finish; an older
 record without it has 0. `last_number` is the largest picture number the
 category ever used, so the server never gives a number to a second picture.
 Without it, the server takes the largest number in both part folders.
@@ -3379,14 +3444,16 @@ loses no picture:
 
 1. The server writes the old record plus `pending_change`: `{"from": 0,
    "to": 1, "part": "training", "file": "000012.png", "new_file":
-   "000051.png"}`. `to` and `new_file` are null for a removal.
-2. It renames the file to its new place, or to `removed.png`.
+   "000051.png"}`. `to` and `new_file` are null for a removal, `from` and
+   `file` for an added picture, which the server first writes as `added.png`.
+2. It renames the file (or `added.png`) to its new place, or to `removed.png`.
 3. It writes the new record without `pending_change`.
 4. It deletes `removed.png`.
 
 At start-up the server settles a `pending_change`: when only the old file
 exists it drops the change, when only the new file exists it completes the
-change. With both files or neither it changes no file, keeps the record and
+change. It then deletes a leftover `removed.png` or `added.png`. With both
+files or neither, or an added picture it cannot read, it changes no file, keeps the record and
 refuses further changes with 409 `dataset_changed`. When step 3 fails, the
 request succeeds, and the next change or the next start writes the record first.
 
@@ -3505,10 +3572,10 @@ answers `{"now_ms": ..., "dataset": dataset}` with `"categories": [{"name",
 | 409 `too_many_datasets` | 20 datasets kept | "This program keeps at most 20 datasets, and there are 20. Delete a dataset you no longer need, then try again." |
 | 500 `dataset_not_saved` | The folder or record could not be written | "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." |
 
-### `POST /api/datasets/pictures/<id>/<category>[?max_side=N]`
+### `POST /api/datasets/pictures/<id>/<category>[?max_side=N | ?add=PART]`
 
 Adds one picture to the category at position `<category>` (decimal, from 0)
-of a receiving dataset. The body is the raw bytes of an image file, with the
+of a receiving dataset, or with `add` of a ready one (below). The body is the raw bytes of an image file, with the
 body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
 or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
 received at a time; this route has its own body slot, so a chat upload never
@@ -3525,18 +3592,37 @@ Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
 "format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
 the file as it was sent, and the category's pictures so far.
 
+**With `add`** the server adds the picture to a ready dataset, in the steps of
+a [change of one picture](#image-classification-datasets):
+
+- `add` is `training`, `held-out` or `auto`. `auto` holds the picture out when
+  the class, with this picture, has fewer held-out pictures than a finish would
+  hold out of so many (about 1 in 10); otherwise it goes to training.
+- When all pictures of the dataset have one size, the server crops the centre
+  to that shape and resizes it to that size (bilinear). Otherwise it keeps the
+  picture's own size.
+- `picture` also has `part`, `file` (the new name) and `was_fitted` (true when
+  the size was changed). `category_pictures` counts the class in that part.
+  The reply also has `dataset`, the whole dataset with `categories` and the new
+  `revision`.
+- It refuses like [a move or a removal](#post-apidatasetsidpicturesmove-post-apidatasetsidpicturesremove):
+  `dataset_not_ready`, `dataset_broken`, `dataset_pictures_external`,
+  `dataset_in_use`, `dataset_busy` and `dataset_changed` (all 409; the last also
+  when the picture sizes of the dataset are unknown).
+
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
 | 400 `upload_empty`, `not_an_image`, `image_format_not_accepted`, `image_damaged`, `too_many_pixels` | As `POST /api/uploads` | As there |
 | 400 `max_side_invalid` | `max_side` not a whole number from 16 to 1024 | `"max_side" must be a whole number from 16 to 1024. Reload the page, then send the pictures again.` |
+| 400 `add_invalid` | `add` is another value, or sent with `max_side` | `"add" must be "auto", "training" or "held-out", without "max_side". Reload the page, then try again.` |
 | 400 `category_unknown` | No category at that position | "This dataset has no class number 5. Reload the page, then send the pictures again." |
 | 404 | `<id>` not of the time-id shape, or `<category>` not 1 to 4 digits | "No such address: ..." |
 | 404 `dataset_not_found` | No such dataset (deleted, or removed as idle or at start-up) | "There is no such dataset: it was deleted, or it was left unfinished. Reload the page to see the current list." |
-| 409 `dataset_not_receiving` | The dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
+| 409 `dataset_not_receiving` | Without `add`: the dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
 | 409 `dataset_broken` | A finish failed | As under the record above |
-| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." |
+| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." With `add` both end with "Remove pictures you do not need, then try again.", and a class that used number 999999 is full too |
 | 411, 413, 415, 408, 429 | The body rule | As `POST /api/uploads`, with "image" |
-| 500 `picture_not_saved` | The PNG could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
+| 500 `picture_not_saved` | The PNG or, with `add`, the record could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
 
 ### `POST /api/datasets/<id>/finish`
 
@@ -3600,7 +3686,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | --- | --- | --- |
 | 409 `dataset_in_use` | A transform preview or a queued or running training, transform or check job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
-| 409 `dataset_busy` | A picture is being moved or removed | "A picture of this dataset is being moved or removed. Wait a moment, then try again." |
+| 409 `dataset_busy` | A picture is being added, moved or removed | "A picture of this dataset is being added, moved or removed. Wait a moment, then try again." |
 
 ### `GET /api/datasets/<id>/pictures/<class>/<part>[?from=N&count=N]`
 
@@ -3638,7 +3724,7 @@ changes no file:
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder; the server does not change original pictures |
 | 409 `dataset_in_use` | A job or a transform preview has reserved the dataset |
-| 409 `dataset_busy` | Another picture is being moved or removed |
+| 409 `dataset_busy` | Another picture is being added, moved or removed |
 | 400 `category_unknown` | `class` or `to` is not a class index, or both are the same |
 | 409 `dataset_changed` | The class has no such picture any more, its folders do not match the record, or an earlier change is unsettled |
 | 409 `last_picture` | The class would have no picture left in that part |
@@ -3668,7 +3754,7 @@ Another address shape is 404. The request does not reserve the dataset.
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder |
 | 409 `dataset_changed` | A folder or the picture is a link, or the class has no `file`. Without `file` also: the class folder has another number of files or a file with another name |
-| 409 `dataset_busy` | The same while a picture is being moved or removed |
+| 409 `dataset_busy` | The same while a picture is being added, moved or removed |
 
 ### `POST /api/datasets/<id>/transform`
 
