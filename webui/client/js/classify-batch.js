@@ -494,7 +494,8 @@
     }
 
     function onAddEnd(result) {
-      byId('classify-add-train').hidden = !result.addedCount;
+      byId('classify-add-train').hidden = !result.addedCount ||
+        Boolean(result.error && result.error.code === 'dataset_not_found');
       byId('classify-add-train').onclick = function () {
         webui.classifierTraining.trainMore(firstModel.id, result.datasetId);
       };

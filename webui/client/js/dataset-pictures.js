@@ -446,6 +446,7 @@
     if (!shownDataset || shownDataset.id !== result.datasetId) {
       adder.clear();
       renderAdd();
+      renderClassifyReason();
       return;
     }
     if (result.error && result.error.code === 'dataset_not_found') {

@@ -2099,10 +2099,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       "settings: a flag wins over the file at start": it expects the graphics
       card state `off`, and such a build reports `not_built`
       (`uwebuiselftest.pas`, `uwebuisettings.pas`).
-- [ ] `WebUIServer --selftest=datasets,folder-uploads` fails now and then on a
-      loaded computer: a request sent right after another can still get
-      `429 busy` (seen in the picture and model upload checks). It passes when
-      it runs alone.
+- [ ] Folder uploads (datasets, models, picture styles) answer a refused part, or
+      one of an upload that is complete, before they free the upload slot
+      (`ReceiveChunk` in `uwebuidatasetimports.pas`): a part sent right after can
+      get `429 busy`. `WebUIServer --selftest=datasets,folder-uploads` then
+      fails now and then on a loaded computer.
 - [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
       violation after the first `upscale:` checks: an allocation that fails
       there is not reported as such. It completes under the limit as

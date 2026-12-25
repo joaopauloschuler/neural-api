@@ -152,13 +152,20 @@
     }
 
     // "Added 7 of 20 pictures.", "Added 12 pictures to "Pets"."
-    function showSummary() {
+    // The focus moves to it with takesFocus; a screen reader then reads it there, so only the rest is announced.
+    function showSummary(takesFocus) {
       summary.textContent = 'Added ' + (run.addedCount < run.total ? run.addedCount + ' of ' : '') +
         classifiers.count(run.total, 'picture') + (config.hasDatasetName && run.dataset
         ? ' to ' + classifiers.quoted(run.dataset.name) : '') + '.';
       summary.hidden = false;
-      webui.announce([summary.textContent, run.refused.length
-        ? classifiers.count(run.refused.length, 'picture') + ' not taken.' : ''].join(' ').trim());
+      if (takesFocus) {
+        summary.focus();
+      }
+      var announcement = [takesFocus ? '' : summary.textContent, run.refused.length
+        ? classifiers.count(run.refused.length, 'picture') + ' not taken.' : ''].join(' ').trim();
+      if (announcement) {
+        webui.announce(announcement);
+      }
     }
 
     // pictures: [{name, classIndex, file or url}]; part: 'auto', 'training' or 'held-out'.
@@ -187,13 +194,10 @@
       }
       var hadFocus = element.contains(document.activeElement) || document.activeElement === document.body;
       running.hidden = true;
-      showSummary();
+      showSummary(hadFocus && host.getClientRects().length > 0);
       showRefused();
       classifiers.showListAlert(webui.field(element, 'error'), !failure ? ''
         : failure.code === 'dataset_not_found' ? DELETED_TEXT : classifiers.failureText(failure));
-      if (hadFocus && host.getClientRects().length) {
-        summary.focus();
-      }
       var result = { datasetId: datasetId, addedCount: run.addedCount, isUnknown: run.isUnknown, error: failure };
       run = null;
       if (result.addedCount || result.isUnknown) {
