@@ -431,6 +431,8 @@
       },
       noun: 'video with hidden faces',
       nouns: 'videos with hidden faces',
+      // The list has Save too, also while no result shows with its note.
+      recentWarning: 'Check a whole video before you share it.',
       unusableTitle: 'Faces in a video cannot be hidden.'
     }
   });

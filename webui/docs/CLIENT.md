@@ -1311,7 +1311,7 @@ a side is odd), `hasBackgrounds`, `extraFields` (`{read(), write(values)}`, form
 the screen, saved and sent), `resultNote(output)` (the text of `#<prefix>-result-note`),
 `namesFramePhase` (the progress text names the job's phase before the frame), `panelId` and
 `words`; `frameWork`, `failureTitle` and `doneAnnouncement` replace the sentences made from
-`done` and `noun`). The screen section is
+`done` and `noun`; `recentWarning` ends the note below the list). The screen section is
 `#enlarge-screen` (`data-screen="enlarge"`, no state of its own) with the h1,
 a two-link switch "Picture" (`#enlarge`) / "Video" (`#enlarge/video`;
 `aria-current="page"` on the shown one) and two parts, each with its own

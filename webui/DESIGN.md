@@ -72,7 +72,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -501,7 +501,7 @@ instead:
 | `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
 | `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
-| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
+| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task (in a Video mode: more than one that takes videos) |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
 | `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress goes on from where it stopped when the server allows it." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
@@ -1513,7 +1513,7 @@ Video mode with the prefix `detect-video`, without background and see-through vi
 | `#detect-video-error` | "The faces were not hidden." and the server's sentence |
 | `#detect-video-result-note` | A warning box between the player and Save: "Faces were found in 28 of 30 frames. Check the whole video before you share it. Small, turned or covered faces can be missed."; it starts "No faces were found, so nothing was covered." when that is so |
 | `#detect-video-download`, `#detect-video-delete` | "Save video" ("clip-faces-hidden.mp4"), "Delete" ("Delete this video with hidden faces?") |
-| `#detect-video-recent` | "Recent videos with hidden faces" |
+| `#detect-video-recent` | "Recent videos with hidden faces"; the note below ends "Check a whole video before you share it.", as each card has Save too |
 
 Announcements: "Finding faces, frame 1 of 30" and "Covering faces, frame 1 of 30" when each
 starts, then the frame text at most once a minute; "The video is ready." with the warning.

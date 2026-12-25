@@ -60,7 +60,7 @@
   function createVideoMode(config) {
     var words = config.words;
     var resultSizeOf = config.resultSize || evenSize;
-    // The form values of the screen itself: {read(), write(values)}; the request sends them too.
+    // The form values of the screen itself: {read(), write(values)}, saved and sent.
     var extraFields = config.extraFields || { read: function () { return {}; }, write: function () {} };
     var prefix = config.prefix;
     var outerScreen = byId(config.screenName + '-screen');
@@ -493,7 +493,7 @@
       deletedAnnouncement: 'Video deleted.',
       deleteFailureTitle: 'The video was not deleted.',
       keptNoun: words.nouns,
-      keptNote: 'The videos you choose are not kept.',
+      keptNote: 'The videos you choose are not kept.' + (words.recentWarning ? ' ' + words.recentWarning : ''),
       fileName: fileName,
       // "Reading the video", "Frame 12 of 72" (with namesFramePhase "Finding faces, frame 12 of 72"),
       // "Finishing the video"; read out at the first frame seen of each phase, then at most once a minute.
@@ -548,11 +548,8 @@
         return item ? choice.reason() || chosenPart(item.upload).reason : 'Choose a video first.';
       },
       requestBody: function (settings) {
-        // Read before the file is sent again; not part of the saved form, as it belongs to one video.
-        var fields = Object.assign(chosenPart(choice.chosen().upload).fields, extraFields.read());
-        if (config.hasBackgrounds && settings && settings.background) {
-          fields.background = settings.background;
-        }
+        // The part is read before the file is sent again; it belongs to one video, so the saved form has none.
+        var fields = Object.assign(chosenPart(choice.chosen().upload).fields, settings);
         return choice.sourceBody().then(function (source) {
           return Object.assign(source, fields);
         });
