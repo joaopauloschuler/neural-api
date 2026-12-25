@@ -2382,6 +2382,10 @@ function DecodeMoonshineGreedyCached(EncoderNet, DecoderNet: TNNet;
   Waveform: TNNetVolume;
   StartTokenId, EOSTokenId, MaxNewTokens: integer): TNeuralIntegerArray;
 
+type
+  // One generated token of a seq2seq decode; TokenCount includes this one.
+  TNNetSeq2SeqTokenEvent = procedure(TokenId, TokenCount: integer) of object;
+
 // KV-CACHE (O(1)-per-step) greedy decode driven by a PRE-COMPUTED encoder
 // states volume and an ARBITRARY FORCED TOKEN PROLOGUE - the Whisper-style
 // generalisation of DecodeMoonshineGreedyCached. The caller runs the encoder
@@ -2411,11 +2415,16 @@ function DecodeMoonshineGreedyCached(EncoderNet, DecoderNet: TNNet;
 // ForcedPrefix must be non-empty (it seeds the first logits row). The encoder
 // states / decoder-second-input size match is validated; mismatches and an empty
 // prefix raise EArgumentException. MaxNewTokens < 1 returns empty.
+//
+// SuppressedTokenId (-1 = none) is never generated (the pad token of Marian).
+// OnToken runs after every generated token, EOSTokenId included; an exception
+// it raises ends the decode and leaves DecoderNet ready for the next one.
 // Coded by Claude (AI).
 function DecodeSeq2SeqForcedPrefixCached(DecoderNet: TNNet;
   EncoderStates: TNNetVolume;
   const ForcedPrefix: array of integer;
-  EOSTokenId, MaxNewTokens: integer): TNeuralIntegerArray;
+  EOSTokenId, MaxNewTokens: integer; SuppressedTokenId: integer = -1;
+  OnToken: TNNetSeq2SeqTokenEvent = nil): TNeuralIntegerArray;
 
 // Stochastic seq2seq decode: the step's logits row is divided by Temperature
 // (clamped to >= 1e-6; Temperature -> 0 degenerates to greedy argmax) and
@@ -10958,7 +10967,8 @@ end;
 function DecodeSeq2SeqForcedPrefixCached(DecoderNet: TNNet;
   EncoderStates: TNNetVolume;
   const ForcedPrefix: array of integer;
-  EOSTokenId, MaxNewTokens: integer): TNeuralIntegerArray;
+  EOSTokenId, MaxNewTokens: integer; SuppressedTokenId: integer = -1;
+  OnToken: TNNetSeq2SeqTokenEvent = nil): TNeuralIntegerArray;
 var
   EncStates: TNNetLayer;
   Session: TNNetStreamingDecoder;
@@ -10990,6 +11000,11 @@ begin
     raise EArgumentException.Create('DecodeSeq2SeqForcedPrefixCached: the ' +
       'decoder''s token input must be width 1 for incremental decode (built ' +
       'at DecSeqLen=' + IntToStr(DecSeqLen) + '); build it with DecSeqLen=1.');
+  if SuppressedTokenId >= DecoderNet.GetLastLayer().Output.Depth then
+    raise EArgumentException.Create('DecodeSeq2SeqForcedPrefixCached: ' +
+      'SuppressedTokenId ' + IntToStr(SuppressedTokenId) + ' is not below ' +
+      'the vocabulary size ' +
+      IntToStr(DecoderNet.GetLastLayer().Output.Depth) + '.');
   // Cache capacity: the whole forced prologue plus every generated token.
   MaxCache := Length(ForcedPrefix) + MaxNewTokens;
   StepIn := TNNetVolume.Create(1, 1, 1);
@@ -11020,11 +11035,14 @@ begin
     Logits := Session.Output();
     while True do
     begin
+      if SuppressedTokenId >= 0 then
+        Logits.FData[SuppressedTokenId] := -MaxSingle;
       // Width-1 step: the next-token distribution is the single output row 0
       // (argmax ties to the lowest id, like GetClassOnPixel everywhere else).
       Next := Logits.GetClassOnPixel(0, 0);
       Result[ResCount] := Next;
       Inc(ResCount);
+      if Assigned(OnToken) then OnToken(Next, ResCount);
       if Next = EOSTokenId then break;
       if ResCount >= MaxNewTokens then break;
       // Cache capacity reached: the token just generated cannot be fed back.

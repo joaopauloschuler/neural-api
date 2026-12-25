@@ -17,6 +17,9 @@ type
 
   TTestNeuralDecode = class(TTestCase)
   private
+    // See RecordSeq2SeqToken.
+    FRecordedTokens: TNeuralIntegerArray;
+    FRaiseAtTokenCount: integer;
     // Builds a tiny char-level next-token net: Input(ContextLen,1,Vocab) ->
     // FC ReLU -> FC Linear(Vocab) [-> SoftMax when EndInSoftMax], random init.
     function BuildTinyNet(ContextLen, Vocab: integer;
@@ -150,6 +153,16 @@ type
     function ForcedPrefixFullReDecode(DecFull: TNNet; EncStates: TNNetVolume;
       const ForcedPrefix: array of integer;
       EOSTokenId, MaxNewTokens: integer): TNeuralIntegerArray;
+    // Token event of the seq2seq decode tests: records the ids and raises
+    // EAbort at token FRaiseAtTokenCount (0 = never).
+    procedure RecordSeq2SeqToken(TokenId, TokenCount: integer);
+    // A Marian pico pair of the given lengths with full position tables;
+    // borrows the owners' weights when they are given.
+    procedure BuildMarianPair(out Enc, Dec: TNNet; EncSeqLen, DecSeqLen: integer;
+      EncOwner: TNNet = nil; DecOwner: TNNet = nil);
+    // Runs Enc over the first ids of csMarianSource, then the cached decode.
+    function MarianCachedDecode(Enc, Dec: TNNet; EOSTokenId, MaxNewTokens,
+      SuppressedTokenId: integer; RecordTokens: boolean): TNeuralIntegerArray;
   published
     // Pure helper functions (no network needed).
     procedure TestLengthPenaltyAlphaZeroIsOne;
@@ -392,6 +405,12 @@ type
     procedure TestDecodeSeq2SeqGreedyT5DeterministicEOSAndOracle;
     procedure TestDecodeSeq2SeqSampledTempZeroMatchesGreedy;
     procedure TestDecodeSeq2SeqGreedyMarianPairAndCapacity;
+    // A width-1 Marian decoder with full position tables: cached decoding,
+    // weight-borrowing pairs of other source lengths, a suppressed token.
+    procedure TestMarianCachedMatchesGreedyAtEverySourceLength;
+    procedure TestMarianWeightOwnerMustHaveFullPositionTables;
+    procedure TestForcedPrefixCachedSuppressesToken;
+    procedure TestForcedPrefixCachedTokenEvent;
     procedure TestDecodeSeq2SeqRejectsInvalidArguments;
     // Seq2seq token-id beam search (DecodeSeq2SeqBeamSearch[All]) on the
     // hand-rigged Markov pair (exact closed-form log-probs) + T5 fixture.
@@ -9651,6 +9670,212 @@ begin
     Logits.Free;
     DecToks.Free;
     EncToks.Free;
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+const
+  csMarianSource: array[0..11] of integer =
+    (5, 2, 9, 0, 7, 11, 3, 8, 1, 10, 4, 6);
+  csMarianPadId = 12; // decoder start = pad
+
+procedure TTestNeuralDecode.RecordSeq2SeqToken(TokenId, TokenCount: integer);
+begin
+  SetLength(FRecordedTokens, Length(FRecordedTokens) + 1);
+  FRecordedTokens[High(FRecordedTokens)] := TokenId;
+  AssertEquals('token count of the event', Length(FRecordedTokens), TokenCount);
+  if TokenCount = FRaiseAtTokenCount then raise EAbort.Create('stop');
+end;
+
+procedure TTestNeuralDecode.BuildMarianPair(out Enc, Dec: TNNet;
+  EncSeqLen, DecSeqLen: integer; EncOwner: TNNet; DecOwner: TNNet);
+var
+  Config: TMarianConfig;
+  FileName: string;
+begin
+  // A borrowing build must not open the checkpoint.
+  if Assigned(EncOwner) then FileName := 'no-such-file.bin'
+  else FileName := FixturePath('tiny_marian.safetensors');
+  BuildMarianFromSafeTensors(FileName, Enc, Dec, Config, EncSeqLen, DecSeqLen,
+    {pTrainable=}false, FixturePath('tiny_marian_config.json'),
+    {pQuantizeInt8=}false, {pFullPositionTables=}true, EncOwner, DecOwner);
+end;
+
+function TTestNeuralDecode.MarianCachedDecode(Enc, Dec: TNNet; EOSTokenId,
+  MaxNewTokens, SuppressedTokenId: integer; RecordTokens: boolean
+  ): TNeuralIntegerArray;
+var
+  EncToks: TNNetVolume;
+  OnToken: TNNetSeq2SeqTokenEvent;
+  I: integer;
+begin
+  SetLength(FRecordedTokens, 0);
+  OnToken := nil;
+  if RecordTokens then OnToken := @RecordSeq2SeqToken;
+  EncToks := TNNetVolume.Create(Enc.GetFirstLayer().Output.Size, 1, 1);
+  try
+    for I := 0 to EncToks.Size - 1 do EncToks.FData[I] := csMarianSource[I];
+    Enc.Compute(EncToks);
+    Result := DecodeSeq2SeqForcedPrefixCached(Dec, Enc.GetLastLayer().Output,
+      [csMarianPadId], EOSTokenId, MaxNewTokens, SuppressedTokenId, OnToken);
+  finally
+    EncToks.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestMarianCachedMatchesGreedyAtEverySourceLength;
+const
+  csMaxNew = 16; // all positions of the 16-row table
+  csSourceLengths: array[0..3] of integer = (10, 1, 4, 12);
+var
+  OwnerEnc, OwnerDec, TwinEnc, TwinDec, FullEnc, FullDec: TNNet;
+  Config: TMarianConfig;
+  Expected, Cached: TNeuralIntegerArray;
+  Source: array of integer;
+  LengthCnt, SourceLen, I: integer;
+begin
+  BuildMarianPair(OwnerEnc, OwnerDec, csSourceLengths[0], 1);
+  try
+    for LengthCnt := 0 to High(csSourceLengths) do
+    begin
+      SourceLen := csSourceLengths[LengthCnt];
+      SetLength(Source, SourceLen);
+      for I := 0 to SourceLen - 1 do Source[I] := csMarianSource[I];
+      TwinEnc := nil; TwinDec := nil; FullEnc := nil; FullDec := nil;
+      try
+        // A fresh pair with default arguments is the reference.
+        BuildMarianFromSafeTensors(FixturePath('tiny_marian.safetensors'),
+          FullEnc, FullDec, Config, SourceLen, csMaxNew, {pTrainable=}false,
+          FixturePath('tiny_marian_config.json'));
+        Expected := DecodeSeq2SeqGreedy(FullEnc, FullDec, Source,
+          csMarianPadId, {EOSTokenId=}-1, csMaxNew);
+        if LengthCnt = 0 then
+          Cached := MarianCachedDecode(OwnerEnc, OwnerDec, -1, csMaxNew, -1, false)
+        else
+        begin
+          BuildMarianPair(TwinEnc, TwinDec, SourceLen, 1, OwnerEnc, OwnerDec);
+          AssertEquals('a borrowing encoder sizes no weights', 0,
+            TwinEnc.WeightElementsSized());
+          AssertEquals('a borrowing decoder sizes no weights', 0,
+            TwinDec.WeightElementsSized());
+          Cached := MarianCachedDecode(TwinEnc, TwinDec, -1, csMaxNew, -1, false);
+        end;
+        AssertEquals('all positions decoded', csMaxNew, Length(Expected));
+        AssertEquals('length', Length(Expected), Length(Cached));
+        for I := 0 to High(Expected) do
+          AssertEquals('source length ' + IntToStr(SourceLen) + ' token ' +
+            IntToStr(I), Expected[I], Cached[I]);
+        if LengthCnt > 0 then
+          for I := 0 to FullEnc.GetLastLayer().Output.Size - 1 do
+            AssertEquals('encoder states', FullEnc.GetLastLayer().Output.FData[I],
+              TwinEnc.GetLastLayer().Output.FData[I], 1e-6);
+      finally
+        TwinDec.Free;
+        TwinEnc.Free;
+        FullDec.Free;
+        FullEnc.Free;
+      end;
+    end;
+  finally
+    OwnerDec.Free;
+    OwnerEnc.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestMarianWeightOwnerMustHaveFullPositionTables;
+var
+  Enc, Dec, TwinEnc, TwinDec: TNNet;
+  Config: TMarianConfig;
+  Raised: boolean;
+begin
+  BuildMarianFromSafeTensors(FixturePath('tiny_marian.safetensors'), Enc, Dec,
+    Config, 5, 1, {pTrainable=}false, FixturePath('tiny_marian_config.json'));
+  try
+    Raised := false;
+    try
+      BuildMarianPair(TwinEnc, TwinDec, 8, 1, Enc, Dec);
+    except
+      on EPretrainedImportError do Raised := true;
+    end;
+    AssertTrue('an owner with short position tables is refused', Raised);
+    Raised := false;
+    try
+      BuildMarianPair(TwinEnc, TwinDec, 8, 1, Enc, nil);
+    except
+      on EPretrainedImportError do Raised := true;
+    end;
+    AssertTrue('a single owner is refused', Raised);
+  finally
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestForcedPrefixCachedSuppressesToken;
+var
+  Enc, Dec: TNNet;
+  Plain, Suppressed: TNeuralIntegerArray;
+  I: integer;
+  Raised: boolean;
+begin
+  BuildMarianPair(Enc, Dec, 10, 1);
+  try
+    Plain := MarianCachedDecode(Enc, Dec, -1, 16, -1, false);
+    // The first token of the plain decode is surely wanted by the model.
+    Suppressed := MarianCachedDecode(Enc, Dec, -1, 16, Plain[0], false);
+    AssertEquals('length', 16, Length(Suppressed));
+    for I := 0 to High(Suppressed) do
+      AssertTrue('suppressed id at ' + IntToStr(I), Suppressed[I] <> Plain[0]);
+    Raised := false;
+    try
+      MarianCachedDecode(Enc, Dec, -1, 16, 13, false);
+    except
+      on EArgumentException do Raised := true;
+    end;
+    AssertTrue('an id outside the vocabulary is refused', Raised);
+  finally
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestForcedPrefixCachedTokenEvent;
+var
+  Enc, Dec: TNNet;
+  Plain, Again: TNeuralIntegerArray;
+  EosId, I: integer;
+  Raised: boolean;
+begin
+  FRaiseAtTokenCount := 0;
+  BuildMarianPair(Enc, Dec, 10, 1);
+  try
+    Plain := MarianCachedDecode(Enc, Dec, -1, 12, -1, true);
+    AssertEquals('an event per token', Length(Plain), Length(FRecordedTokens));
+    for I := 0 to High(Plain) do
+      AssertEquals('event token ' + IntToStr(I), Plain[I], FRecordedTokens[I]);
+    // The end token has its event too.
+    EosId := Plain[High(Plain)];
+    Again := MarianCachedDecode(Enc, Dec, EosId, 12, -1, true);
+    AssertEquals('events up to the end token', Length(Again),
+      Length(FRecordedTokens));
+    AssertEquals('last event', EosId, FRecordedTokens[High(FRecordedTokens)]);
+    // An exception leaves the decoder ready for the next decode.
+    FRaiseAtTokenCount := 3;
+    Raised := false;
+    try
+      MarianCachedDecode(Enc, Dec, -1, 12, -1, true);
+    except
+      on EAbort do Raised := true;
+    end;
+    AssertTrue('the exception reaches the caller', Raised);
+    AssertEquals('no token after the exception', 3, Length(FRecordedTokens));
+    Again := MarianCachedDecode(Enc, Dec, -1, 12, -1, false);
+    AssertEquals('length after an exception', Length(Plain), Length(Again));
+    for I := 0 to High(Plain) do
+      AssertEquals('token after an exception ' + IntToStr(I), Plain[I], Again[I]);
+  finally
+    FRaiseAtTokenCount := 0;
     Dec.Free;
     Enc.Free;
   end;

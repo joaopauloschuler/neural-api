@@ -44,6 +44,10 @@ type
     procedure TestSentencePieceModelParity;
     procedure TestSentencePieceByteFallbackRoundTrip;
     procedure TestSentencePieceBPEModelParity;
+    // TNeuralMarianTokenizer: source.spm pieces looked up in vocab.json
+    // (fixture by tools/marian_tokenizer_fixture.py).
+    procedure TestMarianTokenizerParity;
+    procedure TestMarianTokenizerRejectsWrongFiles;
     procedure TestSplitQwen2ParityWithHF;
     procedure TestSplitCl100kParityWithHF;
     procedure TestSplitQwen35ParityWithHF;
@@ -655,6 +659,85 @@ begin
     Ids.Free;
     Tok.Free;
     Root.Free;
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestMarianTokenizerParity;
+var
+  Tok: TNeuralMarianTokenizer;
+  Root: TJSONData;
+  Cases, ExpectedIds: TJSONArray;
+  Ids: TNeuralIntegerArray;
+  CaseCnt, IdCnt: integer;
+  Context: string;
+begin
+  Root := LoadFixtureJSON(FixturePath('tiny_marian_tokenizer_cases.json'));
+  Tok := TNeuralMarianTokenizer.Create();
+  try
+    Tok.LoadFromFiles(FixturePath('tiny_marian_source.spm'),
+      FixturePath('tiny_marian_vocab.json'));
+    AssertEquals('eos id', 0, Tok.EosId);
+    AssertEquals('unk id', 1, Tok.UnkId);
+    AssertEquals('pad id', Tok.GetVocabSize() - 1, Tok.PadId);
+    Cases := TJSONObject(Root).Arrays['encode'];
+    AssertTrue('no cases pinned', Cases.Count >= 10);
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      ExpectedIds := Cases.Objects[CaseCnt].Arrays['ids'];
+      Context := 'marian case ' + IntToStr(CaseCnt);
+      Ids := Tok.Encode(Cases.Objects[CaseCnt].Get('text', ''));
+      AssertEquals(Context + ': id count', ExpectedIds.Count, Length(Ids));
+      for IdCnt := 0 to High(Ids) do
+        AssertEquals(Context + ': id[' + IntToStr(IdCnt) + ']',
+          ExpectedIds.Integers[IdCnt], Ids[IdCnt]);
+    end;
+    Cases := TJSONObject(Root).Arrays['decode'];
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      ExpectedIds := Cases.Objects[CaseCnt].Arrays['ids'];
+      SetLength(Ids, ExpectedIds.Count);
+      for IdCnt := 0 to High(Ids) do Ids[IdCnt] := ExpectedIds.Integers[IdCnt];
+      AssertEquals('marian decode ' + IntToStr(CaseCnt),
+        Cases.Objects[CaseCnt].Get('text', ''), Tok.Decode(Ids));
+    end;
+  finally
+    Tok.Free;
+    Root.Free;
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestMarianTokenizerRejectsWrongFiles;
+var
+  Tok: TNeuralMarianTokenizer;
+
+  procedure AssertRefused(const SourceSpm, VocabJson: string);
+  var
+    Raised: boolean;
+  begin
+    Raised := false;
+    try
+      Tok.LoadFromFiles(FixturePath(SourceSpm), FixturePath(VocabJson));
+    except
+      on EHFTokenizerError do Raised := true;
+    end;
+    AssertTrue(SourceSpm + ' with ' + VocabJson + ' must be refused', Raised);
+    Raised := false;
+    try
+      Tok.Encode('cat');
+    except
+      on EHFTokenizerError do Raised := true;
+    end;
+    AssertTrue('Encode must raise after a refused load', Raised);
+  end;
+
+begin
+  Tok := TNeuralMarianTokenizer.Create();
+  try
+    AssertRefused('tiny_spm_bpe.model', 'tiny_marian_vocab.json');
+    // A JSON object without </s>, <unk> and <pad>.
+    AssertRefused('tiny_marian_source.spm', 'tiny_vits_tokenizer_vocab.json');
+  finally
+    Tok.Free;
   end;
 end;
 

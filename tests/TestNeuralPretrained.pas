@@ -1060,6 +1060,8 @@ type
     procedure TestT5V10Parity;
     procedure TestMarianConfigFromJSONFile;
     procedure TestMarianParity;
+    // The same weights as a legacy pytorch_model.bin give the same logits.
+    procedure TestMarianTorchBinParity;
     procedure TestBartConfigFromJSONFile;
     procedure TestBartParity;
     procedure TestPegasusConfigFromJSONFile;
@@ -29539,6 +29541,24 @@ begin
       T5EncoderStatesInput(Dec) is TNNetInput);
     AssertEquals('encoder-states input size', 10 * Config.DModel,
       T5EncoderStatesInput(Dec).Output.Size);
+    AssertT5ParityWithFixture(Enc, Dec,
+      FixturePath('tiny_marian_logits.json'), 10, 6, Config.DModel,
+      Config.VocabSize);
+  finally
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestMarianTorchBinParity;
+var
+  Enc, Dec: TNNet;
+  Config: TMarianConfig;
+begin
+  BuildMarianFromSafeTensors(FixturePath('tiny_marian.bin'),
+    Enc, Dec, Config, {EncSeqLen=}10, {DecSeqLen=}6,
+    {pTrainable=}false, FixturePath('tiny_marian_config.json'));
+  try
     AssertT5ParityWithFixture(Enc, Dec,
       FixturePath('tiny_marian_logits.json'), 10, 6, Config.DModel,
       Config.VocabSize);
