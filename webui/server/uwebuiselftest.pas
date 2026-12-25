@@ -23920,6 +23920,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         end;
       end;
 
+      procedure DeleteColourSettings(Settings: TJSONObject);
+      begin
+        Settings.Delete('grey');
+        Settings.Delete('colour_shift');
+      end;
+
+      function HasColourSettings(Settings: TJSONObject): boolean;
+      begin
+        Result := Settings.Get('grey', false) and
+          SameValue(Settings.Get('colour_shift', 0.0), 0.1, 1e-9);
+      end;
+
       function Continuing(const DatasetId, Fields: string): string;
       begin
         Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
@@ -23949,6 +23961,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       try
         OldFolder := ClassifiersDir + Catalogue.FindById(LateId).Sources[0].
           TrainedFolderName;
+        // LateId's record as one from before the grey and colour settings.
+        RecordName := OldFolder + PathDelim + csWebUIClassifierRecordFile;
+        Edited := TJSONObject(GetJSON(RecordText()));
+        try
+          DeleteColourSettings(Edited.Objects['settings']);
+          DeleteColourSettings(Edited.Arrays['stretches'].Objects[0].Objects[
+            'settings']);
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
         OldPrint := FolderFingerprint(OldFolder);
         OtherNamesId := SmallDataset('Other names', ['red', 'green']);
         ThreeId := SmallDataset('Three', ['red', 'blue', 'green']);
@@ -23983,7 +24006,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         // got InitialEpoch 1.
         JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
           Id + '", "name": "Colour more", "start_from": "' + LateId + '",' +
-          ' "epochs": 1, "batch_size": 4}');
+          ' "epochs": 1, "batch_size": 4, "grey": true, "colour_shift": 0.1}');
         Server.WaitJob(JobId, 'done', 60000);
         Outcome := JobResult();
         JobText := '';
@@ -24033,6 +24056,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ' old model''s files are byte-identical, and the new record holds the' +
           ' start, epoch 1 carried then epoch 2, both stretches and the' +
           ' network: ' + OldPrint + ' / ' + NewRecord.AsJSON);
+        try
+          IsRight := HasColourSettings(Outcome.Objects['settings']) and
+            HasColourSettings(TJSONObject(NewRecord).Objects['settings']) and
+            HasColourSettings(Stretches.Objects[1].Objects['settings']) and
+            (Stretches.Objects[0].Objects['settings'].Find('grey') = nil) and
+            (Stretches.Objects[0].Objects['settings'].Find('colour_shift') = nil);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight, 'classifiers: grey copies and the colour change are in' +
+          ' the result, the record and the new stretch; the stretch of an older' +
+          ' record stays without them: ' + NewRecord.AsJSON);
 
         FreeAndNil(Reply);
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
@@ -25165,7 +25200,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Reply.Objects['defaults'].Get('optimizer', '') = 'adam') and
         (Reply.Objects['defaults'].Get('epochs', 0) = 50) and
         (Reply.Objects['defaults'].Get('batch_size', 0) = 64) and
-        (Reply.Find('optimizers') is TJSONArray) and
+        not Reply.Objects['defaults'].Get('grey', true) and
+        (Reply.Objects['defaults'].Get('colour_shift', -1.0) = 0) and
+        SameValue(Reply.Objects['limits'].Get('colour_shift_max', 0.0), 0.3,
+        1e-9) and (Reply.Find('optimizers') is TJSONArray) and
         (Reply.Arrays['optimizers'].Count = 4) and
         SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
         0.0), 0.0001, 1e-9) and
@@ -25191,15 +25229,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Train(', "batch_size": 2000') + ',' +
         Train(', "learning_rate_decay": 0.5') + ',' + Train(', "l2_decay": -1') +
         ',' + Train(', "momentum": 1') + ',' + Train(', "flip": "yes"') + ',' +
+        Train(', "grey": "yes"') + ',' + Train(', "colour_shift": 0.31') + ',' +
         Train(', "batch_size": 100');
       Check(Answer = '400 unknown_field,400 dataset_missing,404' +
         ' dataset_not_found,409 dataset_not_ready,400 name_invalid,400' +
         ' optimizer_invalid,400 epochs_out_of_range,400 epochs_out_of_range,400' +
         ' learning_rate_out_of_range,400 batch_size_out_of_range,400' +
         ' learning_rate_decay_out_of_range,400 l2_decay_out_of_range,400' +
-        ' momentum_out_of_range,400 flip_invalid,400 batch_size_too_large',
+        ' momentum_out_of_range,400 flip_invalid,400 grey_invalid,400' +
+        ' colour_shift_out_of_range,400 batch_size_too_large',
         'classifiers: training refusals (unknown field, no dataset, unknown and' +
-        ' unfinished dataset, name, optimizer, each number, flip, a batch' +
+        ' unfinished dataset, name, optimizer, each number, flip, grey, a batch' +
         ' larger than the training pictures): ' + Answer);
       Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
         '{"dataset": "' + Id + '", "epochs": 0}'));
@@ -25259,6 +25299,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('added.trained-', EntryId) = 1) and
         (Outcome.Get('name', '') = 'Colour check') and
         not Outcome.Get('stopped', true) and (Outcome.Get('threads', 0) >= 1) and
+        not Outcome.Objects['settings'].Get('grey', true) and
+        (Outcome.Objects['settings'].Get('colour_shift', -1.0) = 0) and
         SameValue(Outcome.Objects['settings'].Get('learning_rate', 0.0), 0.00004,
         1e-12) and SameValue(Epochs.Objects[0].Get('learning_rate', 0.0),
         0.00004, 1e-12) and (Pos(Format('on %d of %d pictures',

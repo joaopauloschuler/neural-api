@@ -88,14 +88,17 @@ const
   csWebUIClassifierMaxRateDecay = 0.49;
   csWebUIClassifierMaxL2Decay = 0.1;
   csWebUIClassifierMaxMomentum = 0.99;
+  csWebUIClassifierMaxColourShift = 0.3;
 
 type
   // A checked training request.
   TWebUIClassifierSettings = record
     OptimizerPos: integer;        // in csWebUIClassifierOptimizers
     LearningRate, LearningRateDecay, L2Decay, Momentum: double;
+    // The most a channel's strength changes at random (ChannelShiftRate).
+    ColourShift: double;
     Epochs, BatchSize, InputWidth, InputHeight: integer;
-    HasFlip: boolean;
+    HasFlip, HasGrey: boolean;
   end;
 
   // What a trained classifier's folder says about it (ReadTrainedClassifierFacts).
@@ -320,10 +323,10 @@ type
 const
   csSettingsAdvice = ' Change it in the training settings, or leave it empty' +
     ' to use the default.';
-  csRequestFields: array[0..13] of string = ('dataset', 'name', 'optimizer',
+  csRequestFields: array[0..15] of string = ('dataset', 'name', 'optimizer',
     'learning_rate', 'epochs', 'batch_size', 'learning_rate_decay',
-    'l2_decay', 'momentum', 'flip', 'layers', 'start_from', 'input_width',
-    'input_height');
+    'l2_decay', 'momentum', 'flip', 'grey', 'colour_shift', 'layers',
+    'start_from', 'input_width', 'input_height');
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
   // ended_early of a record written while the training still runs.
@@ -671,6 +674,20 @@ var
     else if Result then Value := Node.AsFloat;
   end;
 
+  // Refuses with <Name>_invalid.
+  function ReadSettingBoolean(const Name, Caption: string; Default: boolean;
+    out Value: boolean): boolean;
+  begin
+    Result := true;
+    Value := Default;
+    Node := FindRequestValue(RequestObject, Name);
+    if Node = nil then exit;
+    if not (Node is TJSONBoolean) then
+      Exit(WebUIRefuse(400, Name + '_invalid', Caption + ' must be on or off' +
+        ' (true or false).', Status, ErrorCode, ErrorText));
+    Value := Node.AsBoolean;
+  end;
+
 var
   Value: double;
 begin
@@ -716,15 +733,13 @@ begin
     csWebUIClassifierDefaultL2Decay, false, Settings.L2Decay) then Exit(false);
   if not ReadSettingNumber('momentum', 'The momentum', 0, csWebUIClassifierMaxMomentum,
     csWebUIClassifierDefaultMomentum, false, Settings.Momentum) then Exit(false);
-  Node := FindRequestValue(RequestObject, 'flip');
-  Settings.HasFlip := true;
-  if Node <> nil then
-  begin
-    if not (Node is TJSONBoolean) then
-      Exit(WebUIRefuse(400, 'flip_invalid', 'Flip must be on or off (true or' +
-        ' false).', Status, ErrorCode, ErrorText));
-    Settings.HasFlip := Node.AsBoolean;
-  end;
+  if not ReadSettingBoolean('flip', 'Flip', true, Settings.HasFlip) then
+    Exit(false);
+  if not ReadSettingBoolean('grey', 'Grey copies', false, Settings.HasGrey) then
+    Exit(false);
+  if not ReadSettingNumber('colour_shift', 'The random colour change', 0,
+    csWebUIClassifierMaxColourShift, 0, false, Settings.ColourShift) then
+    Exit(false);
   TrainingCount := 0;
   for CategoryPos := 0 to High(Dataset.Categories) do
     Inc(TrainingCount, Dataset.Categories[CategoryPos].PictureCounts[wdpTraining]);
@@ -758,7 +773,7 @@ begin
       'learning_rate_decay', csWebUIClassifierDefaultRateDecay,
       'l2_decay', csWebUIClassifierDefaultL2Decay,
       'momentum', csWebUIClassifierDefaultMomentum,
-      'flip', true]),
+      'flip', true, 'grey', false, 'colour_shift', 0]),
     'limits', TJSONObject.Create([
       'learning_rate_min', csWebUIClassifierMinRate,
       'learning_rate_max', csWebUIClassifierMaxRate,
@@ -768,7 +783,9 @@ begin
       'learning_rate_decay_min', 0,
       'learning_rate_decay_max', csWebUIClassifierMaxRateDecay,
       'l2_decay_min', 0, 'l2_decay_max', csWebUIClassifierMaxL2Decay,
-      'momentum_min', 0, 'momentum_max', csWebUIClassifierMaxMomentum]),
+      'momentum_min', 0, 'momentum_max', csWebUIClassifierMaxMomentum,
+      'colour_shift_min', 0,
+      'colour_shift_max', csWebUIClassifierMaxColourShift]),
     'optimizers', Optimizers,
     'staircase_epochs', csWebUIClassifierStaircaseEpochs,
     'cpu_threads', NeuralDefaultThreadCount]);
@@ -1055,6 +1072,8 @@ begin
     Result.Add('momentum', SinglePrecisionNumber(Settings.Momentum))
   else Result.Add('momentum', TJSONNull.Create);
   Result.Add('flip', Settings.HasFlip);
+  Result.Add('grey', Settings.HasGrey);
+  Result.Add('colour_shift', SinglePrecisionNumber(Settings.ColourShift));
   Result.Add('staircase_epochs', csWebUIClassifierStaircaseEpochs);
 end;
 
@@ -1635,6 +1654,8 @@ begin
       FFit.HasResizing := false;
       FFit.MaxCropSize := 0;
       FFit.HasFlipX := FSettings.HasFlip;
+      FFit.HasMakeGray := FSettings.HasGrey;
+      FFit.ChannelShiftRate := FSettings.ColourShift;
       FFit.MaxThreadNum := FThreads;
       // The held-out accuracy and the kept network are each epoch's own.
       FFit.AvgWeightEpochCount := 1;

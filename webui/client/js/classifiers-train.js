@@ -26,11 +26,12 @@
     { key: 'batch_size', inputId: 'classifiers-train-batch-size', isInteger: true, isMore: false },
     { key: 'learning_rate_decay', inputId: 'classifiers-train-learning-rate-decay', isInteger: false, isMore: true },
     { key: 'l2_decay', inputId: 'classifiers-train-l2-decay', isInteger: false, isMore: true },
-    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true }
+    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true },
+    { key: 'colour_shift', inputId: 'classifiers-train-colour-shift', isInteger: false, isMore: true }
   ];
   var NOT_RECORDED = 'not recorded';
   // The settings of Compare runs and Training details; type (default number) and isNullable say
-  // which recorded values can be shown.
+  // which recorded values can be shown; missing: what a record from before the setting trained with.
   var SETTINGS = [
     { key: 'optimizer', label: 'Optimizer', type: 'string', textOf: function (id) {
       return (optimizerOf(id) || { name: id }).name;
@@ -47,7 +48,11 @@
     { key: 'batch_size', label: 'Batch size' },
     { key: 'flip', label: 'Flip', type: 'boolean', textOf: function (value) {
       return value ? 'on' : 'off';
-    } }
+    } },
+    { key: 'grey', label: 'Grey copies', type: 'boolean', missing: true, textOf: function (value) {
+      return value ? 'on' : 'off';
+    } },
+    { key: 'colour_shift', label: 'Random colour change', missing: 0 }
   ];
 
   var isStarted = false;
@@ -194,10 +199,11 @@
     webui.setTextIfChanged(byId('classifiers-train-error-text'), text || '');
   }
 
-  // settings: {optimizer, flip, <key>: number or null}; name: the model name box.
+  // settings: {optimizer, flip, grey, <key>: number or null}; name: the model name box.
   function writeForm(settings, name) {
     byId('classifiers-train-optimizer').value = settings.optimizer;
     byId('classifiers-train-flip').checked = settings.flip;
+    byId('classifiers-train-grey').checked = settings.grey;
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       byId(fieldInfo.inputId).value = value === null || value === undefined ? '' : String(value);
@@ -205,13 +211,18 @@
     byId('classifiers-train-name').value = name;
     byId('classifiers-train-more').open = FIELDS.some(function (fieldInfo) {
       return fieldInfo.isMore && byId(fieldInfo.inputId).value !== '';
-    }) || settings.flip !== info.defaults.flip;
+    }) || settings.flip !== info.defaults.flip || settings.grey !== info.defaults.grey;
     clearRefused();
     showStartError('');
   }
 
+  // Every number box empty.
+  function defaultSettings() {
+    return { optimizer: info.defaults.optimizer, flip: info.defaults.flip, grey: info.defaults.grey };
+  }
+
   function writeDefaults() {
-    writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, byId('classifiers-train-name').value);
+    writeForm(defaultSettings(), byId('classifiers-train-name').value);
     byId('classifiers-train-more').open = false;
   }
 
@@ -417,6 +428,7 @@
     body.name = webui.checkpointParts.trimAddedName(byId('classifiers-train-name').value);
     body.optimizer = byId('classifiers-train-optimizer').value;
     body.flip = byId('classifiers-train-flip').checked;
+    body.grey = byId('classifiers-train-grey').checked;
     FIELDS.forEach(function (fieldInfo) {
       var box = byId(fieldInfo.inputId);
       var number = webui.readNumberBox(box, fieldInfo.isInteger);
@@ -519,6 +531,12 @@
         exactNumberText(settings.learning_rate));
       items.push(parts().count(settings.epochs, start ? 'more epoch' : 'epoch') + ', batch ' + settings.batch_size);
       items.push('flip ' + (settings.flip ? 'on' : 'off'));
+      if (settingValue('grey', settings)) {
+        items.push('grey copies on');
+      }
+      if (settingValue('colour_shift', settings)) {
+        items.push('random colour change ' + exactNumberText(settings.colour_shift));
+      }
     } else if (result.epoch_count) {
       // epoch_count includes the starting model's epochs.
       items.push(parts().count(result.epoch_count, 'epoch') + (start ? ' in total' : ''));
@@ -531,9 +549,16 @@
     return ['Model ' + parts().quoted(name)].concat(settingsItems(job, true)).join(' · ');
   }
 
+  // The recorded value, or the one a record from before the setting trained with.
+  function settingValue(key, settings) {
+    return key in settings ? settings[key] : SETTINGS.filter(function (setting) {
+      return setting.key === key;
+    })[0].missing;
+  }
+
   // A setting of a training's result as words; result.settings can come from an old or damaged record.
   function settingText(setting, result) {
-    var value = (result.settings || {})[setting.key];
+    var value = result.settings ? settingValue(setting.key, result.settings) : undefined;
     if (typeof value !== (setting.type || 'number') && !(setting.isNullable && value === null)) {
       return NOT_RECORDED;
     }
@@ -950,10 +975,10 @@
     });
   }
 
-  // The box texts, optimizer, flip and name as the form holds them.
+  // The box texts, optimizer, flip, grey copies and name as the form holds them.
   function formSnapshot() {
     var snapshot = { optimizer: byId('classifiers-train-optimizer').value, flip: byId('classifiers-train-flip').checked,
-      name: byId('classifiers-train-name').value };
+      grey: byId('classifiers-train-grey').checked, name: byId('classifiers-train-name').value };
     FIELDS.forEach(function (fieldInfo) {
       snapshot[fieldInfo.key] = byId(fieldInfo.inputId).value;
     });
@@ -968,7 +993,8 @@
       return sent;
     }
     var optimizer = optimizerOf(settings.optimizer);
-    var snapshot = { optimizer: settings.optimizer, flip: settings.flip, name: job.result.name || '' };
+    var snapshot = { optimizer: settings.optimizer, flip: settings.flip,
+      grey: settingValue('grey', settings), name: job.result.name || '' };
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       var defaultValue = fieldInfo.key === 'learning_rate' && optimizer ? optimizer.learning_rate
@@ -1069,7 +1095,7 @@
 
   function prepareForm() {
     if (formDatasetId !== dataset.id) {
-      writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, dataset.name);
+      writeForm(defaultSettings(), dataset.name);
       formDatasetId = dataset.id;
     }
     if (view.mode === 'fresh') {
@@ -1422,7 +1448,7 @@
       return row(setting.label, function (run) {
         return settingText(setting, run.result);
       }, function (run) {
-        return run.result.settings[setting.key];
+        return settingValue(setting.key, run.result.settings);
       });
     }), [
       row('Status', function (run) {

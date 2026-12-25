@@ -2029,7 +2029,9 @@ The form. An empty box uses the default, shown in grey as its placeholder
 | Under `#classifiers-train-more` "More settings" (closed unless a value under it is set): `#classifiers-train-learning-rate-decay` "Learning rate decay" | "The part taken off the learning rate per epoch, applied every 10 epochs at once: the default 0.01 multiplies it by 0.904 every 10 epochs. 0 keeps the learning rate as it is." (10, 0.01 and 0.904 come from the server's `staircase_epochs` and default) |
 | `#classifiers-train-l2-decay` "L2 decay" | "Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen." |
 | `#classifiers-train-momentum` "Momentum" | "How much of the last change each new change keeps." Disabled unless the optimizer uses it, with `#classifiers-train-momentum-reason` "Only SGD uses momentum; Adam does not, so this box is off." |
+| `#classifiers-train-colour-shift` "Random colour change" | "Changes the strength of red, green and blue at random, by up to this part. 0 is off." |
 | `#classifiers-train-flip` "Flip pictures left to right at random" | "Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters." |
+| `#classifiers-train-grey` "Also train on grey copies" (off) | "About a quarter of the training pictures are shown in grey. Turn it on when colour should not decide the class." |
 
 When a dataset has fewer training pictures than the server's default batch
 size, the form uses the training picture count as the default. For continued
@@ -2038,7 +2040,7 @@ epochs. In both cases the placeholder shows the reduced default and the help
 text explains it. The form leaves entered values alone.
 
 Then `#classifiers-train-defaults` "Back to the defaults" (empties every box
-and sets the server's optimizer and flip; the name stays; announced), the
+and sets the server's optimizer, flip and grey copies; the name stays; announced), the
 note "Other tasks wait while a training runs: the program does one task at a
 time, in the order they were started.", `#classifiers-train-error` and
 `#classifiers-train-start` "Start training" with
@@ -2149,7 +2151,8 @@ first, then ended runs from the current server session, newest first.
 empty list reads “No recent training runs.” Rows show the model, settings,
 dataset, status, progress and best held-out accuracy. The settings line under
 the model name reads “your own network of 6 layers · Adam, learning rate
-0.001 · 5 epochs, batch 32 · flip on”. A continued run’s line begins
+0.001 · 5 epochs, batch 32 · flip on”, then “grey copies on” and “random
+colour change 0.1” when used. A continued run’s line begins
 “continued from "Shapes" after its epoch 6”. Before a run starts, its line
 gives the epoch count without optimizer, batch and flip; a continued run’s
 line then gives no network and counts the starting model’s epochs too: “8
@@ -2213,7 +2216,8 @@ the training record of one saved model, from top to bottom:
   learning rate or time reads “not recorded”. Without recorded epochs: “This
   model has no record of its epochs.”
 - “Settings”: the setting rows of Compare runs, then input size, network and
-  starting point. A missing value reads “not recorded”.
+  starting point. A missing value reads “not recorded”, but a record from
+  before the grey and colour settings reads “on” and “0”, as it was trained.
 - “Trainings in this model”, only for a continued model: one row per training
   with its epochs, dataset and settings.
 

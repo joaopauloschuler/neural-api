@@ -3621,8 +3621,10 @@ height. Rectangles are valid. Use [Transform](#post-apidatasetsidtransform)
 to make a copy when sizes differ. `TWebUIDatasetStore.ListPictures` checks
 both splits at job start. `TNeuralImageLoadingFit.StrictImageLoading` makes
 an unreadable or wrong-sized picture fail the job. The fit encodes RGB as
-`(v − 128) / 64` without cropping or resizing. Training randomly converts
-about one picture in four to grey and can flip pictures left to right.
+`(v − 128) / 64` without cropping or resizing. Training can
+flip pictures left to right (`flip`), convert about one in four to grey
+(`grey`) and scale each colour channel around mid-grey by a random factor
+from 1 − `colour_shift` to 1 + `colour_shift`.
 The held-out pass uses each whole picture and, with `flip`, averages its
 prediction with the mirrored picture's prediction.
 
@@ -3646,12 +3648,13 @@ For square inputs the server also includes `input_side` for older clients.
 ```json
 {"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
-   "momentum": 0.9, "flip": true},
+   "momentum": 0.9, "flip": true, "grey": false, "colour_shift": 0},
  "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
    "epochs_min": 1, "epochs_max": 500, "chain_epochs_max": 5000, "batch_size_min": 1,
    "batch_size_max": 1024, "learning_rate_decay_min": 0,
    "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
-   "momentum_min": 0, "momentum_max": 0.99},
+   "momentum_min": 0, "momentum_max": 0.99, "colour_shift_min": 0,
+   "colour_shift_max": 0.3},
  "optimizers": [{"id": "sgd", "name": "SGD", "learning_rate": 0.001, "uses_momentum": true},
    {"id": "adam", "name": "Adam", "learning_rate": 0.001, "uses_momentum": false},
    {"id": "adamw", "name": "AdamW", "learning_rate": 0.001, "uses_momentum": false},
@@ -3732,7 +3735,7 @@ and have both accuracies from 0 to 1.
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"input_width"?, "input_height"?, "layers"? or "start_from"?}`.
+"grey"?, "colour_shift"?, "input_width"?, "input_height"?, "layers"? or "start_from"?}`.
 Supply both dimensions as whole numbers or omit both to use the dataset
 dimensions. The server requires an exact match, including for `start_from`.
 Other absent or null settings take their defaults. `name` defaults to the
@@ -3763,6 +3766,7 @@ and no model loads while it trains.
 | 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
 | 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
+| 400 `grey_invalid` | `grey` is not true or false | "Grey copies must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
 | 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `network_too_large`, `build_failed` | The network fails the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
 | 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
@@ -3808,7 +3812,8 @@ This example abbreviates the layer list.
  "held_out_pictures": 32,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
-   "momentum": null, "flip": true, "staircase_epochs": 10},
+   "momentum": null, "flip": true, "grey": false, "colour_shift": 0,
+   "staircase_epochs": 10},
  "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
@@ -3827,7 +3832,8 @@ recorded input size and no `start_from`. At submission the job reports
 `training_accuracy` is the share of the epoch's training
 pictures the network answered right while it trained on them: the hits of each
 batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
-summed over the epoch. Training can turn pictures grey or flip them.
+summed over the epoch. Training can flip pictures, turn them grey or change
+their colours.
 Dropout layers are active only during training. These changes can lower
 training accuracy relative to held-out accuracy. The job skips the
 library's `TrainingAccuracy`, a running average
@@ -3977,7 +3983,10 @@ then the new ones; `stretches` is one item per training in the chain,
 continued one: the starting record's stretches cut at that epoch (or one made
 from its `dataset` and `settings` when they are missing or not of those
 types), then this training's. A training from nothing
-writes one stretch.
+writes one stretch. `settings` of an older record can lack `grey` and
+`colour_shift`: that training used grey copies and no colour change. The
+server passes such settings on unchanged, also into the stretches of a
+continued training.
 
 New records, including continued training, store
 `input: {"width":64,"height":48,"depth":3,"encoding":"csEncodeRGB","resizing":"none"}`

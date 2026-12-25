@@ -260,7 +260,9 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    with two pictures each, WebUI holds out one picture per class and sets
    the default to 2. For continued training, WebUI also limits the default
    for **More epochs** to the number of epochs left before the model reaches
-   its limit. Select **Start training**.
+   its limit. Under **More settings**, **Also train on grey copies** and
+   **Random colour change** help when colour should not decide the class.
+   Select **Start training**.
    Follow progress under **Train** → **Training runs** or in **Activity**.
    WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the

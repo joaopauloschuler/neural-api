@@ -3398,7 +3398,9 @@
                 <div><label class="form-label" for="classifiers-train-learning-rate-decay">Learning rate decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate-decay" aria-describedby="classifiers-train-learning-rate-decay-help"><div class="form-text" id="classifiers-train-learning-rate-decay-help"></div></div>
                 <div><label class="form-label" for="classifiers-train-l2-decay">L2 decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-l2-decay" aria-describedby="classifiers-train-l2-decay-help"><div class="form-text" id="classifiers-train-l2-decay-help">Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen.</div></div>
                 <div><label class="form-label" for="classifiers-train-momentum">Momentum</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-momentum" aria-describedby="classifiers-train-momentum-help classifiers-train-momentum-reason"><div class="form-text" id="classifiers-train-momentum-help">How much of the last change each new change keeps.</div><div class="disabled-reason" id="classifiers-train-momentum-reason"></div></div>
+                <div><label class="form-label" for="classifiers-train-colour-shift">Random colour change</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-colour-shift" aria-describedby="classifiers-train-colour-shift-help"><div class="form-text" id="classifiers-train-colour-shift-help">Changes the strength of red, green and blue at random, by up to this part. 0 is off.</div></div>
                 <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-flip" aria-describedby="classifiers-train-flip-help"><label class="form-check-label" for="classifiers-train-flip">Flip pictures left to right at random</label><div class="form-text" id="classifiers-train-flip-help">Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters.</div></div>
+                <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-grey" aria-describedby="classifiers-train-grey-help"><label class="form-check-label" for="classifiers-train-grey">Also train on grey copies</label><div class="form-text" id="classifiers-train-grey-help">About a quarter of the training pictures are shown in grey. Turn it on when colour should not decide the class.</div></div>
               </div>
             </details>
             <p class="form-text mb-1">An empty box uses the default, shown in grey.</p>
@@ -3450,7 +3452,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-train-continued-note" hidden></p>
-              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy in this run.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw flipped, in grey or with changed colours. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy in this run.</p>
             </section>
           </div>
         </div>
@@ -3481,7 +3483,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-details-continued-note" hidden></p>
-              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw flipped, in grey or with changed colours. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
             </section>
             <section class="classifiers-details-settings" aria-labelledby="classifiers-details-settings-heading">
               <h3 class="classifiers-block-heading" id="classifiers-details-settings-heading">Settings</h3>

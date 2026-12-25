@@ -2182,10 +2182,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of another owner) can fail halfway. The card then says "Not saved" and offers
       no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
       `neuralcoder/ncagent.pas`). Read in the code.
-- [ ] Train: about a quarter of the training pictures always turn grey
-      (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
-      differ by colour. The form has no switch for it
-      (`uwebuiclassifiers.pas`, `webui/client/js/classifiers-train.js`).
 - [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
       real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
 - [ ] Find Objects, Video: for a part of a video, only faces found inside the part
