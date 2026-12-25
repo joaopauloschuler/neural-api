@@ -2839,6 +2839,13 @@ var
   Part: TWebUIDatasetPart;
   Dataset: TWebUIDataset;
   Reply, PictureJSON: TJSONObject;
+
+  // Before every reply: the page may send its next picture at once (else 429).
+  procedure ReleaseBody();
+  begin
+    (ARequest as TWebUIConnectionRequest).ReleaseBody();
+  end;
+
 begin
   if not SplitDatasetPath(ARequest, AResponse, PathRest, Id, CategoryText) then
     exit;
@@ -2856,6 +2863,7 @@ begin
   if IsAddingToReady and ((PartChoice < 0) or
     (ARequest.QueryFields.IndexOfName('max_side') >= 0)) then
   begin
+    ReleaseBody();
     SendError(AResponse, 400, '"add" must be "auto", "training" or "held-out",' +
       ' without "max_side". Reload the page, then try again.', 'add_invalid');
     exit;
@@ -2869,6 +2877,7 @@ begin
       (StrToInt(MaxSideText) > csWebUIMaxDatasetPictureSide) then
     begin
       FStore.Touch(Id);
+      ReleaseBody();
       SendError(AResponse, 400, Format('"max_side" must be a whole number from' +
         ' %d to %d. Reload the page, then send the pictures again.',
         [csWebUIMinDatasetPictureSide, csWebUIMaxDatasetPictureSide]),
@@ -2880,21 +2889,25 @@ begin
   Picture := TNNetVolume.Create;
   try
     try
-      // An unknown, finished or broken dataset is refused before the decode.
-      if IsAddingToReady then FStore.CheckAddToReady(Id, CategoryIndex)
-      else FStore.CheckReceiving(Id);
-      Body := UploadRequestBody(ARequest, AResponse, wukImage);
-      if Body = nil then exit;
-      ReadDatasetPicture(Body, Picture, SentFormat);
-      if MaxSide > 0 then ShrinkDatasetPicture(Picture, MaxSide);
-      if IsAddingToReady then
-      begin
-        Dataset := FStore.AddToReady(Id, CategoryIndex,
-          TWebUIAddedPart(PartChoice), Picture, Part, FileName, WasFitted);
-        CategoryPictures := Dataset.Categories[CategoryIndex].PictureCounts[Part];
-      end
-      else CategoryPictures := FStore.AddPicture(Id, CategoryIndex, wdpTraining,
-        Picture);
+      try
+        // An unknown, finished or broken dataset is refused before the decode.
+        if IsAddingToReady then FStore.CheckAddToReady(Id, CategoryIndex)
+        else FStore.CheckReceiving(Id);
+        Body := UploadRequestBody(ARequest, AResponse, wukImage);
+        if Body = nil then exit;
+        ReadDatasetPicture(Body, Picture, SentFormat);
+        if MaxSide > 0 then ShrinkDatasetPicture(Picture, MaxSide);
+        if IsAddingToReady then
+        begin
+          Dataset := FStore.AddToReady(Id, CategoryIndex,
+            TWebUIAddedPart(PartChoice), Picture, Part, FileName, WasFitted);
+          CategoryPictures := Dataset.Categories[CategoryIndex].PictureCounts[Part];
+        end
+        else CategoryPictures := FStore.AddPicture(Id, CategoryIndex, wdpTraining,
+          Picture);
+      finally
+        ReleaseBody();
+      end;
     except
       on E: EWebUIUploadRefused do
       begin

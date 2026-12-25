@@ -22778,6 +22778,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
     // ?add= of the picture route: parts, sizes, counts and refusals.
     procedure CheckAddedPictures();
+    const
+      // Picture width and height, then those of the dataset.
+      csThinShapes: array[0..4, 0..3] of integer = ((1, 5000, 32, 32),
+        (5000, 1, 32, 32), (1, 1, 32, 24), (5000, 1, 1, 5000), (3, 2, 1, 900));
     var
       AddedId, Route, Folder, Answer: string;
       Added: TWebUIDataset;
@@ -22829,9 +22833,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       // 1 of 14 held out would be too few: the automatic part takes the 15th.
       Store.ChangePicture(AddedId, 1, wdpHeldOut, '000004.png', -1, Answer);
       for AddPos := 5 to 14 do
-        Answer := Add('1?add=auto', SamplePng(8, 6, false));
-      Check(Answer = 'training 000015.png 8x6 13 kept r14',
-        'datasets: 1 of 14 pictures stays held out: ' + Answer);
+        Expect('1?add=auto', SamplePng(8, 6, false), Format('training %.6d.png' +
+          ' 8x6 %d kept r%d', [AddPos + 1, AddPos - 1, AddPos]));
       Expect('1?add=auto', SamplePng(8, 6, false),
         'held-out 000016.png 8x6 2 kept r15');
       Check(Store.Find(AddedId, Added) and Added.Resolution.IsUniform() and
@@ -22871,6 +22874,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Picture[0, 16, 1] > 200) and (Picture[31, 16, 1] > 200) and
         (Picture[16, 0, 1] = 0), 'datasets: a 40 x 30 picture is cropped to its' +
         ' centre and resized to 32 x 32');
+      Answer := '';
+      for AddPos := 0 to High(csThinShapes) do
+      begin
+        Picture.ReSize(csThinShapes[AddPos, 0], csThinShapes[AddPos, 1], 3);
+        Picture.Fill(200);
+        FitDatasetPicture(Picture, csThinShapes[AddPos, 2], csThinShapes[AddPos, 3]);
+        if (Picture.SizeX <> csThinShapes[AddPos, 2]) or
+          (Picture.SizeY <> csThinShapes[AddPos, 3]) or (Picture.Depth <> 3) or
+          (Picture.GetMin() <> 200) or (Picture.GetMax() <> 200) then
+          Answer := Answer + ' ' + IntToStr(AddPos);
+      end;
+      Check(Answer = '', 'datasets: pictures and datasets 1 pixel wide or high' +
+        ' fit' + Answer);
     end;
 
     // A copy of the dataset folder at every step of a change, each opened by a
