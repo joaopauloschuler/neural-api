@@ -2205,6 +2205,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.
 - [ ] Proposal: random zoom and shift, and a warm-up with cosine schedule, in Train (`MaxCropSize`,
       `TWarmupCosineLR`). Label smoothing, mixup and CutMix have no effect in `TNeuralImageLoadingFit`.
+- [ ] Erase opens its marking dialog for a too large result sent there right after a page reload, before the details
+      of its model are read (`onOutputChosen` in `webui/client/js/erase.js`); the refusal shows behind the dialog.
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
 - [ ] Proposal: search the pictures in Results by what they show, with CLIP.

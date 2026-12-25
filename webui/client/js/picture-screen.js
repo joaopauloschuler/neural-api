@@ -452,8 +452,11 @@
 
     // What the user does first while the screen's model is not on disk, or '' (also before the list of models is read).
     function modelStepText() {
-      var modelState = webui.checkpoints.reply ? webui.checkpoints.availability(config.task).state : 'ready';
-      return modelState === 'ready' ? '' : modelState === 'downloading'
+      var availability = webui.checkpoints.reply ? webui.checkpoints.availability(config.task) : { state: 'ready' };
+      if (availability.state === 'unusable') {
+        return webui.checkpoints.unusableText(availability.entry);
+      }
+      return availability.state === 'ready' ? '' : availability.state === 'downloading'
         ? 'Press ' + words.submitLabel + ' when the download finishes.'
         : 'Download the model first, then press ' + words.submitLabel + '.';
     }
@@ -477,7 +480,8 @@
         }
         choice.chooseOutput(sourceKind, output, name);
         webui.announce('The image is in the drop area. ' + (choice.reason() || modelStepText() || formProblem() ||
-          'Press ' + words.submitLabel + '.'));
+          // A running job hides the button.
+          'Press ' + words.submitLabel + (taskScreen.isBusy() ? ' when the running task finishes.' : '.')));
         if (config.onOutputChosen) {
           config.onOutputChosen();
         }

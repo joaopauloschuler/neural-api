@@ -1668,7 +1668,8 @@ Erase opens its marking dialog, as "Erase more" does. On Blur Background it send
 while "Change blur" shows the original.
 
 - Announced: "The image is in the drop area." and the first that applies: why the picture cannot be used,
-  what to do about the missing model, what a field still needs, or "Press Blur background."
+  what to do about the missing model, what a field still needs, or "Press Blur background.", which ends in
+  "when the running task finishes." while one runs there.
 - Items are never disabled: the target says why a picture is too large, and offers the missing model.
 - The target is sending or works through several: the page stays, the sentence of Enlarge and Cut out shows
   under the buttons and the focus returns to "Use in…".
