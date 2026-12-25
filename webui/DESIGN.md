@@ -2282,7 +2282,9 @@ the training record of one saved model, from top to bottom:
 - “Trainings in this model”, only for a continued model: one row per training
   with its epochs, dataset and settings.
 - “Use it in your own program”: what the three files of the ZIP hold, with this
-  model's input size, and a closed “Pascal example” with “Copy”.
+  model's input size, and a closed “Pascal example” with “Copy”. A model with
+  `is_legacy_input` has a sentence instead of the example, since Classify
+  prepares pictures for it in another way.
 
 While reading: “Reading the training details…”. A missing or damaged model
 shows an alert with “Back to classifiers”; a model deleted while the view is
@@ -2426,8 +2428,8 @@ described by the shown badges and the description, with
 `data-field="name"` and the badges `recommended` ("Recommended"),
 `non-commercial` ("Non-commercial", every size listed has licence kind
 non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true
-and the model was not trained here), `trained-by-user` ("Trained by you", when
-`trained_by_user` is true; its size row reads "Trained on the server · 1.2 MB"
+and the model was not trained here), `trained-by-user` ("Your classifier", when
+`trained_by_user` is true; its size row reads "Saved on the server · 1.2 MB"
 with no Download or Delete, and the pane's button is "Delete" with the dialog of
 the Trained models list),
 `memory-marker` ("Needs more memory than the server has", every size

@@ -116,6 +116,8 @@
       byId('classifiers-details-view-model').href = webui.checkpointParts.paneHash('classify', modelId);
       renderFacts(current.details);
       webui.setTextIfChanged(byId('classifiers-details-own-input'), webui.classifierNetwork.inputText(current.details));
+      byId('classifiers-details-legacy').hidden = !current.details.is_legacy_input;
+      byId('classifiers-details-example-box').hidden = Boolean(current.details.is_legacy_input);
       byId('classifiers-details-no-epochs').hidden = (current.details.epochs || []).length > 0;
       epochPanel.reset();
       renderEpochs();

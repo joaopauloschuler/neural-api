@@ -3648,7 +3648,8 @@
                 <li><code>categories.json</code> lists the class names in the order of the scores.</li>
                 <li><code>training.json</code> tells how the model was trained.</li>
               </ul>
-              <details class="advanced">
+              <p id="classifiers-details-legacy" hidden>There is no Pascal example for this model. An older version of this program trained it, and Classify prepares pictures for it in another way.</p>
+              <details class="advanced" id="classifiers-details-example-box">
                 <summary>Pascal example</summary>
                 <p>To compile it, use the options <code>-Mobjfpc -Sh</code> and add two folders to the unit path: <code>neural</code> of neural-api and <code>components/lazutils</code> of Lazarus.</p>
                 <div class="code-block">
@@ -4076,7 +4077,7 @@ end.</code></pre>
             <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
             <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
             <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
-            <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
+            <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Your classifier</span>
             <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than the server has</span>
           </p>
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
@@ -4552,7 +4553,7 @@ end.</code></pre>
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="confirm-dialog-title"></h2>
+        <h2 class="modal-title h5 text-break" id="confirm-dialog-title"></h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body" id="confirm-dialog-text"></div>
@@ -4814,7 +4815,7 @@ end.</code></pre>
         <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
         <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
-        <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
+        <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Your classifier</span>
         <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than the server has</span>
       </span>
       <span class="checkpoint-row-task" data-field="task"></span>

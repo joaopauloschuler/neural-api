@@ -3821,6 +3821,7 @@ training job:
 | `classifier` | `{id, name}` of the model |
 | `epoch_count` | The epochs behind the model, with those of a model it continued |
 | `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
+| `is_legacy_input` (optional) | True for an older record with a 64 x 64 input: Classify shrinks the long side of a picture before it stretches it, and may average a centre crop |
 | `dataset` (optional) | `{id, name}` |
 | `best_epoch` (optional) | The epoch of the saved network |
 | `settings`, `network`, `start_from`, `reused_from` (optional) | As in the job's result. Check the type of each setting |

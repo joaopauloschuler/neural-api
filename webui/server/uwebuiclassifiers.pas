@@ -2370,6 +2370,7 @@ begin
       Facts.HeldOutCounted, 'held_out_pictures', Facts.HeldOutPictures,
       'input_width', Facts.InputWidth, 'input_height', Facts.InputHeight]);
     Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+    if Facts.IsLegacyInput then Result.Add('is_legacy_input', true);
     if Facts.DatasetName <> '' then
       Result.Add('dataset', TJSONObject.Create(['id', Facts.DatasetId, 'name',
         Facts.DatasetName]));

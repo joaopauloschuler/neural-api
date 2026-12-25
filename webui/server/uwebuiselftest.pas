@@ -25519,6 +25519,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check(Legacy.IsLegacyInput and (Legacy.InputWidth = 64) and
           (Legacy.InputHeight = 64) and Legacy.HasFlip and (Legacy.CropSize = 8),
           'classify: a legacy record keeps its square input and centre crop');
+        Check(Pos('"is_legacy_input":true', StringReplace(Server.Call('GET',
+          '/api/classifier-training/' + LateId, ''), ' ', '', [rfReplaceAll])) > 0,
+          'classify: the training details tell of a legacy input');
         LateClassifier := TWebUIImageClassifier.Create(Folder, Default(TWebUIOpenCLChoice));
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
           ''));
