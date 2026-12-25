@@ -1,8 +1,8 @@
 /*
- * sound-file.js -- a sound file read in the page, shared by Transcribe and
- * Chat (webui.soundFile): decoded and resampled to 16 kHz, its channels
- * averaged, and written as the 16-bit mono WAV that POST /api/uploads/audio
- * takes. See docs/CLIENT.md "Sound file".
+ * sound-file.js -- a sound file read in the page, shared by Transcribe, Chat and
+ * Check a Sound (webui.soundFile): decoded and written as the 16-bit WAV that
+ * POST /api/uploads/audio takes; for Transcribe and Chat at 16 kHz, its channels
+ * averaged. See docs/CLIENT.md "Sound file".
  */
 (function () {
   'use strict';
@@ -15,14 +15,68 @@
   // A larger file is refused before it is decoded (the decode holds it all in memory).
   var FILE_BYTES_MAX = 1024 * 1024 * 1024;
 
-  // Decodes a sound file to 16 kHz floats (decodeAudioData resamples to its context's rate);
-  // a file above FILE_BYTES_MAX gives {isFileTooLarge: true} without being read.
-  function decode(file) {
+  // A file whose header the browser does not read in this time is decoded without its length.
+  var HEADER_WAIT_MS = 5000;
+  // Where the sample rate of a WAV or FLAC file is looked for.
+  var HEADER_BYTES = 64 * 1024;
+
+  // Decodes a sound file to floats at sampleRate, default 16 kHz (decodeAudioData resamples to its context's
+  // rate); a file above FILE_BYTES_MAX gives {isFileTooLarge: true} without being read.
+  function decode(file, sampleRate) {
     if (file.size > FILE_BYTES_MAX) {
       return Promise.resolve({ isFileTooLarge: true });
     }
     return file.arrayBuffer().then(function (bytes) {
-      return new window.OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(bytes);
+      return new window.OfflineAudioContext(1, 1, sampleRate || SAMPLE_RATE).decodeAudioData(bytes);
+    });
+  }
+
+  // A promise of the length the file's header tells, without decoding the sound; NaN when it tells none.
+  function headerSeconds(file) {
+    var url = window.URL.createObjectURL(file);
+    var audio = new window.Audio();
+    return new Promise(function (resolve) {
+      audio.addEventListener('loadedmetadata', function () {
+        resolve(Number.isFinite(audio.duration) ? audio.duration : NaN);
+      });
+      audio.addEventListener('error', function () {
+        resolve(NaN);
+      });
+      window.setTimeout(resolve, HEADER_WAIT_MS, NaN);
+      audio.preload = 'metadata';
+      audio.src = url;
+    }).finally(function () {
+      audio.removeAttribute('src');
+      audio.load();
+      window.URL.revokeObjectURL(url);
+    });
+  }
+
+  // A promise of the samples per second in the header of a WAV or FLAC file; 0 for another file.
+  function headerRate(file) {
+    return file.slice(0, HEADER_BYTES).arrayBuffer().then(function (bytes) {
+      var view = new DataView(bytes);
+      function hasAscii(bytePos, text) {
+        return Array.from(text).every(function (character, charPos) {
+          return view.getUint8(bytePos + charPos) === character.charCodeAt(0);
+        });
+      }
+      if (bytes.byteLength < WAV_HEADER_BYTES) {
+        return 0;
+      }
+      if (hasAscii(0, 'fLaC')) {
+        return view.getUint32(18) >>> 12; // STREAMINFO, always the first block
+      }
+      if (hasAscii(8, 'WAVE')) {
+        for (var chunkPos = 12; chunkPos + 16 <= bytes.byteLength;) {
+          if (hasAscii(chunkPos, 'fmt ')) {
+            return view.getUint32(chunkPos + 12, true);
+          }
+          var chunkBytes = view.getUint32(chunkPos + 4, true);
+          chunkPos += 8 + chunkBytes + chunkBytes % 2;
+        }
+      }
+      return 0;
     });
   }
 
@@ -58,9 +112,11 @@
     };
   }
 
-  // A mono 16-bit PCM WAV file of 16 kHz samples, with the 44-byte header the server reads.
-  function wavBlob(samples) {
-    var dataBytes = samples.length * 2;
+  // A 16-bit PCM WAV file with the 44-byte header the server reads. channels: one Float32Array each, of equal
+  // length; gain multiplies every sample.
+  function wavFile(channels, sampleRate, gain) {
+    var frameBytes = channels.length * 2;
+    var dataBytes = channels[0].length * frameBytes;
     var buffer = new ArrayBuffer(WAV_HEADER_BYTES + dataBytes);
     var view = new DataView(buffer);
     function writeAscii(bytePos, text) {
@@ -74,18 +130,25 @@
     writeAscii(12, 'fmt ');
     view.setUint32(16, 16, true);
     view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, SAMPLE_RATE, true);
-    view.setUint32(28, SAMPLE_RATE * 2, true);
-    view.setUint16(32, 2, true);
+    view.setUint16(22, channels.length, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * frameBytes, true);
+    view.setUint16(32, frameBytes, true);
     view.setUint16(34, 16, true);
     writeAscii(36, 'data');
     view.setUint32(40, dataBytes, true);
-    for (var samplePos = 0; samplePos < samples.length; samplePos += 1) {
-      var sample = Math.max(-1, Math.min(1, samples[samplePos]));
-      view.setInt16(WAV_HEADER_BYTES + samplePos * 2, Math.round(sample * 32767), true);
-    }
+    channels.forEach(function (samples, channelPos) {
+      for (var samplePos = 0; samplePos < samples.length; samplePos += 1) {
+        var sample = Math.max(-1, Math.min(1, samples[samplePos] * gain));
+        view.setInt16(WAV_HEADER_BYTES + samplePos * frameBytes + channelPos * 2, Math.round(sample * 32767), true);
+      }
+    });
     return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  // The WAV file of Transcribe and Chat: mono 16 kHz samples.
+  function wavBlob(samples) {
+    return wavFile([samples], SAMPLE_RATE, 1);
   }
 
   // "12:05", rounded up, so a length the limit refuses never reads as the limit.
@@ -98,6 +161,9 @@
     SHORTEST_SECONDS: SHORTEST_SECONDS,
     SAMPLE_RATE: SAMPLE_RATE,
     decode: decode,
+    headerSeconds: headerSeconds,
+    headerRate: headerRate,
+    wavFile: wavFile,
     soundFields: soundFields,
     wavBlob: wavBlob,
     lengthText: lengthText,

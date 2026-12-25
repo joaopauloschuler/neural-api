@@ -78,6 +78,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
   of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
+- **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
+  it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
+  spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
+  change the sound.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
   BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut
@@ -205,8 +209,8 @@ Ctrl+C ends it at once.
 2. Choose a task on Home. Or choose, drop or paste a file there, then pick a
    tool for it: its screen opens with the file and waits for you to start. Enlarge
    video and Cut Out video send the video to the server when they open.
-3. If the task needs a model, press Download once. Synth Music, Synth Sound
-   and Image Enlarge need no model download.
+3. If the task needs a model, press Download once. Synth Music, Synth Sound,
+   Check a Sound and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice

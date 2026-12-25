@@ -800,8 +800,8 @@ h4[tabindex="-1"]:focus {
   }
 }
 
-/* Tighter links below 1200 px, so that all of them fit in two rows. */
-@media (min-width: 992px) and (max-width: 1199.98px) {
+/* Tighter links below 1400 px, so that they take fewer rows. */
+@media (min-width: 992px) and (max-width: 1399.98px) {
   .app-nav {
     gap: 0.125rem;
     padding: 0.5rem;
@@ -3014,6 +3014,24 @@ button.transcript-cue .transcript-cue-time {
 
 .picture-result {
   margin: 0;
+}
+
+/* ---------- Check a Sound ---------- */
+
+.sound-check-figures {
+  margin: 0.75rem 0;
+  padding-inline-start: 1.25rem;
+}
+
+/* Its small letters are readable only at full size. */
+.sound-check-picture {
+  overflow-x: auto;
+  border-radius: 0.5rem;
+}
+
+.sound-check-picture img {
+  display: block;
+  max-width: none;
 }
 
 /* ---------- Describe Pictures ---------- */

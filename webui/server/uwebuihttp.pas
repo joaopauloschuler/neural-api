@@ -63,14 +63,15 @@ const
   // stack, so JSON from a client or the hub nests at most this deep.
   csWebUIMaxJSONDepth = csMaxJSONDepth;
   // Sent with every response: no framing, no type sniffing, no referrer, and
-  // scripts, styles, images, media and requests from this server only.
+  // scripts, styles, images, media and requests from this server only; media also
+  // from "blob:", a file the user chose in the page (Check a Sound plays it).
   csWebUISecurityHeaders: array[0..3, 0..1] of string = (
     ('X-Frame-Options', 'DENY'),
     ('X-Content-Type-Options', 'nosniff'),
     ('Referrer-Policy', 'no-referrer'),
     ('Content-Security-Policy', 'default-src ''self''; script-src ''self'';' +
       ' style-src ''self'' ''unsafe-inline''; img-src ''self'' data:;' +
-      ' media-src ''self''; connect-src ''self''; frame-ancestors ''none'''));
+      ' media-src ''self'' blob:; connect-src ''self''; frame-ancestors ''none'''));
   // The 500 sentence of a request that raised; the details go to stdout.
   csWebUIInternalErrorText = 'The program could not do this. Try again; if it' +
     ' keeps failing, restart the program.';

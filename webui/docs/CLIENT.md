@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -39,6 +39,7 @@ folder.
 - [Erase](#erase)
 - [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
+- [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
@@ -193,7 +194,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>` and `#transcribe/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>` and `#sound-check/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -404,7 +405,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe and Check a Sound screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -1659,6 +1660,33 @@ a refused one, and `#transcribe-record-note` says why.
 From 5 seconds on, `cancelRecording` asks before it discards a running
 recording; one that ends during the question is kept, even after Discard.
 
+## Check a Sound
+
+Check a Sound (`client/js/sound-check.js`, [`DESIGN.md`](../DESIGN.md)
+"Check a Sound"): a tile on Home, the navigation link "Check" and the screen
+`#sound-check`, on the shared task screen (`task` null, output `kind`
+`sound_check`, `POST /api/sound-check`) with a file choice (prefix
+`sound-check`, `uploadPath` `/api/uploads/audio`, no paste) and the shared
+[`webui.soundFile`](#sound-file-clientjssound-filejs).
+
+`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
+and one longer than 10 minutes by `headerSeconds`, before the decode; a file
+whose header tells no length is refused after the decode. It decodes a WAV or
+FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
+48,000 Hz, since resampling would round off the flat tops of a clipped sound.
+A sound with a sample above full scale is turned down to fit 16 bits; the
+request says by how much (`level_db`). The item keeps only the WAV to send.
+More than two channels, less than a tenth of a second and more than 40 dB above
+full scale are refused too. The limits are constants of the script: no route
+reports them. `#sound-check-player` plays the chosen file itself through an
+object URL (CSP `media-src blob:`) and pauses when the user leaves the screen.
+
+`loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
+the output's `info`; a figure that is null is left out, except a loudness that could not be
+measured. The rows are `tpl-transcript-row` with the figures as the preview.
+The result is a picture, but not one of the picture screens: it has no Enlarge,
+Edit or Ask in Chat, and Home and Results show the tool's icon.
+
 ## Datasets
 
 On `#datasets`, `client/js/datasets.js` combines the [catalogue](API.md#dataset-catalogue),
@@ -1923,7 +1951,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe and Check a Sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2169,15 +2197,20 @@ Loaded before `speak.js` and `transcribe.js`. `webui.subtitleCues` serves both:
 
 ## Sound file (`client/js/sound-file.js`)
 
-Loaded before `chat.js` and `transcribe.js`. `webui.soundFile` reads a sound
-in the page for both: `decode(file)` (a file above `FILE_BYTES_MAX`, 1 GB,
+Loaded before `chat.js`, `transcribe.js` and `sound-check.js`. `webui.soundFile` reads a sound
+in the page for the three: `decode(file, sampleRate)` (a file above `FILE_BYTES_MAX`, 1 GB,
 gives `{isFileTooLarge: true}` unread; else `decodeAudioData` of an
-`OfflineAudioContext` at 16,000 Hz, which resamples while it decodes),
+`OfflineAudioContext` at `sampleRate`, default 16,000 Hz, which resamples while it decodes),
 `soundFields(decoded, secondsMax)` (`{isFileTooLarge, seconds, samples}`;
 `samples` is the per-sample average of all channels as a `Float32Array`, null
 above `secondsMax` or for a file too large; `secondsMax` null = no limit
-known), `wavBlob(samples)` (clamped to -1..1, times 32767, a 16-bit mono PCM
-WAV with the 44-byte header), `lengthText(seconds)` ("0:31", rounded up so a
+known), `wavFile(channels, sampleRate, gain)` (each sample times `gain`, clamped to
+-1..1, times 32767: a 16-bit PCM WAV with the 44-byte header), `wavBlob(samples)`
+(the same for the 16 kHz mono samples of Transcribe and Chat),
+`headerSeconds(file)` (a promise of the length that an `<audio>` element reads
+from the header, without decoding; NaN when it tells none within 5 s),
+`headerRate(file)` (a promise of the samples per second in the header of a WAV or
+FLAC file, 0 for another file), `lengthText(seconds)` ("0:31", rounded up so a
 refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and

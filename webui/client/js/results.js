@@ -28,7 +28,8 @@
     detect: { name: 'Find Objects', icon: 'detect' },
     erase: { name: 'Erase', icon: 'erase' },
     describe: { name: 'Describe Pictures', icon: 'describe' },
-    transcript: { name: 'Transcribe', icon: 'microphone' }
+    transcript: { name: 'Transcribe', icon: 'microphone' },
+    sound_check: { name: 'Check a Sound', icon: 'sound-check' }
   };
 
   var screen = byId('screen-results');

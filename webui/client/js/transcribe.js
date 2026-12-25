@@ -629,7 +629,7 @@
     onChange: function () {
       taskScreen.validate();
     },
-    // The length comes from a decode: the page's CSP lets no media element open a chosen file.
+    // The length comes from a decode, which also tells whether the browser reads the file.
     readRow: async function (row) {
       var decoded = await decodeForList(row.file);
       row.isFileTooLarge = decoded.isFileTooLarge === true;

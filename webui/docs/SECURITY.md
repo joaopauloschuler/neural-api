@@ -132,11 +132,14 @@ Every response, refusals included, carries `csWebUISecurityHeaders`
 | `X-Frame-Options` | `DENY` |
 | `X-Content-Type-Options` | `nosniff` |
 | `Referrer-Policy` | `no-referrer` |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'` |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'` |
 
 `'unsafe-inline'` styles are needed for the `style="width: ..."` of the
 progress bars that `webui.setProgress` sets; `data:` images for Bootstrap's
-icons in its CSS (select arrows, check marks, close buttons). No header
+icons in its CSS (select arrows, check marks, close buttons); `blob:` media
+for the file the user chose on Check a Sound, which the page plays and reads
+the length of before any upload. Only a script of the page can make such an
+address. No header
 restricts the microphone, which Transcribe records from after the browser asks
 the user; browsers offer it only to secure pages (HTTPS, or `127.0.0.1` and
 `localhost`). A request that
