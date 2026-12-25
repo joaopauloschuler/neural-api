@@ -255,6 +255,9 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    - **Continue a trained model** reuses its network and saved weights.
      Select a model with the same input width and height and the same
      class names in the same order, then choose **Next: train**.
+   - **Reuse a trained model for other classes** starts with what a model of
+     the same input size learned and trains it on this dataset's classes.
+     This can help when you have few pictures.
 5. Check the model name and settings. Leave **Batch size** blank to use 64
    or the number of training pictures, whichever is smaller. For two classes
    with two pictures each, WebUI holds out one picture per class and sets

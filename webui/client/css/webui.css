@@ -5033,6 +5033,11 @@ button.transcript-cue .transcript-cue-time {
   max-width: 40rem;
 }
 
+/* Three cards in a row. */
+#classifiers-train-start-card .classifiers-choice-cards {
+  max-width: none;
+}
+
 .classifiers-choice-card {
   display: grid;
   grid-template-columns: auto 1fr;

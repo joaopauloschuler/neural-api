@@ -1838,10 +1838,12 @@ with a rename or removal in progress stays visible through live updates.
 | --- | --- |
 | `new` | Choose a ready image dataset with one known resolution. The link to add or download one opens `#datasets/image`. |
 | `start/<dataset id>[/<model id>]` | Choose a starting point in step 1. `onStartChange()` updates the model id in this history entry. |
+| `start/<dataset id>/reuse/<model id>` | The same with **Reuse a trained model for other classes** chosen. |
 | `network/<dataset id>` | Choose the network for fresh training in step 2. |
 | `train/<dataset id>/fresh` | Train the chosen network from scratch. Older links ending at the dataset id also open fresh training. |
 | `continue/<model id>` | Train more checks the model and replaces this shortcut with the full address below. |
 | `train/<dataset id>/continue/<model id>` | Continue this model on this dataset after checking compatibility. |
+| `train/<dataset id>/reuse/<model id>` | Train this dataset's classes with the model's layers. |
 | `train/<dataset id>/<job id>` | Show the training. Activity uses this address too. |
 | `classify[/<model id>]` | Classify a picture. |
 | `details/<model id>` | Show the training details of a saved model. |
@@ -1889,16 +1891,17 @@ Train more cannot change a fresh run.
 
 | Part | Does |
 | --- | --- |
-| Starting point | `prepareStart` asks `GET /api/classifier-training?dataset=<id>` for compatible models with room for more epochs. Start from scratch opens Network. Continue a trained model opens Train directly. A missing selection blocks Next until the user chooses another model or starts from scratch. |
+| Starting point | `prepareStart` asks `GET /api/classifier-training?dataset=<id>` for compatible models with room for more epochs. Its `reuse_points` fill the list of **Reuse a trained model for other classes**; `modelCards` holds what differs between the two cards. Start from scratch opens Network. The two others open Train directly. A missing selection blocks Next until the user chooses another model or starts from scratch. |
 | Train more | `loadContinuation(modelId, datasetId)` asks `GET /api/classifier-training?start_from=<id>` for compatible datasets. The shortcut takes the first match, preferring the original. A route naming a dataset adds `&dataset=<id>` and checks that exact dataset. |
 | Continued training | A missing or incompatible choice blocks training. Only a matching `resize_dataset` lets the page suggest transforming the selected or original dataset to the model's dimensions. Choosing another compatible dataset keeps the model id. The form names the saved epoch, shows More epochs and checks `more_epochs_max`. |
+| Reused layers | `loadReused(modelId)` asks `GET /api/classifier-training?reuse_from=<id>` and `view.reused` holds the model. The form is that of a fresh training without the network link. Another picture size offers the transform to the model's size. |
 | Automatic defaults | `reducedDefault` caps the server's default `batch_size` at the sum of `categories[].training` and the default `epochs` for continued training at `start_from.more_epochs_max`. The form shows a reduced default in the placeholder and explains it in the help text. Entered and restored numbers still go through `startReason`. **Back to the defaults** clears the number boxes. |
-| Submission | For empty number boxes, `requestBody` sends only defaults that the form reduced. Fresh runs use `networkRequest` with the checked dimensions. Continued runs send `start_from` and the dataset id, leaving the dimensions to the model. |
+| Submission | For empty number boxes, `requestBody` sends only defaults that the form reduced. Fresh runs use `networkRequest` with the checked dimensions. Continued runs send `start_from` and the dataset id, leaving the dimensions to the model; runs with reused layers send `reuse_from` instead. |
 | Reopen step 3 | `resultForm(job)` prefers the original entries in `sentForms[job.id]`. On server restart the page keeps the displayed job and its entries in `view.lastJob` and `view.lastForm`, then clears `sentForms` because job ids repeat. After a reload it uses `result.settings` and `result.name`, including the actual batch size. Server defaults stay blank and momentum 0 stays 0. Both actions reuse available entries on the same dataset. |
-| Train from scratch | `renderWhere` disables the button and explains why if `result.network`, `input_width`, `input_height` or the form settings are missing. `openResultForm` waits for `takeNetwork(job.result, isCurrent)` and opens the fresh route with new weights, even for a continued run. |
+| Train from scratch | `renderWhere` disables the button and explains why if `result.network`, `input_width`, `input_height` or the form settings are missing. `openResultForm` waits for `takeNetwork(job.result, isCurrent)` and opens the fresh route with new weights, even for a continued run or one with reused layers. |
 | Train more on a result | `renderWhere` shows this action only for a saved `result.classifier.id`, including after Stop. `openResultForm` passes that id to `trainMore` for the compatibility check above. The next run uses the saved weights of this run’s best epoch. |
 | Result | `result.start_from` names the model in the settings line. The epoch panel marks the first new epoch "(continued here)", `#classifiers-train-continued-note` identifies the earlier epochs and `renderChart` draws a dashed line between them. The Training runs list counts only new epochs, except in the settings line of a run that has not started ("8 epochs in total"). When `result.classifier.id` exists, `renderWhere` links to that model in Classify and Models. |
-| Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
+| Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); "reused the layers of \"X\"" for `reused_from`; absent fields give nothing |
 
 Each image import dialog creates its own `client/js/classifiers-hub.js` controller
 through `webui.createClassifierHub(form, dialog)`. The form shares the folder

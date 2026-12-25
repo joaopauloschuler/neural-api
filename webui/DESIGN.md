@@ -1939,8 +1939,8 @@ Live updates keep rows with keyboard focus, a rename or a pending removal.
 | `#classifiers-models` | “Open Models” opens `#checkpoints/classify`. Each model name links to its pane. |
 
 **The step row** (`#classifiers-steps`) shows “1 Dataset · 2 Network · 3 Train”.
-The current step has `aria-current="step"`. When the user continues a model,
-the Network step has a dashed circle and explains that training uses the
+The current step has `aria-current="step"`. When the user continues a model or
+reuses its layers, the Network step has a dashed circle and explains that training uses the
 model’s network.
 
 **Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets
@@ -1950,8 +1950,12 @@ state of `#classifiers-train`). “Change the dataset” returns to the picker.
 - “Start from scratch” offers “Next: network” to choose or build a network.
 - “Continue a trained model” offers models with matching input dimensions,
   identical class names in the same order and room for more epochs. “Next: train” skips Network.
-  The page explains when no compatible model exists. If the selected model
-  disappears, choose another or start from scratch.
+- “Reuse a trained model for other classes” (`#classifiers-train-start-reuse`)
+  offers models with matching input dimensions, whatever their classes, and
+  also skips Network.
+
+The page explains when no compatible model exists. If the selected model
+disappears, choose another or start from scratch.
 
 **Step 2 “Network”** (`#classifiers-network`, `classifiers-network.js`) loads
 the dataset and the available layer kinds. If either is unavailable, the
@@ -1999,7 +2003,7 @@ from `GET /api/classifier-training` and the training picture count from
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
 | `unusable` | `#classifiers-train-unavailable` explains a missing or unfinished dataset, a missing or incompatible model, unavailable settings or an unknown run. The page rejects a job for another dataset or task. “Back to classifiers” returns to the lists. |
-| `ready` | `#classifiers-train-network` names the network for fresh training or the model and saved epoch for continuation. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
+| `ready` | `#classifiers-train-network` names the network for fresh training, the model and saved epoch for continuation, or the model whose layers are reused. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
@@ -2021,6 +2025,11 @@ leaves the original unchanged. The form shows the following details.
   may lose a little accuracy.
 - When two or more datasets match, “Dataset with matching resolution and
   classes” opens Train with the same model and the selected dataset.
+
+**Reusing a trained model.** The form is that of a fresh training without
+“Change the network”. `#classifiers-train-start-note` says “All layers are
+trained further. The class layer starts from new weights.” When only the
+picture size differs, the page offers to transform a copy to the model’s size.
 
 The form. An empty box uses the default, shown in grey as its placeholder
 ("An empty box uses the default, shown in grey."):
@@ -2069,7 +2078,7 @@ Start sends `POST /api/classifier-training` with entered values and any reduced
 defaults for empty boxes. The page sends momentum only when enabled. Fresh runs
 include `input_width` and `input_height` after another network check.
 “My own” adds `layers`. Continued training sends `start_from` and keeps
-the model's network and input dimensions. The page shows any network refusal like other refusals.
+the model's network and input dimensions; reused layers send `reuse_from`. The page shows any network refusal like other refusals.
 If the form is still open when training starts, the page replaces the address
 with `#classifiers/train/<dataset id>/<job id>` and focuses Stop. A reload
 shows the same training. A user who left the form meanwhile
@@ -2159,7 +2168,8 @@ dataset, status, progress and best held-out accuracy. The settings line under
 the model name reads “your own network of 6 layers · Adam, learning rate
 0.001 · 5 epochs, batch 32 · flip on”, then “grey copies on” and “random
 colour change 0.1” when used. A continued run’s line begins
-“continued from "Shapes" after its epoch 6”. Before a run starts, its line
+“continued from "Shapes" after its epoch 6”, one with reused layers “reuses
+the layers of "Shapes"”. Before a run starts, its line
 gives the epoch count without optimizer, batch and flip; a continued run’s
 line then gives no network and counts the starting model’s epochs too: “8
 epochs in total”. Below 768 px each row stacks its fields and actions. Image
@@ -2222,7 +2232,8 @@ the training record of one saved model, from top to bottom:
   learning rate or time reads “not recorded”. Without recorded epochs: “This
   model has no record of its epochs.”
 - “Settings”: the setting rows of Compare runs, then input size, network and
-  starting point. A missing value reads “not recorded”, but a record from
+  starting point (“the layers of "Shapes"” for reused layers; a model continued
+  from such a one adds “First starting point”). A missing value reads “not recorded”, but a record from
   before the grey and colour settings reads “on” and “0”, as it was trained.
 - “Trainings in this model”, only for a continued model: one row per training
   with its epochs, dataset and settings.

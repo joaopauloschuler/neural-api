@@ -1266,6 +1266,10 @@ window.webui.createImageDatasetForm = function (dialog) {
       return { mode: 'continue', modelId: modelId };
     }
     if (datasetId) {
+      modelId = routeId(subPath, START_ROUTE, 3);
+      if (subPath.length === 4 && subPath[2] === 'reuse' && modelId) {
+        return { mode: 'start', datasetId: datasetId, modelId: modelId, isReuse: true };
+      }
       modelId = routeId(subPath, START_ROUTE, 2);
       return subPath.length === 2 || (subPath.length === 3 && modelId)
         ? { mode: 'start', datasetId: datasetId, modelId: modelId } : null;
@@ -1282,8 +1286,8 @@ window.webui.createImageDatasetForm = function (dialog) {
       return { mode: 'job', datasetId: datasetId, jobId: subPath[2] };
     }
     modelId = routeId(subPath, TRAIN_ROUTE, 3);
-    return subPath.length === 4 && subPath[2] === 'continue' && modelId
-      ? { mode: 'continue', datasetId: datasetId, modelId: modelId } : null;
+    return subPath.length === 4 && (subPath[2] === 'continue' || subPath[2] === 'reuse') && modelId
+      ? { mode: subPath[2], datasetId: datasetId, modelId: modelId } : null;
   }
 
   function routeView(subPath, training) {
@@ -1386,14 +1390,15 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
   }
 
-  function startHash(datasetId, modelId) {
+  // isReuse: the model gives its layers; otherwise its training continues.
+  function startHash(datasetId, modelId, isReuse) {
     return '#classifiers/' + START_ROUTE + '/' + encodeURIComponent(datasetId) +
-      (modelId ? '/' + encodeURIComponent(modelId) : '');
+      (modelId ? (isReuse ? '/reuse/' : '/') + encodeURIComponent(modelId) : '');
   }
 
-  function trainHash(datasetId, modelId) {
+  function trainHash(datasetId, modelId, isReuse) {
     return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId) +
-      (modelId ? '/continue/' + encodeURIComponent(modelId) : '/fresh');
+      (modelId ? (isReuse ? '/reuse/' : '/continue/') + encodeURIComponent(modelId) : '/fresh');
   }
 
   function networkHash(datasetId) {

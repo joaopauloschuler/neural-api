@@ -3359,13 +3359,16 @@
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">Start from scratch</span><span class="classifiers-choice-text">Choose or build a new network</span></label>
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">Continue a trained model</span><span class="classifiers-choice-text">Keep its network and train a copy</span></label>
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-reuse" value="reuse" aria-describedby="classifiers-train-start-reuse-reason">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span class="classifiers-choice-name">Reuse a trained model for other classes</span><span class="classifiers-choice-text">Keep what its layers learned, train them on your classes</span></label>
               </div>
               <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
+              <div class="disabled-reason" id="classifiers-train-start-reuse-reason"></div>
               <a id="classifiers-start-transform" hidden>Transform a copy</a>
               <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
                 <label class="form-label" for="classifiers-train-start-select">Trained model</label>
                 <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
-                <div class="form-text" id="classifiers-train-start-help">These models match the dataset's width, height and class names in the same order.</div>
+                <div class="form-text" id="classifiers-train-start-help"></div>
               </div>
             </fieldset>
             <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-start-next" aria-describedby="classifiers-start-next-reason"></button>
@@ -3380,7 +3383,7 @@
               <label class="form-label" for="classifiers-train-start-dataset">Dataset with matching resolution and classes</label>
               <select class="form-select" id="classifiers-train-start-dataset"></select>
             </div>
-            <p class="result-note mb-3" id="classifiers-train-start-optimizer" hidden></p>
+            <p class="result-note mb-3" id="classifiers-train-start-note" hidden></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
               <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
