@@ -1972,6 +1972,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Table from texts: each row takes one of the engine's saved conversation slots, so after a table of more than about
       4 texts the next Chat reply reads its whole history again. `TChatEngine` (`neural/neuralchatengine.pas`) needs an
       option that keeps a reply out of the slots. Read in the code.
+- [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
+      the CSV file; the hint of the type "Number" is not linked to its field for screen readers; when the server no
+      longer has a table at the end of its run (404), the visible rows cannot be saved.
+- [ ] The navigation bar takes three rows from 1200 to about 1235 px width with no task running (`webui/client/css/webui.css`).
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
