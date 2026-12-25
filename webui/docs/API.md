@@ -2172,7 +2172,8 @@ part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
 to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
 that is not digital silence picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
-uses it. A job with a `recording` and no `language` first looks for the earliest
+uses it. When that part is left out (below) or gives no text, the next part picks the
+language again, until a part has text. A job with a `recording` and no `language` first looks for the earliest
 stored transcript of the same `recording.id` that has text, and takes its language
 instead (`FindRecordingLanguage`), so that all sections get one language; jobs run in
 order, so the page need not wait between sections. The decoder then starts from `<|startoftranscript|><|lang|>
@@ -2266,7 +2267,7 @@ the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language, and when no
-language was asked for or found because every part was digital silence); both are
+language was asked for and no part gave text); both are
 the spoken language, also for a translation. `settings.task` is `transcribe` or
 `translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),

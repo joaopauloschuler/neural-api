@@ -1982,10 +1982,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
-- [ ] Image, same seed: `TStringList` sorts on the HTTP threads draw from the
-      global `RandSeed`, so a request during the steps can change the step noise
-      of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
-      code. `OnAncestralNoise` with a private generator would avoid it.
+- [ ] Music, same seed: `TMusicGenSession.GenerateCodes` seeds the global `RandSeed`
+      and `TNNetSamplerWeightedTopK` draws each token from the global `Random`.
+      `TStringList.Sort` on the HTTP threads draws from it too, so a request during
+      the steps can give another clip. Read in the code. Fix: a private generator in
+      the sampler. The samplers Image offers add no step noise.
 - [ ] Erase runs on the CPU only, but a change of the graphics card settings
       loads its net again (`webui/server/uwebuierase.pas`).
 - [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s
@@ -2178,10 +2179,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of another owner) can fail halfway. The card then says "Not saved" and offers
       no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
       `neuralcoder/ncagent.pas`). Read in the code.
-- [ ] Transcribe with "Detect": faint noise before the speech picks the language of
-      the whole text, even when that part is then left out (`Generate`,
-      `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:
-      detect again on the next part after a part is left out.
 - [ ] Train: about a quarter of the training pictures always turn grey
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it

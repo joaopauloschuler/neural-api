@@ -15924,8 +15924,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech
-  // and the limit of IsDigitalSilence.
+  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech,
+  // MustForgetWhisperLanguage and the limit of IsDigitalSilence.
   procedure InventedTextChecks();
 
     // The tokens of Text, one letter each, after TrimRepeatedTokens.
@@ -15988,6 +15988,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       not IsWhisperPartWithoutSpeech(0.61, -1) and
       not IsWhisperPartWithoutSpeech(0.59, -0.99),
       'transcribe: a part has no speech only above 0.6 and below -1 together');
+    Check(MustForgetWhisperLanguage(true, true, 'you') and
+      MustForgetWhisperLanguage(true, true, '') and
+      MustForgetWhisperLanguage(true, false, '') and
+      not MustForgetWhisperLanguage(true, false, 'you') and
+      not MustForgetWhisperLanguage(false, true, 'you') and
+      not MustForgetWhisperLanguage(false, true, '') and
+      not MustForgetWhisperLanguage(false, false, '') and
+      not MustForgetWhisperLanguage(false, false, 'you'),
+      'transcribe: only a language just detected from a part that is left out' +
+      ' or has no text is forgotten');
   end;
 
   // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
@@ -16815,10 +16825,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure InventedTextJobChecks();
     var
       OldLimits: TWebUIWhisperLimits;
+      LanguageFacts: string;   // the languages of the last ResultOf
 
       // The counts, the text and the subtitles of a job of 1 second with ModelId;
       // the sound starts with SilentFrames frames of digital silence.
-      function ResultOf(const ModelId: string; SilentFrames: integer = 0): string;
+      function ResultOf(const ModelId: string; SilentFrames: integer = 0;
+        const LanguageJSON: string = 'null'): string;
       const
         csHeaderBytes = 44;
         csFrameBytes = 4;
@@ -16831,9 +16843,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           FillChar(Wav[1 + csHeaderBytes], SilentFrames * csFrameBytes, 0);
         UploadId := UploadIdOf(PostAudio(Wav, 'audio/wav'));
         if not RunTranscribe('{"upload": "' + UploadId + '", "model": "' +
-          ModelId + '"}', 'done') then Exit('failed ' + Phases);
+          ModelId + '", "language": ' + LanguageJSON + '}', 'done') then
+          Exit('failed ' + Phases);
         Item := Server.OutputOfJob();
         ItemInfo := Item.Objects['info'];
+        LanguageFacts := ItemInfo.Find('language').AsJSON + ' ' +
+          ItemInfo.Find('language_name').AsJSON + ' ' +
+          ItemInfo.Find('is_language_detected').AsJSON;
         Result := Format('parts %d, left out %d, repeated %d, cut %d, tokens' +
           ' %d, preview "%s", text "%s", subtitles %s', [
           ItemInfo.Get('part_count', -1), ItemInfo.Get('left_out_part_count', -1),
@@ -16857,10 +16873,25 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('text ""', Answer) = 0) and EndsStr('subtitles yes', Answer),
         'transcribe: the parts after digital silence keep their text: ' + Answer);
       Plain := ResultOf('nospeech-whisper');
+      Answer := ResultOf('multilingual-whisper');
+      Check((Pos('parts 4, left out 0,', Answer) = 1) and
+        (Pos('text ""', Answer) = 0) and
+        (LanguageFacts = '"en" "English" true'), 'transcribe: a multilingual' +
+        ' model detects the language: ' + LanguageFacts + ' ' + Answer);
       OldLimits := WebUIWhisperLimits;
       try
         WebUIWhisperLimits.NoSpeechProbabilityAbove := 0;
         WebUIWhisperLimits.MeanLogProbabilityBelow := 0;
+        Answer := ResultOf('multilingual-whisper');
+        Check((Pos('parts 4, left out 4,', Answer) = 1) and
+          (LanguageFacts = 'null null false'), 'transcribe: no language is' +
+          ' detected when every part is without speech: ' + LanguageFacts +
+          ' ' + Answer);
+        Answer := ResultOf('multilingual-whisper', 0, '"en"');
+        Check((Pos('parts 4, left out 4,', Answer) = 1) and
+          (LanguageFacts = '"en" "English" false'), 'transcribe: a chosen' +
+          ' language stays when every part is without speech: ' +
+          LanguageFacts + ' ' + Answer);
         Answer := ResultOf('nospeech-whisper');
         Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
           ' preview "", text "", subtitles no', 'transcribe: a sound whose' +
@@ -16896,6 +16927,59 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if WeightsFile <> '' then
         CopyFixture(FixtureDir + WeightsFile, Dir + 'model.safetensors')
       else WriteTextFile(Dir + 'model.safetensors', 'not a safetensors file');
+    end;
+
+    // The pico Whisper with the vocabulary size of a multilingual model (its 31 token
+    // rows repeated, so it decodes the same tokens), a no-speech token and English.
+    procedure PutMultilingualWhisper(const Repo: string);
+    const
+      csTokenRows = 'model.decoder.embed_tokens.weight';
+    var
+      Dir, Name: string;
+      Reader: TNNetSafeTensorsReader;
+      Writer: TNNetSafeTensorsWriter;
+      Tensor, Rows: TNNetVolume;
+      Shape: array of Int64;
+      TensorPos, DimPos, ElementPos: integer;
+    begin
+      PutPicoWhisper(Repo, '');
+      Dir := ExtractFilePath(HubLocalPath(Repo, 'config.json'));
+      WriteTextFile(Dir + 'config.json', StringReplace(ReadTextFile(Dir +
+        'config.json'), '"vocab_size": 31', '"vocab_size": ' +
+        IntToStr(csWebUIWhisperMultilingualVocab), []));
+      WriteTextFile(Dir + 'tokenizer.json', StringReplace(StringReplace(
+        ReadTextFile(Dir + 'tokenizer.json'), '[MASK]', '<|nospeech|>',
+        [rfReplaceAll]), '[SEP]', '<|en|>', [rfReplaceAll]));
+      Writer := nil;
+      Tensor := TNNetVolume.Create;
+      Rows := TNNetVolume.Create;
+      Reader := TNNetSafeTensorsReader.Create(FixtureDir + 'tiny_whisper.safetensors');
+      try
+        Writer := TNNetSafeTensorsWriter.Create(Dir + 'model.safetensors');
+        for TensorPos := 0 to Reader.Count - 1 do
+        begin
+          Name := Reader.TensorName(TensorPos);
+          Reader.LoadTensorFlat(Name, Tensor);
+          SetLength(Shape, Reader.DimCount(Name));
+          for DimPos := 0 to High(Shape) do
+            Shape[DimPos] := Reader.DimSize(Name, DimPos);
+          if Name = csTokenRows then
+          begin
+            Shape[0] := csWebUIWhisperMultilingualVocab;
+            Rows.ReSize(Shape[0] * Shape[1], 1, 1);
+            for ElementPos := 0 to Rows.Size - 1 do
+              Rows.FData[ElementPos] := Tensor.FData[ElementPos mod Tensor.Size];
+            Writer.AddTensorFlat(Name, Shape, Rows);
+          end
+          else Writer.AddTensorFlat(Name, Shape, Tensor);
+        end;
+        Writer.SaveToFile();
+      finally
+        Writer.Free;
+        Reader.Free;
+        Rows.Free;
+        Tensor.Free;
+      end;
     end;
 
   begin
@@ -16981,6 +17065,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Body := HubLocalPath('test/nospeech-whisper', 'tokenizer.json');
     WriteTextFile(Body, StringReplace(ReadTextFile(Body), '[MASK]',
       '<|nospeech|>', [rfReplaceAll]));
+    PutMultilingualWhisper('test/multilingual-whisper');
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -17009,6 +17094,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
         ' 3, "sources": [{"repo": "test/nospeech-whisper", "files":' +
         ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "multilingual-whisper", "name": "Multilingual Whisper",' +
+        ' "task": "transcribe", "family": "whisper", "description": "d",' +
+        ' "size_bytes": 3, "sources": [{"repo": "test/multilingual-whisper",' +
+        ' "files": ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
         '{"id": "broken-whisper", "name": "Broken Whisper", "task":' +
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
         ' 3, "sources": [{"repo": "test/broken-whisper", "files": ["config.json",' +
