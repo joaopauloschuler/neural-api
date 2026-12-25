@@ -2326,7 +2326,7 @@ h4[tabindex="-1"]:focus {
   margin-top: 0.75rem;
 }
 
-/* Up to twelve actions: narrower buttons need fewer rows. */
+/* Many actions: narrower buttons need fewer rows. */
 .image-result .result-actions .btn,
 .picture-result .result-actions .btn {
   --bs-btn-padding-x: 0.5rem;

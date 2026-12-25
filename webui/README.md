@@ -132,6 +132,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
+- **Use in…** on such a result opens it in Blur Background, Erase, Find Objects, Colorize or Describe Pictures, where you start the work.
 - **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
   example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
   put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the

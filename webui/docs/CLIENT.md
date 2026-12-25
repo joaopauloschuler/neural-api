@@ -1190,7 +1190,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js`, `erase
 | Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own (Describe Pictures) the list of several pictures, and `webui.fileTargets[prefix]` for a file from Home; the other screens but Classify have both |
 | Optional: `saveFile(output)` | Passed to the task screen |
 | Optional: `focusAfterChoice()` | The control that takes the focus after a choice, or null for the submit button (Erase: "Mark what to erase") |
-| Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows (Erase opens the marking dialog) |
+| Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows and the picture is announced (Erase opens the marking dialog) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background, Find Objects, Erase); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again", Erase's "Erase more"; the others have none) |
 | Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects, Describe Pictures; Blur Background closes "Change blur") |
@@ -1279,6 +1279,12 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 (`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
 `#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server.
+After it `wireResultActions` adds "Use in…" (`#<prefix>-use-in`, a copy of `tpl-use-in`) without the item of
+the screen itself. An item (`data-use-in`: the prefix of its screen) calls
+`webui.fileTargets[prefix].holdOutput(sourceKind, output, name)`, which every screen of `createPictureScreen` but
+Classify has: it refuses as `takeOutput` does while the screen sends or works through several, otherwise it puts the
+result in the drop area, announces the next step and starts no job. An open list of several pictures stays
+(`refuseOutput`). `takeOutput` calls it on a screen with `onOutputChosen`.
 `.createJpegSave(prefix, fileName, background)` wires "Save as JPEG" (`#<prefix>-save-jpeg`,
 `#<prefix>-jpeg-error`) for the picture screens and Image, which call its `show(output)` for each result shown.
 A press makes the file in the browser with `imageChoice.jpegOverBackground` from the output and the background of

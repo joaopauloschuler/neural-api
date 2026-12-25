@@ -27,7 +27,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
@@ -1619,7 +1619,7 @@ Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase
 Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
 (on a card the text button; the other actions are icon buttons), on Erase "Erase more"; a cut-out
 has Enlarge and Edit only. After them the large view, not the cards, has "Ask in
-Chat" and "Classify" (below). Enlarge and Cut out send `{"output": {"kind",
+Chat", "Classify" and "Use in…" (below). Enlarge and Cut out send `{"output": {"kind",
 "id"}}` to their screen and switch to it:
 
 - The target's model is on disk: the job starts at once and shows there (the
@@ -1660,6 +1660,20 @@ blurred result, also while "Change blur" shows the original.
   last. Without a trained classifier it is disabled: "Train a classifier first on the Train
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
   works through several, the page stays and the sentence shows under the buttons.
+
+"Use in…" (`#<prefix>-use-in`, the same prefixes) is a menu after "Classify": Blur Background, Erase,
+Find Objects, Colorize and Describe Pictures, without the result's own screen (Erase has "Erase more"). An
+item opens its screen with the picture in the drop area and starts nothing, also with the model on disk;
+Erase opens its marking dialog, as "Erase more" does. On Blur Background it sends the blurred result, also
+while "Change blur" shows the original.
+
+- Announced: "The image is in the drop area." and the first that applies: why the picture cannot be used,
+  what to do about the missing model, what a field still needs, or "Press Blur background."
+- Items are never disabled: the target says why a picture is too large, and offers the missing model.
+- The target is sending or works through several: the page stays, the sentence of Enlarge and Cut out shows
+  under the buttons and the focus returns to "Use in…".
+- Several pictures are chosen in the target: it opens, keeps its list and says "This image was not added,
+  because 2 images are already chosen. Clear the list first."
 
 "Save as JPEG" (`#<prefix>-save-jpeg`), after "Save image" in the large view, not on the cards,
 saves a smaller file, named as the PNG but ending in `.jpg`; "Save image" stays the PNG. See-through

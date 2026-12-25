@@ -6,7 +6,7 @@
  * whose answer is a list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
  * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase to one of these screens,
- * to Chat or to Classify.
+ * to Chat or to Classify, or put it in the drop area of another screen ("Use in…").
  * See docs/CLIENT.md "Picture screens".
  */
 (function () {
@@ -15,7 +15,7 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button; only Erase's own have "Erase more").
+  // The picture screens by output kind, in the order their actions show on a result (no result has a Colorize, Blur or Find Objects button, only items of "Use in…"; only Erase's own have "Erase more").
   var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' },
     { kind: 'colorize', action: 'colorize' }, { kind: 'blur', action: 'blur' },
     { kind: 'detect', action: 'detect' }, { kind: 'erase', action: 'erase' }];
@@ -137,8 +137,34 @@
     showBlock();
   }
 
+  // "Use in…" after classifyButton, without the item of the result's own screen: puts the result in the drop area
+  // of the pressed item's screen and starts nothing.
+  function addUseInMenu(classifyButton, prefix, sourceKind, outputOf, nameOf) {
+    var dropdown = webui.cloneTemplate('tpl-use-in');
+    var toggle = dropdown.querySelector('[data-bs-toggle="dropdown"]');
+    toggle.id = prefix + '-use-in';
+    dropdown.querySelector('.dropdown-menu').setAttribute('aria-labelledby', toggle.id);
+    dropdown.querySelectorAll('[data-use-in]').forEach(function (item) {
+      var targetPrefix = item.getAttribute('data-use-in');
+      if (targetPrefix === prefix) {
+        item.parentElement.remove();
+        return;
+      }
+      item.addEventListener('click', function () {
+        var output = outputOf();
+        var refusal = output ? webui.fileTargets[targetPrefix].holdOutput(sourceKind, output, nameOf(output)) : '';
+        if (refusal) {
+          // The menu closes over the focused item.
+          toggle.focus();
+          showActionRefusal(toggle, refusal);
+        }
+      });
+    });
+    classifyButton.after(dropdown);
+  }
+
   // The large view's #<prefix>-enlarge and #<prefix>-cutout (#<prefix>-again for its own kind),
-  // #<prefix>-chat and #<prefix>-classify, each when present.
+  // #<prefix>-chat and #<prefix>-classify, each when present; "Use in…" is added after the last.
   function wireResultActions(prefix, sourceKind, outputOf, nameOf) {
     PICTURE_ACTIONS.forEach(function (pictureAction) {
       var button = byId(prefix + '-' + actionName(pictureAction, sourceKind));
@@ -153,6 +179,7 @@
     var classifyButton = byId(prefix + '-classify');
     if (classifyButton) {
       wireClassifyAction(classifyButton, sourceKind, outputOf, nameOf);
+      addUseInMenu(classifyButton, prefix, sourceKind, outputOf, nameOf);
     }
   }
 
@@ -431,20 +458,43 @@
         : 'Download the model first, then press ' + words.submitLabel + '.';
     }
 
+    // Why no result can be taken now, or ''.
+    function outputRefusal() {
+      return taskScreen.isBatchRunning() ? 'Wait until the images are finished, or press Stop.' : busyText();
+    }
+
+    // Opens the screen with a result in its drop area and starts no job; an open list of several pictures stays and
+    // says so. Returns '', or why the result was not taken and the screen did not change.
+    function holdOutput(sourceKind, output, name) {
+      var refusal = outputRefusal();
+      if (refusal) {
+        return refusal;
+      }
+      webui.openScreen(prefix, function () {
+        if (isSeveral()) {
+          several.refuseOutput();
+          return;
+        }
+        choice.chooseOutput(sourceKind, output, name);
+        webui.announce('The image is in the drop area. ' + (choice.reason() || modelStepText() || formProblem() ||
+          'Press ' + words.submitLabel + '.'));
+        if (config.onOutputChosen) {
+          config.onOutputChosen();
+        }
+      });
+      return '';
+    }
+
     // A result sent here: the job starts while the model is on disk; otherwise, and always with config.onOutputChosen,
     // the result waits in the drop area beside the model's download, or for a field to fill. Returns '', or why the
     // result was not taken and the screen did not change.
     function takeOutput(sourceKind, output, name) {
-      var refusal = taskScreen.isBatchRunning() ? 'Wait until the images are finished, or press Stop.' : busyText();
+      if (config.onOutputChosen) {
+        return holdOutput(sourceKind, output, name);
+      }
+      var refusal = outputRefusal();
       if (refusal) {
         return refusal;
-      }
-      if (config.onOutputChosen) {
-        webui.openScreen(prefix, function () {
-          choice.chooseOutput(sourceKind, output, name);
-          config.onOutputChosen();
-        });
-        return '';
       }
       var problem = sourceTooLargeText(output);
       var modelState = webui.checkpoints.availability(config.task).state;
@@ -686,7 +736,8 @@
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
     }
     if (ownPictureAction || config.isFileTarget) {
-      webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
+      webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown,
+        holdOutput: holdOutput };
     }
     return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave,
       modelStepText: modelStepText };

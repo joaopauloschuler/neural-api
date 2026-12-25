@@ -5168,6 +5168,19 @@ end.</code></pre>
   </li>
 </template>
 
+<template id="tpl-use-in">
+  <div class="dropdown">
+    <button type="button" class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Put this picture in another screen"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Use in…</button>
+    <ul class="dropdown-menu">
+      <li><button type="button" class="dropdown-item" data-use-in="blur"><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg> Blur Background</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg> Erase</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg> Colorize</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg> Describe Pictures</button></li>
+    </ul>
+  </div>
+</template>
+
 <template id="tpl-video-card">
   <li class="image-card" data-video-id="">
     <button type="button" class="image-card-open" data-action="open" aria-label="Show this video"><img data-field="thumbnail" alt="" loading="lazy"></button>
