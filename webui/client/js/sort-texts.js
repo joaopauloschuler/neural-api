@@ -1,12 +1,11 @@
 // The Sort Texts screen: a chat model puts each text of a list into one of the user's categories
-// (POST /api/sort-texts). webui.textJob sends the texts, follows the job and keeps the tables; this script has the
+// (POST /api/sort-texts). webui.textJob sends the texts, follows the job and shows the saved tables; this script has the
 // categories, the rows and the CSV file. Texts and names are inserted as text. See docs/CLIENT.md "Sort Texts".
 (function () {
   'use strict';
 
   var webui = window.webui;
   var byId = webui.byId;
-  var count = webui.textList.count;
   var charCount = webui.textList.charCount;
   var csvText = webui.csvFile.quotedText;
 
@@ -37,7 +36,9 @@
       categoryLimits = limits;
       categories.render();
     },
-    draw: drawTable
+    draw: drawTable,
+    csvLines: csvLines,
+    csvName: 'sorted-texts'
   });
   var categories = webui.textJob.createEntries({
     list: categoryList,
@@ -113,13 +114,13 @@
     return Math.floor(Math.round(row.confidence * 10000) / 100);
   }
 
-  function categoryText(row) {
-    return row.category === null ? TOO_LONG_TEXT : job.keptTable.shown().reply.categories[row.category];
+  function categoryText(row, table) {
+    return row.category === null ? TOO_LONG_TEXT : table.categories[row.category];
   }
 
-  function tableRow(row) {
+  function tableRow(row, table) {
     var element = document.createElement('tr');
-    [row.text, categoryText(row), row.confidence === null ? '–' : percentOf(row) + '%'].forEach(function (text) {
+    [row.text, categoryText(row, table), row.confidence === null ? '–' : percentOf(row) + '%'].forEach(function (text) {
       var cell = document.createElement('td');
       cell.textContent = text;
       element.appendChild(cell);
@@ -129,39 +130,38 @@
     return element;
   }
 
-  function drawTable(reply) {
+  function drawTable(table) {
     var body = byId('sort-texts-rows');
-    var unsureCount = reply.rows.filter(isUnsure).length;
+    var unsureCount = table.rows.filter(isUnsure).length;
     byId('sort-texts-unsure-count').textContent = unsureCount.toLocaleString('en-US') + ' of ' +
-      reply.rows.length.toLocaleString('en-US');
-    body.replaceChildren.apply(body, reply.rows.map(tableRow));
+      table.rows.length.toLocaleString('en-US');
+    body.replaceChildren.apply(body, table.rows.map(function (row) {
+      return tableRow(row, table);
+    }));
     body.closest('.classifiers-table-box').scrollTop = 0;
     unsureBox.checked = false;
     filterRows();
     return [
-      (reply.rows.length < reply.text_count ? reply.rows.length.toLocaleString('en-US') + ' of ' : '') +
-        count(reply.text_count, 'text'),
-      reply.model.name, reply.careful ? 'more careful' : ''
+      webui.textJob.countText(table.rows.length, table.text_count),
+      table.model.name, table.careful ? 'more careful' : ''
     ].filter(Boolean).join(' · ');
   }
 
   function filterRows() {
-    var hasUnsure = job.keptTable.shown().reply.rows.some(isUnsure);
+    var hasUnsure = job.keptTable.drawnTable().rows.some(isUnsure);
     byId('sort-texts-rows').classList.toggle('is-unsure-only', unsureBox.checked);
     byId('sort-texts-no-unsure').hidden = !unsureBox.checked || hasUnsure;
   }
 
-  function saveCsv() {
-    webui.csvFile.save(['Text,Category,Confidence (%),Unsure'].concat(job.keptTable.shown().reply.rows.map(function (row) {
-      return [csvText(row.text), csvText(categoryText(row)), row.confidence === null ? '' : percentOf(row),
+  function csvLines(table) {
+    return ['Text,Category,Confidence (%),Unsure'].concat(table.rows.map(function (row) {
+      return [csvText(row.text), csvText(categoryText(row, table)), row.confidence === null ? '' : percentOf(row),
         isUnsure(row) ? 'Yes' : 'No'].join(',');
-    })), 'sorted-texts.csv');
-    job.keptTable.markSaved();
+    }));
   }
 
   categoryList.addEventListener('input', job.renderForm);
   unsureBox.addEventListener('change', filterRows);
-  byId('sort-texts-save').addEventListener('click', saveCsv);
 
   categories.add();
   categories.add();

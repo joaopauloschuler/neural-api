@@ -68,6 +68,118 @@
     });
   }
 
+  // ------------------------------------------------------------ one output: Keep, Rename, Delete
+
+  function outputPath(kind, outputId) {
+    return '/api/outputs/' + kind + '/' + encodeURIComponent(outputId);
+  }
+
+  // The promise gives the output as the server now has it.
+  function requestKeepOf(kind, outputId, isKept) {
+    return webui.api.post(outputPath(kind, outputId) + '/keep', { keep: isKept }).then(function (reply) {
+      return reply.output;
+    });
+  }
+
+  // As requestKeepOf; a name that looks blank brings the automatic one back.
+  function requestNameOf(kind, outputId, name) {
+    return webui.api.post(outputPath(kind, outputId) + '/name', { name: VISIBLE_CHAR.test(name) ? name : '' })
+      .then(function (reply) {
+        return reply.output;
+      });
+  }
+
+  // An output the server no longer has counts as deleted.
+  function requestDeletionOf(kind, output) {
+    return webui.api.del(outputPath(kind, output.id)).catch(function (error) {
+      if (error.status !== 404) {
+        throw error;
+      }
+    });
+  }
+
+  function deletionQuestionOf(output, title, text) {
+    return {
+      title: title,
+      text: (output.name_by_user ? 'You named it "' + shownName(output, '') + '". ' : '') + text +
+        (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
+      acceptLabel: 'Delete',
+      cancelLabel: 'Cancel'
+    };
+  }
+
+  function renamedText(output) {
+    return output.name_by_user ? 'Renamed to ' + output.name_by_user + '.' : 'The automatic name is back.';
+  }
+
+  function renderKeepButton(button, output) {
+    if (button && output) {
+      button.setAttribute('aria-pressed', String(!!output.kept_by_user));
+    }
+  }
+
+  // One line for a failed Keep or Delete request or the address's result; the screen itself stays in its state.
+  function alertLine(id) {
+    var line = document.createElement('div');
+    line.id = id;
+    line.className = 'form-error';
+    line.setAttribute('role', 'alert');
+    return line;
+  }
+
+  // Puts Rename before Keep in the panel #<prefix>-result and its form under the buttons. options: start(), which
+  // calls open() for the shown output; save and onLateError of webui.wireNameBox.
+  function createNameForm(prefix, keepButton, options) {
+    var renameButton = webui.cloneTemplate('tpl-result-rename');
+    var box = webui.cloneTemplate('tpl-result-rename-form');
+    renameButton.id = prefix + '-rename';
+    box.querySelectorAll('[data-part]').forEach(function (part) {
+      part.id = prefix + '-rename-' + part.dataset.part;
+    });
+    keepButton.before(renameButton);
+    keepButton.closest('.result-actions').after(box);
+    var input = byId(prefix + '-rename-input');
+    box.querySelector('label').htmlFor = input.id;
+    input.setAttribute('aria-describedby', prefix + '-rename-hint ' + prefix + '-rename-error');
+    byId(prefix + '-rename-save').setAttribute('aria-describedby', prefix + '-rename-reason');
+    var nameBox = webui.wireNameBox({
+      box: box,
+      form: byId(prefix + '-rename-form'),
+      input: input,
+      error: byId(prefix + '-rename-error'),
+      save: byId(prefix + '-rename-save'),
+      cancel: byId(prefix + '-rename-cancel'),
+      renameButton: renameButton
+    }, { save: options.save, onLateError: options.onLateError });
+    renameButton.addEventListener('click', options.start);
+
+    return {
+      button: renameButton,
+      // The box is empty without a user's name; the automatic one shows as its placeholder.
+      open: function (output, automaticName, hintStart) {
+        if (nameBox.renamingId() === output.id) {
+          input.focus();
+          return;
+        }
+        input.placeholder = excerpt(automaticName, 60);
+        webui.setTextIfChanged(byId(prefix + '-rename-hint'), (hintStart || '') + 'Empty restores the automatic name.');
+        nameBox.start({ id: output.id, name: output.name_by_user || '' });
+      },
+      // Another result is shown. The focus goes to no button: the next key of a user who still types would press it.
+      end: function () {
+        if (nameBox.renamingId() !== null) {
+          var hadFocus = byId(prefix + '-rename-form').contains(document.activeElement);
+          nameBox.stop(false);
+          if (hadFocus) {
+            byId(prefix + '-result').tabIndex = -1;
+            byId(prefix + '-result').focus({ preventScroll: true });
+            webui.announce('The renaming ended because another result is shown.');
+          }
+        }
+      }
+    };
+  }
+
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
     var prefix = config.screen;
@@ -131,7 +243,7 @@
     var resultKeepError = alertLine(prefix + '-keep-error');
     var recentKeepError = alertLine(prefix + '-recent-keep-error');
     var keepSendingIds = {};      // outputs whose Keep request is on its way
-    var nameBox = null;           // the form of Rename in the result panel, see wireRename
+    var nameForm = null;          // the form of Rename in the result panel, see createNameForm
     var linkedId = null;          // the output the page's address names on this screen, see openAddress
     var isLinkedMissing = false;  // the server no longer has it
     var linkNotice = alertLine(prefix + '-link-notice');
@@ -1854,22 +1966,12 @@
     }
 
     function deletionQuestion(output) {
-      return {
-        title: word('deleteTitle', output),
-        text: (output.name_by_user ? 'You named it "' + shownName(output, '') + '". ' : '') +
-          config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
-        acceptLabel: 'Delete',
-        cancelLabel: 'Cancel'
-      };
+      return deletionQuestionOf(output, word('deleteTitle', output), config.deleteText(output));
     }
 
-    // An output the server no longer has counts as deleted. A list request sent before may still list it.
+    // A list request sent before may still list the output.
     function requestDeletion(output) {
-      return webui.api.del('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id)).catch(function (error) {
-        if (error.status !== 404) {
-          throw error;
-        }
-      }).then(function () {
+      return requestDeletionOf(config.kind, output).then(function () {
         recentRequest = null;
       });
     }
@@ -1937,21 +2039,6 @@
 
     // ------------------------------------------------------------ Keep
 
-    // One line for a failed Keep or Delete request or the address's result; the screen itself stays in its state.
-    function alertLine(id) {
-      var line = document.createElement('div');
-      line.id = id;
-      line.className = 'form-error';
-      line.setAttribute('role', 'alert');
-      return line;
-    }
-
-    function renderKeepButton(button, output) {
-      if (button && output) {
-        button.setAttribute('aria-pressed', String(!!output.kept_by_user));
-      }
-    }
-
     function clearKeepErrors() {
       webui.setAlertText(resultKeepError, '');
       webui.setAlertText(recentKeepError, '');
@@ -1965,12 +2052,8 @@
       }
     }
 
-    // The promise gives the output as the server now has it.
     function requestKeep(outputId, isKept) {
-      return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
-        { keep: isKept }).then(function (reply) {
-        return reply.output;
-      });
+      return requestKeepOf(config.kind, outputId, isKept);
     }
 
     // Puts outputs whose Keep mark or name changed in place of the listed ones.
@@ -2039,15 +2122,12 @@
     // The promise gives the sentence to announce, or fails with a sentence for the form.
     function saveName(outputId, name) {
       clearKeepErrors();
-      return webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/name',
-        { name: VISIBLE_CHAR.test(name) ? name : '' }).then(function (reply) {
-        var isNamed = Boolean(reply.output.name_by_user);
-        replaceOutputs([reply.output]);
+      return requestNameOf(config.kind, outputId, name).then(function (output) {
+        replaceOutputs([output]);
         showChangedResult();
         // The other sections of a recording, and in place of a list request sent before the change.
         refreshRecent();
-        return (isNamed ? 'Renamed to ' + reply.output.name_by_user + '.' : 'The automatic name is back.') +
-          (recordingOf(reply.output) ? ' This applies to all sections of this recording.' : '');
+        return renamedText(output) + (recordingOf(output) ? ' This applies to all sections of this recording.' : '');
       }, function (error) {
         // The result is gone, or only some sections of a recording took the name.
         return Promise.resolve(error.status >= 404 ? refreshRecent() : null).then(function () {
@@ -2056,66 +2136,30 @@
       });
     }
 
-    // The box is empty without a user's name; the automatic one shows as its placeholder.
     function startRenaming() {
       var output = findOutput(currentId);
-      if (!output) {
-        return;
+      if (output) {
+        nameForm.open(output, resultName(Object.assign({}, output, { name_by_user: undefined })),
+          recordingOf(output) ? 'Names all sections of this recording. ' : '');
       }
-      if (nameBox.renamingId() === currentId) {
-        byId(prefix + '-rename-input').focus();
-        return;
-      }
-      byId(prefix + '-rename-input').placeholder =
-        excerpt(resultName(Object.assign({}, output, { name_by_user: undefined })), 60);
-      webui.setTextIfChanged(byId(prefix + '-rename-hint'),
-        (recordingOf(output) ? 'Names all sections of this recording. ' : '') + 'Empty restores the automatic name.');
-      nameBox.start({ id: currentId, name: output.name_by_user || '' });
     }
 
-    // Another result takes the place of the one being renamed. The focus goes to no button: the next
-    // key of a user who still types would press it.
+    // Another result takes the place of the one being renamed.
     function endRenaming() {
-      if (nameBox && nameBox.renamingId() !== null) {
-        var hadFocus = byId(prefix + '-rename-form').contains(document.activeElement);
-        nameBox.stop(false);
-        if (hadFocus) {
-          byId(prefix + '-result').tabIndex = -1;
-          byId(prefix + '-result').focus({ preventScroll: true });
-          webui.announce('The renaming ended because another result is shown.');
-        }
+      if (nameForm) {
+        nameForm.end();
       }
     }
 
-    // Rename stands before Keep in the result panel, its form under the buttons.
     function wireRename() {
-      var renameButton = webui.cloneTemplate('tpl-result-rename');
-      var box = webui.cloneTemplate('tpl-result-rename-form');
-      renameButton.id = prefix + '-rename';
-      box.querySelectorAll('[data-part]').forEach(function (part) {
-        part.id = prefix + '-rename-' + part.dataset.part;
-      });
-      keepButton.before(renameButton);
-      keepButton.closest('.result-actions').after(box);
-      box.querySelector('label').htmlFor = prefix + '-rename-input';
-      byId(prefix + '-rename-input').setAttribute('aria-describedby', prefix + '-rename-hint ' + prefix + '-rename-error');
-      byId(prefix + '-rename-save').setAttribute('aria-describedby', prefix + '-rename-reason');
-      nameBox = webui.wireNameBox({
-        box: box,
-        form: byId(prefix + '-rename-form'),
-        input: byId(prefix + '-rename-input'),
-        error: byId(prefix + '-rename-error'),
-        save: byId(prefix + '-rename-save'),
-        cancel: byId(prefix + '-rename-cancel'),
-        renameButton: renameButton
-      }, {
+      nameForm = createNameForm(prefix, keepButton, {
+        start: startRenaming,
         save: saveName,
         onLateError: function (outputId, error) {
           showKeepError(outputId === currentId ? resultKeepError : recentKeepError,
             'The name was not saved. ' + error.message, error.code);
         }
       });
-      renameButton.addEventListener('click', startRenaming);
     }
 
     // ------------------------------------------------------------ MP3 (config.hasMp3)
@@ -2656,6 +2700,14 @@
   webui.createTaskScreen = createTaskScreen;
   webui.taskScreen = {
     resultLists: resultLists,
+    requestKeep: requestKeepOf,
+    requestName: requestNameOf,
+    requestDeletion: requestDeletionOf,
+    deletionQuestion: deletionQuestionOf,
+    renamedText: renamedText,
+    renderKeepButton: renderKeepButton,
+    alertLine: alertLine,
+    createNameForm: createNameForm,
     selectionCountText: selectionCountText,
     severalDeletionQuestion: severalDeletionQuestion,
     partialFailureText: partialFailureText,

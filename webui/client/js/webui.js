@@ -1473,7 +1473,8 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true
+    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true,
+    sort_texts: true, text_table: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.

@@ -1,5 +1,5 @@
 // The Make a Table from Texts screen: a chat model fills one row of the user's columns per text
-// (POST /api/text-tables). webui.textJob sends the texts, follows the job and keeps the tables; this script has the
+// (POST /api/text-tables). webui.textJob sends the texts, follows the job and shows the saved tables; this script has the
 // columns, the rows while the job runs and the CSV file. All texts are inserted as text. See docs/CLIENT.md.
 (function () {
   'use strict';
@@ -45,8 +45,10 @@
       columns.render();
     },
     draw: drawTable,
+    csvLines: csvLines,
+    csvName: 'table-from-texts',
     onRender: renderLive,
-    onRestart: keepLiveRows
+    onLostRun: endLostRun
   });
   var columns = webui.textJob.createEntries({
     list: columnList,
@@ -190,28 +192,25 @@
     }));
   }
 
-  function drawTable(reply) {
-    var problemCount = reply.rows.filter(problemText).length;
-    startTable(resultTable, reply.columns);
-    addRows(resultTable, reply.rows, reply.columns);
+  function drawTable(table) {
+    var problemCount = table.rows.filter(problemText).length;
+    startTable(resultTable, table.columns);
+    addRows(resultTable, table.rows, table.columns);
     resultBox.scrollTo(0, 0);
     return [
-      (reply.rows.length < reply.text_count ? reply.rows.length.toLocaleString('en-US') + ' of ' : '') +
-        count(reply.text_count, 'text'),
-      reply.model.name, problemCount ? count(problemCount, 'text') + ' without an answer' : ''
+      webui.textJob.countText(table.rows.length, table.text_count),
+      table.model.name, problemCount ? count(problemCount, 'text') + ' without an answer' : ''
     ].filter(Boolean).join(' · ');
   }
 
-  function saveCsv() {
-    var reply = job.keptTable.shown().reply;
-    var head = ['Text'].concat(reply.columns.map(function (column) { return column.name; }), 'Problem');
-    webui.csvFile.save([head.map(csvText).join(',')].concat(reply.rows.map(function (row) {
-      var values = row.problem ? reply.columns.map(function () { return ''; }) : row.values.map(function (value) {
+  function csvLines(table) {
+    var head = ['Text'].concat(table.columns.map(function (column) { return column.name; }), 'Problem');
+    return [head.map(csvText).join(',')].concat(table.rows.map(function (row) {
+      var values = row.problem ? table.columns.map(function () { return ''; }) : row.values.map(function (value) {
         return typeof value === 'string' ? csvText(value) : valueText(value);
       });
       return [csvText(row.text)].concat(values, problemText(row)).join(',');
-    })), 'table-from-texts.csv');
-    job.keptTable.markSaved();
+    }));
   }
 
   // ---------------------------------------------------------------- the rows while the job runs
@@ -242,47 +241,51 @@
     });
   }
 
-  // The finished table takes the place of its live rows where the user had scrolled to.
+  // The shown table takes the place of the live rows where the user had scrolled to.
   function hideLiveRows() {
     var top = liveBox.scrollTop;
     var left = liveBox.scrollLeft;
     var hadFocus = document.activeElement === liveBox;
+    var wasShown = !liveSection.hidden;
+    live = null;
     liveSection.hidden = true;
-    if (live) {
+    byId('text-table-result-body').hidden = !job.keptTable.drawnTable();
+    if (wasShown) {
       resultBox.scrollTo(left, top);
       if (hadFocus) {
         resultBox.focus({ preventScroll: true });
       }
-      live = null;
     }
   }
 
-  function renderLive(newestJob, isRunning) {
-    var shown = job.keptTable.shown();
+  // Returns whether the live rows stand in the place of the saved table.
+  function renderLive(newestJob, isRunning, isWaiting) {
     if (isRunning && !(live && live.jobId === newestJob.id)) {
       live = { jobId: newestJob.id, reply: null, isReading: false, isRefused: false };
     }
-    if (!live || (!isRunning && (!live.reply || (shown && shown.jobId === live.jobId)))) {
+    if (live && !isRunning && !(isWaiting && live.reply)) {
+      if (live.reply && !job.keptTable.hasTableOfJob(live.jobId)) {
+        // The server has no table of this run any more.
+        job.keptTable.addOnlyHere(live.reply);
+      }
       hideLiveRows();
-      return;
+    }
+    if (!live) {
+      return false;
     }
     if (isRunning && !screen.hidden && !live.isReading && !live.isRefused &&
         newestJob.result.row_count > (live.reply ? live.reply.rows.length : 0)) {
       readLiveRows();
     }
     liveSection.hidden = !live.reply;
-    if (!isRunning) {
-      // Until the finished table is read, its live rows stay in its place.
-      byId('text-table-result-body').hidden = true;
-      byId('text-table-empty').hidden = true;
-    }
+    return !isRunning;
   }
 
-  // After a restart in the middle of a run only this page still has its rows.
-  function keepLiveRows() {
+  // After a restart in the middle of a run that saved no table only this page still has its rows.
+  function endLostRun(isSaved) {
     var hasRows = Boolean(live && live.reply);
-    if (hasRows) {
-      job.keptTable.add(live.reply);
+    if (hasRows && !isSaved) {
+      job.keptTable.addOnlyHere(live.reply);
     }
     hideLiveRows();
     return hasRows;
@@ -292,7 +295,6 @@
     renderColumnTypes();
     job.renderForm();
   });
-  byId('text-table-save').addEventListener('click', saveCsv);
 
   columns.add();
   columns.render();

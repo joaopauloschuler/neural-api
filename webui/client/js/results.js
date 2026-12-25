@@ -32,6 +32,8 @@
     transcript: { name: 'Transcribe', icon: 'microphone' },
     translation: { name: 'Translate', icon: 'translate' },
     video_subtitle: { name: 'Add subtitles', icon: 'video' },
+    sort_texts: { name: 'Sort Texts', icon: 'sort-texts' },
+    text_table: { name: 'Make a Table', icon: 'text-table' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' }
   };
 
@@ -634,17 +636,22 @@
   async function saveSelected() {
     var results = selectedResults();
     webui.announce(webui.taskScreen.savingText(results.length));
-    await runSelection('Saving', results, function (result) {
+    var run = await runSelection('Saving', results, async function (result) {
       if (result.list.saveFile) {
-        result.list.saveFile(result.output);
+        // A table is read first, which can fail.
+        await result.list.saveFile(result.output);
       } else {
         webui.taskScreen.saveUrl(result.output.url, result.list.fileName(result.output));
       }
-      return webui.taskScreen.waitBetweenSaves();
+      await webui.taskScreen.waitBetweenSaves();
     });
     var isFocusFree = hasFreeFocus();
     renderSelection();
-    endSelectionOfHiddenScreen();
+    if (run.firstError) {
+      showPartialFailure(run, results.length, 'saved');
+    } else {
+      endSelectionOfHiddenScreen();
+    }
     if (isFocusFree) {
       focusBarButton(saveSelectedButton);
     }

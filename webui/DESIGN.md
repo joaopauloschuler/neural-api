@@ -47,7 +47,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
-| `client/js/kept-table.js` | The finished tables a screen keeps until they are saved, used by `text-job.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `text-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts and Make a Table from Texts, and read in the page, for the last two; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -110,8 +110,8 @@ The item id goes in the attribute named in the table.
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
-| `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen | none |
-| `tpl-result-rename`, `tpl-result-rename-form` | Before Keep of each result panel of a task screen, and under its buttons | none |
+| `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen, and of the saved tables of Sort Texts and Make a Table from Texts | none |
+| `tpl-result-rename`, `tpl-result-rename-form` | Before Keep of each such result panel, and under its buttons | none |
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
@@ -334,13 +334,13 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate and Check a Sound, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table and Check a Sound, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
 | --- | --- |
 | Picture | The image, the original of an enlarged image or the poster of a video; otherwise, or when the picture cannot be read, the tool's icon |
-| `data-field="title"` | The name the user gave the result, else its text, description, sound or file name, on one line, cut with "…" |
+| `data-field="title"` | The name the user gave the result, else its text, description, sound or file name, or "340 texts" for a table, on one line, cut with "…" |
 | `data-field="tool"` | "Speak", "Enlarge · Video" |
 | `data-field="when"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
 
@@ -1385,16 +1385,18 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–" |
 | `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure |
-| `#sort-texts-save`, `#sort-texts-keep-note` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No). "Save the tables you want to keep. The program forgets them when it restarts."; when only the open page still has the table, such as after a restart, the note says to save it, and the browser asks before the page closes with such a table unsaved |
-| `#sort-texts-before` | "Show the table before", and at the oldest table "Show the newest table"; hidden when there is one table |
-| `#sort-texts-result-heading` | "Sorted texts"; "Sorted texts from before" when the newest run made no row, and for a table from before the newest |
+| `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
+| `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No); the file has the user's name, else `sorted-texts.csv` |
+| `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server." A failure shows in `#sort-texts-action-error` |
+| `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
+| `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
 
 ## Make a Table from Texts (`#screen-text-table`)
 
 A chat model fills one row of the user's columns per text
 ([`docs/API.md`](docs/API.md#make-a-table-from-texts)). Navigation link "Table" after "Sort"; Home tile
 `#home-tile-text-table` ("Get names, prices or dates out of each text of a list."), which has the state of Chat.
-The texts, the model, Stop, the error and the tables from before work as in [Sort Texts](#sort-texts-screen-sort-texts),
+The texts, the model, Stop, the error and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts),
 with the prefix `text-table`.
 
 | Element | Shows / sends |
@@ -1405,8 +1407,8 @@ with the prefix `text-table`.
 | `#text-table-rows` | Text, then the columns; numbers at the right. An empty cell is "–". A text without values has one wide cell in the warning colour: "Too long for this model", "The answer was cut off" or "No usable answer". Many columns scroll sideways inside the table |
 | `#text-table-result-detail` | "340 texts · Qwen2.5 0.5B Instruct · 3 texts without an answer" |
 | `#text-table-guess-note` | "These are guesses by the model. Check them. “–” means that the model found nothing for this column." |
-| `#text-table-save` | "Save CSV": Text, the columns and Problem; Yes or No, an empty field for an empty cell |
-| `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the rows read so far stay as a table that only the page has |
+| `#text-table-save` | "Save CSV": Text, the columns and Problem; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name |
+| `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the screen shows the table the program saved, else the rows read so far as a table that only the page has |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

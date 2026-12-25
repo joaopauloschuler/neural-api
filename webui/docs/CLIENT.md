@@ -201,8 +201,8 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
-[Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+[Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
@@ -248,7 +248,7 @@ when its screen opens one result by its address.
 | Address | `#results/<kind or all>/<all or kept>/<encoded query>`, plain `#results` without filters. `writeAddress` uses `history.replaceState`: 200 ms after typing, at once for the other filters |
 | Back | A click on any link first writes the address and `history.state.resultsPlace` = `{drawnMax, scrollTop, openedHash}`; `openScreen` restores it |
 | Drawing | Rows are kept by address and days by date, so an update leaves the focus where it is |
-| Several results | `selectedHashes` holds the ticks by address, not stored; `renderSelection` drops those of results that are gone. `runSelection` takes the ticked results one after another; a connection error ends the run, any other failure does not. At its end `updateToolLists` gives the changes to the task screens, once per kind (`forgetOutputs`, `replaceOutputs`), and reads the kind again. A reply that was asked for before such a change is dropped |
+| Several results | `selectedHashes` holds the ticks by address, not stored; `renderSelection` drops those of results that are gone. `runSelection` takes the ticked results one after another; a connection error ends the run, any other failure does not. Save waits for `saveFile`, which may read the file first. At its end `updateToolLists` gives the changes to the task screens, once per kind (`forgetOutputs`, `replaceOutputs`), and reads the kind again. A reply that was asked for before such a change is dropped |
 
 ## Models screen
 
@@ -458,7 +458,7 @@ shownIds() (the rows a search leaves visible, and the result shown large), isBus
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
-Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
+Each screen, and each [kept table](#kept-tables), also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
 fileName(output), saveFile (null without it), deletionQuestion(output), requestDeletion(output), requestKeep(outputId, isKept),
 forgetOutputs(deleted), replaceOutputs(changed)}`
 to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
@@ -598,13 +598,14 @@ the other sections of a recording show it too.
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
 
-**Rename.** `wireRename` clones `tpl-result-rename` and `tpl-result-rename-form` and
-runs them with `webui.wireNameBox`. `saveName(outputId, name)` posts
+**Rename.** `webui.taskScreen.createNameForm` clones `tpl-result-rename` and `tpl-result-rename-form` and
+runs them with `webui.wireNameBox`. It and the requests `.requestKeep(kind, id, isKept)`, `.requestName(kind, id, name)` and
+`.requestDeletion(kind, output)` also serve the [kept tables](#kept-tables). `saveName(outputId, name)` posts
 `/api/outputs/<kind>/<id>/name` for the id the form was opened with, then does as
 `setKept` does, so the other sections of a recording follow. The server checks the
 name; the box sets no `maxlength`, which would count an emoji as two. A name with only
 spaces or invisible characters is sent as an empty one, since it would look blank. `showResult` of
-another result closes the form (`endRenaming`) and puts the focus on
+another result closes the form (`end()`) and puts the focus on
 `#<screen>-result`, not on a button that the next key would press.
 Every title and file name takes the name from two helpers of `webui.taskScreen`:
 `.shownName(output, automaticName)` ("Interview Ana, section 2 of 3") and
@@ -1726,9 +1727,11 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 - **Limits** come from `GET <path>` when the screen first shows; `onLimits(limits)` gets them.
 - **Submit** posts the model, the texts and `settings()`; its reason is the model's, the texts', then `settingsProblem(limits)`.
 - **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
-- **Tables**: `keptTable` holds them; `draw(reply)` draws one and returns its detail line. The screen calls
-  `keptTable.markSaved()` after a save.
-- `words` has the sentences that differ. `onRender(job, isRunning)` and `onRestart()` are optional.
+- **Tables**: a [kept table](#kept-tables) lists them; `draw(table)` draws one and returns its detail line, `csvLines(table)`
+  gives its CSV file. At the end of a job the screen shows the table of that job.
+- **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
+  the ending program saved (made after the start of the run, with the same number of texts), and tells `onLostRun(isSaved)`.
+- `words` has the sentences that differ. `onRender(job, isRunning, isWaiting)` and `onLostRun(isSaved)` are optional.
 - `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
@@ -1736,18 +1739,21 @@ least and the most.
 
 ### Kept tables
 
-`client/js/kept-table.js`: `webui.keptTable.create({jobKind, path, isShown, draw, onChange})` keeps the finished tables of one
-kind of job whose rows only the job list of the server holds. The job snapshot needs `result.row_count`, and
-`GET <path>/<job id>` answers the table.
+`client/js/kept-table.js`: `webui.keptTable.create(prefix, options)` shows one of the saved tables of an output `kind` in
+`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Rename, Keep and Delete. The options are described at `create`.
+It is not the shared task screen, because a stopped or failed job also has an output. The screen calls `start()` once,
+`render()` at each drawing, `showJob(job)` at the end of a job and `onRestart()` on `webui:server-restart`.
 
-- `readNewest()` reads the table of the newest ended job with rows, once, while `isShown()` is true, and shows it. The tables
-  from before stay on the page.
-- `step()` shows the table before the shown one, and after the oldest the newest; `nextStep()` tells the button which
-  (`'before'`, `'newest'` or `''`). A table this page does not hold, such as after a reload, is read from the server then.
-- `add(reply)` keeps and shows a table the page read itself and the server no longer has.
-- `onRestart()`: the screen calls it on `webui:server-restart`. Each `jobId` becomes 0, because the restarted program gives the
-  job ids again; the tables stay on the page.
-- `webui.askBeforeUnload` asks while a table without `markSaved()` is no longer in `webui.jobs`, so only on this page.
+- **List**: `refresh()` reads `GET /api/outputs/<kind>?limit=200` at the start, after each ended job of the kind (also of
+  another tab), after each change and when the connection is back. It then fires `webui:outputs`. The entry in
+  `webui.taskScreen.resultLists` is that of a task screen; its `saveFile` reads the table and saves the CSV file.
+- **Table**: `current` is the item to show, `drawn` what the page shows. `readCurrent` reads `output.url` once the screen shows,
+  and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
+  and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
+- **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
+- **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
+  `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
+  `webui.askBeforeUnload` asks until such a table is saved as a CSV file.
 
 ## Make a Table from Texts
 
@@ -1756,9 +1762,10 @@ kind of job whose rows only the job list of the server holds. The job snapshot n
 
 - **Rows while the job runs**: `live` holds them. Each update of the jobs whose `row_count` is above the rows held reads
   `?from=<rows held>`, one request at a time and only while the screen shows; an answer for an older `live` is dropped.
-- **At the end** `keptTable` reads the whole table, which takes the place of the live rows at the same scroll position. Until
-  then the live rows stay.
-- **Restart in the middle of a run**: `keepLiveRows` gives the live rows to `keptTable.add`, so they can still be saved.
+- **At the end** the saved table takes the place of the live rows at the same scroll position. Until it is read the live rows
+  stay.
+- **Without a saved table** (a killed program, or a table the server no longer has) the live rows become a table that only the
+  page has (`addOnlyHere`), so they can still be saved as a CSV file.
 - `numberText` writes a number without an exponent.
 
 ## Subtitles into a video
