@@ -106,12 +106,13 @@ type
     FInputCount: integer;
     FTargetDecimals: integer;              // of a predicted number
     FNetwork: TNNet;
+    FNetworkMD5: string;                   // of the text of FNetwork; '': new
     FInput, FOutput: TNNetVolume;
     procedure PlaceInputs();
     procedure FillInput(const Row: TWebUIEncodedRow; Volume: TNNetVolume);
   public
     constructor Create;
-    // From the texts EncoderText and NetworkText gave; raises when damaged.
+    // From the text EncoderText gave; raises when damaged.
     constructor CreateFromText(const EncoderText: string);
     destructor Destroy; override;
     // Learns the encoding from TrainingRows; ClassValues: of a category target.
@@ -119,6 +120,7 @@ type
       const TrainingRows: TIntegerDynArray; const ClassValues: TStringArray);
     // A new network for the encoding.
     procedure BuildNetwork();
+    // Raises when the text is not the one the encoder was stored with.
     procedure LoadNetwork(const NetworkText: string);
     function EncoderText(): string;
     function NetworkText(): string;
@@ -166,15 +168,15 @@ type
   // Fills another table with a stored predictor.
   TWebUIColumnFillJob = class(TWebUIColumnPredictionJob)
   private
-    FNetworkText: string;
     FPredictorInfo: TJSONObject;   // owned: how good the predictor was
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
   public
-    // Takes ownership of APredictor; PredictorItem is its output.
+    // Takes ownership of APredictor, which has its network; PredictorItem is
+    // its output.
     constructor Create(AStore: TWebUIOutputStore; const ATable: TWebUIPredictTable;
-      APredictor: TWebUIColumnPredictor; const ANetworkText: string;
-      PredictorItem: TJSONObject; AStepDelayMs: integer);
+      APredictor: TWebUIColumnPredictor; PredictorItem: TJSONObject;
+      AStepDelayMs: integer);
     destructor Destroy; override;
   end;
 
@@ -218,7 +220,7 @@ function ParsePredictNumber(const Text: string; DecimalMark: char;
 implementation
 
 uses
-  Classes, Math, StrUtils, Generics.Collections, neuralchathttp,
+  Classes, Math, StrUtils, md5, Generics.Collections, neuralchathttp,
   neuralhftokenizer, uwebuicheckpoints, uwebuidatasets, uwebuisavedtables;
 
 const
@@ -459,23 +461,32 @@ begin
   end;
 end;
 
-// Learns the mean and the scale of the filled cells of a number column.
+// Learns the mean and the scale of the filled cells of a number column; the
+// scale of equal numbers is exactly 0, which a rounded mean would not give.
 procedure LearnNumbers(const Table: TWebUIPredictTable; ColumnPos: integer;
   const RowPositions: TIntegerDynArray; var Encoding: TWebUIColumnEncoding);
 var
   RowPos, FilledCount: integer;
-  Sum, SquareSum: double;
+  Value, Lowest, Highest, Sum, SquareSum: double;
 begin
+  Lowest := csMaxNumber;
+  Highest := -csMaxNumber;
   Sum := 0;
   SquareSum := 0;
   FilledCount := 0;
   for RowPos in RowPositions do
     if Table.Rows[RowPos][ColumnPos] <> '' then
     begin
-      Sum := Sum + CellNumber(Table, RowPos, ColumnPos);
+      Value := CellNumber(Table, RowPos, ColumnPos);
+      Lowest := Min(Lowest, Value);
+      Highest := Max(Highest, Value);
+      Sum := Sum + Value;
       Inc(FilledCount);
     end;
-  Encoding.Mean := Sum / Max(1, FilledCount);
+  Encoding.Scale := 0;
+  if Lowest = Highest then Encoding.Mean := Lowest
+  else Encoding.Mean := Sum / Max(1, FilledCount);
+  if Lowest >= Highest then exit;
   for RowPos in RowPositions do
     if Table.Rows[RowPos][ColumnPos] <> '' then
       SquareSum := SquareSum + Sqr(CellNumber(Table, RowPos, ColumnPos) -
@@ -561,11 +572,13 @@ procedure TWebUIColumnPredictor.LoadNetwork(const NetworkText: string);
 var
   OutputCount: integer;
   IsUsable: boolean;
+  TextMD5: string;
 begin
   FreeAndNil(FNetwork);
   FNetwork := TNNet.Create();
   // LoadFromString only prints that a text is damaged.
-  IsUsable := (NetworkText <> '') and (NetworkText[Length(NetworkText)] = #10);
+  TextMD5 := MD5Print(MD5String(NetworkText));
+  IsUsable := (FNetworkMD5 = '') or (FNetworkMD5 = TextMD5);
   if IsUsable then
     FNetwork.LoadFromString(StringReplace(TrimRight(NetworkText), #10, '>', []));
   OutputCount := 1;
@@ -574,6 +587,7 @@ begin
     (FNetwork.Layers[0].Output.Size <> InputCount) or
     (FNetwork.GetLastLayer().Output.Size <> OutputCount) then
     raise Exception.Create('the network file is damaged');
+  FNetworkMD5 := TextMD5;
 end;
 
 function EncodingJSON(const Encoding: TWebUIColumnEncoding): TJSONObject;
@@ -623,7 +637,8 @@ var
   Inputs: TJSONArray;
   ColumnPos: integer;
 begin
-  Encoder := TJSONObject.Create(['version', csEncoderVersion]);
+  Encoder := TJSONObject.Create(['version', csEncoderVersion, 'network_md5',
+    FNetworkMD5]);
   try
     Encoder.Add('target', EncodingJSON(FTarget));
     if FTarget.ColumnType = wpcNumber then
@@ -650,6 +665,7 @@ begin
     if not (Encoder is TJSONObject) or
       (TJSONObject(Encoder).Integers['version'] <> csEncoderVersion) then
       raise Exception.Create('another version');
+    FNetworkMD5 := TJSONObject(Encoder).Strings['network_md5'];
     FTarget := ReadEncoding(TJSONObject(Encoder).Objects['target']);
     FTargetDecimals := TJSONObject(Encoder).Objects['target'].Get('decimals', 0);
     Inputs := TJSONObject(Encoder).Arrays['inputs'];
@@ -1157,18 +1173,19 @@ end;
 
 constructor TWebUIColumnFillJob.Create(AStore: TWebUIOutputStore;
   const ATable: TWebUIPredictTable; APredictor: TWebUIColumnPredictor;
-  const ANetworkText: string; PredictorItem: TJSONObject; AStepDelayMs: integer);
+  PredictorItem: TJSONObject; AStepDelayMs: integer);
 var
   PredictorName: string;
+  SourceName: TJSONData;
 begin
   PredictorName := PredictorItem.Get(csWebUINameByUserField, '');
-  if PredictorName = '' then PredictorName :=
-    PredictorItem.Objects['settings'].Objects['source'].Get('name', '');
+  SourceName := PredictorItem.FindPath('settings.source.name');
+  if (PredictorName = '') and (SourceName is TJSONString) then
+    PredictorName := SourceName.AsString;
   inherited Create(AStore, ATable, TJSONObject.Create(['predictor',
     TJSONObject.Create(['id', PredictorItem.Get('id', ''), 'name',
     PredictorName])]), AStepDelayMs);
   FPredictor := APredictor;
-  FNetworkText := ANetworkText;
   FPredictorInfo := TJSONObject(PredictorItem.Objects['info'].Clone);
 end;
 
@@ -1184,7 +1201,6 @@ var
   Field: string;
   Value: TJSONData;
 begin
-  FPredictor.LoadNetwork(FNetworkText);
   for Field in csPredictorInfoFields do
   begin
     Value := FPredictorInfo.Find(Field);
@@ -1410,7 +1426,8 @@ var
   Filled: TIntegerDynArray;
   Value: TValueCount;
   Values: TValueCounts;
-  RowCount: integer;
+  RowCount, RowPos: integer;
+  IsSame: boolean;
   Name: string;
 
   function RefuseTarget(const Text: string): boolean;
@@ -1428,7 +1445,16 @@ begin
   Values := CountValues(Table, Table.Target, Filled, csWebUIPredictMaxValues + 1);
   if RowCount >= csWebUIPredictMinRows then
   begin
-    if Length(Values) < 2 then
+    IsSame := Length(Values) < 2;
+    // "1" and "1.0" are one number.
+    if not IsSame and (Table.Columns[Table.Target].ColumnType = wpcNumber) then
+    begin
+      IsSame := true;
+      for RowPos in Filled do
+        IsSame := IsSame and (CellNumber(Table, RowPos, Table.Target) =
+          CellNumber(Table, Filled[0], Table.Target));
+    end;
+    if IsSame then
       Exit(RefuseTarget(Format('Every row has the same value in the column' +
         ' "%s", so there is nothing to predict. Choose another column.', [Name])));
     if Table.Columns[Table.Target].ColumnType = wpcCategory then
@@ -1544,21 +1570,22 @@ var
   Column: TWebUIPredictColumn;
   Encoding: TWebUIColumnEncoding;
   ColumnPos, SentColumnCount: integer;
-  NetworkText, Problem: string;
+  Problem: string;
   MissingNames: TStringArray;
 
   procedure ReadPredictor();
   begin
     if (Item.Find(csNetworkCompanion + '_url') = nil) or
-      (Item.Find(csEncoderCompanion + '_url') = nil) then exit;
+      (Item.Find(csEncoderCompanion + '_url') = nil) or
+      not (Item.Find('info') is TJSONObject) then exit;
     try
-      NetworkText := ReadFileBytes(FStore.ItemFileName(
-        csWebUIColumnPredictionKind, Id, csNetworkExtension));
       Predictor := TWebUIColumnPredictor.CreateFromText(ReadFileBytes(
         FStore.ItemFileName(csWebUIColumnPredictionKind, Id, csEncoderExtension)));
+      Predictor.LoadNetwork(ReadFileBytes(FStore.ItemFileName(
+        csWebUIColumnPredictionKind, Id, csNetworkExtension)));
     except
       // Deleted meanwhile, or damaged.
-      on E: Exception do Predictor := nil;
+      on E: Exception do FreeAndNil(Predictor);
     end;
   end;
 
@@ -1624,8 +1651,8 @@ begin
     Table.Columns[Table.Target].ColumnType := Predictor.Target.ColumnType;
     if not CheckRows(FindRequestValue(RequestObject, 'rows'), SentColumnCount,
       Table, Status, ErrorCode, ErrorText) then exit;
-    Result := TWebUIColumnFillJob.Create(FStore, Table, Predictor, NetworkText,
-      Item, Handler.Options.TestStepDelayMs);
+    Result := TWebUIColumnFillJob.Create(FStore, Table, Predictor, Item,
+      Handler.Options.TestStepDelayMs);
     Predictor := nil;
   finally
     Predictor.Free;

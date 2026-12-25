@@ -30761,6 +30761,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Problems = '') and (Reloaded.EncoderText() = Predictor.EncoderText()),
         'predict-column: the stored encoder encodes as the learned one:' +
         Problems);
+      // The mean of 120 times 0.1 is rounded; the column is constant all the same.
+      for RowPos := 0 to 119 do Table.Rows[RowPos][1] := '0.1';
+      Predictor.LearnEncoding(Table, TrainingRows, nil);
+      Samples := Predictor.EncodeRows(Table, NewRows);
+      Check((Samples[0].Row[1].Value = 0) and (Samples[2].Row[1].Value = 0),
+        'predict-column: a column without different numbers says nothing');
     finally
       Reloaded.Free;
       Predictor.Free;
@@ -30985,6 +30991,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '400 rows_invalid', 'longer than 1000 characters');
       CheckRefusal(csWebUIPredictColumnPath, StringReplace(SmallBody(), '"y"',
         '"x"', [rfReplaceAll]), '400 target_invalid', 'Every row has the same');
+      CheckRefusal(csWebUIPredictColumnPath, StringReplace(StringReplace(
+        StringReplace(SmallBody(), '"y"', '"1.0"', [rfReplaceAll]), '"x"', '"1"',
+        [rfReplaceAll]), '"category"', '"number"', []), '400 target_invalid',
+        'Every row has the same');
       CheckRefusal(csWebUIPredictColumnPath, StringReplace(StringReplace(
         SmallBody(), '"y"', '" "', [rfReplaceAll]), '"x"', '"y"', []),
         '400 too_few_rows', 'Only 30 rows');
@@ -31244,18 +31254,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '400 unknown_field', 'target');
       Check(Server.Refusal(csWebUIPredictColumnPath + '/' + FirstId + '/x', '{}') =
         '404 ', 'predict-column: another address below the path is 404');
-      // A network file that is cut short fails the job; without it, 409.
-      Answer := Server.Store.ItemFileName(csKind, NumberId, 'nn');
-      Body := FileBytes(Answer);
-      SaveTextFile(Answer, Copy(Body, 1, Length(Body) div 2));
+      // A damaged, exchanged or missing file of the predictor is a 409.
       Body := '{"columns": ["Size", "Colour"], "rows": [["50", "blue"]]}';
-      Files := KindFiles();
-      JobId := Server.Submit(FillPath(NumberId), Body);
-      Check(Server.WaitJob(JobId, 'failed', 10000) and (Pos('is damaged',
-        Server.JobObject.Get('error', '')) > 0) and (KindFiles() = Files),
-        'predict-column: a damaged' +
-        ' network fails the job: ' + Server.JobObject.Get('error', ''));
+      Answer := Server.Store.ItemFileName(csKind, NumberId, 'nn');
+      Files := FileBytes(Answer);
+      SaveTextFile(Answer, Copy(Files, 1, Length(Files) div 2));
+      CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
+      // A weight more than the neuron has.
+      SaveTextFile(Answer, StringReplace(Files, '[', ';1[', []));
+      CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
+      SaveTextFile(Answer, FileBytes(Server.Store.ItemFileName(csKind, FirstId,
+        'nn')));
+      CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
       DeleteFile(Answer);
+      CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
+      SaveTextFile(Answer, Files);
+      SaveTextFile(Server.Store.ItemFileName(csKind, NumberId, 'encoder.json'),
+        '{"version": 1}');
       CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
       Server.Call('DELETE', '/api/outputs/' + csKind + '/' + FirstId, '');
       Check((Server.Code = 200) and (Pos(FirstId, KindFiles()) = 0),

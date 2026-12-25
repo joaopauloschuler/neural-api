@@ -1054,7 +1054,8 @@ Three rules of `TNeuralDataLoadingFit` matter here: without a hit function it co
 loss stays 0 and early stopping ends the run; a learning rate that changes restarts Adam at every epoch; and it writes
 `<FileNameBase>.nn` and `.csv`, which the job deletes. The callback raises on a Stop, which ends the fit. The fit
 uses one thread: more are no faster on so small a network, and one gives the same table the same answers. The job
-measures and uses the network it has read back from the text it stores. `RestartRandSeed` fixes the first weights.
+measures and uses the network it has read back from the text it stores. The encoder holds the MD5 of that
+text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill becomes a job. `RestartRandSeed` fixes the first weights.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
