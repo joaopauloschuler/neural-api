@@ -20611,6 +20611,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       '0-2 Donaudampfschiff da');
     CheckShares('oui|non', 'aaaaa ? non', '0-1 aaaaa ?|1-2 non');
     CheckShares('éééé|aaaa', 'ßßßß bbbb', '0-1 ßßßß|1-2 bbbb');
+    CheckShares('she said:|yes', 'sie sagte: »Ja«', '0-1 sie sagte:|1-2 »Ja«');
+    CheckShares('日本語の|字幕です。', 'Japanese subtitles.', '0-1 Japanese|1-2 subtitles.');
     CheckShares('♪', '♪', '0-1 ♪');
     CheckShares('one|two', '', '');
   end;

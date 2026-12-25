@@ -510,8 +510,9 @@ begin
   begin
     WordLength := CodePointCount(Words[WordPos]);
     // French writes a space before these marks: they stay with their word.
-    if (WordPos = 0) or not ((Words[WordPos][1] in ['!', '?', ':', ';']) or
-      (Pos(csClosingGuillemet, Words[WordPos]) = 1)) then
+    // A mark right before letters opens a word, as in the German »Ja«.
+    if (WordPos = 0) or HasWords(Words[WordPos]) or not ((Words[WordPos][1] in
+      ['!', '?', ':', ';']) or (Pos(csClosingGuillemet, Words[WordPos]) = 1)) then
       while (CuePos < LastPos) and ((2 * WordStart + WordLength) *
         CueEnds[LastPos] >= 2 * CueEnds[CuePos] * TextLength) do Inc(CuePos);
     if Cues[CuePos].Text <> '' then Cues[CuePos].Text := Cues[CuePos].Text + ' ';
