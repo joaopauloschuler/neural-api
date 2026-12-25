@@ -2179,8 +2179,19 @@ token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
 left out of the text. A part whose decode reaches 224 tokens without the end
 token is cut there: the rest of its speech is missing from the text, an
 unfinished character at the cut is dropped, and the part is counted in
-`info.cut_part_count`. The parts' texts are joined with a space. A model
-whose vocabulary is below 51,865 tokens (English only; none is in the
+`info.cut_part_count`. The parts' texts are joined with a space.
+
+Whisper can invent text. The job leaves a part out when the probability of the
+no-speech token after `<|startoftranscript|>` is above 0.6 and the mean log
+probability of the decoded tokens is below -1 (OpenAI's rule,
+`IsWhisperPartWithoutSpeech`); `info.left_out_part_count` counts these parts.
+When the tokens at the end of a part repeat (at least 5 copies and 20
+tokens), the text keeps one copy (`TrimRepeatedTokens`);
+`info.repeated_part_count` counts these parts. `info.token_count` and
+`info.cut_part_count` do not count a part left out. Limit: Whisper can be sure of an
+invented word, such as "you" for digital silence, and that word stays.
+
+A model whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
 Turbo and distilled checkpoints have the token `<|translate|>` but are not
 trained to translate: `can_translate` is true for them, and the text may stay
@@ -2192,7 +2203,7 @@ cache for Whisper), so a part takes longer than its speech lasts on
 slower computers.
 
 Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
-(`#10`, on every platform; the file is empty when nothing was heard), served
+(`#10`, on every platform; the file is empty when nothing was heard or every part was left out), served
 as `text/plain; charset=utf-8`. A transcript with text also gets two subtitle
 files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
 `<id>.vtt` (`vtt_url`, `text/vtt; charset=utf-8`). The item:
@@ -2207,7 +2218,8 @@ files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
  "settings": {"language": null, "task": "transcribe", "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
    "is_language_detected": true, "part_count": 1, "token_count": 23,
-   "cut_part_count": 0, "preview": "The start of the text, on one line",
+   "cut_part_count": 0, "left_out_part_count": 0, "repeated_part_count": 0,
+   "preview": "The start of the text, on one line",
    "elapsed_seconds": 14.1}}
 ```
 
@@ -2254,7 +2266,9 @@ the spoken language, also for a translation. `settings.task` is `transcribe` or
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
-the text (the page says so). The server keeps up to 200 and deletes the oldest
+the text. The page has a sentence for each of `info.cut_part_count`,
+`info.left_out_part_count` and `info.repeated_part_count` above 0; an item made by an
+earlier version lacks the last two. The server keeps up to 200 and deletes the oldest
 not marked Keep. Failures (job `error`): "<model> knows only English.
 Choose English or Detect, or choose another model."; "This sound file is no
 longer on the server. Choose the sound file again." (the file vanished

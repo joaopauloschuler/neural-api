@@ -15719,6 +15719,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // TrimRepeatedTokens on made-up tokens, and both limits of
+  // IsWhisperPartWithoutSpeech.
+  procedure InventedTextChecks();
+
+    // The tokens of Text, one letter each, after TrimRepeatedTokens.
+    function Trimmed(const Text: string): string;
+    var
+      Tokens: TNeuralIntegerArray;
+      TokenPos: integer;
+      IsTrimmed: boolean;
+    begin
+      SetLength(Tokens, Length(Text));
+      for TokenPos := 0 to High(Tokens) do
+        Tokens[TokenPos] := Ord(Text[TokenPos + 1]);
+      IsTrimmed := TrimRepeatedTokens(Tokens);
+      Result := '';
+      for TokenPos := 0 to High(Tokens) do Result := Result + Chr(Tokens[TokenPos]);
+      if IsTrimmed <> (Result <> Text) then Result := Result + ' (wrong result)';
+    end;
+
+  var
+    Text: string;
+  begin
+    Text := Trimmed('xy' + StringOfChar('a', 20)) + '|' +
+      Trimmed('xy' + DupeString('abc', 7)) + '|' +
+      Trimmed('xy' + DupeString('abc', 6) + 'ab') + '|' +
+      Trimmed(DupeString('abcd', 5)) + '|' +
+      Trimmed('xy' + DupeString('aab', 7));
+    Check(Text = 'xya|xyabc|xyabc|abcd|xyaab', 'transcribe: tokens that repeat' +
+      ' up to the end stay once: period 1, 3, an unfinished last copy, exactly' +
+      ' 5 copies of 4, a token twice in the period: ' + Text);
+    Check((Trimmed(StringOfChar('a', 19)) = StringOfChar('a', 19)) and
+      (Trimmed(DupeString('abcdefgh', 4)) = DupeString('abcdefgh', 4)) and
+      (Trimmed(DupeString('abcdefgh', 4) + 'abcdefg') =
+      DupeString('abcdefgh', 4) + 'abcdefg') and
+      (Trimmed('x' + StringOfChar('a', 30) + 'y') =
+      'x' + StringOfChar('a', 30) + 'y') and (Trimmed('') = '') and
+      (Trimmed('a') = 'a'), 'transcribe: 19 repeated tokens, 4 copies, 4 copies' +
+      ' and an unfinished one, a repetition in the middle, no token and one' +
+      ' token stay as they are');
+    Check(IsWhisperPartWithoutSpeech(0.61, -1.01) and
+      not IsWhisperPartWithoutSpeech(0.6, -1.01) and
+      not IsWhisperPartWithoutSpeech(0.61, -1) and
+      not IsWhisperPartWithoutSpeech(0.59, -0.99),
+      'transcribe: a part has no speech only above 0.6 and below -1 together');
+  end;
+
   // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
   // and VttText on made-up words.
   procedure SubtitleTextChecks();
@@ -16315,6 +16362,132 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.wav');
     end;
 
+    // MeasurePart against the softmax of a new decoder run over the same tokens.
+    procedure MeasureChecks();
+    const
+      csNoSpeechId = 4;   // the place of [MASK] in the fixture
+    var
+      Model: TWebUIWhisperModel;
+      Samples, Tokens: TNNetVolume;
+      Generated: TNeuralIntegerArray;
+      Prologue: array of integer;
+      IsCut: boolean;
+      TokenPos: integer;
+      NoSpeech, Mean, NoSpeechCut, MeanCut, ExpectedSum: double;
+
+      function RowProbability(Row, TokenId: integer): double;
+      var
+        Logits: TNNetVolume;
+        DepthPos: integer;
+        ExpSum: double;
+      begin
+        Logits := Model.Decoder.GetLastLayer().Output;
+        ExpSum := 0;
+        for DepthPos := 0 to Logits.Depth - 1 do
+          ExpSum := ExpSum + Exp(Logits[Row, 0, DepthPos]);
+        Result := Exp(Logits[Row, 0, TokenId]) / ExpSum;
+      end;
+
+    begin
+      Model := TWebUIWhisperModel.Create(ExtractFileDir(HubLocalPath(
+        'test/nospeech-whisper', 'config.json')), Default(TWebUIOpenCLChoice));
+      Samples := TNNetVolume.Create(4160, 1, 1);
+      Tokens := TNNetVolume.Create(Model.Decoder.GetFirstLayer().Output.Size, 1, 1);
+      try
+        for TokenPos := 0 to Samples.Size - 1 do
+          Samples.FData[TokenPos] := 0.5 * Sin(TokenPos / 5);
+        // A prologue longer than one token: row 0 is not the row of the first token.
+        SetLength(Prologue, 3);
+        Prologue[0] := Model.Config.DecoderStartTokenId;
+        Prologue[1] := 5;
+        Prologue[2] := 7;
+        Model.EncodePart(Samples);
+        Model.DecodePart(Prologue, Generated, IsCut);
+        // Three tokens leave the row after the last one, decoded or not.
+        SetLength(Generated, Min(3, Length(Generated)));
+        Model.MeasurePart(Prologue, Generated, false, NoSpeech, Mean);
+        Model.MeasurePart(Prologue, Generated, true, NoSpeechCut, MeanCut);
+        Tokens.Fill(Model.Config.DecoderStartTokenId);
+        for TokenPos := 0 to High(Prologue) do
+          Tokens.FData[TokenPos] := Prologue[TokenPos];
+        for TokenPos := 0 to High(Generated) do
+          Tokens.FData[Length(Prologue) + TokenPos] := Generated[TokenPos];
+        Model.Decoder.Compute(Tokens);
+        ExpectedSum := 0;
+        for TokenPos := 0 to High(Generated) do
+          ExpectedSum := ExpectedSum + Ln(RowProbability(Length(Prologue) - 1 +
+            TokenPos, Generated[TokenPos]));
+        Check((Length(Generated) = 3) and (NoSpeech > 0) and
+          (Abs(NoSpeech - RowProbability(0, csNoSpeechId)) < 1e-5) and
+          (NoSpeechCut = NoSpeech) and (Abs(MeanCut - ExpectedSum / 3) < 1e-5) and
+          (Abs(Mean - (ExpectedSum + Ln(RowProbability(5,
+          Model.Config.EosTokenId))) / 4) < 1e-5), Format('transcribe: the' +
+          ' no-speech probability of row 0 and the mean log probability, with' +
+          ' the end token unless cut: %.6f %.6f %.6f',
+          [NoSpeech, Mean, MeanCut]));
+      finally
+        Tokens.Free;
+        Samples.Free;
+        Model.Free;
+      end;
+    end;
+
+    // Jobs whose limits leave every part out, or trim what repeats twice.
+    procedure InventedTextJobChecks();
+    var
+      OldLimits: TWebUIWhisperLimits;
+
+      // The counts, the text and the subtitles of a job of 1 second with ModelId.
+      function ResultOf(const ModelId: string): string;
+      var
+        Item, ItemInfo: TJSONObject;
+      begin
+        UploadId := UploadIdOf(PostAudio(SampleWav(22050, 2, 22050), 'audio/wav'));
+        if not RunTranscribe('{"upload": "' + UploadId + '", "model": "' +
+          ModelId + '"}', 'done') then Exit('failed ' + Phases);
+        Item := Server.OutputOfJob();
+        ItemInfo := Item.Objects['info'];
+        Result := Format('parts %d, left out %d, repeated %d, cut %d, tokens' +
+          ' %d, preview "%s", text "%s", subtitles %s', [
+          ItemInfo.Get('part_count', -1), ItemInfo.Get('left_out_part_count', -1),
+          ItemInfo.Get('repeated_part_count', -1),
+          ItemInfo.Get('cut_part_count', -1), ItemInfo.Get('token_count', -1),
+          ItemInfo.Get('preview', '?'),
+          Trim(Server.Call('GET', Item.Get('url', ''), '')),
+          BoolToStr(Item.Find('srt_url') <> nil, 'yes', 'no')]);
+      end;
+
+    var
+      Plain, Answer: string;
+    begin
+      Plain := ResultOf('nospeech-whisper');
+      OldLimits := WebUIWhisperLimits;
+      try
+        WebUIWhisperLimits.NoSpeechProbabilityAbove := 0;
+        WebUIWhisperLimits.MeanLogProbabilityBelow := 0;
+        Answer := ResultOf('nospeech-whisper');
+        Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
+          ' preview "", text "", subtitles no', 'transcribe: a sound whose' +
+          ' parts are all without speech gives an empty text: ' + Answer);
+        Answer := ResultOf('pico-whisper');
+        Check(Pos('parts 4, left out 0, repeated 0,', Answer) = 1, 'transcribe:' +
+          ' a tokenizer without a no-speech token leaves no part out: ' + Answer);
+        WebUIWhisperLimits := OldLimits;
+        WebUIWhisperLimits.CopiesMin := 2;
+        WebUIWhisperLimits.RepeatedTokensMin := 2;
+        Answer := ResultOf('nospeech-whisper');
+        Check((Pos('left out 0, repeated 0,', Plain) > 0) and
+          (Pos('left out 0, repeated ', Answer) > 0) and
+          (Pos('repeated 0,', Answer) = 0) and
+          (ExtractWord(4, Answer, [',']) = ExtractWord(4, Plain, [','])) and
+          (Length(Answer) < Length(Plain)) and EndsStr('subtitles yes', Answer),
+          'transcribe: parts whose repeated end is trimmed have a shorter text' +
+          ' with subtitles and stay counted as cut: ' + Answer);
+      finally
+        WebUIWhisperLimits := OldLimits;
+      end;
+    end;
+
     procedure PutPicoWhisper(const Repo, WeightsFile: string);
     var
       Dir: string;
@@ -16408,6 +16581,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     UseTestCacheDir(TempRoot);
     PutPicoWhisper('test/pico-whisper', 'tiny_whisper.safetensors');
     PutPicoWhisper('test/broken-whisper', '');
+    PutPicoWhisper('test/nospeech-whisper', 'tiny_whisper.safetensors');
+    Body := HubLocalPath('test/nospeech-whisper', 'tokenizer.json');
+    WriteTextFile(Body, StringReplace(ReadTextFile(Body), '[MASK]',
+      '<|nospeech|>', [rfReplaceAll]));
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16431,6 +16608,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '{"id": "pico-whisper", "name": "Pico Whisper", "task": "transcribe",' +
         ' "family": "whisper", "description": "d", "recommended": true,' +
         ' "size_bytes": 3, "sources": [{"repo": "test/pico-whisper", "files":' +
+        ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "nospeech-whisper", "name": "Nospeech Whisper", "task":' +
+        ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
+        ' 3, "sources": [{"repo": "test/nospeech-whisper", "files":' +
         ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
         '{"id": "broken-whisper", "name": "Broken Whisper", "task":' +
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
@@ -16556,6 +16737,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Info.Get('token_count', 99) <= 4 * 11) and
         (Info.Get('cut_part_count', 99) <= 4) and
         (Info.Get('token_count', 0) >= 11 * Info.Get('cut_part_count', 99)) and
+        (Info.Get('left_out_part_count', 99) = 0) and
+        (Info.Get('repeated_part_count', 99) = 0) and
         (Info.Find('language') is TJSONNull) and
         not Info.Get('is_language_detected', true) and
         (Info.Find('elapsed_seconds') is TJSONNumber) and
@@ -16692,6 +16875,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('transcribe: Stop between the parts (%d of %d, "%s") ends the' +
         ' job cancelled, no temporary file, the upload gone', [PartIndex,
         PartCount, ErrorText]));
+      MeasureChecks();
+      InventedTextJobChecks();
     finally
       Info.Free;
       Server.Free;
@@ -25298,6 +25483,7 @@ begin
     if (ClientDir <> '') and IsAsked('upscale') then UpscaleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image-edit') then ImageEditChecks(ClientDir);
     if IsAsked('whisper-parts') then WhisperPartStartsChecks();
+    if IsAsked('whisper-parts') then InventedTextChecks();
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);

@@ -789,7 +789,10 @@ on the first part detects the language when asked (`FindRecordingLanguage` for a
 section of a recording, else `DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
-too), with `ReportStep` after each part. `PartWords` times the words right after
+too), with `ReportStep` after each part. `MeasurePart` reads the logits that
+`DecodePart` left in the decoder, so no other decoder run may come between them.
+`Generate` then leaves the part out (`IsWhisperPartWithoutSpeech`) or cuts a repeated end
+(`TrimRepeatedTokens`), with the limits in `WebUIWhisperLimits`. `PartWords` times the words right after
 `DecodePart`, while the decoder still holds the attention of the last step
 (`WhisperWordTimestamps`): it gives each token the attention row that
 predicted it, which is the row of the token before. `NarrowToSound` then takes
@@ -802,7 +805,8 @@ come from `TranscribeLimitsJSON` through `RegisterWebUIEntryLimits`. The
 selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
-parts and the upload's deletion. `WhisperPartStarts` is checked on
+parts and the upload's deletion. It checks `MeasurePart` against its own softmax, and
+changes `WebUIWhisperLimits` to run jobs that leave parts out or trim them. `WhisperPartStarts` is checked on
 synthetic sounds, `NarrowToSound` too, the cue grouping and both formats on made-up words. The
 job's own subtitles use the shared times of `ShareTimeOverText`, since the
 WordPiece tokenizer's words do not join to its text.

@@ -1543,8 +1543,8 @@ form remembers `task` and `language` (a remembered or reused code waits until th
 languages are here). The progress text is the job's `detail`. The result
 shows the file's name, the whole text (read from the output's `url`; a reply
 for an output no longer shown is dropped), the language with ", detected",
-the length, the model and the time taken, and "Part of the speech may be
-missing from this text." when `info.cut_part_count` is above 0; "Copy text"
+the length, the model and the time taken, and the note of `renderResultNote`: a sentence each for
+`info.cut_part_count`, `info.left_out_part_count` and `info.repeated_part_count` above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
 shown. The focus goes to the text after the job. Reuse

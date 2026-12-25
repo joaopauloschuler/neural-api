@@ -2160,11 +2160,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`TNCAgentLoop.WriteFile`, `neuralcoder/ncagent.pas`). Proposal: "Undo
       this save", which restores the old bytes only while the file still holds
       what Coder wrote.
-- [ ] Transcribe has no silence check and no repetition check
-      (`TWebUITranscribeJob.Generate`, `uwebuitranscribe.pas`): Whisper can
-      write invented phrases for parts without speech. Proposal: OpenAI's rule
-      (no-speech probability above 0.6 and mean log probability below -1), and
-      a note that counts the parts left out.
+- [ ] Transcribe: Whisper Tiny writes "you" for 30 s of digital silence (no-speech
+      probability 0.94, mean log probability -0.58), and OpenAI's rule keeps it
+      (`IsWhisperPartWithoutSpeech`, `uwebuitranscribe.pas`). Proposal: skip a
+      part whose samples are all near zero before the decode.
 - [ ] Train: about a quarter of the training pictures always turn grey
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it
