@@ -4,7 +4,8 @@ A dog sits down at the door shortly before she comes, every day. He has no clock
 smell, which fades all day. Two days show what he has learned:
 
 - **Her T-shirt on the sofa at noon**: the smell is strong again, and he sleeps through her homecoming.
-- **She is away for days**: the smell is weaker than ever. To him that means "any moment now", and he waits at the door all the time.
+- **She is away for days**: the smell is weaker than ever. To him that means "any moment now", and he waits at the door all the time. In his thousand days so little smell never occurred;
+  the network carries on what it has learned.
 
 The parts:
 
@@ -13,6 +14,7 @@ The parts:
 - **The pay**: 10 if he is at the door when she comes; five minutes at the door cost 0.4. His choice does not change when she comes, so the value of a place is the pay of the moment. No discount, no target network.
 - **The network** (`TNNetFullConnect`, tanh, and `TNNetFullConnectLinear`): 4 numbers in, 24 units, 2 values out.
 - **The learning**: 1,000 days, first at random, then as he likes. After every ten days 200 steps of Adam on the squared error of the place he has chosen, from the last 220 days.
+- **The settings** (how fast the smells fade, how punctual she is, what waiting costs) were chosen after some trials, so that it works well.
 - **The control** is a dog that never had a nose for her. It makes do with the light, is right on less than half of the days, and with the blinds down it stands at the door for seven hours.
 
 ```
