@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -40,6 +40,7 @@ folder.
 - [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
 - [Translate](#translate)
+- [Sort Texts](#sort-texts)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
@@ -375,7 +376,7 @@ uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
 | Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. "Changes", "Whole file" and "Show N unchanged lines" send nothing. A waiting card taller than the screen is scrolled to its first line |
 | Undo | `bindUndo` keeps the card of each saved file in `savedCards` under its approval id. "Undo this save" shows while `undo_ids` of the snapshot holds the id and is disabled during a turn. The `undone` event writes the outcome on the card, so a reload shows it too; a refusal or an `undo_problem` also shows on the card, not in `#coder-error` |
 | Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
-| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
+| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): Chat, the Coder and Sort Texts use the same model. During a turn it shows the model at work and is disabled |
 | Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
 
 ## Speed and memory
@@ -1565,9 +1566,11 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify uses it too): `save(lines, fileName)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify and Sort Texts use it too): `save(lines, fileName)` saves UTF-8 with a
 byte order mark and CRLF; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
-(`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted.
+(`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
+arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
+line has most often outside quotes; without one there, each line is one field.
 
 ## Transcribe
 
@@ -1697,6 +1700,21 @@ request names it by its id, so the server takes its current text. `textLanguage`
 selects one on disk. While none is on disk and the screen shows, it pins one with `store.pin`, so that the checkpoint panel
 offers it. The catalogue does not tell a model's languages, so `modelsWithLanguage` reads the details of
 all translation models, only for a transcript. The user can then choose another model; the submit reason says when it does not fit.
+
+## Sort Texts
+
+`client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") is not a shared task screen, because the job stores
+no output. It uses the routes of [`API.md`](API.md#sort-texts) and `store.selected('chat')`.
+
+- **Texts**: `updateTexts` fills `texts` from the text box or from `file` (`{name, rows, isTable, columnCount}`) and leaves
+  blank ones out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB.
+- **Limits** come from `GET /api/sort-texts` when the screen first shows. `textsProblem` and `categoriesProblem` give
+  the submit reason, with the lengths counted as the server counts them.
+- **Job**: `newestJob` follows the newest `sort_texts` job of `webui.jobs`, so a reload and another tab show it too.
+- **Table**: `readTable` reads the rows once, after the end, from the newest ended job whose `result.row_count` is above 0, and
+  only while the screen shows. `table` keeps them until a newer job has rows. On `webui:server-restart` its `jobId` becomes 0,
+  because the restarted program gives the job ids again; the rows stay on the page.
+- **Percent**: `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
 
 ## Subtitles into a video
 

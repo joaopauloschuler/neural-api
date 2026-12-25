@@ -44,7 +44,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/picture-marking.js` | The marking of the chosen picture on the Image screen and Erase: its buttons and its upload; see `docs/CLIENT.md` "Picture marking" |
 | `client/js/erase.js` | The Erase screen; see "Erase" |
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify and Sort Texts, and read in the page, for Sort Texts; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -114,6 +115,7 @@ The item id goes in the attribute named in the table.
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
+| `tpl-sort-category` | `#sort-texts-categories` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -133,7 +135,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -284,7 +286,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -296,8 +298,8 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
-Speak, Transcribe, Translate; Music, Image, Cut Out, Colorize; Blur Background,
-Find Objects, Erase, Describe Pictures; Check a Sound, Train Image Classifiers, Models, Datasets; System Dependencies). From 1200 px the Home container
+Speak, Transcribe, Translate; Sort Texts, Music, Image, Cut Out; Colorize, Blur Background,
+Find Objects, Erase; Describe Pictures, Check a Sound, Train Image Classifiers, Models; Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -1358,6 +1360,29 @@ and the model in memory are as on the other task screens.
 | `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe "interview (German).txt"), "Delete" |
 | `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
 | `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe, the start of the translation, "English to German" |
+
+## Sort Texts (`#screen-sort-texts`)
+
+A chat model puts each text of a list into one of the user's categories
+([`docs/API.md`](docs/API.md#sort-texts)). Navigation link "Sort" after "Translate"; Home tile
+`#home-tile-sort-texts` ("Put each line of a list into one of your categories."), which has the state of Chat.
+The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
+| `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out, and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again."; the texts from before stay |
+| `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
+| `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
+| `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
+| `#sort-texts-submit`, `#sort-texts-submit-reason` | "Sort texts"; reasons: the model ("Download a chat model first."), then the texts ("Up to 500 texts can be sorted at once. This list has 812."), then the categories ("Two categories have the name …"). Nothing is cut to fit |
+| `#sort-texts-progress-text`, `#sort-texts-stop` | "Loading <name>", "Text 12 of 340"; Stop keeps the finished rows: "Stopped after 40 of 340 texts." |
+| `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–" |
+| `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
+| `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure |
+| `#sort-texts-save`, `#sort-texts-keep-note` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No). "This page shows only the newest table. The table is lost when the program restarts."; after a restart the open page still has it and says to save it |
+| `#sort-texts-result-heading` | "Sorted texts"; "Sorted texts from before" when the newest run made no row |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

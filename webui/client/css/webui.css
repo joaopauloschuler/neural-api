@@ -2838,6 +2838,94 @@ h4[tabindex="-1"]:focus {
   align-items: center;
 }
 
+/* ---------- Sort Texts ---------- */
+
+.sort-texts-source[data-drop-over="true"] {
+  outline: 2px dashed var(--bs-primary);
+  outline-offset: 0.25rem;
+  border-radius: 0.375rem;
+}
+
+.sort-texts-source-foot,
+.sort-texts-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin-top: 0.25rem;
+}
+
+.sort-texts-filter {
+  margin: 0 0 0.5rem;
+}
+
+.sort-texts-preview {
+  margin-bottom: 0.5rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--bs-border-color);
+  font-size: 0.875rem;
+  list-style: none;
+}
+
+.sort-texts-preview li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sort-texts-categories {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sort-category {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.sort-category-fields {
+  display: grid;
+  flex: 1;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.sort-texts-table-box {
+  max-height: 60vh;
+  margin-bottom: 0.75rem;
+}
+
+/* The words keep their line breaks; the confidence stays whole. */
+.classifiers-table.sort-texts-table td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.sort-texts-table th:nth-child(2),
+.sort-texts-table td:nth-child(2) {
+  width: 30%;
+  padding-inline: 0.75rem;
+}
+
+.classifiers-table.sort-texts-table td:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sort-texts-table .is-unsure td:last-child {
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 600;
+}
+
+.sort-texts-table .is-unsure-only tr:not(.is-unsure) {
+  display: none;
+}
+
 /* ---------- Transcribe ---------- */
 
 .sound-player {

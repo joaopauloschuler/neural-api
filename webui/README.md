@@ -85,6 +85,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video. It can be wrong, so check
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
+- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV or text file) into one
+  of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
+  clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
+  guesses, so check them. The table is lost when the program restarts.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not

@@ -1968,6 +1968,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       template, so its guesses may be worse. `TAnyJevL0Scorer.Create`
       (`neural/neuralanyjev.pas`) reads the template from that file only; the
       `.gguf` holds one too (`ReadGGUFChatSettings`).
+- [ ] Sort Texts: user check of the sorting quality with a real chat model, by
+      default and with "More careful" (the test fixture has random weights).
 - [ ] Sort Texts: a control token written in a text is read as one when it has not
       the form `<|name|>`, such as Gemma's `<end_of_turn>`, so a text can close
       its message and steer its own category. `RewriteSpecialTokenStrings`
