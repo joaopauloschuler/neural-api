@@ -1980,6 +1980,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       file systems: the pictures stay, but the dataset leaves the list. Read in the code.
 - [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer
       409 `dataset_changed` although nothing is wrong; a retry works (`uwebuidatasets.pas`).
+- [ ] Datasets, "Check with held-out pictures" (`webui/client/js/dataset-pictures.js`) names pictures by position, and
+      Classify fetches them later: after a change in between, a row can hold another picture of the same class.
+- [ ] Datasets, "Move or remove…" (`webui/client/js/dataset-picture-change.js`): a refusal that arrives after the class
+      or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
