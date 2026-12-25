@@ -141,6 +141,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a
   classified picture which areas raised the score of a class.
+  **Save to a file** saves a trained classifier as a ZIP file, as a backup or for
+  your own Pascal program, and **Add a classifier from a file…** adds it to this
+  or another WebUI. **Training details** shows a Pascal example.
 - **Datasets** lists saved datasets and a catalogue of image, text and
   chat datasets. Use **Add a dataset** to register an absolute folder
   path on the server, upload a folder from your computer or look up a public

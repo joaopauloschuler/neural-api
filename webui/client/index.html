@@ -3372,6 +3372,7 @@
             <div class="classifiers-block-head">
               <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models</h2>
               <a href="#checkpoints/classify">Open Models <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="classifiers-add-file" aria-haspopup="dialog">Add a classifier from a file…</button>
             </div>
             <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
             <p class="recent-note" id="classifiers-models-empty" role="status">Reading trained models…</p>
@@ -3600,7 +3601,12 @@
           <div data-show-when="ready">
             <h2 class="classifiers-found text-break" id="classifiers-details-name"></h2>
             <p class="classifiers-found-summary text-break" id="classifiers-details-facts"></p>
-            <a class="checkpoint-choice-more" id="classifiers-details-view-model" href="#checkpoints/classify">View in Models</a>
+            <div class="classifiers-details-actions">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="classifiers-details-save" aria-describedby="classifiers-details-save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save to a file</button>
+              <a class="checkpoint-choice-more" id="classifiers-details-view-model" href="#checkpoints/classify">View in Models</a>
+            </div>
+            <div class="disabled-reason text-start" id="classifiers-details-save-reason"></div>
+            <div class="alert alert-danger" id="classifiers-details-save-error" role="alert" hidden></div>
             <p class="recent-note mt-3" id="classifiers-details-no-epochs" hidden>This model has no record of its epochs.</p>
             <section class="classifiers-epochs" id="classifiers-details-epoch-section" aria-labelledby="classifiers-details-epochs-heading" hidden>
               <h3 class="classifiers-block-heading" id="classifiers-details-epochs-heading">Accuracy per epoch</h3>
@@ -3633,6 +3639,91 @@
                   <tbody id="classifiers-details-stretch-list"></tbody>
                 </table>
               </div>
+            </section>
+            <section class="classifiers-details-own" aria-labelledby="classifiers-details-own-heading">
+              <h3 class="classifiers-block-heading" id="classifiers-details-own-heading">Use it in your own program</h3>
+              <p>“Save to a file” gives a ZIP file. Unpack it to use the classifier in a Free Pascal program:</p>
+              <ul>
+                <li><code>classifier.nn</code> is the network, which <code>TNNet.LoadFromFile</code> reads. It takes a picture of <strong id="classifiers-details-own-input"></strong> pixels, encoded with <code>csEncodeRGB</code>: each red, green and blue value from 0 to 255 becomes (value − 128) / 64. It gives one score from 0 to 1 per class.</li>
+                <li><code>categories.json</code> lists the class names in the order of the scores.</li>
+                <li><code>training.json</code> tells how the model was trained.</li>
+              </ul>
+              <details class="advanced">
+                <summary>Pascal example</summary>
+                <p>To compile it, use the options <code>-Mobjfpc -Sh</code> and add two folders to the unit path: <code>neural</code> of neural-api and <code>components/lazutils</code> of Lazarus.</p>
+                <div class="code-block">
+                  <div class="code-block-header">
+                    <span>pascal</span>
+                    <button type="button" class="text-button" id="classifiers-details-copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+                  </div>
+                  <pre tabindex="0" role="region" aria-label="Pascal example"><code class="language-delphi" id="classifiers-details-example">program ClassifyPicture;
+// Usage: ClassifyPicture picture.png
+// classifier.nn, categories.json and training.json are in the current folder.
+{$mode objfpc}{$H+}
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes, SysUtils, fpjson, jsonparser,
+  neuralvolume, neuralnetwork, neuraldatasets;
+
+function ReadJSON(const FileName: string): TJSONData;
+var
+  Text: TFileStream;
+begin
+  Text := TFileStream.Create(FileName, fmOpenRead);
+  try
+    Result := GetJSON(Text);
+  finally
+    Text.Free;
+  end;
+end;
+
+var
+  NN: TNNet;
+  Picture, Scores, MirrorScores: TNNetVolume;
+  ClassNames, TrainingRecord: TJSONData;
+  ClassPos: integer;
+begin
+  ClassNames := ReadJSON('categories.json');
+  TrainingRecord := ReadJSON('training.json');
+  NN := TNNet.Create();
+  Picture := TNNetVolume.Create();
+  Scores := TNNetVolume.Create();
+  MirrorScores := TNNetVolume.Create();
+  try
+    NN.LoadFromFile('classifier.nn');
+    NN.EnableDropouts(false);
+    // Resizes the picture to the network's input and encodes it as RGB.
+    if not LoadImageFromFileIntoVolume(ParamStr(1), Picture,
+      NN.Layers[0].Output.SizeX, NN.Layers[0].Output.SizeY, csEncodeRGB) then
+      raise Exception.Create('Cannot read the picture ' + ParamStr(1));
+    NN.Compute(Picture);
+    NN.GetOutput(Scores);
+    // Trained with mirrored pictures: the answer is the mean of both views.
+    if Pos('flip', TrainingRecord.FindPath('held_out_pass.averaged').AsJSON) &gt; 0 then
+    begin
+      Picture.FlipX();
+      NN.Compute(Picture);
+      NN.GetOutput(MirrorScores);
+      Scores.Add(MirrorScores);
+      Scores.Divi(2);
+    end;
+    // Output number ClassPos belongs to the class name at ClassPos.
+    for ClassPos := 0 to ClassNames.Count - 1 do
+      WriteLn(ClassNames.Items[ClassPos].AsString, ': ',
+        Scores.FData[ClassPos] * 100:0:2, '%');
+    WriteLn('Most likely: ', ClassNames.Items[Scores.GetClass()].AsString);
+  finally
+    MirrorScores.Free;
+    Scores.Free;
+    Picture.Free;
+    NN.Free;
+    TrainingRecord.Free;
+    ClassNames.Free;
+  end;
+end.</code></pre>
+                </div>
+                <p class="result-note">For a PNG, the scores are those of Classify. For a JPEG they can differ slightly. Turn a photo upright first: the program does not read the camera’s turn mark.</p>
+              </details>
             </section>
           </div>
         </div>
@@ -4588,6 +4679,38 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="submit" class="btn btn-primary" form="add-style-form" id="add-style-submit">Upload style</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== Add a classifier dialog ============================== -->
+<div class="modal fade add-model-dialog" id="add-classifier-dialog" tabindex="-1" aria-labelledby="add-classifier-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content" data-state="ask">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="add-classifier-title">Add a classifier from a file</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div data-show-when="ask">
+          <div class="file-choice-drop" id="add-classifier-drop">
+            <p class="file-choice-text text-break" id="add-classifier-name"></p>
+            <button type="button" class="btn btn-outline-primary" id="add-classifier-choose" aria-describedby="add-classifier-name add-classifier-help"><span id="add-classifier-choose-label">Choose a file</span></button>
+            <input type="file" id="add-classifier-file" accept=".zip,application/zip" hidden>
+            <p class="form-text mb-0">or drop it here</p>
+          </div>
+          <p class="form-text" id="add-classifier-help">The ZIP file that “Save to a file” gave, on this or another computer. At most 64 MB. Do not unpack it.</p>
+          <div class="form-error" id="add-classifier-error" role="alert"></div>
+        </div>
+        <p class="text-break mb-0" id="add-classifier-done" tabindex="-1" data-show-when="done"></p>
+        <p class="add-model-status" id="add-classifier-status" role="status"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" data-show-when="ask">Cancel</button>
+        <button type="button" class="btn btn-primary" id="add-classifier-submit" data-show-when="ask">Add classifier</button>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" data-show-when="done">Close</button>
+        <button type="button" class="btn btn-primary" id="add-classifier-classify" data-show-when="done">Classify pictures</button>
       </div>
     </div>
   </div>
@@ -5627,12 +5750,14 @@
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
       <a class="btn btn-sm btn-outline-secondary" data-action="training-details" data-show-when="idle" href="#classifiers">Training details<span class="visually-hidden" data-field="details-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="save-file" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save to a file<span class="visually-hidden" data-field="save-file-name"></span></button>
       <span class="classifiers-resource-edit">
         <button type="button" class="text-button" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
         <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
       </span>
     </div>
     <div class="disabled-reason" data-field="train-more-reason"></div>
+    <div class="disabled-reason" data-field="save-file-reason"></div>
     <a class="small" data-field="transform" hidden></a>
     <div class="disabled-reason" data-field="delete-reason"></div>
   </li>
@@ -5751,6 +5876,7 @@
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
+<script src="js/classifiers-file.js"></script>
 <script src="js/classifiers-details.js"></script>
 <script src="js/classify-batch.js"></script>
 <script src="js/classify-explanation.js"></script>

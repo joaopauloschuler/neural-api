@@ -305,7 +305,7 @@
     if (!facts) {
       store.fetchDetails(entry.id).catch(function () {});
     }
-    webui.setTextIfChanged(byId('classify-model-facts'), facts ? ['Trained on ' + parts().quoted(facts.dataset_name),
+    webui.setTextIfChanged(byId('classify-model-facts'), facts ? [facts.dataset_name ? 'Trained on ' + parts().quoted(facts.dataset_name) : '',
       'input ' + designer.inputText(facts) + ' px',
       parts().count(facts.category_count, 'class', 'classes') + ': ' + parts().namedList(facts.categories,
         NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), parts().count(facts.epochs_done, 'epoch'),
@@ -597,6 +597,13 @@
       webui.classifierTraining.trainMore(id);
     });
     row.querySelector('[data-action="training-details"]').href = webui.classifierDetails.hash(id);
+    var saveButton = row.querySelector('[data-action="save-file"]');
+    var saveReason = webui.field(row, 'save-file-reason');
+    saveReason.id = idPrefix + 'save-file-reason';
+    saveButton.setAttribute('aria-describedby', saveReason.id);
+    webui.classifierFile.wireSaveButton(saveButton, function () {
+      return id;
+    }, showModelsError);
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({
       box: row,
@@ -628,7 +635,7 @@
       state: isEntryUsable ? '' : store.stateText(entry),
       dataset: facts ? facts.dataset_name : '',
       facts: facts ? originText(facts) : '',
-      classes: facts ? ' · ' + parts().count(facts.category_count, 'class', 'classes') +
+      classes: facts ? (facts.dataset_name ? ' · ' : '') + parts().count(facts.category_count, 'class', 'classes') +
         ' · input ' + designer.inputText(facts) + ' px' : '',
       accuracy: facts ? 'Held-out accuracy ' + accuracyText(facts) : '',
       trained: facts ? 'Trained ' + trainedText(facts) : '',
@@ -636,6 +643,7 @@
       'rename-name': ' ' + entry.name,
       'train-more-name': ' ' + entry.name,
       'details-name': ' ' + entry.name,
+      'save-file-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
     webui.field(row, 'name').href = webui.checkpointParts.paneHash(TASK, entry.id);
@@ -652,6 +660,7 @@
       classifyLink.setAttribute('href', classifyHash(entry.id));
     }
     row.querySelector('[data-action="training-details"]').hidden = !isEntryUsable;
+    row.querySelector('[data-action="save-file"]').hidden = !isEntryUsable;
     row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
     var trainMoreButton = row.querySelector('[data-action="train-more"]');
     trainMoreButton.hidden = !isEntryUsable;
@@ -680,6 +689,7 @@
         delete rowRenames[id];
       }
     });
+    webui.classifierFile.renderSaveButtons();
     var usableCount = entries.filter(isUsable).length;
     list.hidden = !entries.length;
     var empty = byId('classifiers-models-empty');

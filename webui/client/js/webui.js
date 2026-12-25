@@ -1002,6 +1002,7 @@
   }
 
   // options.timeoutMs: abort after it (default 10 s; 0 = never, for a job wait);
+  // options.isFile: a good answer resolves as a Blob, not as JSON;
   // options.cache: fetch cache mode (default no-store); options.signal: an
   // AbortSignal of the caller (its abort rejects with isAborted). POST/DELETE send
   // JSON, or a Blob body as its raw bytes (application/octet-stream).
@@ -1044,7 +1045,11 @@
     var fetched = abortedError() ? Promise.reject(abortedError()) : window.fetch(path, init);
     return fetched.then(function (response) {
       setConnectionLost(false);
-      return response.text().then(function (text) {
+      var isFile = response.ok && Boolean(options && options.isFile);
+      return (isFile ? response.blob() : response.text()).then(function (text) {
+        if (isFile) {
+          return text;
+        }
         var data = null;
         if (text) {
           try {
@@ -1091,6 +1096,10 @@
   webui.api = {
     get: function (path, options) {
       return request('GET', path, undefined, options);
+    },
+    // A promise of the file as a Blob.
+    getFile: function (path, options) {
+      return request('GET', path, undefined, Object.assign({ isFile: true }, options));
     },
     post: function (path, body, options) {
       return request('POST', path, body === undefined ? {} : body, options);

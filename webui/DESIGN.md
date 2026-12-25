@@ -35,7 +35,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
-| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
+| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
@@ -2233,7 +2233,7 @@ The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`
 shows the training date, dataset, input size, class count, held-out accuracy and available
 network and starting point details. When the original dataset is still
 available, its name links to that row in Datasets. The actions are “Classify
-pictures”, “Train more”, “Training details”, “Rename” and “Delete”. “Train more” opens
+pictures”, “Train more”, “Training details”, “Save to a file”, “Rename” and “Delete”. “Train more” opens
 step 3 with this model and its original dataset, or the first compatible
 dataset if the original is missing or incompatible. The button explains
 when there is no compatible dataset or the model has reached the epoch
@@ -2249,10 +2249,27 @@ A damaged model has only the Delete action in this list.
 The empty list reads “Training saves the model with the best held-out
 accuracy here.”
 
+**Save to a file** (`classifiers-file.js`, in the row and in Training details)
+downloads “<name> classifier.zip”. Below the button: “Preparing the file. This
+takes a few seconds for a large model…”; the same button of other models says
+“Wait until the other file is ready.” A failure shows above the list or below the
+button as “The file of "<name>" was not saved.” and the server's sentence.
+
+**Add a classifier from a file…** (`#classifiers-add-file`, beside the heading)
+opens `#add-classifier-dialog`. The user chooses or drops one ZIP file, then
+presses “Add classifier”. It says “Sending the file…”, then “Checking the file
+and adding the classifier…”. Closing it while the file is sent asks first;
+once the server has the file, closing leaves the server at work, and a failure shows
+above the list. A refusal shows the server's sentence, and the button sends the
+file again. At the end: “"Shapes (2)" is now in Trained models. A model named
+"Shapes" was already here, so the new one has another name. You can rename it in
+the list.” (only the first sentence for a free name), with “Close” and “Classify
+pictures”.
+
 **Training details** (`#classifiers-details`, `classifiers-details.js`) shows
 the training record of one saved model, from top to bottom:
 
-- The model name, a facts line ('Trained on "Shapes" · held-out accuracy 95.5%
+- The model name, “Save to a file”, a facts line ('Trained on "Shapes" · held-out accuracy 95.5%
   on 22 of 24 pictures (epoch 9) · 11 epochs · trained today') and “View in
   Models”.
 - “Accuracy per epoch” with the chart and table of the Train view. A missing
@@ -2264,6 +2281,8 @@ the training record of one saved model, from top to bottom:
   before the grey and colour settings reads “on” and “0”, as it was trained.
 - “Trainings in this model”, only for a continued model: one row per training
   with its epochs, dataset and settings.
+- “Use it in your own program”: what the three files of the ZIP hold, with this
+  model's input size, and a closed “Pascal example” with “Copy”.
 
 While reading: “Reading the training details…”. A missing or damaged model
 shows an alert with “Back to classifiers”; a model deleted while the view is

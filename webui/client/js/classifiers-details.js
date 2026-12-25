@@ -23,6 +23,10 @@
     byId('classifiers-details').setAttribute('data-state', state);
   }
 
+  function showSaveError(text) {
+    parts().showListAlert(byId('classifiers-details-save-error'), text);
+  }
+
   function showUnavailable(text) {
     view.details = null;
     setState('unusable');
@@ -98,6 +102,8 @@
     var current = { modelId: modelId, details: null, isListed: false };
     view = current;
     setState('loading');
+    showSaveError('');
+    webui.classifierFile.renderSaveButtons();
     webui.setTextIfChanged(byId('classifiers-details-status'), 'Reading the training details…');
     webui.api.get('/api/classifier-training/' + encodeURIComponent(modelId)).then(function (reply) {
       if (view !== current) {
@@ -109,6 +115,7 @@
       webui.setTextIfChanged(byId('classifiers-details-name'), current.details.classifier.name);
       byId('classifiers-details-view-model').href = webui.checkpointParts.paneHash('classify', modelId);
       renderFacts(current.details);
+      webui.setTextIfChanged(byId('classifiers-details-own-input'), webui.classifierNetwork.inputText(current.details));
       byId('classifiers-details-no-epochs').hidden = (current.details.epochs || []).length > 0;
       epochPanel.reset();
       renderEpochs();
@@ -130,6 +137,9 @@
     view = null;
   }
 
+  webui.classifierFile.wireSaveButton(byId('classifiers-details-save'), function () {
+    return view && view.modelId;
+  }, showSaveError);
   store.subscribe(followModel);
   var resizeFrame = 0;
   window.addEventListener('resize', function () {
