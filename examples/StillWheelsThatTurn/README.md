@@ -10,7 +10,7 @@ Two things in front of it are built in, not learned:
   ([Conway, Kitaoka, Yazdanbakhsh, Pack and Livingstone, 2005](https://doi.org/10.1523/JNEUROSCI.1084-05.2005)).
 - *The fields.* Behind the gate, large overlapping receptive fields. [Backus and Oruç (2005)](https://doi.org/10.1167/5.11.10) explain why this order matters: the delay has to come first, the coarse look at movement after it.
 
-Its answer is what it says minus what it says to the mirror image, detectors for right against detectors for left.
+Its answer is what it says minus what it says to the mirror image, detectors for right against detectors for left. So a pattern that is its own mirror image gets 0 by design; which order of the grays wins is not designed.
 
 **The painter** (180 weights) gets a place within the pattern and gives a gray for it. The gradient of the eye's answer goes backwards through the frozen network, the fields and the gate to the four grays, and from there into the painter. It only wants one thing: that the eye says "this moves to
 the right".
@@ -35,7 +35,7 @@ Grays of four tiles that repeat (0 black, 1 white), and what the eye says to the
 What the four eyes say to still tiles. + is to the right.
 black, dark, white, light                             8.3    8.0    6.1    9.9
 light, white, dark, black: mirrored                  -9.2   -8.3   -6.3  -10.0
-every second group of four turned round               0.5    0.6    0.3    0.7
+every second group of four mirrored                  -0.5    0.1    0.1    0.4
 black, gray, white, gray                              0.2    0.3    0.1    0.8
 black, dark, light, white                            -1.7    4.0    1.3   -3.0
 ```

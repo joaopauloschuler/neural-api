@@ -479,7 +479,7 @@ begin
   WriteLn('What the four eyes say to still tiles. + is to the right.');
   Say('black, dark, white, light', [0, 0.25, 1, 0.75]);
   Say('light, white, dark, black: mirrored', [0.75, 1, 0.25, 0]);
-  Say('every second group of four turned round', [0, 0.25, 1, 0.75, 0.75, 1, 0.25, 0]);
+  Say('every second group of four mirrored', [0, 0.25, 1, 0.75, 0, 0.75, 1, 0.25]);
   Say('black, gray, white, gray', [0, 0.5, 1, 0.5]);
   Say('black, dark, light, white', [0, 0.25, 0.75, 1]);
   for i := 0 to EYE_COUNT - 1 do begin for p := 0 to PAINTER_COUNT - 1 do School.Painters[i, p].Free; School.Eyes[i].Free; end;
