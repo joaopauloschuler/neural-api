@@ -80,7 +80,7 @@ type
 implementation
 
 uses
-  Math, StrUtils, zipper, crc, neuralchathttp, neuralnetwork, uwebuijobs,
+  Math, StrUtils, jsonscanner, jsonparser, zipper, crc, neuralchathttp, neuralnetwork, uwebuijobs,
   uwebuisettings, uwebuioutputs, uwebuidatasets, uwebuinetworks,
   uwebuiclassifiers;
 
@@ -243,8 +243,9 @@ begin
   finally
     Stream.Free;
   end;
-  if not IsAt(csLocatorBytes, 'PK'#5#6) or IsAt(0, 'PK'#6#7) then
-    RefuseDamaged();
+  // A comment length other than 0 sends TUnZipper to an earlier end record.
+  if not IsAt(csLocatorBytes, 'PK'#5#6) or IsAt(0, 'PK'#6#7) or
+    not IsAt(csLocatorBytes + csEndBytes - 2, #0#0) then RefuseDamaged();
   // The number of files on this disk and in all.
   if not IsAt(csLocatorBytes + 8, Char(Length(csFileNames)) + #0 +
     Char(Length(csFileNames)) + #0) then RefuseContents();
@@ -399,17 +400,63 @@ begin
   end;
 end;
 
+type
+  // Raises at an object of too many fields: fpjson's search for a repeated name
+  // takes quadratic time when the names are made to share one hash.
+  TFewFieldsParser = class(TJSONParser)
+  private
+    FObjectDepth: integer;
+    // Per open object, by its nesting.
+    FFieldCounts: array of integer;
+  protected
+    procedure StartObject; override;
+    procedure EndObject; override;
+    procedure KeyValue(const AKey: TJSONStringType); override;
+  end;
+
+procedure TFewFieldsParser.StartObject;
+begin
+  inherited StartObject;
+  Inc(FObjectDepth);
+  if FObjectDepth > Length(FFieldCounts) then
+    SetLength(FFieldCounts, FObjectDepth);
+  FFieldCounts[FObjectDepth - 1] := 0;
+end;
+
+procedure TFewFieldsParser.EndObject;
+begin
+  Dec(FObjectDepth);
+  inherited EndObject;
+end;
+
+procedure TFewFieldsParser.KeyValue(const AKey: TJSONStringType);
+const
+  // A training record has fewer than 20 fields.
+  csMaxFields = 100;
+begin
+  inherited KeyValue(AKey);
+  Inc(FFieldCounts[FObjectDepth - 1]);
+  if FFieldCounts[FObjectDepth - 1] > csMaxFields then
+    raise EJSONParser.Create('An object has too many fields.');
+end;
+
 // The value of the JSON text in Text; never nil.
 function ParseUntrustedJSON(Text: TBoundedStream): TJSONData;
 var
   Source: string;
+  Parser: TFewFieldsParser;
 begin
   Source := Text.Text();
   // fpjson parses without a depth limit.
   if not IsJSONNestingWithin(Source) then RefuseDamaged();
   Result := nil;
   try
-    Result := GetJSON(Source);
+    Parser := TFewFieldsParser.Create(Source, [joUTF8]);
+    try
+      Result := Parser.Parse();
+    finally
+      Parser.Free;
+    end;
   except
     on E: EOutOfMemory do raise;
     on E: Exception do Result := nil;
@@ -420,6 +467,7 @@ end;
 function ReadCategoryNames(Text: TBoundedStream): SysUtils.TStringArray;
 var
   Root: TJSONData;
+  Name: string;
   NamePos: integer;
   IsRight: boolean;
 begin
@@ -431,17 +479,21 @@ begin
     if IsRight then SetLength(Result, Root.Count);
     for NamePos := 0 to High(Result) do
     begin
-      IsRight := IsRight and (Root.Items[NamePos] is TJSONString) and
+      IsRight := (Root.Items[NamePos] is TJSONString) and
         IsWebUIDisplayText(Root.Items[NamePos].AsString,
         csWebUIMaxCategoryNameChars);
-      if IsRight then Result[NamePos] := Trim(Root.Items[NamePos].AsString);
+      if not IsRight then break;
+      Name := Trim(Root.Items[NamePos].AsString);
+      // As in a dataset: a class is named by its text alone.
+      IsRight := not IsStringInList(Name, Result);
+      Result[NamePos] := Name;
     end;
   finally
     Root.Free;
   end;
   if not IsRight then
     RefuseUpload('classifier_file_classes', Format('The %s in this file is not' +
-      ' a list of %d to %s class names of at most %d characters. Save the' +
+      ' a list of %d to %s different class names of at most %d characters. Save the' +
       ' classifier to a new file.', [csWebUIClassifierCategoriesFile,
       csWebUIMinDatasetCategories, GroupedNumber(csWebUIMaxDatasetCategories),
       csWebUIMaxCategoryNameChars]));

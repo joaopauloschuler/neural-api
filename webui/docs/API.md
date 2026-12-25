@@ -1666,19 +1666,21 @@ ones, never larger ones (the store uses the smaller of the two).
 Which image formats are accepted, and why, is in [`SECURITY.md`](SECURITY.md#uploaded-images).
 
 **Store** (`TWebUIUploadStore`, storage only; the routes' transfer slots
-belong to `TWebUIUploadsFeature`): one store for images and sounds
-(`TWebUIUploadKind`: `wukImage`, `wukAudio`), at most 10 waiting uploads of
-each kind (a new one pushes out the oldest of its own kind only, so sounds
-never push out an image). `AddImage` decodes the image once, here, and writes it
+belong to `TWebUIUploadsFeature`): one store for every kind
+(`TWebUIUploadKind`: images, sounds, two kinds of video and saved
+classifiers), at most 10 waiting images, 10 sounds and 2 of each other kind (a
+new one pushes out the oldest of its own kind only, so sounds never push out
+an image). `AddImage` decodes the image once, here, and writes it
 as PNG; `AddAudio` checks the WAV file (`CheckUploadedWav`) and keeps its
-bytes as sent; both go through `Keep`, which writes `<id>.<png|wav>.tmp`,
-then renames it to `<id>.png` or `<id>.wav`. At start the server deletes the
-files of `<data>/uploads/` whose names the store writes (`<id>.png`,
-`<id>.wav` and their `.tmp` with an id of the outputs shape; the names are
+bytes as sent; `AddVideo` and `AddClassifierFile` keep the bytes too. All go
+through `Keep`, which writes `<id>.<extension>.tmp`, then renames it to
+`<id>.png`, `.wav`, `.mp4` or `.zip`. At start the server deletes the
+files of `<data>/uploads/` whose names the store writes (those four and their
+`.tmp`, with an id of the outputs shape; the names are
 collected first, then deleted) and prints how many; other files, folders and
 anything behind a linked `uploads` folder stay. `Take(Id, Kind, Upload)`
 hands a waiting upload of that kind to a job once (the job deletes the file
-when it ends; an upload of the other kind is "unknown" to it); `Discard(Id)`
+when it ends; an upload of another kind is "unknown" to it); `Discard(Id)`
 deletes a waiting one. For chat: `Find` looks up a waiting or held upload
 without changing anything; `Borrow(Ids, Kinds, ...)` moves the named uploads
 to the held list (all or nothing) and counts one borrow each; `GiveBack(Ids)`
@@ -4195,7 +4197,7 @@ refusal the page sends the file again. A refused file leaves nothing behind.
 | 400 `classifier_file_damaged` | The ZIP, a JSON file or the numbers of the network are cut short or broken | "This classifier file is damaged or incomplete. Copy it again, or save the classifier to a new file." |
 | 400 `classifier_file_too_large` | A file or the network is above the limits | "The classifier in this file is larger than this program takes (at most 32 layers and 5,000,000 weights). Choose another file." |
 | 400 `classifier_file_network` | A network that the Train screen cannot build | "The network in this file is not one that this program trains as a classifier. Choose another file." |
-| 400 `classifier_file_classes` | Bad class names, or not one per output of the network | "This file names 2 classes, but its network tells 3 apart. Save the classifier to a new file." / "The categories.json in this file is not a list of 2 to 1,000 class names of at most 100 characters. Save the classifier to a new file." |
+| 400 `classifier_file_classes` | Bad class names, or not one per output of the network | "This file names 2 classes, but its network tells 3 apart. Save the classifier to a new file." / "The categories.json in this file is not a list of 2 to 1,000 different class names of at most 100 characters. Save the classifier to a new file." |
 | 400 `classifier_file_record` | A training record that is unusable or describes another network | "The training.json in this file is not the record of a training this program can use. Save the classifier to a new file." |
 | 429 `classifier_file_busy` | As for the GET | |
 | 500 `classifier_not_saved`, `added_models_not_saved` | The folder or the model list could not be written | |

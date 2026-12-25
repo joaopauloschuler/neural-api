@@ -797,11 +797,11 @@ task `transcribe` (family `whisper`). It checks the model
 (`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, the
 task (`CanWhisperEntryTranslate` reads the vocabulary size in the model's
 `config.json`), then the source with `CheckUploadSourceRequest`, last because it takes the upload.
-The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
-and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
-`/api/uploads/audio`), a body slot, an extension and the check that runs on
-the HTTP thread (`DecodeUploadedImage` or `CheckUploadedWav`); `Keep`
-writes either kind, `Take` hands out only the kind asked for. The request
+One upload store serves every kind (`TWebUIUploadKind`: images, sounds, two
+kinds of video, saved classifiers). Each kind has its own route, cap of waiting
+uploads, extension and check on the HTTP thread (for a sound
+`CheckUploadedWav`), and its own body slot, which only the two video kinds
+share; `Keep` writes every kind, `Take` hands out only the kind asked for. The request
 helpers `CheckSourceName`, `TakeSourceUpload` and `AddSourceSettings` are
 shared by the image and the sound checks. `TWebUITranscribeJob` loads the
 entry into a `TWebUIWhisperModel` (the config, the tokenizer, the encoder

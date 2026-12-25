@@ -505,7 +505,7 @@ unpacks it into memory and writes nothing before the network, the class names
 and the shape of the record have passed (`server/uwebuiclassifierfiles.pas`):
 
 - **ZIP**: exactly the three known names, once each; no folder, link, other
-  file, comment or Zip64. The file count is read from the end record before
+  file, ZIP comment or Zip64 end record. The file count is read from the end record before
   the directory. Limits of 128 MiB for `classifier.nn` and 8 MiB for each JSON
   file hold for the declared size and for the bytes that really come out; the
   checksums must match. No name in the ZIP becomes part of a path.
@@ -515,9 +515,10 @@ and the shape of the record have passed (`server/uwebuiclassifierfiles.pas`):
   equal the text, letter for letter. The data must hold exactly one finite
   number per weight of that network. The library's `LoadFromFile` trusts the
   sizes in the file, so it only ever reads a file that passed.
-- **JSON**: nesting is limited before parsing. `PortableTrainingRecord` copies
-  only known fields of the right type; names pass `IsWebUIDisplayText`. The
-  server writes both JSON files anew.
+- **JSON**: nesting is limited before parsing, and an object may have at most 100
+  fields (`TFewFieldsParser`), so names made to share one hash cannot keep the
+  server busy. `PortableTrainingRecord` copies only known fields of the right
+  type; names pass `IsWebUIDisplayText`. The server writes both JSON files anew.
 - **Publish**: into a new `<folder>.partial/` with the network last, so a start
   after a crash deletes the folder or lists a checked classifier.
 

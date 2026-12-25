@@ -27043,6 +27043,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Answer := FirstZip;
       Answer[Length(Answer) div 3] := Chr(Ord(Answer[Length(Answer) div 3]) xor 1);
       CheckRefused('a ZIP with a changed bit', Answer, 'damaged');
+      CheckRefused('a ZIP with another end record in its comment',
+        Copy(FirstZip, 1, Length(FirstZip) - 2) + #22#0 + Copy(FirstZip,
+        Length(FirstZip) - 21, 20) + #1#0, 'damaged');
       CheckRefused('a file with a folder above', ZipOf([
         csWebUIClassifierModelFile, csWebUIClassifierCategoriesFile,
         '../training.json'], [Network, csCategories, RecordText]), 'contents');
@@ -27073,6 +27076,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Copy(RecordText, 1, 200)), 'damaged');
       CheckRefused('JSON nested too deep', ClassifierZip(Network, csCategories,
         StringOfChar('[', 100000) + StringOfChar(']', 100000)), 'damaged');
+      Answer := '';
+      for ValuePos := 1 to 101 do
+        Answer := Answer + Format('"extra %d": 0, ', [ValuePos]);
+      CheckRefused('a record of too many fields', ClassifierZip(Network,
+        csCategories, '{' + Answer + Copy(RecordText, 2, MaxInt)), 'damaged');
+      CheckRefused('a class name twice', ClassifierZip(Network,
+        '["red", "blue", "red "]', RecordText), 'classes');
       CheckRefused('a record of another size', ClassifierZip(Network,
         csCategories, StringReplace(RecordText, '"width": 32', '"width": 33',
         [])), 'record');
