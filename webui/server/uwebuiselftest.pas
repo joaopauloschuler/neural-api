@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuipredictcolumn, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -30677,6 +30677,598 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The number texts and the encoding of Predict a Column, without a server.
+  procedure PredictEncodingChecks();
+  const
+    csNumbers: array[0..13] of string = ('5', '-5', '+5', '.5', '5.', '-1.25e2',
+      '1E-3', '1e30', '007', '0.30000000000000004', '-0', '5e+01', '12.0', '3');
+    csNoNumbers: array[0..16] of string = ('', '-', '.', 'e5', '5e', '5e+', '1,5',
+      '1.2.3', '1 000', '0x1F', 'nan', 'inf', '$5', '1e31', '1e999', '1e9999',
+      '5 ');
+  var
+    Table: TWebUIPredictTable;
+    Predictor, Reloaded: TWebUIColumnPredictor;
+    TrainingRows, NewRows: TIntegerDynArray;
+    Samples, ReloadedSamples: TWebUIEncodedSamples;
+    Text, Problems: string;
+    Value: double;
+    RowPos: integer;
+  begin
+    Problems := '';
+    for Text in csNumbers do
+      if not ParsePredictNumber(Text, '.', Value) or
+        (Abs(Value - StrToFloat(Text)) > 1e-12 * Abs(Value)) then
+        Problems := Problems + ' ' + Text;
+    for Text in csNoNumbers do
+      if ParsePredictNumber(Text, '.', Value) then Problems := Problems + ' ' + Text;
+    if not ParsePredictNumber('-1,5', ',', Value) or (Value <> -1.5) or
+      ParsePredictNumber('1.5', ',', Value) then
+      Problems := Problems + ' decimal comma';
+    Check(Problems = '', 'predict-column: only numbers are read as numbers:' +
+      Problems);
+
+    // Rows 0 to 119 train: the category v0 to v59 twice each and no cell of
+    // Flag is empty. Row 120 has an empty cell and unknown values.
+    Table := Default(TWebUIPredictTable);
+    Table.DecimalMark := '.';
+    Table.Target := 3;
+    SetLength(Table.Columns, 5);
+    Table.Columns[0].Name := 'Many';
+    Table.Columns[0].ColumnType := wpcCategory;
+    Table.Columns[1].Name := 'Size';
+    Table.Columns[2].Name := 'Flag';
+    Table.Columns[2].ColumnType := wpcCategory;
+    Table.Columns[3].Name := 'Answer';
+    Table.Columns[4].Name := 'Id';
+    Table.Columns[4].ColumnType := wpcIgnore;
+    SetLength(Table.Rows, 121);
+    SetLength(TrainingRows, 120);
+    for RowPos := 0 to 119 do
+    begin
+      TrainingRows[RowPos] := RowPos;
+      Table.Rows[RowPos] := TStringArray.Create('v' + IntToStr(RowPos div 2),
+        IntToStr(10 + 2 * (RowPos mod 2)), 'on', Format('%d.5', [RowPos]), 'x');
+    end;
+    Table.Rows[0][1] := '';
+    Table.Rows[120] := TStringArray.Create('new', '1e20', 'off', '', '');
+    NewRows := TIntegerDynArray.Create(0, 1, 120, 119);
+    Predictor := TWebUIColumnPredictor.Create;
+    Reloaded := nil;
+    try
+      Predictor.LearnEncoding(Table, TrainingRows, nil);
+      // 50 values, others and missing; a value and missing; one value, others
+      // and missing.
+      Check(Predictor.InputCount = 52 + 2 + 3, Format('predict-column: %d inputs',
+        [Predictor.InputCount]));
+      Samples := Predictor.EncodeRows(Table, NewRows);
+      Check((Samples[0].Row[1].InputPos = 53) and (Samples[0].Row[1].Value = 1) and
+        (Samples[1].Row[1].InputPos = 52) and
+        (Abs(Samples[1].Row[1].Value - 1) < 0.05) and
+        (Samples[3].Row[0].InputPos = Samples[2].Row[0].InputPos) and
+        (Samples[2].Row[0].InputPos = 50) and (Samples[0].Row[0].InputPos = 0),
+        'predict-column: missing cells, numbers and rare categories have their' +
+        ' inputs');
+      Check((Samples[2].Row[1].Value = 10) and (Samples[2].Row[2].InputPos = -1),
+        'predict-column: an outlier is cut, and an input no training row used' +
+        ' stays 0');
+      Reloaded := TWebUIColumnPredictor.CreateFromText(Predictor.EncoderText());
+      ReloadedSamples := Reloaded.EncodeRows(Table, NewRows);
+      Problems := '';
+      for RowPos := 0 to High(Samples) do
+        if not CompareMem(@Samples[RowPos].Row[0], @ReloadedSamples[RowPos].Row[0],
+          Length(Samples[RowPos].Row) * SizeOf(TWebUIEncodedCell)) then
+          Problems := Problems + ' ' + IntToStr(RowPos);
+      Check((Problems = '') and (Reloaded.EncoderText() = Predictor.EncoderText()),
+        'predict-column: the stored encoder encodes as the learned one:' +
+        Problems);
+    finally
+      Reloaded.Free;
+      Predictor.Free;
+    end;
+  end;
+
+  // Predict a Column end to end on tables of 240 rows with a known rule.
+  procedure PredictColumnChecks(const ClientDir: string);
+  const
+    csKind = csWebUIColumnPredictionKind;
+    csRowCount = 240;
+    csColumnHead = '[{"name": "Id", "type": "ignore"}, {"name": "Size", "type":' +
+      ' "number"}, {"name": " Colour ", "type": "category"}, {"name": "Caf'#$C3#$A9 +
+      '", "type": ';
+    csGoodColumns = '[{"name": "a", "type": "number"}, {"name": "b", "type":' +
+      ' "category"}]';
+    csColours: array[0..3] of string = ('red', 'green', 'blue', 'grey');
+    csFieldRefusals: array[0..19, 0..2] of string = (
+      ('"top": 1, "columns"', '"columns"', '400 unknown_field'),
+      ('"name": 1, "columns"', '"columns"', '400 name_invalid'),
+      ('"decimal": ";", "columns"', '"columns"', '400 decimal_invalid'),
+      ('"decimal": 1, "columns"', '"columns"', '400 decimal_invalid'),
+      ('"columns": null, "x"', '"columns"', '400 unknown_field'),
+      ('[{"name": "a", "type": "number"}]', csGoodColumns, '400 columns_invalid'),
+      ('"a"', csGoodColumns, '400 columns_invalid'),
+      ('["a", "b"]', csGoodColumns, '400 columns_invalid'),
+      ('"a", "x": 1', '"a"', '400 columns_invalid'),
+      ('"type": "text"', '"type": "number"', '400 columns_invalid'),
+      ('"name": "b"', '"name": "a"', '400 columns_invalid'),
+      ('"name": " "', '"name": "a"', '400 columns_invalid'),
+      ('"name": "a\nb"', '"name": "a"', '400 columns_invalid'),
+      ('"type": "ignore"', '"type": "number"', '400 columns_invalid'),
+      ('"target": 2', '"target": 1', '400 target_invalid'),
+      ('"target": "1"', '"target": 1', '400 target_invalid'),
+      ('"type": "ignore"', '"type": "category"', '400 target_invalid'),
+      ('"rows": [], "x"', '"rows"', '400 unknown_field'),
+      ('["1"]', '["1", "x"]', '400 rows_invalid'),
+      ('[1, "x"]', '["1", "x"]', '400 rows_invalid'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Saved, FirstSaved, Item, Info: TJSONObject;
+    TempRoot, FirstId, FilledId, NumberId, Body, Answer, Files: string;
+    Sizes: array[0..csRowCount - 1] of double;
+    ColourPositions: array[0..csRowCount - 1] of integer;
+    JobId, JobCount, CorrectCount, RowPos: integer;
+    RandomState: UInt64;
+    ErrorSum: double;
+    IsDone: boolean;
+
+    // 0..Count - 1; not Random, which the compute lane owns.
+    function NextRandom(Count: integer): integer;
+    begin
+      RandomState := (RandomState * 1103515245 + 12345) and $7FFFFFFF;
+      Result := (RandomState shr 12) mod UInt64(Count);
+    end;
+
+    // The answer the rule of RuleName gives row Row.
+    function RuleAnswer(const RuleName: string; Row: integer): string;
+    begin
+      if RuleName = 'number' then
+        Result := FormatFloat('0.0', 3 * Sizes[Row] +
+          40 * Ord(ColourPositions[Row] = 2))
+      else if Sizes[Row] + 40 * Ord(ColourPositions[Row] = 0) > 60 then
+        Result := 'Yes'
+      else Result := 'No';
+    end;
+
+    // Every 10th answer is empty. Row 0 has a new colour, row 10 no size.
+    function RowsJSON(const RuleName: string; IsComma: boolean): string;
+    var
+      Row: integer;
+      Size, Colour, RowAnswer: string;
+    begin
+      Result := '';
+      for Row := 0 to csRowCount - 1 do
+      begin
+        Size := FormatFloat('0.0', Sizes[Row]);
+        Colour := csColours[ColourPositions[Row]];
+        RowAnswer := RuleAnswer(RuleName, Row);
+        if RuleName = 'random' then
+        begin
+          if NextRandom(2) = 0 then RowAnswer := 'Yes' else RowAnswer := 'No';
+        end;
+        if (RuleName = 'category') and (Row in [1, 2]) then RowAnswer := 'Maybe';
+        if Row mod 10 = 0 then RowAnswer := '';
+        if Row = 0 then Colour := 'violet';
+        if Row mod 40 in [10, 11] then Size := '';
+        if IsComma then
+        begin
+          Size := StringReplace(Size, '.', ',', []);
+          RowAnswer := StringReplace(RowAnswer, '.', ',', []);
+        end;
+        if Row > 0 then Result := Result + ', ';
+        Result := Result + Format('["%d", " %s", "%s", "%s"]', [Row, Size,
+          Colour, RowAnswer]);
+      end;
+      Result := '[' + Result + ']';
+    end;
+
+    function TableBody(const RuleName: string; IsComma: boolean = false): string;
+    begin
+      Result := '{"name": "my\ntable.csv", "columns": ' + csColumnHead;
+      if RuleName = 'number' then Result := Result + '"number"}]'
+      else Result := Result + '"category"}]';
+      if IsComma then Result := Result + ', "decimal": ","';
+      Result := Result + ', "target": 3, "rows": ' + RowsJSON(RuleName, IsComma) +
+        '}';
+    end;
+
+    // A request of 60 equal rows but for the target "x" or "y".
+    function SmallBody(): string;
+    begin
+      Result := '{"columns": ' + csGoodColumns + ', "target": 1, "rows": [' +
+        DupeString('["1", "x"], ["2", "y"], ', 29) + '["1", "x"], ["2", "y"]]}';
+    end;
+
+    // The names of the files of the kind.
+    function KindFiles(): string;
+    var
+      Names: TStringList;
+      Found: TSearchRec;
+    begin
+      Names := TStringList.Create;
+      try
+        if FindFirst(Server.Store.KindDir(csKind) + '*', faAnyFile, Found) = 0 then
+          repeat
+            if (Found.Attr and faDirectory) = 0 then Names.Add(Found.Name);
+          until FindNext(Found) <> 0;
+        FindClose(Found);
+        Names.Sort();
+        Result := Names.CommaText;
+      finally
+        Names.Free;
+      end;
+    end;
+
+    // Item is the output of a finished run, Info its info and Saved its table.
+    function RunPredict(const Path, RequestBody: string): boolean;
+    begin
+      FreeAndNil(Saved);
+      Info := nil;
+      JobId := Server.Submit(Path, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+      Item := nil;
+      if Result then Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      if not Result then
+      begin
+        Check(false, 'predict-column: a run ends with an output: ' + Copy(
+          Server.Reply.AsJSON, 1, 300));
+        exit;
+      end;
+      Info := Item.Objects['info'];
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      if Server.Code = 200 then Saved := ParseJSONObject(Body);
+      Result := Saved <> nil;
+    end;
+
+    function SavedCell(Table: TJSONObject; Row, Column: integer): string;
+    begin
+      Result := Table.Arrays['rows'].Arrays[Row].Strings[Column];
+    end;
+
+    // The filled rows are 0, 10, 20 ... and only their target cells changed.
+    function OnlyEmptyCellsFilled(const RuleName: string; IsComma: boolean):
+      boolean;
+    var
+      Sent: TJSONData;
+      Row, Column: integer;
+    begin
+      Result := (Saved.Arrays['rows'].Count = csRowCount) and
+        (Saved.Arrays['filled'].Count = csRowCount div 10);
+      if not Result then exit;
+      Sent := GetJSON(RowsJSON(RuleName, IsComma));
+      try
+        for Row := 0 to csRowCount - 1 do
+        begin
+          if Row mod 10 = 0 then
+            Result := Result and (Saved.Arrays['filled'].Integers[Row div 10] =
+              Row) and (SavedCell(Saved, Row, 3) <> '');
+          for Column := 0 to 3 do
+            if (Column < 3) or (Row mod 10 <> 0) then
+              Result := Result and (SavedCell(Saved, Row, Column) =
+                Trim(TJSONArray(Sent).Arrays[Row].Strings[Column]));
+        end;
+      finally
+        Sent.Free;
+      end;
+    end;
+
+    procedure CheckRefusal(const Path, RequestBody, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(Path, RequestBody);
+      ErrorText := Server.Call('POST', Path, RequestBody);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(Sentence, ErrorText) > 0)),
+        'predict-column: refused with ' + Expected + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+    procedure RefusalChecks();
+    var
+      Wide, Rows: string;
+      ColumnPos, RefusalPos, RowPos: integer;
+
+      procedure CheckChanged(const Old, New, Expected, Sentence: string);
+      begin
+        CheckRefusal(csWebUIPredictColumnPath, StringReplace(SmallBody(), Old,
+          New, []), Expected, Sentence);
+      end;
+
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckChanged(csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], csFieldRefusals[RefusalPos, 2], '');
+      CheckChanged('["2", "y"], ["1", "x"]', '["2", "y"], ["1,5", "x"]',
+        '400 number_invalid', 'Row 3, column \"a\": \"1,5\" is not a number');
+      CheckChanged('["1", "x"]', '["1", "' + StringOfChar('x', 1001) + '"]',
+        '400 rows_invalid', 'longer than 1000 characters');
+      CheckRefusal(csWebUIPredictColumnPath, StringReplace(SmallBody(), '"y"',
+        '"x"', [rfReplaceAll]), '400 target_invalid', 'Every row has the same');
+      CheckRefusal(csWebUIPredictColumnPath, StringReplace(StringReplace(
+        SmallBody(), '"y"', '" "', [rfReplaceAll]), '"x"', '"y"', []),
+        '400 too_few_rows', 'Only 30 rows');
+      // 60 filled rows, 28 of them with a value of their own.
+      Rows := '';
+      for RowPos := 1 to 28 do
+        Rows := Rows + Format('["%0:d", "r%0:d"], ', [RowPos]);
+      CheckRefusal(csWebUIPredictColumnPath, '{"columns": ' + csGoodColumns +
+        ', "target": 1, "rows": [' + Rows + DupeString('["1", "x"], ["2", "y"], ',
+        15) + '["1", "x"], ["2", "y"]]}', '400 too_few_rows', 'Only 32 rows');
+      for RowPos := 29 to 51 do
+        Rows := Rows + Format('["%0:d", "r%0:d"], ', [RowPos]);
+      CheckRefusal(csWebUIPredictColumnPath, '{"columns": ' + csGoodColumns +
+        ', "target": 1, "rows": [' + Rows + '["1", "x"]]}', '400 target_invalid',
+        'more than 50 different values');
+      // 40 categories of 50 values each: 40 * 52 inputs. The body is above 1 MiB.
+      Wide := '';
+      Rows := '';
+      for ColumnPos := 1 to 40 do
+      begin
+        Wide := Wide + Format('{"name": "c%d", "type": "category"}, ', [ColumnPos]);
+        Rows := Rows + '"#' + StringOfChar('v', 600) + '", ';
+      end;
+      Wide := '{"columns": [' + Wide + '{"name": "t", "type": "category"}],' +
+        ' "target": 40, "rows": [';
+      for RowPos := 0 to 59 do
+      begin
+        if RowPos > 0 then Wide := Wide + ', ';
+        Wide := Wide + '[' + StringReplace(Rows, '#', IntToStr(RowPos mod 50),
+          [rfReplaceAll]) + '"' + IntToStr(RowPos mod 2) + '"]';
+      end;
+      CheckRefusal(csWebUIPredictColumnPath, Wide + ']}', '400 too_many_inputs',
+        'would need 2080 inputs');
+      // 41 columns: 12,196 rows have more than 500,000 cells.
+      CheckRefusal(csWebUIPredictColumnPath, Copy(Wide, 1, Pos('"rows"', Wide) -
+        1) + '"rows": [' + DupeString('[],', 12195) + '[]]}', '400 rows_invalid',
+        'the limit is 500000');
+      CheckRefusal(csWebUIPredictColumnPath, StringReplace(SmallBody(),
+        '["1", "x"]', DupeString('["1", "x"],', 20000) + '["1", "x"]', []),
+        '400 rows_invalid', '1 to 20000 rows');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIPredictColumnPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'predict-column: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'predict-column: a refused request makes no job');
+    end;
+
+    // The fill path of output Id.
+    function FillPath(const Id: string): string;
+    begin
+      Result := csWebUIPredictColumnPath + '/' + Id + '/fill';
+    end;
+
+    // The rows of RowsJSON of the category rule for the predictor: other column
+    // order, one more column and no column to predict.
+    function FillBody(): string;
+    var
+      Sent: TJSONArray;
+      Row: integer;
+    begin
+      Result := '';
+      Sent := TJSONArray(GetJSON(RowsJSON('category', true)));
+      try
+        for Row := 0 to Sent.Count - 1 do
+        begin
+          if Row > 0 then Result := Result + ', ';
+          Result := Result + Format('["%s", "note", "%s"]', [Sent.Arrays[
+            Row].Strings[2], Sent.Arrays[Row].Strings[1]]);
+        end;
+      finally
+        Sent.Free;
+      end;
+      Result := '{"name": "next.csv", "decimal": ",", "columns": ["Colour",' +
+        ' "Note", "Size"], "rows": [' + Result + ']}';
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-predict-column-%d', [GetProcessID()]);
+    RandomState := 7;
+    for RowPos := 0 to csRowCount - 1 do
+    begin
+      Sizes[RowPos] := NextRandom(1000) / 10;
+      ColourPositions[RowPos] := NextRandom(4);
+    end;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Saved := nil;
+    FirstSaved := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'predict-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIPredictColumnFeature.Create(Server.Store));
+      Server.Handler.AddFeature(TWebUISavedTablesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIPredictColumnPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_rows" : 50,' +
+        ' "max_rows" : 20000, "min_columns" : 2, "max_columns" : 50,' +
+        ' "max_cells" : 500000, "max_cell_chars" : 1000, "max_name_chars" : 200,' +
+        ' "max_inputs" : 2000, "max_values" : 50, "min_value_rows" : 5,' +
+        ' "max_body_bytes" : 16777216 }', Body) > 0),
+        'predict-column: GET gives the limits: ' + Body);
+      RefusalChecks();
+
+      if not RunPredict(csWebUIPredictColumnPath, TableBody('category')) then exit;
+      FirstId := Item.Get('id', '');
+      Files := KindFiles();
+      Check(Files = StringReplace('#.encoder.json,#.json,#.nn,#.table.json', '#',
+        FirstId, [rfReplaceAll]), 'predict-column: a run leaves the table, its' +
+        ' predictor and the record: ' + Files);
+      Check(OnlyEmptyCellsFilled('category', false), 'predict-column: only the' +
+        ' empty target cells are filled: ' + Copy(Body, 1, 600));
+      CorrectCount := 0;
+      for RowPos := 0 to csRowCount div 10 - 1 do
+        if SavedCell(Saved, RowPos * 10, 3) = RuleAnswer('category', RowPos * 10)
+          then Inc(CorrectCount);
+      Check(Info.Get('is_better', false) and (Info.Get('score', 0.0) >= 0.8) and
+        (Info.Get('baseline_score', 1.0) < 0.65) and (CorrectCount >= 18),
+        Format('predict-column: a category that follows a rule is learned, %d of' +
+        ' 24: %s', [CorrectCount, Info.AsJSON]));
+      Check((Info.Get('kind', '') = 'category') and
+        IsStringInList(Info.Get('baseline_value', ''), ['Yes', 'No']) and
+        (Info.Get('held_out_rows', 0) = 32) and
+        (Info.Get('training_rows', 0) = 150) and
+        (Info.Get('filled_count', 0) = 24) and (Info.Get('row_count', 0) = 240) and
+        (Info.Arrays['left_out_values'].AsJSON = '["Maybe"]') and
+        (Pos('"preview" : "Caf'#$C3#$A9'"', Info.AsJSON) > 0),
+        'predict-column: the counts: ' +
+        Info.AsJSON);
+      Check((Saved.Get('version', 0) = 1) and (Saved.Get('decimal', '') = '.') and
+        (Saved.Get('target', 0) = 3) and (Saved.Arrays['confidence'].Count = 24) and
+        (Saved.Arrays['confidence'].Floats[3] >= 0.5) and
+        (Saved.Arrays['confidence'].Floats[3] <= 1) and
+        (Item.Find('checkpoint') = nil) and (Item.Objects['settings'].AsJSON =
+        '{ "columns" : ' + Saved.Arrays['columns'].AsJSON + ', "target" : 3,' +
+        ' "source" : { "kind" : "upload", "name" : "my table.csv" } }') and
+        (Saved.Arrays['columns'].Objects[2].AsJSON = '{ "name" : "Colour",' +
+        ' "type" : "category" }'), 'predict-column: the settings: ' + Item.AsJSON);
+      Check((Pos('Caf'#$C3#$A9, Server.JobObject.Get('title', '')) > 0) and
+        (Server.JobObject.Get('kind', '') = csKind), 'predict-column: the job' +
+        ' names the column: ' + Server.JobObject.Get('title', ''));
+      Check(Server.Refusal('/api/saved-tables/' + csKind + '/' + FirstId +
+        '/cell', '{"revision": 0, "row": 0, "column": 3, "value": "No"}') = '404 ',
+        'predict-column: a cell cannot be corrected');
+      FirstSaved := Saved;
+      Saved := nil;
+
+      if RunPredict(csWebUIPredictColumnPath, TableBody('category')) then
+        Check(Saved.AsJSON = FirstSaved.AsJSON,
+          'predict-column: the same table gives the same answers');
+
+      if RunPredict(csWebUIPredictColumnPath, TableBody('number', true)) then
+      begin
+        NumberId := Item.Get('id', '');
+        Check(OnlyEmptyCellsFilled('number', true) and
+          Saved.Nulls['confidence'] and (Saved.Get('decimal', '') = ','),
+          'predict-column: a table with decimal commas is filled');
+        ErrorSum := 0;
+        IsDone := true;
+        for RowPos := 0 to csRowCount div 10 - 1 do
+        begin
+          Answer := SavedCell(Saved, RowPos * 10, 3);
+          IsDone := IsDone and (Pos(',', Answer) = Length(Answer) - 1);
+          // A row without its size cannot be known.
+          if RowPos mod 4 <> 1 then
+            ErrorSum := ErrorSum + Abs(StrToFloatDef(StringReplace(Answer, ',',
+              '.', []), 1e6) - StrToFloat(RuleAnswer('number', RowPos * 10)));
+        end;
+        Check(IsDone and Info.Get('is_better', false) and
+          (Info.Get('kind', '') = 'number') and (Info.Get('score', 1e6) <
+          0.6 * Info.Get('baseline_score', 0.0)) and (ErrorSum / 18 < 35) and
+          (Pos(',', Info.Get('baseline_value', '')) > 0), Format('predict-column:' +
+          ' a number that follows a rule is learned, off by %.1f: %s',
+          [ErrorSum / 18, Info.AsJSON]));
+      end;
+
+      if RunPredict(csWebUIPredictColumnPath, TableBody('random')) then
+        Check(not Info.Get('is_better', true) and
+          (Info.Arrays['left_out_values'].Count = 0),
+          'predict-column: a random column is not predicted better: ' +
+          Info.AsJSON);
+
+      // Stop and the limit of one job.
+      Files := KindFiles();
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIPredictColumnPath, TableBody('category'));
+      for RowPos := 1 to 200 do
+      begin
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 2,', Body) > 0 then break;
+        Sleep(20);
+      end;
+      Check(Pos('Training round 2, at most 200', Body) > 0,
+        'predict-column: the job reports its rounds: ' + Body);
+      Check(Pos('.fit.', KindFiles()) > 0,
+        'predict-column: the fit writes its files in the folder of the kind');
+      CheckRefusal(csWebUIPredictColumnPath, SmallBody(), '429 predict_jobs_busy',
+        'Another column is being predicted');
+      CheckRefusal(FillPath(FirstId), FillBody(), '429 predict_jobs_busy', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000) and (KindFiles() = Files) and
+        (Server.OutputOfJob() = nil), 'predict-column: Stop leaves no file: ' +
+        KindFiles());
+
+      // A new server on the same folder fills with the stored predictor.
+      FreeAndNil(Server);
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIPredictColumnFeature.Create(Server.Store));
+      Server.Start('speech');
+      Server.Call('POST', '/api/outputs/' + csKind + '/' + FirstId + '/name',
+        '{"name": "Spring"}');
+      if RunPredict(FillPath(FirstId), FillBody()) then
+      begin
+        FilledId := Item.Get('id', '');
+        CorrectCount := 0;
+        for RowPos := 0 to csRowCount div 10 - 1 do
+          if (SavedCell(Saved, RowPos * 10, 3) = SavedCell(FirstSaved,
+            RowPos * 10, 3)) and (Saved.Arrays['confidence'].Floats[RowPos * 10] =
+            FirstSaved.Arrays['confidence'].Floats[RowPos]) then Inc(CorrectCount);
+        Check((CorrectCount = 24) and (Saved.Arrays['filled'].Count = 240),
+          Format('predict-column: the stored predictor gives the same answers,' +
+          ' %d of 24', [CorrectCount]));
+        Check((Item.Find('companions') = nil) and (Item.Objects['settings'].AsJSON =
+          '{ "predictor" : { "id" : "' + FirstId + '", "name" : "Spring" },' +
+          ' "columns" : [{ "name" : "Colour", "type" : "category" }, { "name" :' +
+          ' "Note", "type" : "ignore" }, { "name" : "Size", "type" : "number" },' +
+          ' { "name" : "Caf'#$C3#$A9'", "type" : "category" }], "target" : 3,' +
+          ' "source" : { "kind" : "upload", "name" : "next.csv" } }') and
+          Info.Get('is_better', false) and (Info.Get('filled_count', 0) = 240) and
+          (Info.Get('held_out_rows', 0) = 32), 'predict-column: a filled table' +
+          ' names its predictor: ' + Item.AsJSON);
+        CheckRefusal(FillPath(FilledId), FillBody(), '409 predictor_missing', '');
+        CheckSavedTableActions(Server, csKind, FilledId);
+      end;
+      // A cell of the column to predict that is filled stays.
+      if RunPredict(FillPath(NumberId), '{"columns": ["Caf\u00e9", "Size",' +
+        ' "Colour"], "rows": [["7.25", "10", "red"], ["", "50", "blue"]]}') then
+        Check((SavedCell(Saved, 0, 0) = '7.25') and (Saved.Arrays['filled'].AsJSON =
+          '[1]') and (Abs(StrToFloatDef(SavedCell(Saved, 1, 0), 1e6) - 190) < 60),
+          'predict-column: a fill keeps the filled cells: ' + Saved.AsJSON);
+      CheckRefusal(FillPath('20200101-000000-000'), FillBody(),
+        '404 unknown_output', '');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["Colour"], "rows": [["red"]]}',
+        '400 columns_missing', 'does not have \"Size\"');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["Colour", "Size"], "rows": []}',
+        '400 rows_invalid', '');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["Colour", "Size"], "rows":' +
+        ' [["red", "1,5"]]}', '400 number_invalid', 'Row 1, column \"Size\"');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["Size", "Size"], "rows":' +
+        ' [["1", "2"]]}', '400 columns_invalid', 'Two columns');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["Size"], "target": 0}',
+        '400 unknown_field', 'target');
+      Check(Server.Refusal(csWebUIPredictColumnPath + '/' + FirstId + '/x', '{}') =
+        '404 ', 'predict-column: another address below the path is 404');
+      // A network file that is cut short fails the job; without it, 409.
+      Answer := Server.Store.ItemFileName(csKind, NumberId, 'nn');
+      Body := FileBytes(Answer);
+      SaveTextFile(Answer, Copy(Body, 1, Length(Body) div 2));
+      Body := '{"columns": ["Size", "Colour"], "rows": [["50", "blue"]]}';
+      Files := KindFiles();
+      JobId := Server.Submit(FillPath(NumberId), Body);
+      Check(Server.WaitJob(JobId, 'failed', 10000) and (Pos('is damaged',
+        Server.JobObject.Get('error', '')) > 0) and (KindFiles() = Files),
+        'predict-column: a damaged' +
+        ' network fails the job: ' + Server.JobObject.Get('error', ''));
+      DeleteFile(Answer);
+      CheckRefusal(FillPath(NumberId), Body, '409 predictor_missing', '');
+      Server.Call('DELETE', '/api/outputs/' + csKind + '/' + FirstId, '');
+      Check((Server.Code = 200) and (Pos(FirstId, KindFiles()) = 0),
+        'predict-column: Delete removes the predictor too: ' + KindFiles());
+    finally
+      FirstSaved.Free;
+      Saved.Free;
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -30753,6 +31345,8 @@ begin
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sort-texts') then SortTextsChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('text-tables') then TextTablesChecks(ClientDir);
+    if IsAsked('predict-column') then PredictEncodingChecks();
+    if (ClientDir <> '') and IsAsked('predict-column') then PredictColumnChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

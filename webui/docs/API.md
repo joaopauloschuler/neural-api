@@ -31,6 +31,7 @@ them too. The request checks every route passes are in
 - [Describe Pictures](#describe-pictures)
 - [Sort Texts](#sort-texts)
 - [Make a Table from Texts](#make-a-table-from-texts)
+- [Predict a Column](#predict-a-column)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -212,7 +213,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -221,7 +222,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check), a `classify_explanation` job's under [its route](#post-apiclassify-explanation), a `sort_texts` job's under [its route](#post-apisort-texts), a `text_table` job's under [its route](#post-apitext-tables), a `column_prediction` job's under [its route](#post-apipredict-column) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -985,7 +986,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`) has no
 `checkpoint`.
 
 ```json
@@ -3252,6 +3253,93 @@ A `from` that is not a whole number is refused with 400. The job keeps its rows
 as long as a job of Sort Texts; then, and for a job of another kind, the answer is
 404 `table_unknown`: "This table is no longer on the server. Make the table
 again."
+
+## Predict a Column
+
+A small network trains on the rows of a table whose cell of one column is filled, and fills the empty cells of that
+column. It needs no model from the Models screen. The page reads the CSV file; the server gets the cells. Every
+result says how the predictions compare with one constant answer on rows the network never saw.
+
+### `POST /api/predict-column`
+
+```json
+{"name": "customers.csv", "decimal": ",",
+ "columns": [{"name": "Id", "type": "ignore"}, {"name": "Age", "type": "number"},
+  {"name": "City", "type": "category"}, {"name": "Stayed", "type": "category"}],
+ "target": 3,
+ "rows": [["1", "34,5", "Rome", "Yes"], ["2", "", "Oslo", "No"], ["3", "51", "Rome", ""]]}
+```
+
+`target` is the position of the column to predict, from 0. `name` (the file name, for the result) and `decimal` (`"."`,
+the default, or `","`) are optional. Every cell is a text; one that is empty without the spaces around it is missing.
+A number is an optional sign, digits with at most one decimal mark, and an optional exponent, up to 1e30; it has no
+thousands separators. Upper and lower case are different, in names as in categories.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `column_prediction` titled "Predict · Stayed". A message about a
+cell counts the rows from 1.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid`, `decimal_invalid` | another field; not a text; not `"."` or `","` |
+| 400 | `columns_invalid` | not 2 to 50 columns; a name that is not 1 to 200 characters, that has a line break, control character or text-direction mark, or that another column has; an unknown type; every other column is `ignore` |
+| 400 | `target_invalid` | not the position of a `number` or `category` column; the same value in every row; for a category more than 50 values, or fewer than 2 that 5 rows have |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; more than 500,000 cells; a row without exactly one text per column; a cell above 1,000 characters |
+| 400 | `number_invalid` | a cell of a `number` column that is not a number; names the row and the column |
+| 400 | `too_few_rows` | fewer than 50 rows to learn from. A category that fewer than 5 rows have does not count |
+| 400 | `too_many_inputs` | the network would need more than 2,000 inputs: 2 for a number, and for a category 2 and one for each value, at most 50 |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `predict_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Training round 12, at most 200" in `detail`, `step` and `step_count`; it usually ends earlier. Stop
+keeps nothing. A finished job has its [output](#outputs) in `result.output`. Its main file is `<id>.table.json`:
+
+```json
+{"version": 1, "decimal": ",", "columns": [{"name": "Id", "type": "ignore"}], "target": 3,
+ "rows": [["1", "34,5", "Rome", "Yes"], ["2", "", "Oslo", "No"], ["3", "51", "Rome", "Yes"]],
+ "filled": [2], "confidence": [0.8731]}
+```
+
+`filled` has the positions, from 0, of the rows whose cell the network filled, and `confidence` its probability, 0 to 1,
+for each of them; it is `null` for a number. A predicted number has as many decimals as the column, but at most 6 digits
+of its spread. The item also gives `network_url` (`<id>.nn`, a file of `TNNet.SaveToFile`) and `encoder_url`
+(`<id>.encoder.json`), together the predictor.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `columns`, `target`, `source` (`{"kind": "upload", "name"}`); of a [fill](#post-apipredict-columnidfill) also `predictor` (`{id, name}`) |
+| `info.kind` | `category` or `number`, the type of the target |
+| `info.score`, `info.baseline_score` | On the held-out rows: the share of right answers of a category, or the mean distance of a number, of the network and of the constant answer |
+| `info.baseline_value` | The constant answer as a cell: the most frequent value, or the median, of the training rows |
+| `info.is_better` | Whether the mean advantage over the constant answer is more than two standard errors. A random column gets `true` about once in 40 times |
+| `info.held_out_rows`, `info.training_rows` | 15% and 70% of the rows with a target; the other 15% end the training |
+| `info.left_out_values` | Categories of the target that fewer than 5 rows have; the network never answers them |
+| `info.row_count`, `info.filled_count`, `info.preview` | All rows; the filled ones; the name of the target |
+
+The same table gives the same answers again. Cells of this kind cannot be corrected.
+
+### `GET /api/predict-column`
+
+`{"now_ms", "limits": {"min_rows": 50, "max_rows": 20000, "min_columns": 2, "max_columns": 50, "max_cells": 500000, "max_cell_chars": 1000, "max_name_chars": 200, "max_inputs": 2000, "max_values": 50, "min_value_rows": 5, "max_body_bytes": 16777216}}`
+
+### `POST /api/predict-column/<id>/fill`
+
+Fills another table with the predictor of output `<id>`, without training.
+
+```json
+{"name": "new.csv", "decimal": ".", "columns": ["City", "Age"], "rows": [["Oslo", "28"]]}
+```
+
+The server finds the columns by name, in any order, and keeps columns the predictor does not know. Without the column
+to predict it adds it at the end; else it fills only its empty cells. One row is enough. The answer is a job as above.
+Its output has no predictor of its own, and its `info` repeats how good the predictor was.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 404 | `unknown_output` | no such output |
+| 409 | `predictor_missing` | the output is itself a fill, or its predictor is damaged |
+| 400 | `columns_missing` | columns the predictor needs are not there; names them |
+| 400, 413, 429 | as above | also `columns_invalid` for not 1 to 50 columns |
 
 ## Datasets
 
