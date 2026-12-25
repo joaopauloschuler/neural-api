@@ -1758,7 +1758,9 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
   and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
   correction, an earlier try whose answer was lost had arrived, and it counts as saved. A table drawn again keeps its scroll
-  position and the focused cell. Tables not on the server's disk have no buttons.
+  position and the focused cell. Tables not on the server's disk have no buttons. A changed field
+  must be saved or cancelled before another cell or saved table; when a run or an address shows another table the page says that
+  the correction was not saved, and `webui.askBeforeUnload` asks while a field is changed.
 - **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
   `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
   `webui.askBeforeUnload` asks until such a table is saved as a CSV file.

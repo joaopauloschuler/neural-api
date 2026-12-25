@@ -8,8 +8,10 @@
   var webui = window.webui;
 
   var MAX_TEXT_CHARS = 2000; // csWebUISavedTableCellMaxChars
-  // Without thousands separators, which cannot be told from a decimal comma.
+  // Without thousands separators.
   var NUMBER_PATTERN = /^[+-]?(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?$/i;
+  // 1,234 is 1234 for some people and 1.234 for others, so the user is asked.
+  var UNCLEAR_COMMA_PATTERN = /^[+-]?[1-9]\d{0,2},\d{3}$/;
 
   // The content of a cell the user can press; columnPos is its place among the columns that can be corrected.
   function createButton(text, columnPos, isCorrected) {
@@ -47,7 +49,11 @@
       return { value: null };
     }
     if (type === 'number') {
-      var number = NUMBER_PATTERN.test(text.replace('\u2212', '-')) ? Number(text.replace('\u2212', '-').replace(',', '.')) : NaN;
+      text = text.replace('\u2212', '-');
+      if (UNCLEAR_COMMA_PATTERN.test(text)) {
+        return { problem: 'Does ' + text + ' mean ' + text.replace(',', '') + ' or ' + text.replace(',', '.') + '? Type it that way.' };
+      }
+      var number = NUMBER_PATTERN.test(text) ? Number(text.replace(',', '.')) : NaN;
       return isFinite(number) ? { value: number } : { problem: 'Type a number such as 1234.5, without spaces or units.' };
     }
     return webui.textList.charCount(text) > MAX_TEXT_CHARS
@@ -101,7 +107,12 @@
     }
 
     function isChanged() {
-      return edit.control.value !== edit.initial;
+      return edit !== null && edit.control.value !== edit.initial;
+    }
+
+    function askToFinish() {
+      showError('Save or cancel this correction first.');
+      edit.control.focus();
     }
 
     function showError(text) {
@@ -197,8 +208,7 @@
           return;
         }
         if (isChanged()) {
-          showError('Save or cancel this correction first.');
-          edit.control.focus();
+          askToFinish();
           return;
         }
         close();
@@ -286,6 +296,12 @@
       isEditing: function () {
         return edit !== null;
       },
+      isChanged: isChanged,
+      // A changed field that is not on its way to the server: it would be lost.
+      hasUnsentChange: function () {
+        return isChanged() && !edit.isSending;
+      },
+      askToFinish: askToFinish,
       // Before all rows are drawn again: the cell that then gets the focus back, null when it was elsewhere.
       leave: function () {
         var focused = document.activeElement;

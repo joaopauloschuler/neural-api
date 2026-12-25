@@ -16,6 +16,8 @@
   // The server's 409 table_changed.
   var CHANGED_TEXT = 'This table was changed somewhere else. It was read again; make your correction once more.';
 
+  var LOST_TEXT = 'Another table is shown now. The correction you were typing was not saved.';
+
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info) of a table without a user's name; draw(table, canCorrect, isReread), which
   // returns the detail line; drawRow(table, rowPos) draws a corrected row and returns it too; cell(table, rowPos,
@@ -35,7 +37,7 @@
     // {info, reason, table, isReading, isSavedAsFile} instead. jobId is 0 for a job this page did not follow.
     var items = [];
     var current = null;       // the item chosen or to be shown; one of items
-    var drawn = null;         // {item, version, table}: what the page shows until current is read
+    var drawn = null;         // {item, version, revision, table}: what the page shows until current is read
     var reading = null;       // the request for the table of current
     var isAskedByUser = false; // current is announced once it shows
     var isChosen = false;     // current was picked by the user, the address or a run, not by default
@@ -151,13 +153,15 @@
       setCurrent(item);
     }
 
-    function draw(item, version, table) {
+    function draw(item, version, revision, table) {
       var isReread = drawn !== null && drawn.item === item;
       if (isReread && cells.isEditing()) {
         webui.setAlertText(actionError, CHANGED_TEXT);
+      } else if (!isReread && cells.hasUnsentChange() && items.indexOf(drawn.item) >= 0) {
+        webui.setAlertText(actionError, LOST_TEXT);
       }
       var place = cells.leave();
-      drawn = { item: item, version: version, table: table };
+      drawn = { item: item, version: version, revision: revision, table: table };
       problem = '';
       var detail = options.draw(table, item.output !== null, isReread);
       byId(prefix + '-result-detail').textContent = detail;
@@ -195,19 +199,20 @@
       }
       if (!current.output) {
         if (current.table) {
-          draw(current, '', current.table);
+          draw(current, '', 0, current.table);
         }
         return;
       }
       var item = current;
       var version = versionOf(item);
+      var revision = revisionOf(item.output);
       if (reading && reading.item === item && reading.version === version) {
         return;
       }
       var request = reading = { item: item, version: version };
       request.ended = webui.api.get(item.output.url).then(function (table) {
         if (request === reading && item === current) {
-          draw(item, version, table);
+          draw(item, version, revision, table);
         }
       }, function (error) {
         if (request === reading) {
@@ -433,6 +438,7 @@
       if (drawn && drawn.item === item) {
         drawn.table.rows[rowPos] = reply.row;
         drawn.version = versionOf(item);
+        drawn.revision = revisionOf(item.output);
         byId(prefix + '-result-detail').textContent = options.drawRow(drawn.table, rowPos);
       }
       replaceOutputs([reply.output]);
@@ -442,7 +448,8 @@
       var item = drawn.item;
       var before = item.output;
       var doneText = change.restore ? "The model's answer is back." : 'The correction was saved.';
-      var body = Object.assign({ revision: revisionOf(before), row: place.row }, change);
+      // Not that of the list, which can be newer than the rows the user sees.
+      var body = Object.assign({ revision: drawn.revision, row: place.row }, change);
       if (options.hasColumns) {
         body.column = place.column;
       }
@@ -646,6 +653,11 @@
         options.reuse(drawn.table, reuseButton);
       });
       select.addEventListener('change', function () {
+        if (cells.hasUnsentChange()) {
+          select.value = current.key;
+          cells.askToFinish();
+          return;
+        }
         leaveLink();
         isChosen = true;
         setCurrent(items.find(function (item) {
@@ -673,7 +685,7 @@
       });
       document.addEventListener('webui:route', openAddress);
       webui.askBeforeUnload(function () {
-        return items.some(function (item) {
+        return cells.isChanged() || items.some(function (item) {
           return !item.output && item.table && !item.isSavedAsFile;
         });
       });
