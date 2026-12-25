@@ -1,6 +1,6 @@
 // The Sort Texts screen: a chat model puts each text of a list into one of the user's categories
-// (POST /api/sort-texts). The page follows the newest sort_texts job in webui.jobs, reads its rows once it has
-// ended and saves them as a CSV file. Texts and names are inserted as text. See docs/CLIENT.md "Sort Texts".
+// (POST /api/sort-texts). The page follows the newest sort_texts job in webui.jobs, shows its rows once it has
+// ended (webui.keptTable) and saves them as a CSV file. Texts and names are inserted as text. See docs/CLIENT.md "Sort Texts".
 (function () {
   'use strict';
 
@@ -13,8 +13,8 @@
   var FILE_MAX_BYTES = 20 * 1024 * 1024;
   var PREVIEW_TEXTS = 3;
   var TOO_LONG_TEXT = 'Too long for this model';
-  var KEEP_NOTE = 'This page shows only the newest table. The table is lost when the program restarts.';
-  var ONLY_HERE_NOTE = 'The program was restarted, so this table is only on this page now. Save it before you close the page.';
+  var KEEP_NOTE = 'Save the tables you want to keep. The program forgets them when it restarts.';
+  var ONLY_HERE_NOTE = 'The program no longer has this table, so it is only on this page now. Save it before you close the page.';
   var LOST_TEXT = 'The program was restarted before the end. Sort them again.';
 
   var screen = byId('screen-sort-texts');
@@ -32,6 +32,7 @@
   var errorAlert = byId('sort-texts-error');
   var stoppedLine = byId('sort-texts-stopped');
   var unsureBox = byId('sort-texts-unsure');
+  var beforeButton = byId('sort-texts-before');
 
   var limits = null;          // of GET /api/sort-texts
   var limitsProblem = '';
@@ -44,10 +45,8 @@
   var isSending = false;
   var problem = '';           // a refused start, or a run that a restart ended
   var shownErrorText = '';
-  var table = null;           // {jobId, reply}; the job id is 0 after a restart, which gives the ids again
-  var tableProblem = '';
-  var refusedTableId = 0;
-  var isReadingTable = false;
+  var keptTable = webui.keptTable.create({ jobKind: 'sort_texts', path: PATH, draw: drawTable, onChange: render,
+    isShown: function () { return !screen.hidden; } });
 
   function count(number, noun) {
     return number.toLocaleString('en-US') + ' ' + noun + (number === 1 ? '' : 's');
@@ -364,7 +363,7 @@
   }
 
   function categoryText(row) {
-    return row.category === null ? TOO_LONG_TEXT : table.reply.categories[row.category];
+    return row.category === null ? TOO_LONG_TEXT : keptTable.shown().reply.categories[row.category];
   }
 
   function tableRow(row) {
@@ -379,8 +378,7 @@
     return element;
   }
 
-  function showTable() {
-    var reply = table.reply;
+  function drawTable(reply) {
     var body = byId('sort-texts-rows');
     var unsureCount = reply.rows.filter(isUnsure).length;
     byId('sort-texts-result-detail').textContent = [
@@ -392,50 +390,22 @@
       reply.rows.length.toLocaleString('en-US');
     body.replaceChildren.apply(body, reply.rows.map(tableRow));
     body.closest('.classifiers-table-box').scrollTop = 0;
-    byId('sort-texts-keep-note').textContent = KEEP_NOTE;
+    unsureBox.checked = false;
     filterRows();
   }
 
   function filterRows() {
-    var hasUnsure = table.reply.rows.some(isUnsure);
+    var hasUnsure = keptTable.shown().reply.rows.some(isUnsure);
     byId('sort-texts-rows').classList.toggle('is-unsure-only', unsureBox.checked);
     byId('sort-texts-no-unsure').hidden = !unsureBox.checked || hasUnsure;
   }
 
   function saveCsv() {
-    webui.csvFile.save(['Text,Category,Confidence (%),Unsure'].concat(table.reply.rows.map(function (row) {
+    webui.csvFile.save(['Text,Category,Confidence (%),Unsure'].concat(keptTable.shown().reply.rows.map(function (row) {
       return [csvText(row.text), csvText(categoryText(row)), row.confidence === null ? '' : percentOf(row),
         isUnsure(row) ? 'Yes' : 'No'].join(',');
     })), 'sorted-texts.csv');
-  }
-
-  // Reads the rows of the newest ended job that has some, once.
-  function readTable() {
-    var job = webui.jobs.jobs.filter(function (listed) {
-      return listed.kind === 'sort_texts' && !webui.isActiveJob(listed) && listed.result && listed.result.row_count > 0;
-    })[0];
-    if (screen.hidden || !job || isReadingTable || job.id <= (table ? table.jobId : 0) || job.id === refusedTableId) {
-      return;
-    }
-    isReadingTable = true;
-    webui.api.get(PATH + '/' + job.id).then(function (reply) {
-      // After a restart the id is another job's.
-      if (webui.jobs.find(job.id) !== null) {
-        table = { jobId: job.id, reply: reply };
-        tableProblem = '';
-        unsureBox.checked = false;
-        showTable();
-      }
-    }, function (error) {
-      // Without contact the next update of the jobs asks again.
-      if (!error.isConnectionError) {
-        refusedTableId = job.id;
-        tableProblem = error.message;
-      }
-    }).then(function () {
-      isReadingTable = false;
-      render();
-    });
+    keptTable.markSaved();
   }
 
   // ---------------------------------------------------------------- the screen
@@ -463,7 +433,7 @@
     var failure = problem || (shownJob && shownJob.state === 'failed' ? shownJob.error || webui.api.INTERNAL_ERROR_TEXT : '');
     var text = stopError ? webui.jobStopErrorText(shownJob, stopError)
       : failure ? 'The texts were not ' + (shownJob && !problem && shownJob.result.row_count ? 'all ' : '') + 'sorted. ' + failure
-        : tableProblem;
+        : keptTable.problem();
     if (shownErrorText !== text) {
       shownErrorText = text;
       errorAlert.hidden = !text;
@@ -479,6 +449,19 @@
     } else if (screen.hidden) {
       // The alert of a hidden screen is not spoken.
       webui.announce('The texts were not sorted. ' + job.error);
+    }
+  }
+
+  function renderKeptTable(job) {
+    var table = keptTable.shown();
+    byId('sort-texts-result-body').hidden = !table;
+    if (table) {
+      // An older table also stays when a newer job made no row.
+      webui.setTextIfChanged(byId('sort-texts-result-heading'), !keptTable.isNewestShown() || (job && table.jobId !== job.id)
+        ? 'Sorted texts from before' : 'Sorted texts');
+      webui.setTextIfChanged(byId('sort-texts-keep-note'), keptTable.isShownOnlyHere() ? ONLY_HERE_NOTE : KEEP_NOTE);
+      beforeButton.hidden = !keptTable.nextStep();
+      webui.setTextIfChanged(beforeButton, keptTable.nextStep() === 'before' ? 'Show the table before' : 'Show the newest table');
     }
   }
 
@@ -498,15 +481,13 @@
       webui.jobs.follow(job.id);
       renderProgress(job);
     } else {
-      readTable();
+      keptTable.readNewest();
     }
     renderError();
     stoppedLine.hidden = isRunning || !job || job.state !== 'cancelled' || Boolean(problem);
     stoppedLine.textContent = stoppedLine.hidden ? '' : stoppedText(job);
-    byId('sort-texts-result-body').hidden = !table;
-    byId('sort-texts-empty').hidden = Boolean(table) || !stoppedLine.hidden || Boolean(shownErrorText);
-    // An older table stays when a newer job made no row.
-    byId('sort-texts-result-heading').textContent = table && job && table.jobId !== job.id ? 'Sorted texts from before' : 'Sorted texts';
+    byId('sort-texts-empty').hidden = Boolean(keptTable.shown()) || !stoppedLine.hidden || Boolean(shownErrorText);
+    renderKeptTable(job);
     // The focused button gives its place to the other one.
     if (!screen.hidden && (focused === stopButton || focused === submitButton)) {
       var successor = isRunning ? stopButton : submitButton.disabled ? byId('sort-texts-heading') : submitButton;
@@ -517,17 +498,11 @@
     }
   }
 
-  // The rows on the page are the only ones left.
   function onRestart() {
     problem = isActive() ? LOST_TEXT : '';
     shownJob = null;
-    refusedTableId = 0;
-    tableProblem = '';
+    keptTable.onRestart();
     wasActive = false;
-    if (table) {
-      table.jobId = 0;
-      byId('sort-texts-keep-note').textContent = ONLY_HERE_NOTE;
-    }
     render();
   }
 
@@ -540,7 +515,7 @@
   function onShown() {
     if (!screen.hidden) {
       readLimits();
-      readTable();
+      keptTable.readNewest();
     }
   }
 
@@ -595,6 +570,7 @@
   });
   unsureBox.addEventListener('change', filterRows);
   byId('sort-texts-save').addEventListener('click', saveCsv);
+  beforeButton.addEventListener('click', keptTable.step);
 
   addCategory();
   addCategory();

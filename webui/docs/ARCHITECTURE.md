@@ -1010,6 +1010,9 @@ nets.
 **Sort Texts (`server/uwebuisorttexts.pas`)**: the [routes](API.md#sort-texts) submit a
 `TWebUISortTextsJob`, a `TWebUIChatEngineJob`, so it shares the loaded chat model with Chat.
 The categories are one `dqkChoice` question of `TAnyJevL0Scorer` (`neural/neuralanyjev.pas`).
+The scorer renders its prompt in the model's chat format; only a model without a chat template
+(`TChatEngine.ChatTemplate`, from the `.gguf` or `tokenizer_config.json`) gets a plain prompt. `PromptIds`
+encodes the texts and categories as ordinary text, so none of them can hold a control token.
 That scorer reads three content-free probes again for each text; the job creates it with
 `ajpNone`, reads the probes once (`ReadPrior`) and applies the prior itself, which gives the
 same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the

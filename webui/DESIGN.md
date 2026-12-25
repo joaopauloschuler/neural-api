@@ -45,6 +45,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/erase.js` | The Erase screen; see "Erase" |
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
+| `client/js/kept-table.js` | The finished tables a screen keeps until they are saved, used by Sort Texts; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify and Sort Texts, and read in the page, for Sort Texts; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -1381,8 +1382,9 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–" |
 | `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
 | `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure |
-| `#sort-texts-save`, `#sort-texts-keep-note` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No). "This page shows only the newest table. The table is lost when the program restarts."; after a restart the open page still has it and says to save it |
-| `#sort-texts-result-heading` | "Sorted texts"; "Sorted texts from before" when the newest run made no row |
+| `#sort-texts-save`, `#sort-texts-keep-note` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No). "Save the tables you want to keep. The program forgets them when it restarts."; when only the open page still has the table, such as after a restart, the note says to save it, and the browser asks before the page closes with such a table unsaved |
+| `#sort-texts-before` | "Show the table before", and at the oldest table "Show the newest table"; hidden when there is one table |
+| `#sort-texts-result-heading` | "Sorted texts"; "Sorted texts from before" when the newest run made no row, and for a table from before the newest |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

@@ -1711,10 +1711,22 @@ no output. It uses the routes of [`API.md`](API.md#sort-texts) and `store.select
 - **Limits** come from `GET /api/sort-texts` when the screen first shows. `textsProblem` and `categoriesProblem` give
   the submit reason, with the lengths counted as the server counts them.
 - **Job**: `newestJob` follows the newest `sort_texts` job of `webui.jobs`, so a reload and another tab show it too.
-- **Table**: `readTable` reads the rows once, after the end, from the newest ended job whose `result.row_count` is above 0, and
-  only while the screen shows. `table` keeps them until a newer job has rows. On `webui:server-restart` its `jobId` becomes 0,
-  because the restarted program gives the job ids again; the rows stay on the page.
+- **Tables**: `keptTable` ("Kept tables" below) holds them; `drawTable` draws the shown one and `saveCsv` marks it as saved.
 - **Percent**: `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
+
+### Kept tables
+
+`client/js/kept-table.js`: `webui.keptTable.create({jobKind, path, isShown, draw, onChange})` keeps the finished tables of one
+kind of job whose rows only the job list of the server holds. The job snapshot needs `result.row_count`, and
+`GET <path>/<job id>` answers the table.
+
+- `readNewest()` reads the table of the newest ended job with rows, once, while `isShown()` is true, and shows it. The tables
+  from before stay on the page.
+- `step()` shows the table before the shown one, and after the oldest the newest; `nextStep()` tells the button which
+  (`'before'`, `'newest'` or `''`). A table this page does not hold, such as after a reload, is read from the server then.
+- `onRestart()`: the screen calls it on `webui:server-restart`. Each `jobId` becomes 0, because the restarted program gives the
+  job ids again; the tables stay on the page.
+- `webui.askBeforeUnload` asks while a table without `markSaved()` is no longer in `webui.jobs`, so only on this page.
 
 ## Subtitles into a video
 
