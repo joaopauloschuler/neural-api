@@ -2013,6 +2013,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
+- [ ] Datasets, "Delete partial files": when another client finishes the same
+      download while the question is open, the confirmed `DELETE` removes the
+      finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
