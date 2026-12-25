@@ -22,27 +22,31 @@ Coded by Claude (AI).
 *)
 
 // uwebuitranslate -- the Translate feature of WebUIServer:
-//   POST /api/translate  {"text", "model"?} -> the job
+//   POST /api/translate  {"text" or "transcript": "<id>", "model"?} -> the job
 // The HTTP thread checks the request; a TWebUITranslateJob (a TWebUIGenerateJob
 // of kind "translation") loads the catalogue entry of task "translate" (family
 // "marian", one language pair) into a kept TWebUITranslator when needed and
 // translates the text sentence by sentence into a .txt file, the line breaks
-// kept. The languages are the entry's "defaults".
+// kept. The languages are the entry's "defaults". A transcript is translated
+// with its subtitles: the cues of a sentence together (GroupCuesBySentence), its
+// words then shared over them (ShareTextOverCues), into .txt, .srt and .vtt.
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
+  Types, Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
   neuralhftokenizer, neuraldecode, uwebuioptions, uwebuijobs, uwebuihttp,
-  uwebuicheckpoints, uwebuioutputs;
+  uwebuicheckpoints, uwebuioutputs, uwebuitranscribe;
 
 const
   csWebUITranslatePath = '/api/translate';
   // The most characters of a request's text. Text of combining marks alone
   // takes the tokenizer a time that grows with the square of its length.
   csWebUITranslateMaxTextChars = 5000;
+  // The most characters of a transcript, whose cues bound each tokenizer call.
+  csWebUITranslateMaxTranscriptChars = 20000;
   // The most tokens of a sentence, its end token included; a longer sentence
   // is split at a space.
   csWebUITranslateMaxSourceTokens = 256;
@@ -91,9 +95,13 @@ type
   end;
   TWebUITranslateParts = array of TWebUITranslatePart;
 
-  // Translates Settings.text into a text file.
+  // Translates Settings.text into a text file, a transcript's also into subtitles.
   TWebUITranslateJob = class(TWebUIGenerateJob)
   private
+    // The one-line cues of a transcript and the white space before them; nil for
+    // a typed text.
+    FCues: TWebUITimedTexts;
+    FSeparators: TStringArray;
     FSentencePos, FSentenceCount: integer;
     // The source tokens of the sentence, of those before it and of the text.
     FSentenceTokens, FDoneTokens, FAllTokens: integer;
@@ -106,6 +114,7 @@ type
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
+    // Takes "subtitles", the .vtt text of a transcript, out of ASettings.
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -114,6 +123,12 @@ type
 
   // POST /api/translate. The catalogue and the store are not owned.
   TWebUITranslateFeature = class(TWebUIGenerateFeature)
+  private
+    // The settings of a translation of the transcript Id: its text and .vtt text
+    // as they are now, and its source; false with the refusal.
+    function ReadTranscript(const Id: string; Entry: TWebUICheckpointEntry;
+      out Settings: TJSONObject; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -134,6 +149,14 @@ function SplitIntoSentences(const Line: string): TStringArray;
 // or digit).
 function SplitForTranslation(Translator: TWebUITranslator;
   const Text: string): TWebUITranslateParts;
+// The first cue of each group of one-line Cues to translate together. A group ends
+// at a sentence end, a cue without words, 2 seconds of silence or 8 cues.
+function GroupCuesBySentence(const Cues: TWebUITimedTexts;
+  const Separators: TStringArray): TIntegerDynArray;
+// Gives the words of Text to the cues FirstPos..LastPos in the shares of their old
+// texts. A cue that gets none is empty, its time added to a neighbour.
+procedure ShareTextOverCues(const Text: string; var Cues: TWebUITimedTexts;
+  FirstPos, LastPos: integer);
 
 implementation
 
@@ -142,6 +165,8 @@ uses
 
 const
   csNoBreakSpace = #$C2#$A0;
+  csMaxCuesPerGroup = 8;
+  csGroupSilenceMilliseconds = 2000;
   csNarrowNoBreakSpace = #$E2#$80#$AF;
   csEllipsis = '…';
   csClosingGuillemet = '»';
@@ -418,6 +443,93 @@ begin
   SetLength(Result, PartCount);
 end;
 
+// True when a sentence ends between two texts that a space parts.
+function IsSentenceEndBetween(const TextBefore, TextAfter: string): boolean;
+var
+  Sentence: string;
+  CharsLeft: integer;
+
+  function CountWithoutSpaces(const Text: string): integer;
+  begin
+    Result := Length(StringReplace(Text, ' ', '', [rfReplaceAll]));
+  end;
+
+begin
+  CharsLeft := 0;
+  for Sentence in SplitIntoSentences(TextBefore) do
+    Inc(CharsLeft, CountWithoutSpaces(Sentence));
+  for Sentence in SplitIntoSentences(TextBefore + ' ' + TextAfter) do
+  begin
+    Dec(CharsLeft, CountWithoutSpaces(Sentence));
+    if CharsLeft <= 0 then break;
+  end;
+  Result := CharsLeft = 0;
+end;
+
+function GroupCuesBySentence(const Cues: TWebUITimedTexts;
+  const Separators: TStringArray): TIntegerDynArray;
+var
+  CuePos: integer;
+begin
+  Result := nil;
+  for CuePos := 0 to High(Cues) do
+    if (CuePos = 0) or (CuePos - Result[High(Result)] >= csMaxCuesPerGroup) or
+      (Round((Cues[CuePos].StartSeconds - Cues[CuePos - 1].EndSeconds) * 1000) >=
+      csGroupSilenceMilliseconds) or not HasWords(Cues[CuePos - 1].Text) or
+      not HasWords(Cues[CuePos].Text) or ((Separators[CuePos] <> '') and
+      IsSentenceEndBetween(Cues[CuePos - 1].Text, Cues[CuePos].Text)) then
+      Insert(CuePos, Result, Length(Result));
+end;
+
+procedure ShareTextOverCues(const Text: string; var Cues: TWebUITimedTexts;
+  FirstPos, LastPos: integer);
+var
+  Words: TStringArray;
+  // For each cue, the characters of the old texts up to its end; one more per
+  // cue, as per word below, for the space after it.
+  CueEnds: array of int64;
+  CuePos, WordPos, WordLength, KeptPos: integer;
+  WordStart, TextLength: int64;
+begin
+  SetLength(CueEnds, LastPos + 1);
+  TextLength := 0;
+  for CuePos := FirstPos to LastPos do
+  begin
+    Inc(TextLength, CodePointCount(Cues[CuePos].Text) + 1);
+    CueEnds[CuePos] := TextLength;
+    Cues[CuePos].Text := '';
+  end;
+  Words := WebUIOneLineStart(Text, MaxInt).Split([' '],
+    TStringSplitOptions.ExcludeEmpty);
+  TextLength := 0;
+  for WordPos := 0 to High(Words) do
+    Inc(TextLength, CodePointCount(Words[WordPos]) + 1);
+  WordStart := 0;
+  CuePos := FirstPos;
+  for WordPos := 0 to High(Words) do
+  begin
+    WordLength := CodePointCount(Words[WordPos]);
+    // French writes a space before these marks: they stay with their word.
+    if (WordPos = 0) or not ((Words[WordPos][1] in ['!', '?', ':', ';']) or
+      (Pos(csClosingGuillemet, Words[WordPos]) = 1)) then
+      while (CuePos < LastPos) and ((2 * WordStart + WordLength) *
+        CueEnds[LastPos] >= 2 * CueEnds[CuePos] * TextLength) do Inc(CuePos);
+    if Cues[CuePos].Text <> '' then Cues[CuePos].Text := Cues[CuePos].Text + ' ';
+    Cues[CuePos].Text := Cues[CuePos].Text + Words[WordPos];
+    Inc(WordStart, WordLength + 1);
+  end;
+  KeptPos := -1;
+  for CuePos := FirstPos to LastPos do
+    if Cues[CuePos].Text <> '' then
+    begin
+      if KeptPos < 0 then
+        Cues[CuePos].StartSeconds := Cues[FirstPos].StartSeconds;
+      KeptPos := CuePos;
+    end
+    else if KeptPos >= 0 then
+      Cues[KeptPos].EndSeconds := Cues[CuePos].EndSeconds;
+end;
+
 { TWebUITranslator }
 
 constructor TWebUITranslator.Create(const Folder: string);
@@ -508,6 +620,12 @@ constructor TWebUITranslateJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
+  if ASettings.Find('subtitles') <> nil then
+  begin
+    SplitTranscriptAtCues(ASettings.Get('text', ''),
+      ASettings.Get('subtitles', ''), FCues, FSeparators);
+    ASettings.Delete('subtitles');
+  end;
   inherited Create(csWebUITranslationKind, ATitle, ACatalogue, ASlot, AStore,
     AEntry, ASettings, 'txt', AStepDelayMs);
   FDoingText := 'translating the text';
@@ -542,57 +660,120 @@ procedure TWebUITranslateJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
   Translator: TWebUITranslator;
-  Parts: TWebUITranslateParts;
-  PartPos, TokenCount, AllTokenCount, CutCount: integer;
-  IsCut: boolean;
+  // The parts of each group of cues; a typed text is one group.
+  Groups: array of TWebUITranslateParts;
+  GroupStarts: TIntegerDynArray;
+  GroupPos, PartPos, CuePos, AllTokenCount, CutCount: integer;
   Translation: string;
   StartTick: QWord;
+
+  // The first cue after the group GroupPos.
+  function GroupEnd(): integer;
+  begin
+    if GroupPos < High(GroupStarts) then Result := GroupStarts[GroupPos + 1]
+    else Result := Length(FCues);
+  end;
+
+  // The cues of the group GroupPos as one line.
+  function GroupLine(): string;
+  var
+    CuePos: integer;
+  begin
+    Result := FCues[GroupStarts[GroupPos]].Text;
+    for CuePos := GroupStarts[GroupPos] + 1 to GroupEnd() - 1 do
+    begin
+      if FSeparators[CuePos] <> '' then Result := Result + ' ';
+      Result := Result + FCues[CuePos].Text;
+    end;
+  end;
+
+  function TranslateParts(const Parts: TWebUITranslateParts): string;
+  var
+    PartPos, TokenCount: integer;
+    IsCut: boolean;
+  begin
+    Result := '';
+    for PartPos := 0 to High(Parts) do
+    begin
+      if Parts[PartPos].SourceIds = nil then
+      begin
+        Result := Result + Parts[PartPos].Text;
+        continue;
+      end;
+      FSentenceTokens := Length(Parts[PartPos].SourceIds);
+      // Also shows the sentence while the encoder runs.
+      TokenStep(-1, 0);
+      Result := Result + Translator.Translate(Parts[PartPos].SourceIds,
+        @TokenStep, TokenCount, IsCut);
+      Inc(AllTokenCount, TokenCount);
+      if IsCut then Inc(CutCount);
+      Inc(FDoneTokens, FSentenceTokens);
+      Inc(FSentencePos);
+    end;
+  end;
+
 begin
   StartTick := GetTickCount64();
   Translator := (Loaded as TWebUIMarianCheckpoint).Session;
   AddPhase('Translating the text');
   ReportProgress(-1, 0, 0, 'Reading the text');
-  Parts := SplitForTranslation(Translator, Settings.Get('text', ''));
+  GroupStarts := nil;
+  if FCues = nil then
+  begin
+    SetLength(Groups, 1);
+    Groups[0] := SplitForTranslation(Translator, Settings.Get('text', ''));
+  end
+  else
+  begin
+    GroupStarts := GroupCuesBySentence(FCues, FSeparators);
+    SetLength(Groups, Length(GroupStarts));
+    for GroupPos := 0 to High(Groups) do
+    begin
+      Groups[GroupPos] := SplitForTranslation(Translator, GroupLine());
+      CheckCancelled();
+    end;
+  end;
   CheckCancelled();
   FSentencePos := 0;
   FSentenceCount := 0;
   FDoneTokens := 0;
   FAllTokens := 0;
-  for PartPos := 0 to High(Parts) do
-    if Parts[PartPos].SourceIds <> nil then
-    begin
-      Inc(FSentenceCount);
-      Inc(FAllTokens, Length(Parts[PartPos].SourceIds));
-    end;
+  for GroupPos := 0 to High(Groups) do
+    for PartPos := 0 to High(Groups[GroupPos]) do
+      if Groups[GroupPos][PartPos].SourceIds <> nil then
+      begin
+        Inc(FSentenceCount);
+        Inc(FAllTokens, Length(Groups[GroupPos][PartPos].SourceIds));
+      end;
   RestartGeneratingClock();
-  Translation := '';
   AllTokenCount := 0;
   CutCount := 0;
-  for PartPos := 0 to High(Parts) do
+  if FCues = nil then Translation := TranslateParts(Groups[0])
+  else
   begin
-    if Parts[PartPos].SourceIds = nil then
-    begin
-      Translation := Translation + Parts[PartPos].Text;
-      continue;
-    end;
-    FSentenceTokens := Length(Parts[PartPos].SourceIds);
-    // Also shows the sentence while the encoder runs.
-    TokenStep(-1, 0);
-    Translation := Translation + Translator.Translate(Parts[PartPos].SourceIds,
-      @TokenStep, TokenCount, IsCut);
-    Inc(AllTokenCount, TokenCount);
-    if IsCut then Inc(CutCount);
-    Inc(FDoneTokens, FSentenceTokens);
-    Inc(FSentencePos);
+    for GroupPos := 0 to High(Groups) do
+      ShareTextOverCues(TranslateParts(Groups[GroupPos]), FCues,
+        GroupStarts[GroupPos], GroupEnd() - 1);
+    // Whole words are in the cues now, also where a word was split over two.
+    for CuePos := 1 to High(FCues) do
+      if FSeparators[CuePos] = '' then FSeparators[CuePos] := ' ';
+    Translation := JoinCueLines(FCues, FSeparators);
   end;
   if Trim(Translation) = '' then
     raise EWebUIOutputError.Create('The model gave no translation of this' +
       ' text. Change the text and try again.');
   SaveTextFile(FileName, Translation);
+  if FCues <> nil then
+  begin
+    SaveSubtitleFiles(CompanionTempName('srt'), CompanionTempName('vtt'), FCues);
+    AddCompanion('srt', 'srt');
+    AddCompanion('vtt', 'vtt');
+  end;
   Info.Add('translation', Translation);
   Info.Add('sentence_count', FSentenceCount);
   Info.Add('cut_sentence_count', CutCount);
   Info.Add('token_count', AllTokenCount);
+  if FCues <> nil then Info.Add('cue_count', Length(FCues));
   Info.Add('elapsed_seconds', RoundedNumberJSON((GetTickCount64() -
     StartTick) / 1000, 3));
 end;
@@ -611,23 +792,99 @@ begin
   inherited Create(ACatalogue, AStore, csWebUITranslatePath);
 end;
 
+function TWebUITranslateFeature.ReadTranscript(const Id: string;
+  Entry: TWebUICheckpointEntry; out Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Item, ItemSettings, Source: TJSONObject;
+  Text, SubtitleText, TextLanguage, ModelLanguage, Name: string;
+  Cues: TWebUITimedTexts;
+  Separators: TStringArray;
+
+  function LanguageName(const Code: string): string;
+  var
+    LanguagePos: integer;
+  begin
+    LanguagePos := FindWebUIWhisperLanguage(Code);
+    if LanguagePos < 0 then Exit(Code);
+    Result := csWebUIWhisperLanguages[LanguagePos].Name;
+  end;
+
+begin
+  Settings := nil;
+  Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
+  if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  try
+    if not SplitTranscriptAtCues(Text, SubtitleText, Cues, Separators) then
+      Exit(WebUIRefuse(409, 'transcript_without_subtitles', 'This text has no' +
+        ' subtitles to translate. Transcribe the sound again.', Status,
+        ErrorCode, ErrorText));
+    TextLanguage := TranscriptTextLanguage(Item);
+    ModelLanguage := '';
+    if Entry.Defaults <> nil then
+      ModelLanguage := Entry.Defaults.Get('source_language', '');
+    if (TextLanguage <> '') and (ModelLanguage <> '') and
+      (TextLanguage <> ModelLanguage) then
+      Exit(WebUIRefuse(400, 'language_mismatch', Format('This text is in %s,' +
+        ' and %s translates from %s. Choose another model.',
+        [LanguageName(TextLanguage), Entry.Name, LanguageName(ModelLanguage)]),
+        Status, ErrorCode, ErrorText));
+    if CodePointCount(Text) > csWebUITranslateMaxTranscriptChars then
+      Exit(WebUIRefuse(400, 'text_too_long', Format('The text has %d' +
+        ' characters; a translation with subtitles takes at most %d in one go.' +
+        ' Transcribe a shorter part of the sound, then translate that text.',
+        [CodePointCount(Text), csWebUITranslateMaxTranscriptChars]), Status,
+        ErrorCode, ErrorText));
+    ItemSettings := nil;
+    if Item.Find('settings') is TJSONObject then
+      ItemSettings := Item.Objects['settings'];
+    Name := Item.Get(csWebUINameByUserField, '');
+    if (Name = '') and (ItemSettings <> nil) and
+      (ItemSettings.Find('source') is TJSONObject) then
+      Name := ItemSettings.Objects['source'].Get('name', '');
+    Source := TJSONObject.Create(['kind', 'transcript', 'id', Id]);
+    if Name <> '' then Source.Add('name', Name);
+    Settings := TJSONObject.Create(['text', Text, 'subtitles', SubtitleText,
+      'source', Source]);
+    if (ItemSettings <> nil) and
+      (ItemSettings.Find('part_start_seconds') is TJSONNumber) then
+      Settings.Add('part_start_seconds',
+        ItemSettings.Find('part_start_seconds').Clone);
+  finally
+    Item.Free;
+  end;
+  Result := true;
+end;
+
 function TWebUITranslateFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   Text: string;
+  TranscriptNode: TJSONData;
 begin
   Settings := nil;
-  Result := FindGenerateEntry(FCatalogue, RequestObject, csWebUITranslateTask,
-    'translation model', Entry, Status, ErrorCode, ErrorText) and
-    CheckRequestPrompt(RequestObject, 'text', 'There is no text to translate.' +
-    ' Type the text, then press Translate.', 'The text has %d characters; a' +
-    ' translation takes at most %d in one go. Shorten the text and press' +
-    ' Translate again.', csWebUITranslateMaxTextChars, Text, Status, ErrorCode,
-    ErrorText);
-  if not Result then exit;
-  Settings := TJSONObject.Create(['text', Text]);
-  if Entry.Defaults <> nil then
+  Entry := nil;
+  TranscriptNode := FindRequestValue(RequestObject, 'transcript');
+  if (TranscriptNode <> nil) and (not (TranscriptNode is TJSONString) or
+    (FindRequestValue(RequestObject, 'text') <> nil)) then
+    Exit(WebUIRefuse(400, 'source_invalid', 'Send either "text" or' +
+      ' "transcript".', Status, ErrorCode, ErrorText));
+  if not FindGenerateEntry(FCatalogue, RequestObject, csWebUITranslateTask,
+    'translation model', Entry, Status, ErrorCode, ErrorText) then Exit(false);
+  if TranscriptNode <> nil then
+    Result := ReadTranscript(TranscriptNode.AsString, Entry, Settings, Status,
+      ErrorCode, ErrorText)
+  else
+  begin
+    Result := CheckRequestPrompt(RequestObject, 'text', 'There is no text to' +
+      ' translate. Type the text, then press Translate.', 'The text has %d' +
+      ' characters; a translation takes at most %d in one go. Shorten the text' +
+      ' and press Translate again.', csWebUITranslateMaxTextChars, Text, Status,
+      ErrorCode, ErrorText);
+    if Result then Settings := TJSONObject.Create(['text', Text]);
+  end;
+  if Result and (Entry.Defaults <> nil) then
   begin
     Settings.Add('source_language', Entry.Defaults.Get('source_language', ''));
     Settings.Add('target_language', Entry.Defaults.Get('target_language', ''));
@@ -636,15 +893,21 @@ end;
 
 function TWebUITranslateFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
+var
+  TitleText: string;
 begin
-  Result := TWebUITranslateJob.Create(WebUIJobTitle('Translate',
-    Settings.Get('text', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
-    FStore, Entry, Settings, Handler.Options.TestStepDelayMs);
+  TitleText := Settings.Get('text', '');
+  if Settings.Find('source') <> nil then
+    TitleText := Settings.Objects['source'].Get('name', TitleText);
+  Result := TWebUITranslateJob.Create(WebUIJobTitle('Translate', TitleText),
+    FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+    Handler.Options.TestStepDelayMs);
 end;
 
 function TranslateLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 begin
-  Result := TJSONObject.Create(['max_text_chars', csWebUITranslateMaxTextChars]);
+  Result := TJSONObject.Create(['max_text_chars', csWebUITranslateMaxTextChars,
+    'max_transcript_chars', csWebUITranslateMaxTranscriptChars]);
 end;
 
 initialization

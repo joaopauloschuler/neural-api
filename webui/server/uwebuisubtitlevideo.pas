@@ -23,10 +23,11 @@ Coded by Claude (AI).
 
 // uwebuisubtitlevideo -- subtitles into a video (no model):
 //   POST /api/subtitle-video  {"upload": "<id>", "name"?,
-//                              "transcripts": ["<id>", ...]} -> the job
-// The HTTP thread reads the lines of the transcripts (corrections included),
-// puts them on the time of the video and takes the upload (POST
-// /api/uploads/subtitle-video). A TWebUISubtitleVideoJob (kind
+//                              "transcripts": ["<id>", ...] or
+//                              "translation": "<id>"} -> the job
+// The HTTP thread reads the lines of the transcripts (corrections included) or
+// of one translated transcript, puts them on the time of the video and takes the
+// upload (POST /api/uploads/subtitle-video). A TWebUISubtitleVideoJob (kind
 // "video_subtitle") then runs ffmpeg once: an MP4 with the picture as it was
 // and the lines as a text track the player can turn on.
 
@@ -53,7 +54,8 @@ type
     LineCount, LeftOutCount: integer;
   end;
 
-  // Writes the uploaded video with Lines. Settings: source, transcripts.
+  // Writes the uploaded video with Lines. Settings: source, transcripts or
+  // translation.
   // Coded by Claude (AI).
   TWebUISubtitleVideoJob = class(TWebUIOutputJob)
   private
@@ -81,9 +83,10 @@ type
   private
     FUploads: TWebUIUploadStore;
     FFfmpeg: TWebUIFfmpeg;
-    // Every line of the transcripts Ids, each on the time of its recording.
-    function ReadLines(IdsNode: TJSONData; out Cues: TWebUITimedTexts;
-      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+    // Every line of the request's transcripts or translation, each on the time of
+    // its recording. TextField: which of the two fields it has.
+    function ReadLines(RequestObject: TJSONObject; out TextField: string;
+      out Cues: TWebUITimedTexts; out Status: integer; out ErrorCode, ErrorText: string): boolean;
   protected
     function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
       out Status: integer; out ErrorCode, ErrorText: string;
@@ -255,14 +258,15 @@ begin
   ReleaseVideoStart();
 end;
 
-function TWebUISubtitleVideoFeature.ReadLines(IdsNode: TJSONData;
-  out Cues: TWebUITimedTexts; out Status: integer;
+function TWebUISubtitleVideoFeature.ReadLines(RequestObject: TJSONObject;
+  out TextField: string; out Cues: TWebUITimedTexts; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Item: TJSONObject;
+  IdsNode, TranslationNode: TJSONData;
   Ids: TStringList;
   IdPos, CuePos: integer;
-  Text, SubtitleText: string;
+  Kind, Text, SubtitleText, NoSubtitlesText: string;
   ItemCues: TWebUITimedTexts;
   PartStart: double;
 begin
@@ -270,22 +274,40 @@ begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
+  IdsNode := FindRequestValue(RequestObject, 'transcripts');
+  TranslationNode := FindRequestValue(RequestObject, 'translation');
+  TextField := 'transcripts';
+  Kind := 'transcript';
+  NoSubtitlesText := 'A transcript has no subtitles to add. Transcribe the' +
+    ' sound again.';
+  if TranslationNode <> nil then
+  begin
+    TextField := 'translation';
+    Kind := csWebUITranslationKind;
+    NoSubtitlesText := 'This translation has no subtitles. Translate a text of' +
+      ' Transcribe instead.';
+  end;
   Ids := TStringList.Create;
   try
-    if IdsNode is TJSONArray then
+    if (TranslationNode is TJSONString) and (IdsNode = nil) then
+      Ids.Add(TranslationNode.AsString)
+    else if (IdsNode is TJSONArray) and (TranslationNode = nil) then
+    begin
       for IdPos := 0 to IdsNode.Count - 1 do
         if (IdsNode.Items[IdPos] is TJSONString) and
           (Ids.IndexOf(IdsNode.Items[IdPos].AsString) < 0) then
           Ids.Add(IdsNode.Items[IdPos].AsString);
-    if (Ids.Count = 0) or (Ids.Count <> IdsNode.Count) or
+      if Ids.Count <> IdsNode.Count then Ids.Clear;
+    end;
+    if (Ids.Count = 0) or
       (Ids.Count > csWebUISubtitleVideoMaxTranscripts) then
-      Exit(WebUIRefuse(400, 'transcripts_invalid', Format('"transcripts" must' +
-        ' be a list of 1 to %d different ids of transcripts.',
+      Exit(WebUIRefuse(400, 'transcripts_invalid', Format('Send either' +
+        ' "transcripts", a list of 1 to %d different ids of transcripts, or' +
+        ' "translation", the id of one translation.',
         [csWebUISubtitleVideoMaxTranscripts]), Status, ErrorCode, ErrorText));
     for IdPos := 0 to Ids.Count - 1 do
     begin
-      Item := FStore.ItemWithTexts('transcript', Ids[IdPos], 'vtt', Text,
-        SubtitleText);
+      Item := FStore.ItemWithTexts(Kind, Ids[IdPos], 'vtt', Text, SubtitleText);
       if Item = nil then
         Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
       PartStart := 0;
@@ -293,9 +315,8 @@ begin
         PartStart := Item.Objects['settings'].Get('part_start_seconds', 0.0);
       Item.Free;
       if not ParseVttText(SubtitleText, ItemCues) then
-        Exit(WebUIRefuse(409, 'transcript_without_subtitles', 'A transcript' +
-          ' has no subtitles to add. Transcribe the sound again.', Status,
-          ErrorCode, ErrorText));
+        Exit(WebUIRefuse(409, 'transcript_without_subtitles', NoSubtitlesText,
+          Status, ErrorCode, ErrorText));
       for CuePos := 0 to High(ItemCues) do
       begin
         ItemCues[CuePos].StartSeconds := ItemCues[CuePos].StartSeconds + PartStart;
@@ -322,14 +343,15 @@ var
   Upload: TWebUIUpload;
   Cues: TWebUITimedTexts;
   Lines: TWebUIVideoLines;
+  TextField: string;
 begin
   Job := nil;
   Details := nil;
   if VideoUnavailableText(FFfmpeg) <> '' then
     Exit(WebUIRefuse(409, 'ffmpeg_missing', VideoUnavailableText(FFfmpeg),
       Status, ErrorCode, ErrorText));
-  if not ReadLines(FindRequestValue(RequestObject, 'transcripts'), Cues, Status,
-    ErrorCode, ErrorText) then Exit(false);
+  if not ReadLines(RequestObject, TextField, Cues, Status, ErrorCode,
+    ErrorText) then Exit(false);
   Lines := Default(TWebUIVideoLines);
   UploadNode := FindRequestValue(RequestObject, 'upload');
   // An upload that is not there is refused when it is taken.
@@ -355,8 +377,7 @@ begin
       'add subtitles to', csButtonName, Settings, Source, Upload, Status,
       ErrorCode, ErrorText) then
     begin
-      Settings.Add('transcripts', FindRequestValue(RequestObject,
-        'transcripts').Clone);
+      Settings.Add(TextField, FindRequestValue(RequestObject, TextField).Clone);
       Job := TWebUISubtitleVideoJob.Create(FStore, Settings, Upload.Video,
         Lines, FFfmpeg, Handler.Options.TestStepDelayMs);
     end

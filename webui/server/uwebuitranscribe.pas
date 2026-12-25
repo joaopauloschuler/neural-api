@@ -288,6 +288,12 @@ function ParseVttText(const Text: string; out Cues: TWebUITimedTexts): boolean;
 // before it; false when the cues do not hold all of Text, in order.
 function SplitTextAtCues(const Text: string; var Cues: TWebUITimedTexts;
   out Separators: TStringArray): boolean;
+// ParseVttText of a transcript's SubtitleText, then SplitTextAtCues of its Text.
+function SplitTranscriptAtCues(const Text, SubtitleText: string;
+  out Cues: TWebUITimedTexts; out Separators: TStringArray): boolean;
+// The language code of the text of the transcript Item, English when Whisper
+// translated it; '' when unknown.
+function TranscriptTextLanguage(Item: TJSONObject): string;
 // The transcript of the lines and separators SplitTextAtCues gave. Drops the cues
 // with an empty line and wraps the others for SrtText and VttText.
 function JoinCueLines(var Cues: TWebUITimedTexts;
@@ -800,6 +806,24 @@ begin
   end;
   SkipBlanks();
   Result := Position > Length(Text);
+end;
+
+function SplitTranscriptAtCues(const Text, SubtitleText: string;
+  out Cues: TWebUITimedTexts; out Separators: TStringArray): boolean;
+begin
+  Separators := nil;
+  Result := ParseVttText(SubtitleText, Cues) and
+    SplitTextAtCues(Text, Cues, Separators);
+end;
+
+function TranscriptTextLanguage(Item: TJSONObject): string;
+begin
+  Result := '';
+  if (Item.Find('settings') is TJSONObject) and
+    (Item.Objects['settings'].Get('task', '') = csTranslateTask) then
+    Exit('en');
+  if Item.Find('info') is TJSONObject then
+    Result := Item.Objects['info'].Get('language', '');
 end;
 
 function JoinCueLines(var Cues: TWebUITimedTexts;
@@ -1475,8 +1499,7 @@ begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
-  Result := ParseVttText(SubtitleText, Cues) and
-    SplitTextAtCues(Text, Cues, Separators);
+  Result := SplitTranscriptAtCues(Text, SubtitleText, Cues, Separators);
   if not Result then
     WebUIRefuse(409, 'transcript_not_editable', 'This transcript has no' +
       ' subtitles that match its text, so its lines cannot be corrected here.' +

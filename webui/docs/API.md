@@ -364,7 +364,7 @@ Background entries (family `depth_anything_v2`), Erase entries (family `lama`) a
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
-`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000}`.
+`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000, "max_transcript_chars": 20000}`.
 Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
@@ -2907,7 +2907,7 @@ routes and for Erase itself.
 
 ### `POST /api/translate`
 
-Translates a text with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+Translates a text, or a transcript with its subtitle times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
 model translates from one language into another: `defaults.source_language` and
 `defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
 translation can be wrong.
@@ -2915,9 +2915,12 @@ translation can be wrong.
 ```jsonc
 {"text": "The cat sleeps.\nIt is late.",  // 1 to 5000 characters (limits.max_text_chars)
  "model": "opus-mt-en-de"}                // optional: the recommended model
+{"transcript": "<id>", "model": "opus-mt-en-de"}  // instead of "text"; at most 20000 characters
+                                          // (limits.max_transcript_chars)
 ```
 
-The job has the kind `translation` and the title "Translate · <text>". Its `detail` is
+The job has the kind `translation` and the title "Translate · <text, or name of the
+transcript>". Its `detail` is
 "Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
 
 How it computes: the server keeps the line breaks, the spaces and list or heading marks at
@@ -2927,7 +2930,7 @@ nearest to its middle, or at its middle when it has no space. The decoder takes 
 times the tokens of the source plus 20, and never more than 511.
 
 Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
-`{"text", "source_language", "target_language"}`. `info`:
+`{"text", "source_language", "target_language"}`, and more for a transcript. `info`:
 
 ```json
 {"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
@@ -2937,10 +2940,30 @@ Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
 `cut_sentence_count` counts the sentences whose translation reached that token limit and
 ends too early.
 
+**Transcripts.** The server takes the text and subtitles of the transcript at the request, so
+a later correction or deletion does not change the translation. Its text language is English
+when `settings.task` is `translate`, else `info.language`; when that is unknown, every model is
+accepted. The server translates the subtitle cues of a sentence as one line
+(`GroupCuesBySentence`; a silence of 2 seconds, 8 cues or a cue without words such as "♪" also
+end a group). It then gives the translated words to those cues in their order, each cue as large
+a share as its old text had (`ShareTextOverCues`), so a word can be shown one cue too early or
+too late. The times stay; a cue that gets no word is left out and a neighbour takes over its time.
+A cue can have three lines.
+
+The output also has `<id>.srt` and `<id>.vtt` (`srt_url`, `vtt_url`, as for a transcript).
+`settings` adds `"source": {"kind": "transcript", "id", "name"}` (the user's name of the
+transcript, else its sound file's; absent when it has neither) and the transcript's
+`part_start_seconds` when it has one: the subtitle times count from there. `info` adds
+`cue_count`.
+
 | Status, `error.code` | When |
 | --- | --- |
+| 400 `source_invalid` | Both `text` and `transcript` are there, or `transcript` is not a text |
 | 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
-| 400 `text_too_long` | More than 5000 characters |
+| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript |
+| 404 `unknown_output` | The transcript does not exist |
+| 409 `transcript_without_subtitles` | The transcript has no subtitles, or they do not match its text |
+| 400 `language_mismatch` | "This text is in German, and OPUS-MT English to German translates from English. Choose another model." |
 | 400 `invalid_model`, `wrong_model` | `model` is not a text, or is a model of another task |
 | 404 `unknown_model` | No such model, or the catalogue has no translation model |
 | 409 `model_not_downloaded` | The model is not on disk |
@@ -5621,15 +5644,16 @@ or save this one again."
 
 ### `POST /api/subtitle-video`
 
-`server/uwebuisubtitlevideo.pas` puts the lines of transcripts into the video they were made
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript, into the video they were made
 from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads/subtitle-video>", "name": "clip.mp4",  // name: optional
  "transcripts": ["<id>", "<id>"]}                                             // 1 to 100, all different
+// or, instead of "transcripts": "translation": "<id>"
 ```
 
-The lines are read at the request, corrections included. Each transcript starts at its
+The lines are read at the request, corrections included. Each transcript or translation starts at its
 `settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
 sound, so all lines move by the time that sound starts late. They are sorted by time; those
 that start after the end of the video are left out, and the last ones end with it. The track
@@ -5642,9 +5666,9 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 | Status, `error.code` | When |
 | --- | --- |
 | 409 `ffmpeg_missing` | As `POST /api/upscale/video` |
-| 400 `transcripts_invalid` | `transcripts` is not a list of 1 to 100 different ids |
-| 404 `unknown_output` | A transcript does not exist |
-| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out |
+| 400 `transcripts_invalid` | Not exactly one of `transcripts`, a list of 1 to 100 different ids, and `translation`, an id |
+| 404 `unknown_output` | A transcript or the translation does not exist |
+| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out. The translation of a typed text has none either |
 | 400 `video_codec_not_supported` | The picture is not H.264, HEVC, AV1, VP9 or MPEG-4 |
 | 400 `subtitles_outside_video` | Every line starts after the end of the video |
 | 429 `video_jobs_busy` | 2 video jobs of any kind are queued or running |
@@ -5652,9 +5676,9 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 
 The output is an MP4. Its picture is copied unchanged with its times and rotation; the sound is
 copied when it is AAC or MP3, else made AAC 192 kb/s. Other tracks, metadata
-(the place too) and chapters are dropped. The words are those of the transcript, except that
+(the place too) and chapters are dropped. The words are those of the transcript or translation, except that
 `-->` becomes `→`, as in its `.srt`, and an invisible character (U+2060) stands on both sides of
-each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` and `info`:
+each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` or `{"source", "translation"}`, and `info`:
 
 | Field | Meaning |
 | --- | --- |

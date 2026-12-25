@@ -20497,6 +20497,124 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Publishes Text as an output of Kind with the subtitles Vtt ('': none) and
+  // the given JSON objects; its id.
+  function PublishTextWithSubtitles(Store: TWebUIOutputStore; const Kind, Text,
+    Vtt, SettingsText, InfoText: string): string;
+  var
+    Companions: TWebUIOutputCompanions;
+    ItemSettings, ItemInfo: TJSONObject;
+  begin
+    Result := Store.AllocateId(Kind);
+    SaveTextFile(Store.TempFileName(Kind, Result, 'txt'), Text);
+    Companions := nil;
+    if Vtt <> '' then
+    begin
+      SaveTextFile(Store.TempFileName(Kind, Result, 'vtt'), Vtt);
+      SetLength(Companions, 1);
+      Companions[0].Name := 'vtt';
+      Companions[0].Extension := 'vtt';
+    end;
+    ItemSettings := ParseJSONObject(SettingsText);
+    ItemInfo := ParseJSONObject(InfoText);
+    try
+      Store.Publish(Kind, Result, 'txt', '', '', ItemSettings, ItemInfo,
+        Companions).Free;
+    finally
+      ItemInfo.Free;
+      ItemSettings.Free;
+    end;
+  end;
+
+  // GroupCuesBySentence and ShareTextOverCues.
+  procedure CueTranslationChecks();
+
+    // Cues of one second from 0 on, one per line of Lines ("|" between them); a
+    // line that starts with "_" comes after 2 seconds of silence.
+    procedure MakeCues(const Lines: string; out Cues: TWebUITimedTexts;
+      out Separators: TStringArray);
+    var
+      Texts: TStringArray;
+      CuePos: integer;
+      StartSeconds: double;
+    begin
+      Texts := Lines.Split(['|']);
+      SetLength(Cues, Length(Texts));
+      SetLength(Separators, Length(Texts));
+      StartSeconds := 0;
+      for CuePos := 0 to High(Texts) do
+      begin
+        if Copy(Texts[CuePos], 1, 1) = '_' then
+        begin
+          StartSeconds := StartSeconds + 2;
+          Delete(Texts[CuePos], 1, 1);
+        end;
+        Cues[CuePos].Text := Texts[CuePos];
+        Cues[CuePos].StartSeconds := StartSeconds;
+        StartSeconds := StartSeconds + 1;
+        Cues[CuePos].EndSeconds := StartSeconds;
+        Separators[CuePos] := ' ';
+      end;
+    end;
+
+    procedure CheckGroups(const Lines, Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      GroupStart: integer;
+      Found: string;
+    begin
+      MakeCues(Lines, Cues, Separators);
+      Found := '';
+      for GroupStart in GroupCuesBySentence(Cues, Separators) do
+        Found := Found + ' ' + IntToStr(GroupStart);
+      Check(Trim(Found) = Expected, 'translate: groups of the cues ' + Lines +
+        ' start at' + Found);
+    end;
+
+    // Expected: "start-end text" of each cue left.
+    procedure CheckShares(const Lines, Text, Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      CuePos: integer;
+      Found: string;
+    begin
+      MakeCues(Lines, Cues, Separators);
+      ShareTextOverCues(Text, Cues, 0, High(Cues));
+      Found := '';
+      for CuePos := 0 to High(Cues) do
+        if Cues[CuePos].Text <> '' then
+          Found := Found + '|' + Format('%.0f-%.0f ', [Cues[CuePos].StartSeconds,
+            Cues[CuePos].EndSeconds]) + Cues[CuePos].Text;
+      Delete(Found, 1, 1);
+      Check(Found = Expected, 'translate: "' + Text + '" over the cues ' +
+        Lines + ': ' + Found);
+    end;
+
+  begin
+    CheckGroups('One two|three. Four|five.|Six.', '0 3');
+    CheckGroups('I met Mr.|Miller on the 5.|Mai etc.|and left.|Then', '0 4');
+    CheckGroups('One. Two.|Three.', '0 1');
+    CheckGroups('"Go!"|he said.|Il dit : « Viens !|» Elle vient.', '0 2');
+    CheckGroups('one|_two|three', '0 1');
+    CheckGroups('a|b|c|d|e|f|g|h|i|j', '0 8');
+    CheckGroups('one|♪|two|three', '0 1 2');
+    CheckGroups('one', '0');
+    CheckShares('the cat|sat on|the mat.', 'the cat sat on the mat.',
+      '0-1 the cat|1-2 sat on|2-3 the mat.');
+    CheckShares('a much longer line|short', 'eins zwei drei vier fünf',
+      '0-1 eins zwei drei vier|1-2 fünf');
+    CheckShares('ab|cd|_ef', 'Donaudampfschiff', '0-5 Donaudampfschiff');
+    CheckShares('ab|cd|_ef', 'éé üüüüüüüü', '0-1 éé|1-5 üüüüüüüü');
+    CheckShares('ab|cdefghijklm', 'Donaudampfschiff da',
+      '0-2 Donaudampfschiff da');
+    CheckShares('oui|non', 'aaaaa ? non', '0-1 aaaaa ?|1-2 non');
+    CheckShares('éééé|aaaa', 'ßßßß bbbb', '0-1 ßßßß|1-2 bbbb');
+    CheckShares('♪', '♪', '0-1 ♪');
+    CheckShares('one|two', '', '');
+  end;
+
   // SplitIntoSentences on text of the four source languages.
   procedure SentenceSplitChecks();
   const
@@ -20633,6 +20751,150 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := Tokenizer.Decode(TokenIds);
     end;
 
+    // A stored transcript whose text language is LanguageCode ('': unknown).
+    function PublishTranscript(const Text, Vtt, LanguageCode: string;
+      const SettingsText: string = '{}'): string;
+    begin
+      Result := PublishTextWithSubtitles(Server.Store, 'transcript', Text, Vtt,
+        SettingsText, '{"language": ' + IfThen(LanguageCode = '', 'null', '"' +
+        LanguageCode + '"') + '}');
+    end;
+
+    function TranscriptBody(const Id, Model: string): string;
+    begin
+      Result := '{"transcript": "' + Id + '", "model": "' + Model + '"}';
+    end;
+
+    // Translations of transcripts: the files, the refusals, Stop.
+    procedure TranscriptChecks();
+    const
+      csText = 'the cat sat. a cat. ♪'#10;
+      csVtt = 'WEBVTT'#10#10'00:00:00.500 --> 00:00:01.200'#10'the'#10'cat'#10#10 +
+        '00:00:01.200 --> 00:00:02.000'#10'sat.'#10#10 +
+        '00:00:05.000 --> 00:00:06.000'#10'a cat.'#10#10 +
+        '00:00:06.000 --> 00:00:07.250'#10'♪'#10#10;
+      csSettings = '{"task": "transcribe", "source": {"kind": "upload", "name":' +
+        ' "talk.mp3"}, "part_start_seconds": 600.5, "recording": {"id": "r-1",' +
+        ' "part": 2, "part_count": 2, "seconds": 900}}';
+    var
+      EnglishId, GermanId, BareId, OtherTextId, LongId, SpokenGermanId,
+        UnknownId, FilesBefore: string;
+      Item: TJSONObject;
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      Status: integer;
+      Vtt: string;
+    begin
+      EnglishId := PublishTranscript(csText, csVtt, 'en', csSettings);
+      Server.Store.SetNameByUser('transcript', EnglishId, 'My talk', Item,
+        Status, ErrorText, Body);
+      Item.Free;
+      // The expected files, by the library's calls on the two sentences.
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/worded-marian', csWebUIMarianVocabFile, csRevision));
+      SplitTranscriptAtCues(csText, csVtt, Cues, Separators);
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      ShareTextOverCues(Reference('the cat sat.'), Cues, 0, 1);
+      ShareTextOverCues(Reference('a cat.'), Cues, 2, 2);
+      Expected := JoinCueLines(Cues, Separators);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'worded-marian'), 'done', JobId, Output, Phases);
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Vtt := FileBytes(OutputDir + Id + '.vtt');
+      Check(IsDone and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Vtt = VttText(Cues)) and
+        (FileBytes(OutputDir + Id + '.srt') = SrtText(Cues)) and
+        (Output.Get('srt_url', '') = '/files/translation/' + Id + '.srt') and
+        (Output.Get('vtt_url', '') = '/files/translation/' + Id + '.vtt') and
+        (FilesIn(OutputDir, '.tmp') = ''), 'translate: a transcript gives the' +
+        ' text and both subtitle files: ' + Vtt + Phases);
+      Check((Pos('00:00:00.500 --> 00:00:01.200', Vtt) > 0) and
+        (Pos('00:00:01.200 --> 00:00:02.000', Vtt) > 0) and
+        (Pos('00:00:05.000 --> 00:00:06.000', Vtt) > 0) and
+        (Pos('00:00:06.000 --> 00:00:07.250'#10'♪', Vtt) > 0),
+        'translate: the times are those of the transcript');
+      Check(IsDone and (Output.Objects['settings'].AsJSON = '{ "text" :' +
+        ' "the cat sat. a cat. ♪\n", "source" : { "kind" : "transcript", "id"' +
+        ' : "' + EnglishId + '", "name" : "My talk" }, "part_start_seconds" :' +
+        ' 6.0050000000000000E+002, "source_language" : "en",' +
+        ' "target_language" : "de" }') and
+        (Output.Objects['info'].Get('translation', '') = Expected) and
+        (Output.Objects['info'].Get('sentence_count', 0) = 2) and
+        (Output.Objects['info'].Get('cue_count', 0) = 4) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens) and
+        (Pos('Translate · My talk', Phases) > 0), 'translate: the record of a' +
+        ' translated transcript: ' + IfThen(IsDone,
+        Output.Objects['settings'].AsJSON, ''));
+
+      GermanId := PublishTranscript(csText, csVtt, 'de');
+      BareId := PublishTranscript(csText, '', 'en');
+      OtherTextId := PublishTranscript('another text'#10, csVtt, 'en');
+      SpokenGermanId := PublishTranscript(csText, csVtt, 'de',
+        '{"task": "translate"}');
+      UnknownId := PublishTranscript(csText, csVtt, '');
+      LongText := StringOfChar('a', csWebUITranslateMaxTranscriptChars);
+      LongId := PublishTranscript(LongText + #10, 'WEBVTT'#10#10 +
+        '00:00:00.000 --> 00:00:01.000'#10 + LongText + #10#10, 'en');
+      ErrorText := Server.Refusal(csWebUITranslatePath, '{"text": "a",' +
+        ' "transcript": "' + EnglishId + '"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"transcript": 5}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"transcript": "../x"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(BareId,
+        'pico-marian')) + '|' + Server.Refusal(csWebUITranslatePath,
+        TranscriptBody(OtherTextId, 'pico-marian')) + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(LongId,
+        'pico-marian')) + '|' + Server.Refusal(csWebUITranslatePath,
+        TranscriptBody(SpokenGermanId, 'german-marian')) + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(GermanId,
+        'pico-marian'));
+      Check(ErrorText = '400 source_invalid|400 source_invalid|404' +
+        ' unknown_output|409 transcript_without_subtitles|409' +
+        ' transcript_without_subtitles|400 text_too_long|400' +
+        ' language_mismatch|400 language_mismatch', 'translate: the refusals of' +
+        ' a transcript: ' + ErrorText);
+      Body := Server.Call('POST', csWebUITranslatePath, TranscriptBody(GermanId,
+        'pico-marian'));
+      Check(Pos('This text is in German, and Pico Marian translates from' +
+        ' English. Choose another model.', Body) > 0, 'translate: the refusal' +
+        ' of a language names both: ' + Body);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(
+        SpokenGermanId, 'pico-marian'), 'done', JobId, Output, Phases);
+      Check(IsDone, 'translate: German speech transcribed in English is English' +
+        ' text: ' + Phases);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(UnknownId,
+        'german-marian'), 'done', JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['settings'].Objects['source'].Find('name')
+        = nil), 'translate: any model takes a text of unknown language: ' +
+        Phases);
+
+      FilesBefore := FilesIn(OutputDir, '');
+      WebUISubtitleFailureForTest := true;
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'pico-marian'), 'failed', JobId, Output, Phases);
+      WebUISubtitleFailureForTest := false;
+      Check(IsDone and (FilesIn(OutputDir, '') = FilesBefore), 'translate:' +
+        ' without its subtitles the job fails and leaves no file: ' + Phases);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'pico-marian'));
+      // The job has its own copy of the text.
+      Server.Store.Delete('transcript', EnglishId);
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Server.WaitJob(JobId, 'running', 5000);
+      until (Server.JobObject.Get('fraction', double(0)) > 0) or
+        (GetTickCount64() - StartTick > 5000);
+      IsRight := Server.JobObject.Get('detail', '') = 'Sentence 1 of 2';
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsRight and IsDone and (FilesIn(OutputDir, '') = FilesBefore),
+        'translate: Stop leaves no file of a transcript''s translation');
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -20676,6 +20938,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     // The end token is one the pico net gives: after some tokens, at once.
     PlaceModel('test/ending-marian', 'tiny_marian.bin', VocabWithEndAt('a', 9));
     PlaceModel('test/mute-marian', 'tiny_marian.bin', VocabWithEndAt('at', 6));
+    // The token the pico net repeats, "at", becomes a word of its own.
+    PlaceModel('test/worded-marian', 'tiny_marian.bin', StringReplace(
+      StringReplace(csVocab, '"at": 6', '"at": 11', []), '"▁Katze": 11',
+      '"▁Katze": 6', []));
+    PlaceModel('test/german-marian', 'tiny_marian.bin', csVocab);
     PlaceModel('test/broken-marian', 'tiny_marian.bin', Copy(csVocab, 1, 40));
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
@@ -20685,7 +20952,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Format(csMarianEntry, ['ending-marian', 'Ending Marian', 'false']) +
       Format(csMarianEntry, ['mute-marian', 'Mute Marian', 'false']) +
       Format(csMarianEntry, ['broken-marian', 'Broken Marian', 'false']) +
-      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']),
+      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']) +
+      Format(csMarianEntry, ['worded-marian', 'Worded Marian', 'false']) +
+      StringReplace(Format(csMarianEntry, ['german-marian', 'German Marian',
+      'false']), '"source_language": "en"', '"source_language": "de"', []),
       '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Tokenizer := TNeuralMarianTokenizer.Create();
@@ -20701,7 +20971,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Start(csWebUITranslationKind);
       Check(Server.Code = 200, 'translate: GET /api/outputs/translation answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-marian', '');
-      Check((Pos('"limits" : { "max_text_chars" : 5000 }', Body) > 0) and
+      Check((Pos('"limits" : { "max_text_chars" : 5000,' +
+        ' "max_transcript_chars" : 20000 }', Body) > 0) and
         (Pos('"source_language" : "en"', Body) > 0), 'translate: GET' +
         ' /api/checkpoints/<id> gives the text limit and the languages');
 
@@ -20808,6 +21079,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('Loading', Phases) = 0) and
         (Output.Objects['info'].Get('translation', '') = Expected),
         'translate: after Stop the kept model translates as before');
+
+      TranscriptChecks();
 
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
         HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
@@ -27832,30 +28105,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
     // A stored transcript with the subtitles Vtt ('': none); its id.
     function PublishTranscript(const Vtt: string; PartStart: double): string;
-    var
-      Companions: TWebUIOutputCompanions;
-      ItemSettings, ItemInfo: TJSONObject;
     begin
-      Result := Server.Store.AllocateId('transcript');
-      WriteTextFile(Server.Store.TempFileName('transcript', Result, 'txt'), 'text');
-      Companions := nil;
-      if Vtt <> '' then
-      begin
-        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'vtt'), Vtt);
-        SetLength(Companions, 1);
-        Companions[0].Name := 'vtt';
-        Companions[0].Extension := 'vtt';
-      end;
-      ItemSettings := TJSONObject.Create;
-      if PartStart > 0 then ItemSettings.Add('part_start_seconds', PartStart);
-      ItemInfo := TJSONObject.Create;
-      try
-        Server.Store.Publish('transcript', Result, 'txt', '', '', ItemSettings,
-          ItemInfo, Companions).Free;
-      finally
-        ItemInfo.Free;
-        ItemSettings.Free;
-      end;
+      Result := PublishTextWithSubtitles(Server.Store, 'transcript', 'text', Vtt,
+        IfThen(PartStart > 0, '{"part_start_seconds": ' +
+        FloatToStr(PartStart) + '}', '{}'), '{}');
     end;
 
     function PostVideo(const FileName: string): string;
@@ -27868,6 +28121,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
         ' "transcripts": [' + IdList + ']}';
+    end;
+
+    function TranslationBody(const AUploadId, TranslationId: string): string;
+    begin
+      Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
+        ' "translation": "' + TranslationId + '"}';
     end;
 
     function IsUploadHere(const Id: string): boolean;
@@ -28024,6 +28283,43 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('same', Phases) = 0), 'video: PCM sound becomes AAC, and the' +
         ' lines start as late as the sound they were made from: ' + Phases);
 
+      // The translation of a whole sound, then that of a part from 1 s on.
+      FirstId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'eins'#10, csVtt + '00:00:00.250 --> 00:00:01.500'#10'eins'#10#10, '{}',
+        '{}');
+      PartId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'zwei'#10, csVtt + '00:00:00.250 --> 00:00:01.500'#10'zwei'#10#10,
+        '{"part_start_seconds": 1}', '{}');
+      BareId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'drei'#10, '', '{}', '{}');
+      UploadId := PostVideo(Clip);
+      ErrorText := Server.Refusal(csPath, StringReplace(Body(UploadId, Ids), '}',
+        ', "translation": "' + FirstId + '"}', [])) + '|' +
+        Server.Refusal(csPath, TranslationBody(UploadId, '')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + FirstId + 'x"')) + '|' +
+        Server.Refusal(csPath, TranslationBody(UploadId, BareId));
+      Phases := Server.Call('POST', csPath, TranslationBody(UploadId, BareId));
+      Check((ErrorText = '400 transcripts_invalid|404 unknown_output|404' +
+        ' unknown_output|409 transcript_without_subtitles') and
+        (Pos('This translation has no subtitles. Translate a text of Transcribe' +
+        ' instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
+        ' refusals of a translation: ' + ErrorText);
+      IsDone := Server.RunJob(csPath, TranslationBody(UploadId, FirstId), 'done',
+        JobId, Output, Phases);
+      if IsDone then
+        Phases := Output.Objects['settings'].AsJSON +
+          Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('00:00.250 --> 00:01.500'#10'eins', Phases) > 0) and
+        (Pos('"translation" : "' + FirstId + '"', Phases) > 0) and
+        (Pos('transcripts', Phases) = 0), 'video: the lines of a translation go' +
+        ' into the clip: ' + Phases);
+      IsDone := Server.RunJob(csPath, TranslationBody(PostVideo(Clip), PartId),
+        'done', JobId, Output, Phases);
+      if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei', Phases) > 0),
+        'video: the translation of a part is at the time of its recording: ' +
+        Phases);
+
       // A file damaged after its check: the job fails and leaves nothing.
       ResultFile := FilesIn(Dir, '');
       UploadId := PostVideo(Clip);
@@ -28125,6 +28421,7 @@ begin
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
     if IsAsked('translate') then SentenceSplitChecks();
+    if IsAsked('translate') then CueTranslationChecks();
     if (ClientDir <> '') and IsAsked('translate') then TranslateChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
