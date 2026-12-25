@@ -3135,7 +3135,8 @@ The main file is `<id>.table.json`, at the item's `url`:
 
 `rows` are those of `GET /api/sort-texts/<job id>`. A `text_table` has `columns`
 instead of `careful`, `categories` and `descriptions`; its `columns` and `rows`
-are those of `GET /api/text-tables/<job id>`.
+are those of `GET /api/text-tables/<job id>`. A row the user corrected also has
+[`corrected`](#post-apisaved-tableskindidcell).
 
 | Item field | Holds |
 | --- | --- |
@@ -3146,6 +3147,38 @@ When the table cannot be saved, the job has `result.save_error` instead of
 `output`: "The output could not be written to <folder>. Free some disk space or
 check the folder's rights, then try again." Its state and `error` do not change,
 and its rows stay readable at the job's route.
+
+### `POST /api/saved-tables/<kind>/<id>/cell`
+
+Corrects one cell of a saved table; `<kind>` is `sort_texts` or `text_table`.
+
+```json
+{"revision": 0, "row": 1, "column": 2, "value": true}
+```
+
+`revision` is the item's `correction.revision`, 0 without one. `row` and `column` count from 0; `sort_texts` takes no
+`column`. `"restore": true` instead of `value` brings the model's answer back.
+
+| Cell of | `value` |
+| --- | --- |
+| `sort_texts` | the position of the category in `categories` |
+| `text_table` | for `text` up to 2,000 characters without control characters (the server removes the spaces around it, and an empty text counts as `null`), for `number` a number, for `yes_no` `true` or `false`, for `choice` one of the choices; `null` makes the cell empty |
+
+Answer: `{"now_ms", "output", "row"}`, the item and the row as they now are. The row keeps the model's answer and
+`problem` and gets `corrected`: for `sort_texts` the category, for `text_table` an object such as `{"2": true}` with a value
+for each corrected column. Without a correction it has no `corrected`. A row with a `problem` can be corrected too.
+
+As for a [transcript](#get-apitranscribeidlines-post-apitranscribeidlines), each change adds 1 to the revision and writes `<id>.r<revision>.table.json`, which
+the item's `url` then names; the first one also marks the table Keep, and `keep_limit_reached` is `true` when no place for that
+is free. When the last correction is removed the item has its original file again.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `revision_invalid`, `row_invalid`, `column_invalid` | another field (also `column` for `sort_texts`); not a whole number in the range |
+| 400 | `value_invalid` | a value that does not fit the cell; both or neither of `value` and `restore` |
+| 404 | `unknown_output` | no such table |
+| 409 | `table_changed` | another revision: "This table was changed somewhere else. It was read again; make your correction once more." |
+| 500 | `table_not_saved` | the file could not be written; the table stays as it was |
 
 ## Make a Table from Texts
 

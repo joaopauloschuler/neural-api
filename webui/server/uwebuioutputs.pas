@@ -503,6 +503,9 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 // The field Name of a request; nil when absent or null (the default applies).
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
+// True when a number too large for a double (1e999) was parsed: its node holds
+// a stray value, and x87 raises only at its next operation.
+function HasPendingMathError(): boolean;
 // The entry of a generation request's "model" (absent or null: the
 // recommended entry of Task, else its first IsUsable one); false with the refusal.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
@@ -564,10 +567,9 @@ function IsRegularFile(const FileName: string): boolean;
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  Math;
 
 // Whether FileName is a regular file itself (a link, a FIFO or a device is not).
 function IsRegularFile(const FileName: string): boolean;
@@ -736,6 +738,16 @@ function FindRequestValue(RequestObject: TJSONObject; const Name: string):
 begin
   Result := RequestObject.Find(Name);
   if Result is TJSONNull then Result := nil;
+end;
+
+function HasPendingMathError(): boolean;
+begin
+  Result := false;
+  try
+    ClearExceptions(true);
+  except
+    on E: EMathError do Result := true;
+  end;
 end;
 
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;

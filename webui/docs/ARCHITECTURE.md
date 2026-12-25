@@ -1040,6 +1040,9 @@ an output of the job's kind ([`API.md`](API.md#saved-table)). `SaveTable` never 
 check for a cancel, so the job keeps its own error and state. At a clean stop the program cancels
 the jobs and waits for the workers before it frees the store, so the finished rows are saved then
 too. The main file cannot have the extension `json`, because `<id>.json` is the sidecar.
+`TWebUISavedTablesFeature` corrects a cell ([route](API.md#post-apisaved-tableskindidcell)):
+it changes the row's `corrected` and gives the whole table to
+`TWebUIOutputStore.ReplaceItemFiles`, which checks the revision again under its lock.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

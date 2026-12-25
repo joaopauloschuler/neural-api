@@ -29463,6 +29463,201 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       '404 '), Kind + ': a table can be deleted: ' + Body);
   end;
 
+  // POST /api/saved-tables/<Kind>/<id>/cell on a table of its own, made from
+  // TableText with the columns or categories, and three rows.
+  procedure CorrectionChecks(Server: TGenerateTestServer; const Kind: string);
+  const
+    csSortTable = '{"version": 1, "text_count": 3, "categories": ["Praise",' +
+      ' "Complaint"], "rows": [{"text": "a", "category": 0, "confidence": 0.25,' +
+      ' "problem": ""}, {"text": "b", "category": null, "confidence": null,' +
+      ' "problem": "too_long"}, {"text": "c", "category": 1, "confidence": 0.5,' +
+      ' "problem": ""}]}';
+    csTextTable = '{"version": 1, "text_count": 3, "columns": [{"name": "Note",' +
+      ' "type": "text"}, {"name": "Price", "type": "number"}, {"name": "Urgent",' +
+      ' "type": "yes_no"}, {"name": "Mood", "type": "choice", "choices":' +
+      ' ["good", "bad"]}], "rows": [{"text": "a", "values": ["x", 1.5, true,' +
+      ' "good"], "problem": ""}, {"text": "b", "values": null, "problem":' +
+      ' "cut_off"}, {"text": "c", "values": [null, null, null, null], "problem":' +
+      ' ""}]}';
+    csSortRefusals: array[0..11, 0..1] of string = (
+      ('"revision": 0, "row": 0, "column": 0, "value": 1', '400 unknown_field'),
+      ('"row": 0, "value": 1', '400 revision_invalid'),
+      ('"revision": -1, "row": 0, "value": 1', '400 revision_invalid'),
+      ('"revision": 0, "value": 1', '400 row_invalid'),
+      ('"revision": 0, "row": 3, "value": 1', '400 row_invalid'),
+      ('"revision": 0, "row": 0.5, "value": 1', '400 row_invalid'),
+      ('"revision": 0, "row": 0', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "value": null', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "value": 2', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "value": "1"', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "value": 1, "restore": true',
+        '400 value_invalid'),
+      ('"revision": 1, "row": 0, "value": 1', '409 table_changed'));
+    csTableRefusals: array[0..14, 0..1] of string = (
+      ('"revision": 0, "row": 0, "column": 0, "value": "y", "x": 1',
+        '400 unknown_field'),
+      ('"revision": 0, "row": 0, "value": "y"', '400 column_invalid'),
+      ('"revision": 0, "row": 0, "column": 4, "value": "y"',
+        '400 column_invalid'),
+      ('"revision": 0, "row": 0, "column": -1, "value": "y"',
+        '400 column_invalid'),
+      ('"revision": 0, "row": 0, "column": 0', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 0, "restore": false',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 0, "value": 7', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 0, "value": "y\nz"',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 0, "value": "%2001"',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 1, "value": "7"',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 1, "value": 1e999',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 2, "value": 1', '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 3, "value": "Good"',
+        '400 value_invalid'),
+      ('"revision": 0, "row": 0, "column": 3, "value": ["good"]',
+        '400 value_invalid'),
+      ('"revision": 7, "row": 9, "column": 9, "value": "y"',
+        '409 table_changed'));
+  var
+    Id, Path, Body, FirstRows: string;
+    Item, Settings, Info: TJSONObject;
+    CasePos: integer;
+
+    // Row RowPos and the revision of the output after a cell request, or the
+    // refusal.
+    function Changed(const Fields: string): string;
+    var
+      Reply: TJSONObject;
+      IsCorrected: boolean;
+    begin
+      Body := Server.Call('POST', Path, '{' + Fields + '}');
+      if Server.Code <> 200 then Exit(Server.Refusal(Path, '{' + Fields + '}'));
+      Reply := ParseJSONObject(Body);
+      try
+        Result := Format('%d %s', [OutputRevision(Reply.Objects['output'],
+          IsCorrected), Reply.Objects['row'].AsJSON]);
+        if not IsCorrected then Result := 'original ' + Result;
+      finally
+        Reply.Free;
+      end;
+    end;
+
+    // The rows of the table as a new store reads them.
+    function StoredRows(): string;
+    var
+      NewStore: TWebUIOutputStore;
+      Table, Stored: TJSONObject;
+      MainText, CompanionText: string;
+    begin
+      Result := '';
+      NewStore := TWebUIOutputStore.Create(Server.Store.OutputsDir);
+      Stored := NewStore.ItemWithTexts(Kind, Id, '', MainText, CompanionText);
+      if (Stored <> nil) and (NewStore.RemoveOrphanFiles() = 0) then
+      begin
+        Table := ParseJSONObject(MainText);
+        Result := Table.Arrays['rows'].AsJSON;
+        Table.Free;
+      end;
+      Stored.Free;
+      NewStore.Free;
+    end;
+
+    procedure CheckChange(const Fields, Expected: string);
+    var
+      Answer, RowText: string;
+    begin
+      Answer := Changed(Fields);
+      RowText := Copy(Answer, Pos('{', Answer), MaxInt);
+      Check((Answer = Expected) and (Pos(RowText, StoredRows()) > 0), Kind +
+        ': {' + Fields + '} gives ' + Expected + ': ' + Answer);
+    end;
+
+    procedure CheckRefused(const Fields, Expected: string);
+    begin
+      Body := StringReplace(Fields, '%2001', DupeString(#$C3#$A9, 2001), []);
+      Check(Server.Refusal(Path, '{' + Body + '}') = Expected, Kind + ': {' +
+        Fields + '} is refused with ' + Expected);
+    end;
+
+  begin
+    Id := Server.Store.AllocateId(Kind);
+    if Kind = 'sort_texts' then Body := csSortTable else Body := csTextTable;
+    WriteTextFile(Server.Store.TempFileName(Kind, Id,
+      csWebUISavedTableExtension), Body);
+    Settings := TJSONObject.Create;
+    Info := TJSONObject.Create(['preview', 'a']);
+    Item := Server.Store.Publish(Kind, Id, csWebUISavedTableExtension, 'm', 'M',
+      Settings, Info);
+    Item.Free;
+    Settings.Free;
+    Info.Free;
+    FirstRows := StoredRows();
+    Path := '/api/saved-tables/' + Kind + '/' + Id + '/cell';
+    if Kind = 'sort_texts' then
+    begin
+      for CasePos := 0 to High(csSortRefusals) do
+        CheckRefused(csSortRefusals[CasePos, 0], csSortRefusals[CasePos, 1]);
+      CheckChange('"revision": 0, "row": 0, "restore": true', 'original 0 {' +
+        ' "text" : "a", "category" : 0, "confidence" : 2.5000000000000000E-001,' +
+        ' "problem" : "" }');
+      CheckChange('"revision": 0, "row": 1, "value": 1', '1 { "text" : "b",' +
+        ' "category" : null, "confidence" : null, "problem" : "too_long",' +
+        ' "corrected" : 1 }');
+      Check((Pos('"kept_by_user" : true', Body) > 0) and
+        (Pos('"preview" : "a"', Body) > 0), Kind +
+        ': the first correction marks the table Keep: ' + Body);
+      CheckChange('"revision": 1, "row": 1, "value": 0', '2 { "text" : "b",' +
+        ' "category" : null, "confidence" : null, "problem" : "too_long",' +
+        ' "corrected" : 0 }');
+      CheckRefused('"revision": 1, "row": 0, "value": 1', '409 table_changed');
+      CheckChange('"revision": 2, "row": 1, "restore": true', 'original 3 {' +
+        ' "text" : "b", "category" : null, "confidence" : null, "problem" :' +
+        ' "too_long" }');
+    end
+    else
+    begin
+      for CasePos := 0 to High(csTableRefusals) do
+        CheckRefused(csTableRefusals[CasePos, 0], csTableRefusals[CasePos, 1]);
+      CheckChange('"revision": 0, "row": 1, "column": 0, "value": " caf\u00e9 "',
+        '1 { "text" : "b", "values" : null, "problem" : "cut_off",' +
+        ' "corrected" : { "0" : "caf'#$C3#$A9'" } }');
+      CheckChange('"revision": 1, "row": 1, "column": 1, "value": -20',
+        '2 { "text" : "b", "values" : null, "problem" : "cut_off",' +
+        ' "corrected" : { "0" : "caf'#$C3#$A9'", "1" : -20 } }');
+      CheckChange('"revision": 2, "row": 2, "column": 2, "value": false',
+        '3 { "text" : "c", "values" : [null, null, null, null], "problem" : "",' +
+        ' "corrected" : { "2" : false } }');
+      CheckChange('"revision": 3, "row": 2, "column": 3, "value": "bad"',
+        '4 { "text" : "c", "values" : [null, null, null, null], "problem" : "",' +
+        ' "corrected" : { "2" : false, "3" : "bad" } }');
+      CheckChange('"revision": 4, "row": 2, "column": 2, "value": null',
+        '5 { "text" : "c", "values" : [null, null, null, null], "problem" : "",' +
+        ' "corrected" : { "3" : "bad", "2" : null } }');
+      CheckChange('"revision": 5, "row": 2, "column": 2, "restore": true',
+        '6 { "text" : "c", "values" : [null, null, null, null], "problem" : "",' +
+        ' "corrected" : { "3" : "bad" } }');
+      CheckChange('"revision": 6, "row": 2, "column": 3, "restore": true',
+        '7 { "text" : "c", "values" : [null, null, null, null], "problem" : "" }');
+      Changed('"revision": 7, "row": 1, "column": 0, "restore": true');
+      CheckChange('"revision": 8, "row": 1, "column": 1, "restore": true',
+        'original 9 { "text" : "b", "values" : null, "problem" : "cut_off" }');
+    end;
+    Check(StoredRows() = FirstRows, Kind +
+      ': without a correction the table is the original one');
+    Check(FileExists(Server.Store.ItemFileName(Kind, Id,
+      csWebUISavedTableExtension)) and not FileExists(Server.Store.ItemFileName(
+      Kind, Id, 'r1.' + csWebUISavedTableExtension)), Kind +
+      ': only the original file is left');
+    Check((Server.Refusal('/api/saved-tables/' + Kind + '/20200101-000000-000' +
+      '/cell', '{"revision": 0, "row": 0, "restore": true}') =
+      '404 unknown_output') and
+      (Server.Refusal('/api/saved-tables/speech/' + Id + '/cell', '{}') =
+      '404 ') and (Server.Refusal('/api/saved-tables/' + Kind + '/' + Id, '{}')
+      = '404 '), Kind + ': an unknown table, kind or address is 404');
+  end;
+
   // Runs RequestBody while a file stands where the folder of Kind belongs: the
   // job is done and has save_error instead of an output.
   procedure CheckUnwritableTableFolder(Server: TGenerateTestServer;
@@ -29742,6 +29937,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
       Server.Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue,
         Server.Store));
+      Server.Handler.AddFeature(TWebUISavedTablesFeature.Create(Server.Store));
       Server.Start('speech');
       Body := Server.Call('GET', csWebUISortTextsPath, '');
       Check((Server.Code = 200) and (Pos('"limits" : { "min_categories" : 2,' +
@@ -29875,6 +30071,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if Server.OutputOfJob() <> nil then
         CheckSavedTableActions(Server, 'sort_texts',
           Server.OutputOfJob().Get('id', ''));
+
+      CorrectionChecks(Server, 'sort_texts');
 
       // The program stops while a list is being sorted.
       Server.Handler.Options.TestStepDelayMs := 100;
@@ -30132,6 +30330,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
       Server.Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue,
         Server.Store));
+      Server.Handler.AddFeature(TWebUISavedTablesFeature.Create(Server.Store));
       Server.Start('speech');
       Body := Server.Call('GET', csWebUITextTablesPath, '');
       Check((Server.Code = 200) and (Pos('"limits" : { "max_columns" : 20,' +
@@ -30279,6 +30478,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Rows().Objects[0].Get('problem', '') = 'failed') and
         (Rows().Objects[1].Get('problem', '') = 'failed'),
         'text-tables: a reply that is not JSON does not end the run');
+
+      CorrectionChecks(Server, 'text_table');
 
       ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
       ProbeJob.WaitUntilFinishedForever();

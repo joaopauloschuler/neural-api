@@ -292,6 +292,7 @@ begin
     DatasetStore));
   Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUISavedTablesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
     OutputsFeature));
   Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));

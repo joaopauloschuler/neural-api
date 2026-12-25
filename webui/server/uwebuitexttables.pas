@@ -115,6 +115,11 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+const
+  // The "type" of a column.
+  csWebUITableColumnTypeNames: array[TWebUITableColumnType] of string = ('text',
+    'number', 'yes_no', 'choice');
+
 // The JSON Schema of one row: every column is required and may be null.
 function TableRowSchema(const Columns: TWebUITableColumns): string;
 
@@ -124,8 +129,6 @@ uses
   Math, LazUTF8, neuraldecode, neuralchathttp;
 
 const
-  csColumnTypeNames: array[TWebUITableColumnType] of string = ('text', 'number',
-    'yes_no', 'choice');
   csRequestFields: array[0..2] of string = ('model', 'columns', 'texts');
   csColumnFields: array[0..2] of string = ('name', 'type', 'choices');
   csColumnsInvalid = 'columns_invalid';
@@ -176,7 +179,7 @@ begin
         ',') + ']}'
     else
       ValueSchema := AnswerFieldTypeSchema(
-        csColumnTypeNames[Columns[ColumnPos].ColumnType]);
+        csWebUITableColumnTypeNames[Columns[ColumnPos].ColumnType]);
     Properties := Properties + Separator + JSONText(Columns[ColumnPos].Name) +
       ':{"anyOf":[' + ValueSchema + ',{"type":"null"}]}';
     Required := Required + Separator + JSONText(Columns[ColumnPos].Name);
@@ -423,7 +426,7 @@ begin
   for ColumnPos := 0 to High(FColumns) do
   begin
     Column := TJSONObject.Create(['name', FColumns[ColumnPos].Name, 'type',
-      csColumnTypeNames[FColumns[ColumnPos].ColumnType]]);
+      csWebUITableColumnTypeNames[FColumns[ColumnPos].ColumnType]]);
     Result.Add(Column);
     if FColumns[ColumnPos].ColumnType = wtcChoice then
       Column.Add('choices', StringArrayJSON(FColumns[ColumnPos].Choices));
@@ -606,7 +609,7 @@ begin
     IsTypeKnown := false;
     if TypeNode is TJSONString then
       for ColumnType := Low(TWebUITableColumnType) to High(TWebUITableColumnType) do
-        if TypeNode.AsString = csColumnTypeNames[ColumnType] then
+        if TypeNode.AsString = csWebUITableColumnTypeNames[ColumnType] then
         begin
           IsTypeKnown := true;
           Columns[ColumnPos].ColumnType := ColumnType;

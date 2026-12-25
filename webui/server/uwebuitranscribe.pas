@@ -1383,18 +1383,6 @@ begin
   FUploads := AUploads;
 end;
 
-// True when a number too large for a double (1e999) was parsed: its node holds
-// a stray value, and x87 raises only at its next operation.
-function HasPendingMathError(): boolean;
-begin
-  Result := false;
-  try
-    ClearExceptions(true);
-  except
-    on E: EMathError do Result := true;
-  end;
-end;
-
 // True for {"id", "part", "part_count", "seconds"} of a section of a recording.
 function IsRecordingNode(Node: TJSONData): boolean;
 var
