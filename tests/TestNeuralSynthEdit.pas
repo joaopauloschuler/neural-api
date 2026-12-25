@@ -83,7 +83,11 @@ end;
 
 function TemplateText(const Name: string): string;
 begin
-  Result := FileText(SynthScorePath('beds/' + Name + '.json'));
+  // git's autocrlf smudges the fixture files to CRLF on Windows checkout, but
+  // the stored content (and SynthScoreJSONText's output) is LF. Normalize so
+  // the round-trip comparison tests the JSON, not the checkout's line endings.
+  Result := StringReplace(FileText(SynthScorePath('beds/' + Name + '.json')), sLineBreak, #10,
+    [rfReplaceAll]);
 end;
 
 function Bytes(Data: TJSONData): string;
