@@ -89,6 +89,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
   guesses, so check them. The table is lost when the program restarts.
+- **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
+  text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
+  while it works; save the table as a CSV file. The answers are guesses, so check them. The table is lost when the
+  program restarts.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not

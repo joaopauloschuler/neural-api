@@ -96,6 +96,12 @@
       return webui.jobs.find(table.jobId) === null;
     }
 
+    // Keeps and shows a table the page read itself and the server no longer has.
+    function add(reply) {
+      tables.unshift({ jobId: 0, reply: reply, isSaved: false });
+      show(tables[0], false);
+    }
+
     // The screen calls it on webui:server-restart: the restarted program gives the job ids again.
     function onRestart() {
       serverRun++;
@@ -122,6 +128,7 @@
       readNewest: readNewest,
       nextStep: nextStep,
       step: step,
+      add: add,
       onRestart: onRestart
     };
   }

@@ -1,6 +1,6 @@
 /*
  * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
- * Classify's several pictures (classify-batch.js) and Sort Texts (sort-texts.js).
+ * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js) and Make a Table from Texts (text-table.js).
  */
 (function () {
   'use strict';

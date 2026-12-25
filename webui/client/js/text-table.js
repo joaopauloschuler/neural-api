@@ -1,0 +1,300 @@
+// The Make a Table from Texts screen: a chat model fills one row of the user's columns per text
+// (POST /api/text-tables). webui.textJob sends the texts, follows the job and keeps the tables; this script has the
+// columns, the rows while the job runs and the CSV file. All texts are inserted as text. See docs/CLIENT.md.
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var count = webui.textList.count;
+  var csvText = webui.csvFile.quotedText;
+
+  var PATH = '/api/text-tables';
+  var EMPTY_CELL = '–';
+  var PROBLEM_TEXTS = { too_long: 'Too long for this model', cut_off: 'The answer was cut off' };
+  var OTHER_PROBLEM_TEXT = 'No usable answer';
+
+  var screen = byId('screen-text-table');
+  var columnList = byId('text-table-columns');
+  var resultTable = byId('text-table-rows');
+  var resultBox = byId('text-table-box');
+  var liveSection = byId('text-table-live');
+  var liveTable = byId('text-table-live-rows');
+  var liveBox = byId('text-table-live-box');
+
+  var columnLimits = { max_columns: 20 };   // until GET /api/text-tables is answered
+  // The rows of the running job: {jobId, reply, isReading, isRefused}. They stay until the finished table is shown.
+  var live = null;
+  var job = webui.textJob.create('text-table', {
+    jobKind: 'text_table',
+    path: PATH,
+    words: {
+      doneWord: 'put in the table',
+      smallerHint: 'Make a table of fewer texts.',
+      afterDownload: 'Make table turns on when the download finishes.',
+      lost: 'The program was restarted before the end. Make the table again.',
+      notDone: 'The table was not made.',
+      partlyDone: 'The table was not finished.',
+      heading: 'Table from texts',
+      headingBefore: 'Table from before'
+    },
+    settings: function () { return { columns: readColumns() }; },
+    settingsProblem: columnsProblem,
+    onLimits: function (limits) {
+      columnLimits = limits;
+      columns.render();
+    },
+    draw: drawTable,
+    onRender: renderLive,
+    onRestart: keepLiveRows
+  });
+  var columns = webui.textJob.createEntries({
+    list: columnList,
+    templateId: 'tpl-table-column',
+    addButton: byId('text-table-add-column'),
+    min: function () { return 1; },
+    max: function () { return columnLimits.max_columns; },
+    mostText: function (most) { return 'A table can have up to ' + most + ' columns.'; },
+    label: labelColumn,
+    onChange: function () { job.renderForm(); }
+  });
+
+  // ---------------------------------------------------------------- the columns
+
+  function part(row, name) {
+    return row.querySelector('[data-part="' + name + '"]');
+  }
+
+  // As the server reads them: {name, type}, and choices for that type only.
+  function readColumns() {
+    return columns.rows().map(function (row) {
+      var column = { name: part(row, 'name').value.trim(), type: part(row, 'type').value };
+      if (column.type === 'choice') {
+        column.choices = part(row, 'choices').value.split('\n').map(function (choice) {
+          return choice.trim();
+        }).filter(Boolean);
+      }
+      return column;
+    });
+  }
+
+  function labelColumn(row, number) {
+    part(row, 'name').setAttribute('aria-label', 'Name of column ' + number);
+    part(row, 'type').setAttribute('aria-label', 'Type of column ' + number);
+    part(row, 'choices').setAttribute('aria-label', 'Choices of column ' + number + ', one per line');
+    row.querySelector('[data-action="remove"]').setAttribute('aria-label', 'Remove column ' + number);
+  }
+
+  function renderColumnTypes() {
+    columns.rows().forEach(function (row) {
+      part(row, 'number-hint').hidden = part(row, 'type').value !== 'number';
+      part(row, 'choices').hidden = part(row, 'type').value !== 'choice';
+    });
+  }
+
+  function isTooLong(name, limits) {
+    return new window.TextEncoder().encode(name).length > limits.max_name_bytes;
+  }
+
+  // The first of names that an earlier one repeats, upper and lower case being the same; '' without one.
+  function repeatedName(names) {
+    var keys = names.map(function (name) { return name.toLowerCase(); });
+    return names.filter(function (name, namePos) { return keys.indexOf(keys[namePos]) < namePos; })[0] || '';
+  }
+
+  function choicesProblem(column, limits) {
+    var tooLong = column.choices.filter(function (choice) { return isTooLong(choice, limits); })[0];
+    var repeated = repeatedName(column.choices);
+    if (column.choices.length < limits.min_choices || column.choices.length > limits.max_choices) {
+      return 'Enter ' + limits.min_choices + ' to ' + limits.max_choices + ' choices for "' + column.name + '", one per line.';
+    }
+    return tooLong ? 'The choice "' + Array.from(tooLong).slice(0, 30).join('') + '…" of "' + column.name + '" is too long. Shorten it.'
+      : repeated ? '"' + column.name + '" has the choice "' + repeated + '" twice. Remove one.' : '';
+  }
+
+  function columnsProblem(limits) {
+    var named = readColumns();
+    for (var columnPos = 0; columnPos < named.length; columnPos++) {
+      var column = named[columnPos];
+      if (!column.name) {
+        return 'Column ' + (columnPos + 1) + ' has no name. Type one' + (named.length > 1 ? ', or remove the column.' : '.');
+      }
+      if (isTooLong(column.name, limits)) {
+        return 'The name of column ' + (columnPos + 1) + ' is too long. Shorten it.';
+      }
+      if (repeatedName(named.slice(0, columnPos + 1).map(function (other) { return other.name; }))) {
+        return 'Two columns have the name "' + column.name + '". Give each column its own name.';
+      }
+      var problem = column.choices ? choicesProblem(column, limits) : '';
+      if (problem) {
+        return problem;
+      }
+    }
+    return '';
+  }
+
+  // ---------------------------------------------------------------- the rows
+
+  // A number as people write it: 0.0000001 and not 1e-7.
+  function numberText(value) {
+    var text = String(value);
+    return text.indexOf('e') < 0 ? text : value.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 });
+  }
+
+  // The text of a cell, '' for an empty one.
+  function valueText(value) {
+    return value === null ? '' : typeof value === 'number' ? numberText(value)
+      : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
+  }
+
+  function problemText(row) {
+    return row.problem ? PROBLEM_TEXTS[row.problem] || OTHER_PROBLEM_TEXT : '';
+  }
+
+  function addCell(row, tagName, text, isNumber) {
+    var cell = document.createElement(tagName);
+    cell.textContent = text;
+    cell.classList.toggle('text-end', Boolean(isNumber));
+    row.appendChild(cell);
+    return cell;
+  }
+
+  function tableRow(row, tableColumns) {
+    var element = document.createElement('tr');
+    addCell(element, 'td', row.text);
+    if (row.problem) {
+      var cell = addCell(element, 'td', problemText(row));
+      cell.colSpan = tableColumns.length;
+      cell.className = 'is-problem';
+    } else {
+      row.values.forEach(function (value, columnPos) {
+        addCell(element, 'td', valueText(value) || EMPTY_CELL, tableColumns[columnPos].type === 'number');
+      });
+    }
+    return element;
+  }
+
+  // An empty table with the head of these columns.
+  function startTable(table, tableColumns) {
+    var head = document.createElement('tr');
+    [{ name: 'Text' }].concat(tableColumns).forEach(function (column) {
+      addCell(head, 'th', column.name, column.type === 'number').scope = 'col';
+    });
+    table.replaceChildren(document.createElement('thead'), document.createElement('tbody'));
+    table.tHead.appendChild(head);
+  }
+
+  function addRows(table, rows, tableColumns) {
+    table.tBodies[0].append.apply(table.tBodies[0], rows.map(function (row) {
+      return tableRow(row, tableColumns);
+    }));
+  }
+
+  function drawTable(reply) {
+    var problemCount = reply.rows.filter(problemText).length;
+    startTable(resultTable, reply.columns);
+    addRows(resultTable, reply.rows, reply.columns);
+    resultBox.scrollTo(0, 0);
+    return [
+      (reply.rows.length < reply.text_count ? reply.rows.length.toLocaleString('en-US') + ' of ' : '') +
+        count(reply.text_count, 'text'),
+      reply.model.name, problemCount ? count(problemCount, 'text') + ' without an answer' : ''
+    ].filter(Boolean).join(' · ');
+  }
+
+  function saveCsv() {
+    var reply = job.keptTable.shown().reply;
+    var head = ['Text'].concat(reply.columns.map(function (column) { return column.name; }), 'Problem');
+    webui.csvFile.save([head.map(csvText).join(',')].concat(reply.rows.map(function (row) {
+      var values = row.problem ? reply.columns.map(function () { return ''; }) : row.values.map(function (value) {
+        return typeof value === 'string' ? csvText(value) : valueText(value);
+      });
+      return [csvText(row.text)].concat(values, problemText(row)).join(',');
+    })), 'table-from-texts.csv');
+    job.keptTable.markSaved();
+  }
+
+  // ---------------------------------------------------------------- the rows while the job runs
+
+  // Reads the rows this page does not have yet, one request at a time.
+  function readLiveRows() {
+    var reading = live;
+    reading.isReading = true;
+    webui.api.get(PATH + '/' + reading.jobId + '?from=' + (reading.reply ? reading.reply.rows.length : 0)).then(function (reply) {
+      reading.isReading = false;
+      // A newer job or a restart took the place of this one.
+      if (reading !== live) {
+        return;
+      }
+      if (live.reply) {
+        live.reply.rows = live.reply.rows.concat(reply.rows);
+      } else {
+        live.reply = reply;
+        startTable(liveTable, reply.columns);
+        liveBox.scrollTo(0, 0);
+      }
+      addRows(liveTable, reply.rows, reply.columns);
+      job.render();
+    }, function (error) {
+      reading.isReading = false;
+      // Without contact the next update of the jobs asks again.
+      reading.isRefused = !error.isConnectionError;
+    });
+  }
+
+  // The finished table takes the place of its live rows where the user had scrolled to.
+  function hideLiveRows() {
+    var top = liveBox.scrollTop;
+    var left = liveBox.scrollLeft;
+    var hadFocus = document.activeElement === liveBox;
+    liveSection.hidden = true;
+    if (live) {
+      resultBox.scrollTo(left, top);
+      if (hadFocus) {
+        resultBox.focus({ preventScroll: true });
+      }
+      live = null;
+    }
+  }
+
+  function renderLive(newestJob, isRunning) {
+    var shown = job.keptTable.shown();
+    if (isRunning && !(live && live.jobId === newestJob.id)) {
+      live = { jobId: newestJob.id, reply: null, isReading: false, isRefused: false };
+    }
+    if (!live || (!isRunning && (!live.reply || (shown && shown.jobId === live.jobId)))) {
+      hideLiveRows();
+      return;
+    }
+    if (isRunning && !screen.hidden && !live.isReading && !live.isRefused &&
+        newestJob.result.row_count > (live.reply ? live.reply.rows.length : 0)) {
+      readLiveRows();
+    }
+    liveSection.hidden = !live.reply;
+    if (!isRunning) {
+      // Until the finished table is read, its live rows stay in its place.
+      byId('text-table-result-body').hidden = true;
+      byId('text-table-empty').hidden = true;
+    }
+  }
+
+  // After a restart in the middle of a run only this page still has its rows.
+  function keepLiveRows() {
+    var hasRows = Boolean(live && live.reply);
+    if (hasRows) {
+      job.keptTable.add(live.reply);
+    }
+    hideLiveRows();
+    return hasRows;
+  }
+
+  columnList.addEventListener('input', function () {
+    renderColumnTypes();
+    job.renderForm();
+  });
+  byId('text-table-save').addEventListener('click', saveCsv);
+
+  columns.add();
+  columns.render();
+  job.start();
+})();

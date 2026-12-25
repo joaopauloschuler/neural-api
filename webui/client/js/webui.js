@@ -1428,7 +1428,7 @@
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
     synth_render: '#synth-music', sound_check: '#sound-check', video_subtitle: '#subtitle-video',
-    sort_texts: '#sort-texts'
+    sort_texts: '#sort-texts', text_table: '#text-table'
   };
 
   function datasetHash(kind, id) {
@@ -1943,7 +1943,7 @@
     }
     if (job.state === 'running' || job.state === 'failed') {
       // Their steps are pictures or texts: "Picture 12 of 340".
-      if ((job.kind === 'classifier_check' || job.kind === 'sort_texts') && job.detail) {
+      if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table') && job.detail) {
         return job.detail;
       }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").

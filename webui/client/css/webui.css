@@ -2838,15 +2838,15 @@ h4[tabindex="-1"]:focus {
   align-items: center;
 }
 
-/* ---------- Sort Texts ---------- */
+/* ---------- Sort Texts and Make a Table from Texts ---------- */
 
-.sort-texts-source[data-drop-over="true"] {
+.text-list-source[data-drop-over="true"] {
   outline: 2px dashed var(--bs-primary);
   outline-offset: 0.25rem;
   border-radius: 0.375rem;
 }
 
-.sort-texts-source-foot,
+.text-list-foot,
 .sort-texts-filter {
   display: flex;
   flex-wrap: wrap;
@@ -2860,7 +2860,7 @@ h4[tabindex="-1"]:focus {
   margin: 0 0 0.5rem;
 }
 
-.sort-texts-preview {
+.text-list-preview {
   margin-bottom: 0.5rem;
   padding-left: 0.75rem;
   border-left: 2px solid var(--bs-border-color);
@@ -2868,39 +2868,39 @@ h4[tabindex="-1"]:focus {
   list-style: none;
 }
 
-.sort-texts-preview li {
+.text-list-preview li {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sort-texts-categories {
+.text-job-entries {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.sort-category {
+.text-job-entry {
   display: flex;
   align-items: flex-start;
   gap: 0.25rem;
   margin-bottom: 0.75rem;
 }
 
-.sort-category-fields {
+.text-job-entry-fields {
   display: grid;
   flex: 1;
   gap: 0.25rem;
   min-width: 0;
 }
 
-.sort-texts-table-box {
+.text-job-table-box {
   max-height: 60vh;
   margin-bottom: 0.75rem;
 }
 
-/* The words keep their line breaks; the confidence stays whole. */
-.classifiers-table.sort-texts-table td {
+/* The words keep their line breaks. */
+.classifiers-table.text-job-table td {
   vertical-align: top;
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -2912,6 +2912,7 @@ h4[tabindex="-1"]:focus {
   padding-inline: 0.75rem;
 }
 
+/* The confidence stays whole. */
 .classifiers-table.sort-texts-table td:last-child {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2924,6 +2925,37 @@ h4[tabindex="-1"]:focus {
 
 .sort-texts-table .is-unsure-only tr:not(.is-unsure) {
   display: none;
+}
+
+.text-table-column-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8rem;
+  gap: 0.25rem;
+}
+
+/* Many columns scroll sideways instead of becoming too narrow to read. */
+.text-table th,
+.text-table td {
+  min-width: 7rem;
+  padding-inline-end: 0.75rem;
+}
+
+.text-table th {
+  vertical-align: bottom;
+  overflow-wrap: anywhere;
+}
+
+.text-table th:first-child,
+.text-table td:first-child {
+  min-width: 12rem;
+}
+
+.text-table .text-end {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-table .is-problem {
+  color: var(--bs-warning-text-emphasis);
 }
 
 /* ---------- Transcribe ---------- */

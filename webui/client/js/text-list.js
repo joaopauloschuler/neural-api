@@ -1,0 +1,221 @@
+/*
+ * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
+ * which the user chooses the column. Used by Sort Texts and Make a Table from Texts. See docs/CLIENT.md "Text list".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+
+  var FILE_MAX_BYTES = 20 * 1024 * 1024;
+  var PREVIEW_TEXTS = 3;
+
+  function count(number, noun) {
+    return number.toLocaleString('en-US') + ' ' + noun + (number === 1 ? '' : 's');
+  }
+
+  // Characters as the server counts them: a surrogate pair is one.
+  function charCount(text) {
+    return text.length - (text.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g) || []).length;
+  }
+
+  // Also a line of control characters only, which the server calls empty.
+  function isBlank(text) {
+    return !/[^\s\x00-\x20]/.test(text);
+  }
+
+  function linesOf(text) {
+    return text.split(/\r\n|\r|\n/);
+  }
+
+  // Resolves {name, rows, isTable, columnCount}; rejects with the sentence to show.
+  function readFile(chosen) {
+    if (chosen.size > FILE_MAX_BYTES) {
+      return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
+    }
+    return chosen.arrayBuffer().catch(function () {
+      throw new Error('This browser could not read this file. Choose it again.');
+    }).then(function (bytes) {
+      var isTable = /\.(csv|tsv)$/i.test(chosen.name);
+      var text = null;
+      try {
+        text = new window.TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (decodeError) {
+        // The sentence below.
+      }
+      if (text === null || text.indexOf('\u0000') >= 0) {
+        throw new Error('This file is not UTF-8 text. Save it as ' + (isTable ? 'CSV UTF-8' : 'UTF-8 text') + ' and try again.');
+      }
+      if (isBlank(text)) {
+        throw new Error('This file is empty. Choose another file.');
+      }
+      var rows = isTable ? webui.csvFile.parse(text) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
+      if (!rows) {
+        throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
+      }
+      return { name: chosen.name, rows: rows, isTable: isTable,
+        columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1) };
+    });
+  }
+
+  // The list whose elements have ids that start with prefix. options: screen; onChange() after a change of the texts;
+  // doneWord ("sorted") and smallerHint, for the sentences about a list that is too long.
+  function create(prefix, options) {
+    var typedBox = byId(prefix + '-input');
+    var fileInput = byId(prefix + '-file');
+    var fileError = byId(prefix + '-file-error');
+    var columnSelect = byId(prefix + '-column');
+    var headerBox = byId(prefix + '-header');
+    var file = null;            // {name, rows, isTable, columnCount}: the texts come from it instead of the text box
+    var fileSerial = 0;         // a file read before the last choice is dropped
+    var texts = [];             // the texts to send, blank ones left out
+
+    function hasHeader() {
+      return file.isTable && headerBox.checked;
+    }
+
+    function columnCells(columnPos, isHeaderLeftOut) {
+      return file.rows.slice(isHeaderLeftOut ? 1 : 0).map(function (row) {
+        return row[columnPos] || '';
+      });
+    }
+
+    // The column with the most characters in the first rows: the texts are longer than ids and dates.
+    function longestColumn(columnCount) {
+      var sums = new Array(columnCount).fill(0);
+      file.rows.slice(0, 100).forEach(function (row) {
+        row.forEach(function (cell, columnPos) {
+          sums[columnPos] += cell.length;
+        });
+      });
+      return sums.indexOf(Math.max.apply(null, sums));
+    }
+
+    function renderColumns(chosenPos) {
+      columnSelect.replaceChildren.apply(columnSelect, Array.from({ length: file.columnCount }, function (unused, columnPos) {
+        var name = headerBox.checked ? (file.rows[0][columnPos] || '').trim() : '';
+        return new Option(name || 'Column ' + (columnPos + 1), columnPos);
+      }));
+      columnSelect.value = chosenPos;
+    }
+
+    function fileNote(cells) {
+      var emptyCount = cells.length - texts.length;
+      var longRowCount = !file.isTable ? 0 : file.rows.filter(function (row) {
+        return row.slice(file.rows[0].length).some(function (cell) { return !isBlank(cell); });
+      }).length;
+      return [
+        !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' +
+          (emptyCount === 1 ? 'is' : 'are') + ' left out.',
+        !longRowCount ? '' : count(longRowCount, 'row') + (longRowCount === 1 ? ' has' : ' have') +
+          ' more columns than the first line, so a text there may be cut. In the file, put quotes around a text that has commas.'
+      ].filter(Boolean).join(' ');
+    }
+
+    // Reads the texts again after a change of the box, the file or its column.
+    function updateTexts() {
+      var cells = file ? columnCells(file.isTable ? Number(columnSelect.value) : 0, hasHeader()) : linesOf(typedBox.value);
+      texts = cells.filter(function (text) { return !isBlank(text); });
+      byId(prefix + '-count').textContent = count(texts.length, 'text');
+      byId(prefix + '-typed').hidden = Boolean(file);
+      byId(prefix + '-from-file').hidden = !file;
+      if (file) {
+        byId(prefix + '-file-name').textContent = file.name;
+        byId(prefix + '-file-table').hidden = !file.isTable;
+        byId(prefix + '-file-note').textContent = fileNote(cells);
+        byId(prefix + '-preview').replaceChildren.apply(byId(prefix + '-preview'),
+          texts.slice(0, PREVIEW_TEXTS).map(function (text) {
+            var item = document.createElement('li');
+            item.textContent = text;
+            return item;
+          }));
+      }
+      options.onChange();
+    }
+
+    function takeFiles(files) {
+      var serial = ++fileSerial;
+      webui.setAlertText(fileError, '');
+      if (files.length !== 1) {
+        webui.setAlertText(fileError, files.length ? 'Choose one file at a time.' : '');
+        return;
+      }
+      readFile(files[0]).then(function (read) {
+        if (serial !== fileSerial) {
+          return;
+        }
+        file = read;
+        if (file.isTable) {
+          headerBox.checked = file.rows.length > 1;
+          renderColumns(longestColumn(file.columnCount));
+        }
+        updateTexts();
+        webui.announce(file.name + ' has ' + count(texts.length, 'text') + '.');
+      }, function (error) {
+        if (serial === fileSerial) {
+          webui.setAlertText(fileError, error.message);
+        }
+      });
+    }
+
+    // The sentence for the submit button about the texts, or ''.
+    function problem(limits) {
+      if (!texts.length) {
+        return file ? 'This column has no texts. Choose another column or file.' : 'Enter the texts first.';
+      }
+      if (texts.length > limits.max_texts) {
+        return 'Up to ' + limits.max_texts.toLocaleString('en-US') + ' texts can be ' + options.doneWord + ' at once. This list has ' +
+          texts.length.toLocaleString('en-US') + '.';
+      }
+      var totalChars = 0;
+      for (var textPos = 0; textPos < texts.length; textPos++) {
+        var chars = charCount(texts[textPos]);
+        if (chars > limits.max_text_chars) {
+          return 'Text ' + (textPos + 1) + ' ("' + Array.from(texts[textPos].trim().slice(0, 60)).slice(0, 30).join('') +
+            '…") is longer than ' + limits.max_text_chars.toLocaleString('en-US') + ' characters. Shorten it.';
+        }
+        totalChars += chars;
+      }
+      return totalChars <= limits.max_total_chars ? '' : 'The texts are too long together: they have ' +
+        totalChars.toLocaleString('en-US') + ' characters, and up to ' + limits.max_total_chars.toLocaleString('en-US') +
+        ' can be ' + options.doneWord + ' at once. ' + options.smallerHint;
+    }
+
+    typedBox.addEventListener('input', updateTexts);
+    byId(prefix + '-file-choose').addEventListener('click', function () {
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', function () {
+      takeFiles(Array.from(fileInput.files));
+      // The same file can be chosen again after a correction.
+      fileInput.value = '';
+    });
+    webui.fileChoice.wireFileDrop(options.screen, byId(prefix + '-source'), function () {
+      return !options.screen.hidden;
+    }, function (event) {
+      takeFiles(Array.from(event.dataTransfer.files));
+    });
+    byId(prefix + '-type').addEventListener('click', function () {
+      fileSerial++;
+      file = null;
+      webui.setAlertText(fileError, '');
+      updateTexts();
+      typedBox.focus();
+    });
+    columnSelect.addEventListener('change', updateTexts);
+    headerBox.addEventListener('change', function () {
+      renderColumns(columnSelect.value);
+      updateTexts();
+    });
+
+    return {
+      // Shows the texts; the owner calls it once, when onChange can run.
+      update: updateTexts,
+      texts: function () { return texts; },
+      problem: problem
+    };
+  }
+
+  webui.textList = { create: create, count: count, charCount: charCount };
+})();
