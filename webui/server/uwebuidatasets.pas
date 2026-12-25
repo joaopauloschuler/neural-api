@@ -300,6 +300,8 @@ function DatasetJSON(const Dataset: TWebUIDataset;
 function DatasetLimitsJSON(): TJSONObject;
 // '' when CreateDataset takes Name, else the sentence of its refusal.
 function DatasetNameProblem(const Name: string): string;
+// Text cut to MaxChars characters (a surrogate pair kept whole), trimmed.
+function CutToChars(const Text: string; MaxChars: integer): string;
 // Names made to pass CreateDataset's rule for class names, in order: trimmed,
 // cut to the length, a refused one as "class <n>", a repeated one with " (2)".
 function DatasetCategoryNames(const Names: array of string): TStringArray;
@@ -604,25 +606,24 @@ begin
       ' name.', [csWebUIMaxDatasetNameChars]);
 end;
 
+function CutToChars(const Text: string; MaxChars: integer): string;
+var
+  WideText: UnicodeString;
+  CutPos: integer;
+begin
+  WideText := UTF8Decode(Text);
+  CutPos := Min(Length(WideText), MaxChars);
+  if (CutPos > 0) and (CutPos < Length(WideText)) and
+    (Ord(WideText[CutPos]) >= $D800) and (Ord(WideText[CutPos]) <= $DBFF) then
+    Dec(CutPos);
+  Result := Trim(UTF8Encode(Copy(WideText, 1, CutPos)));
+end;
+
 function DatasetCategoryNames(const Names: array of string): TStringArray;
 var
   SafeNames: TStringArray;
   NamePos, Copies: integer;
   Name, Base: string;
-
-  // Text cut to MaxChars characters (a surrogate pair kept whole), trimmed.
-  function CutToChars(const Text: string; MaxChars: integer): string;
-  var
-    WideText: UnicodeString;
-    CutPos: integer;
-  begin
-    WideText := UTF8Decode(Text);
-    CutPos := Min(Length(WideText), MaxChars);
-    if (CutPos > 0) and (CutPos < Length(WideText)) and
-      (Ord(WideText[CutPos]) >= $D800) and (Ord(WideText[CutPos]) <= $DBFF) then
-      Dec(CutPos);
-    Result := Trim(UTF8Encode(Copy(WideText, 1, CutPos)));
-  end;
 
   function IsTaken(const Candidate: string): boolean;
   var

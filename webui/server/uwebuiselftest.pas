@@ -46,13 +46,13 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
-  paszlib;
+  paszlib, zipper;
 
 type
   // Hands out the engine of the loaded chat checkpoint, which only the compute
@@ -131,6 +131,16 @@ type
     RunError: string;
   protected
     procedure Execute(); override;
+  end;
+
+  // Gives a connection a small send buffer before Handler answers, so a
+  // short streamed answer fills it.
+  TSmallSendBufferRequests = class(TObject)
+  public
+    Handler: TWebUIHTTPHandler;
+    procedure HandleRequest(Sender: TObject;
+      var ARequest: TFPHTTPConnectionRequest;
+      var AResponse: TFPHTTPConnectionResponse);
   end;
 
   // One HttpCall on its own thread, for a request that waits on a job.
@@ -433,6 +443,21 @@ begin
   except
     on E: Exception do RunError := E.ClassName + ': ' + E.Message;
   end;
+end;
+
+const
+  csSmallSocketBufferBytes = 4096;
+
+procedure TSmallSendBufferRequests.HandleRequest(Sender: TObject;
+  var ARequest: TFPHTTPConnectionRequest;
+  var AResponse: TFPHTTPConnectionResponse);
+var
+  BufferBytes: longint;
+begin
+  BufferBytes := csSmallSocketBufferBytes;
+  fpsetsockopt(ARequest.Connection.Socket.Handle, SOL_SOCKET, SO_SNDBUF,
+    @BufferBytes, SizeOf(BufferBytes));
+  Handler.HandleRequest(Sender, ARequest, AResponse);
 end;
 
 const
@@ -5866,6 +5891,94 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A streaming client that stops reading ends its job after one send
+    // timeout; one that pauses for less gets the whole answer.
+    procedure CheckStalledReaders();
+    const
+      csSendTimeoutMs = 1000;
+    var
+      Server: TWebUIHTTPServer;
+      Requests: TSmallSendBufferRequests;
+      Socket: TInetSocket;
+      RequestText, Text: string;
+      BufferBytes: longint;
+      StalledMs: integer;
+
+      procedure StartStream(const Topic: string);
+      begin
+        RequestText := RawPostText(Port, '/v1/chat/completions', ChatBody(
+          '"model": "tiny-chat", "stream": true, "max_tokens": 150,' +
+          ' "top_k": 1,', Topic));
+        // With a handler given, Create does not connect: the receive buffer
+        // must be small before that.
+        Socket := TInetSocket.Create('127.0.0.1', Port, TSocketHandler.Create);
+        BufferBytes := csSmallSocketBufferBytes;
+        fpsetsockopt(Socket.Handle, SOL_SOCKET, SO_RCVBUF, @BufferBytes,
+          SizeOf(BufferBytes));
+        Socket.Connect;
+        Socket.IOTimeout := 5000;
+        Socket.WriteBuffer(RequestText[1], Length(RequestText));
+      end;
+
+      // Waits until the token count has stood still for MaxMs or the job has
+      // ended (it stays in JobObject); how long the count had stood still.
+      function WaitWhileStalled(const Topic: string; MaxMs: integer): integer;
+      var
+        TokenCount: integer;
+        ChangeTick: QWord;
+      begin
+        if not WaitChatJob(Topic, 'running', '', 1, 10000) then Exit(-1);
+        TokenCount := 0;
+        repeat
+          if DetailTokens(JobObject) <> TokenCount then
+          begin
+            TokenCount := DetailTokens(JobObject);
+            ChangeTick := GetTickCount64();
+          end;
+          Sleep(20);
+          FreeAndNil(JobObject);
+          JobObject := NewestJob('chat');
+          Result := GetTickCount64() - ChangeTick;
+        until (Result >= MaxMs) or (JobObject = nil) or
+          (JobObject.Get('state', '') <> 'running');
+      end;
+
+    begin
+      Server := ServerThread.Server as TWebUIHTTPServer;
+      Socket := nil;
+      Requests := TSmallSendBufferRequests.Create;
+      try
+        Requests.Handler := Handler;
+        Server.OnRequest := @Requests.HandleRequest;
+        Server.StreamSendTimeoutMs := csSendTimeoutMs;
+        StartStream('Not reading');
+        StalledMs := WaitWhileStalled('Not reading', 3 * csSendTimeoutMs);
+        Check((JobObject <> nil) and (JobObject.Get('state', '') = 'done') and
+          (DetailTokens(JobObject) < 150) and
+          (StalledMs > csSendTimeoutMs div 2) and
+          (StalledMs < 2 * csSendTimeoutMs - 100),
+          Format('chat: a streaming client that stops reading ends its job' +
+          ' after one send timeout (%d ms, %d tokens)', [StalledMs,
+          DetailTokens(JobObject)]));
+        FreeAndNil(Socket);
+
+        StartStream('Pausing');
+        StalledMs := WaitWhileStalled('Pausing', csSendTimeoutMs div 2);
+        Text := '';
+        RawReadUntil(Socket, Text, '');
+        Check((StalledMs >= csSendTimeoutMs div 2) and
+          (RawStatusCode(Text) = 200) and (Pos('data: [DONE]', Text) > 0),
+          'chat: a streaming client that pauses for less than the send' +
+          ' timeout gets its whole answer');
+      finally
+        Socket.Free;
+        FreeAndNil(JobObject);
+        Server.OnRequest := @Handler.HandleRequest;
+        Server.StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
+        Requests.Free;
+      end;
+    end;
+
     // A load of tiny-chat-2 whose engine raises FailureClass fails with Wanted
     // and empties the slot.
     procedure CheckFailedChatLoad(FailureClass: ExceptClass; const Wanted: string);
@@ -6617,6 +6730,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'chat: a client that disconnects mid-stream ends its job early: ' +
         JobObject.Get('detail', ''));
       FreeAndNil(JobObject);
+      CheckStalledReaders();
 
       // Another chat model: its load unloads the first one.
       ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
@@ -20383,6 +20497,126 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Publishes Text as an output of Kind with the subtitles Vtt ('': none) and
+  // the given JSON objects; its id.
+  function PublishTextWithSubtitles(Store: TWebUIOutputStore; const Kind, Text,
+    Vtt, SettingsText, InfoText: string): string;
+  var
+    Companions: TWebUIOutputCompanions;
+    ItemSettings, ItemInfo: TJSONObject;
+  begin
+    Result := Store.AllocateId(Kind);
+    SaveTextFile(Store.TempFileName(Kind, Result, 'txt'), Text);
+    Companions := nil;
+    if Vtt <> '' then
+    begin
+      SaveTextFile(Store.TempFileName(Kind, Result, 'vtt'), Vtt);
+      SetLength(Companions, 1);
+      Companions[0].Name := 'vtt';
+      Companions[0].Extension := 'vtt';
+    end;
+    ItemSettings := ParseJSONObject(SettingsText);
+    ItemInfo := ParseJSONObject(InfoText);
+    try
+      Store.Publish(Kind, Result, 'txt', '', '', ItemSettings, ItemInfo,
+        Companions).Free;
+    finally
+      ItemInfo.Free;
+      ItemSettings.Free;
+    end;
+  end;
+
+  // GroupCuesBySentence and ShareTextOverCues.
+  procedure CueTranslationChecks();
+
+    // Cues of one second from 0 on, one per line of Lines ("|" between them); a
+    // line that starts with "_" comes after 2 seconds of silence.
+    procedure MakeCues(const Lines: string; out Cues: TWebUITimedTexts;
+      out Separators: TStringArray);
+    var
+      Texts: TStringArray;
+      CuePos: integer;
+      StartSeconds: double;
+    begin
+      Texts := Lines.Split(['|']);
+      SetLength(Cues, Length(Texts));
+      SetLength(Separators, Length(Texts));
+      StartSeconds := 0;
+      for CuePos := 0 to High(Texts) do
+      begin
+        if Copy(Texts[CuePos], 1, 1) = '_' then
+        begin
+          StartSeconds := StartSeconds + 2;
+          Delete(Texts[CuePos], 1, 1);
+        end;
+        Cues[CuePos].Text := Texts[CuePos];
+        Cues[CuePos].StartSeconds := StartSeconds;
+        StartSeconds := StartSeconds + 1;
+        Cues[CuePos].EndSeconds := StartSeconds;
+        Separators[CuePos] := ' ';
+      end;
+    end;
+
+    procedure CheckGroups(const Lines, Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      GroupStart: integer;
+      Found: string;
+    begin
+      MakeCues(Lines, Cues, Separators);
+      Found := '';
+      for GroupStart in GroupCuesBySentence(Cues, Separators) do
+        Found := Found + ' ' + IntToStr(GroupStart);
+      Check(Trim(Found) = Expected, 'translate: groups of the cues ' + Lines +
+        ' start at' + Found);
+    end;
+
+    // Expected: "start-end text" of each cue left.
+    procedure CheckShares(const Lines, Text, Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      CuePos: integer;
+      Found: string;
+    begin
+      MakeCues(Lines, Cues, Separators);
+      ShareTextOverCues(Text, Cues, 0, High(Cues));
+      Found := '';
+      for CuePos := 0 to High(Cues) do
+        if Cues[CuePos].Text <> '' then
+          Found := Found + '|' + Format('%.0f-%.0f ', [Cues[CuePos].StartSeconds,
+            Cues[CuePos].EndSeconds]) + Cues[CuePos].Text;
+      Delete(Found, 1, 1);
+      Check(Found = Expected, 'translate: "' + Text + '" over the cues ' +
+        Lines + ': ' + Found);
+    end;
+
+  begin
+    CheckGroups('One two|three. Four|five.|Six.', '0 3');
+    CheckGroups('I met Mr.|Miller on the 5.|Mai etc.|and left.|Then', '0 4');
+    CheckGroups('One. Two.|Three.', '0 1');
+    CheckGroups('"Go!"|he said.|Il dit : « Viens !|» Elle vient.', '0 2');
+    CheckGroups('one|_two|three', '0 1');
+    CheckGroups('a|b|c|d|e|f|g|h|i|j', '0 8');
+    CheckGroups('one|♪|two|three', '0 1 2');
+    CheckGroups('one', '0');
+    CheckShares('the cat|sat on|the mat.', 'the cat sat on the mat.',
+      '0-1 the cat|1-2 sat on|2-3 the mat.');
+    CheckShares('a much longer line|short', 'eins zwei drei vier fünf',
+      '0-1 eins zwei drei vier|1-2 fünf');
+    CheckShares('ab|cd|_ef', 'Donaudampfschiff', '0-5 Donaudampfschiff');
+    CheckShares('ab|cd|_ef', 'éé üüüüüüüü', '0-1 éé|1-5 üüüüüüüü');
+    CheckShares('ab|cdefghijklm', 'Donaudampfschiff da',
+      '0-2 Donaudampfschiff da');
+    CheckShares('oui|non', 'aaaaa ? non', '0-1 aaaaa ?|1-2 non');
+    CheckShares('éééé|aaaa', 'ßßßß bbbb', '0-1 ßßßß|1-2 bbbb');
+    CheckShares('she said:|yes', 'sie sagte: »Ja«', '0-1 sie sagte:|1-2 »Ja«');
+    CheckShares('日本語の|字幕です。', 'Japanese subtitles.', '0-1 Japanese|1-2 subtitles.');
+    CheckShares('♪', '♪', '0-1 ♪');
+    CheckShares('one|two', '', '');
+  end;
+
   // SplitIntoSentences on text of the four source languages.
   procedure SentenceSplitChecks();
   const
@@ -20519,6 +20753,150 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := Tokenizer.Decode(TokenIds);
     end;
 
+    // A stored transcript whose text language is LanguageCode ('': unknown).
+    function PublishTranscript(const Text, Vtt, LanguageCode: string;
+      const SettingsText: string = '{}'): string;
+    begin
+      Result := PublishTextWithSubtitles(Server.Store, 'transcript', Text, Vtt,
+        SettingsText, '{"language": ' + IfThen(LanguageCode = '', 'null', '"' +
+        LanguageCode + '"') + '}');
+    end;
+
+    function TranscriptBody(const Id, Model: string): string;
+    begin
+      Result := '{"transcript": "' + Id + '", "model": "' + Model + '"}';
+    end;
+
+    // Translations of transcripts: the files, the refusals, Stop.
+    procedure TranscriptChecks();
+    const
+      csText = 'the cat sat. a cat. ♪'#10;
+      csVtt = 'WEBVTT'#10#10'00:00:00.500 --> 00:00:01.200'#10'the'#10'cat'#10#10 +
+        '00:00:01.200 --> 00:00:02.000'#10'sat.'#10#10 +
+        '00:00:05.000 --> 00:00:06.000'#10'a cat.'#10#10 +
+        '00:00:06.000 --> 00:00:07.250'#10'♪'#10#10;
+      csSettings = '{"task": "transcribe", "source": {"kind": "upload", "name":' +
+        ' "talk.mp3"}, "part_start_seconds": 600.5, "recording": {"id": "r-1",' +
+        ' "part": 2, "part_count": 2, "seconds": 900}}';
+    var
+      EnglishId, GermanId, BareId, OtherTextId, LongId, SpokenGermanId,
+        UnknownId, FilesBefore: string;
+      Item: TJSONObject;
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      Status: integer;
+      Vtt: string;
+    begin
+      EnglishId := PublishTranscript(csText, csVtt, 'en', csSettings);
+      Server.Store.SetNameByUser('transcript', EnglishId, 'My talk', Item,
+        Status, ErrorText, Body);
+      Item.Free;
+      // The expected files, by the library's calls on the two sentences.
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/worded-marian', csWebUIMarianVocabFile, csRevision));
+      SplitTranscriptAtCues(csText, csVtt, Cues, Separators);
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      ShareTextOverCues(Reference('the cat sat.'), Cues, 0, 1);
+      ShareTextOverCues(Reference('a cat.'), Cues, 2, 2);
+      Expected := JoinCueLines(Cues, Separators);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'worded-marian'), 'done', JobId, Output, Phases);
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Vtt := FileBytes(OutputDir + Id + '.vtt');
+      Check(IsDone and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Vtt = VttText(Cues)) and
+        (FileBytes(OutputDir + Id + '.srt') = SrtText(Cues)) and
+        (Output.Get('srt_url', '') = '/files/translation/' + Id + '.srt') and
+        (Output.Get('vtt_url', '') = '/files/translation/' + Id + '.vtt') and
+        (FilesIn(OutputDir, '.tmp') = ''), 'translate: a transcript gives the' +
+        ' text and both subtitle files: ' + Vtt + Phases);
+      Check((Pos('00:00:00.500 --> 00:00:01.200', Vtt) > 0) and
+        (Pos('00:00:01.200 --> 00:00:02.000', Vtt) > 0) and
+        (Pos('00:00:05.000 --> 00:00:06.000', Vtt) > 0) and
+        (Pos('00:00:06.000 --> 00:00:07.250'#10'♪', Vtt) > 0),
+        'translate: the times are those of the transcript');
+      Check(IsDone and (Output.Objects['settings'].AsJSON = '{ "text" :' +
+        ' "the cat sat. a cat. ♪\n", "source" : { "kind" : "transcript", "id"' +
+        ' : "' + EnglishId + '", "name" : "My talk" }, "part_start_seconds" :' +
+        ' 6.0050000000000000E+002, "source_language" : "en",' +
+        ' "target_language" : "de" }') and
+        (Output.Objects['info'].Get('translation', '') = Expected) and
+        (Output.Objects['info'].Get('sentence_count', 0) = 2) and
+        (Output.Objects['info'].Get('cue_count', 0) = 4) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens) and
+        (Pos('Translate · My talk', Phases) > 0), 'translate: the record of a' +
+        ' translated transcript: ' + IfThen(IsDone,
+        Output.Objects['settings'].AsJSON, ''));
+
+      GermanId := PublishTranscript(csText, csVtt, 'de');
+      BareId := PublishTranscript(csText, '', 'en');
+      OtherTextId := PublishTranscript('another text'#10, csVtt, 'en');
+      SpokenGermanId := PublishTranscript(csText, csVtt, 'de',
+        '{"task": "translate"}');
+      UnknownId := PublishTranscript(csText, csVtt, '');
+      LongText := StringOfChar('a', csWebUITranslateMaxTranscriptChars);
+      LongId := PublishTranscript(LongText + #10, 'WEBVTT'#10#10 +
+        '00:00:00.000 --> 00:00:01.000'#10 + LongText + #10#10, 'en');
+      ErrorText := Server.Refusal(csWebUITranslatePath, '{"text": "a",' +
+        ' "transcript": "' + EnglishId + '"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"transcript": 5}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"transcript": "../x"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(BareId,
+        'pico-marian')) + '|' + Server.Refusal(csWebUITranslatePath,
+        TranscriptBody(OtherTextId, 'pico-marian')) + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(LongId,
+        'pico-marian')) + '|' + Server.Refusal(csWebUITranslatePath,
+        TranscriptBody(SpokenGermanId, 'german-marian')) + '|' +
+        Server.Refusal(csWebUITranslatePath, TranscriptBody(GermanId,
+        'pico-marian'));
+      Check(ErrorText = '400 source_invalid|400 source_invalid|404' +
+        ' unknown_output|409 transcript_without_subtitles|409' +
+        ' transcript_without_subtitles|400 text_too_long|400' +
+        ' language_mismatch|400 language_mismatch', 'translate: the refusals of' +
+        ' a transcript: ' + ErrorText);
+      Body := Server.Call('POST', csWebUITranslatePath, TranscriptBody(GermanId,
+        'pico-marian'));
+      Check(Pos('This text is in German, and Pico Marian translates from' +
+        ' English. Choose another model.', Body) > 0, 'translate: the refusal' +
+        ' of a language names both: ' + Body);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(
+        SpokenGermanId, 'pico-marian'), 'done', JobId, Output, Phases);
+      Check(IsDone, 'translate: German speech transcribed in English is English' +
+        ' text: ' + Phases);
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(UnknownId,
+        'german-marian'), 'done', JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['settings'].Objects['source'].Find('name')
+        = nil), 'translate: any model takes a text of unknown language: ' +
+        Phases);
+
+      FilesBefore := FilesIn(OutputDir, '');
+      WebUISubtitleFailureForTest := true;
+      IsDone := Server.RunJob(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'pico-marian'), 'failed', JobId, Output, Phases);
+      WebUISubtitleFailureForTest := false;
+      Check(IsDone and (FilesIn(OutputDir, '') = FilesBefore), 'translate:' +
+        ' without its subtitles the job fails and leaves no file: ' + Phases);
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUITranslatePath, TranscriptBody(EnglishId,
+        'pico-marian'));
+      // The job has its own copy of the text.
+      Server.Store.Delete('transcript', EnglishId);
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Server.WaitJob(JobId, 'running', 5000);
+      until (Server.JobObject.Get('fraction', double(0)) > 0) or
+        (GetTickCount64() - StartTick > 5000);
+      IsRight := Server.JobObject.Get('detail', '') = 'Sentence 1 of 2';
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsRight and IsDone and (FilesIn(OutputDir, '') = FilesBefore),
+        'translate: Stop leaves no file of a transcript''s translation');
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -20562,6 +20940,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     // The end token is one the pico net gives: after some tokens, at once.
     PlaceModel('test/ending-marian', 'tiny_marian.bin', VocabWithEndAt('a', 9));
     PlaceModel('test/mute-marian', 'tiny_marian.bin', VocabWithEndAt('at', 6));
+    // The token the pico net repeats, "at", becomes a word of its own.
+    PlaceModel('test/worded-marian', 'tiny_marian.bin', StringReplace(
+      StringReplace(csVocab, '"at": 6', '"at": 11', []), '"▁Katze": 11',
+      '"▁Katze": 6', []));
+    PlaceModel('test/german-marian', 'tiny_marian.bin', csVocab);
     PlaceModel('test/broken-marian', 'tiny_marian.bin', Copy(csVocab, 1, 40));
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
@@ -20571,7 +20954,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Format(csMarianEntry, ['ending-marian', 'Ending Marian', 'false']) +
       Format(csMarianEntry, ['mute-marian', 'Mute Marian', 'false']) +
       Format(csMarianEntry, ['broken-marian', 'Broken Marian', 'false']) +
-      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']),
+      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']) +
+      Format(csMarianEntry, ['worded-marian', 'Worded Marian', 'false']) +
+      StringReplace(Format(csMarianEntry, ['german-marian', 'German Marian',
+      'false']), '"source_language": "en"', '"source_language": "de"', []),
       '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Tokenizer := TNeuralMarianTokenizer.Create();
@@ -20587,7 +20973,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Start(csWebUITranslationKind);
       Check(Server.Code = 200, 'translate: GET /api/outputs/translation answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-marian', '');
-      Check((Pos('"limits" : { "max_text_chars" : 5000 }', Body) > 0) and
+      Check((Pos('"limits" : { "max_text_chars" : 5000,' +
+        ' "max_transcript_chars" : 20000 }', Body) > 0) and
         (Pos('"source_language" : "en"', Body) > 0), 'translate: GET' +
         ' /api/checkpoints/<id> gives the text limit and the languages');
 
@@ -20694,6 +21081,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('Loading', Phases) = 0) and
         (Output.Objects['info'].Get('translation', '') = Expected),
         'translate: after Stop the kept model translates as before');
+
+      TranscriptChecks();
 
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
         HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
@@ -25130,6 +25519,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check(Legacy.IsLegacyInput and (Legacy.InputWidth = 64) and
           (Legacy.InputHeight = 64) and Legacy.HasFlip and (Legacy.CropSize = 8),
           'classify: a legacy record keeps its square input and centre crop');
+        Check(Pos('"is_legacy_input":true', StringReplace(Server.Call('GET',
+          '/api/classifier-training/' + LateId, ''), ' ', '', [rfReplaceAll])) > 0,
+          'classify: the training details tell of a legacy input');
         LateClassifier := TWebUIImageClassifier.Create(Folder, Default(TWebUIOpenCLChoice));
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
           ''));
@@ -25924,6 +26316,34 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A network as a training saves it goes out as a file and in again.
+    procedure TrainedFileCheck();
+    var
+      Bytes, AddedId: string;
+      Added: TJSONObject;
+    begin
+      Bytes := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      Added := ParseJSONObject(Server.Call('POST', csWebUIClassifiersPath,
+        '{"upload": "' + Server.PostUpload(Bytes, csWebUIClassifierUploadsPath) +
+        '"}'));
+      AddedId := '';
+      if (Added <> nil) and (Added.Find('checkpoint') is TJSONObject) then
+        AddedId := Added.Objects['checkpoint'].Get('id', '');
+      Added.Free;
+      Check((AddedId <> '') and (FileBytes(IncludeTrailingPathDelimiter(
+        Catalogue.FindById(AddedId).SnapshotDir(0)) +
+        csWebUIClassifierModelFile) = FileBytes(ClassifiersDir + FolderName +
+        PathDelim + csWebUIClassifierModelFile)), 'classifiers: a trained' +
+        ' network goes through a saved file unchanged');
+      if AddedId = '' then exit;
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      Feature.Handler := Server.Handler;
+      Feature.RemoveAddedEntry(AddedId, false, FreedBytes, Status, ErrorCode,
+        ErrorText);
+      FreeAndNil(Feature);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -25968,6 +26388,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
         Store, DataDir));
+      Server.Handler.AddFeature(TWebUIClassifierFilesFeature.Create(
+        Server.CheckpointFeature, Uploads, DataDir));
       Server.Handler.AddFeature(TWebUINetworksFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
@@ -26182,6 +26604,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         LateId := Outcome.Objects['classifier'].Get('id', '');
       if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
       if LateId <> '' then TrainingDetailsChecks();
+      TrainedFileCheck();
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
@@ -26324,6 +26747,408 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Store.Free;
       Catalogue.Free;
       Picture.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // A trained classifier out as a file and in again: the same answers under a
+  // new id; then every ZIP a stranger may send, refused without a trace.
+  procedure ClassifierFileChecks(const ClientDir: string);
+  const
+    csMissingDataset = '20200101-000000-007';
+    csLayers = '[{"kind": "convolution", "filters": 4, "size": 5, "padding": 1,' +
+      ' "stride": 2}, {"kind": "convolution", "activation": "linear",' +
+      ' "filters": 3}, {"kind": "max_pool"}, {"kind": "average_pool"},' +
+      ' {"kind": "normalisation"}, {"kind": "normalisation", "method":' +
+      ' "per_channel"}, {"kind": "dropout", "percent": 33}, {"kind":' +
+      ' "fully_connected", "units": 6}, {"kind": "fully_connected", "units": 5,' +
+      ' "activation": "linear"}]';
+    csCategories = '["red", "gr\u00fcn", "blue"]';
+  var
+    TempRoot, ClassifiersDir, FirstFolder, EntryId, AddedId, FirstZip, Network,
+      RecordText, Answer, Problem: string;
+    Datasets: TWebUIDatasetStore;
+    Uploads: TWebUIUploadStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Layers: TJSONData;
+    Specs: TWebUILayerSpecArray;
+    NetworkError: TWebUINetworkError;
+    NN: TNNet;
+    Reply: TJSONObject;
+    Picture, Before, After: TNNetVolume;
+    ValuePos, RemovedCount, DataPos: integer;
+
+    // LinkPos: the entry that is a symbolic link; -1 none.
+    function ZipOf(const Names, Contents: array of string;
+      LinkPos: integer = -1): string;
+    var
+      Zip: TZipper;
+      Streams: array of TStringStream;
+      Output: TStringStream;
+      NamePos: integer;
+    begin
+      Streams := nil;
+      SetLength(Streams, Length(Names));
+      Zip := TZipper.Create;
+      Output := TStringStream.Create('');
+      try
+        Zip.InMemSize := High(int64);
+        for NamePos := 0 to High(Names) do
+        begin
+          Streams[NamePos] := TStringStream.Create(Contents[NamePos]);
+          Zip.Entries.AddFileEntry(Streams[NamePos], Names[NamePos]);
+          if NamePos = LinkPos then
+            Zip.Entries[NamePos].Attributes := $A1FF; // S_IFLNK or 0777
+        end;
+        Zip.SaveToStream(Output);
+        Result := Output.DataString;
+      finally
+        Zip.Free;
+        Output.Free;
+        for NamePos := 0 to High(Streams) do Streams[NamePos].Free;
+      end;
+    end;
+
+    function ClassifierZip(const NetworkText, CategoriesText,
+      TrainingText: string): string;
+    begin
+      Result := ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile],
+        [NetworkText, CategoriesText, TrainingText]);
+    end;
+
+    // Network with its first Part replaced; Part must be in it.
+    function Changed(const Part, NewPart: string): string;
+    begin
+      Check(Pos(Part, Network) > 0, 'classifier files: the network holds ' + Part);
+      Result := StringReplace(Network, Part, NewPart, []);
+    end;
+
+    function FolderCount(): integer;
+    var
+      Info: TSearchRec;
+    begin
+      Result := 0;
+      if FindFirst(ClassifiersDir + '*', faAnyFile or faDirectory, Info) = 0 then
+        repeat
+          if (Info.Name <> '.') and (Info.Name <> '..') then Inc(Result);
+        until FindNext(Info) <> 0;
+      FindClose(Info);
+    end;
+
+    // Uploads Bytes and adds them; "<status> <error.code>", Reply the answer.
+    function Add(const Bytes: string): string;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifiersPath,
+        '{"upload": "' + Server.PostUpload(Bytes, csWebUIClassifierUploadsPath) +
+        '"}'));
+      Result := IntToStr(Server.Code);
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+    end;
+
+    procedure CheckRefused(const Title, Bytes, Code: string);
+    var
+      CountBefore, FoldersBefore: integer;
+      Refusal, Message: string;
+    begin
+      CountBefore := Catalogue.Count();
+      FoldersBefore := FolderCount();
+      Refusal := Add(Bytes);
+      Message := '';
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Message := Reply.Objects['error'].Get('message', '');
+      Check((Refusal = '400 classifier_file_' + Code) and
+        (Catalogue.Count() = CountBefore) and (FolderCount() = FoldersBefore) and
+        (Uploads.WaitingCount() = 0) and (Pos(TempRoot, Message) = 0) and
+        not FileExists(Uploads.UploadsDir + '../training.json'),
+        'classifier files: ' + Title + ' is refused and leaves nothing: ' +
+        Refusal + ' ' + Message);
+    end;
+
+    // Bytes of a ZIP whose entry Name declares SizeBytes unpacked.
+    function WithDeclaredSize(const Bytes, Name: string;
+      SizeBytes: longword): string;
+    var
+      Found, SizePos: integer;
+    begin
+      Result := Bytes;
+      Found := 0;
+      repeat
+        Found := PosEx(Name, Bytes, Found + 1);
+        if Found = 0 then break;
+        // From the name back to the size: a local header or the directory's.
+        if Copy(Bytes, Found - 30, 4) = 'PK'#3#4 then SizePos := Found - 30 + 22
+        else if Copy(Bytes, Found - 46, 4) = 'PK'#1#2 then
+          SizePos := Found - 46 + 24
+        else continue;
+        Move(SizeBytes, Result[SizePos], SizeOf(SizeBytes));
+      until false;
+    end;
+
+    procedure Classify(const Id: string; Probabilities: TNNetVolume);
+    var
+      Classifier: TWebUIImageClassifier;
+    begin
+      Classifier := TWebUIImageClassifier.Create(Catalogue.FindById(Id).
+        SnapshotDir(0), Default(TWebUIOpenCLChoice));
+      try
+        Classifier.Classify(Picture, Probabilities);
+      finally
+        Classifier.Free;
+      end;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-classifier-files-%d', [GetProcessID()]);
+    RemoveFolderTree(TempRoot);
+    ClassifiersDir := TempRoot + PathDelim + csWebUIClassifiersFolder + PathDelim;
+    FirstFolder := ClassifiersDir + '20200102-030405-006' + PathDelim;
+    ForceDirectories(FirstFolder);
+    Datasets := TWebUIDatasetStore.Create(TempRoot + PathDelim +
+      csWebUIDatasetsFolder);
+    Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim +
+      csWebUIUploadsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Picture := TNNetVolume.Create(32, 24, 3);
+    Before := TNNetVolume.Create;
+    After := TNNetVolume.Create;
+    NN := TNNet.Create();
+    Server := nil;
+    Reply := nil;
+    Layers := GetJSON(csLayers);
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+      RandSeed := 7;
+      Check(ReadNetworkLayers(Layers, Specs, NetworkError) and
+        BuildClassifierNetwork(NN, Specs, 3, 32, 24, nil, NetworkError),
+        'classifier files: a network of every layer kind: ' + NetworkError.Text);
+      NN.SaveToFile(FirstFolder + csWebUIClassifierModelFile);
+      Network := FileBytes(FirstFolder + csWebUIClassifierModelFile);
+      WriteTextFile(FirstFolder + csWebUIClassifierCategoriesFile, csCategories);
+      RecordText := '{"name": "Farben: Gr\u00fcn/Rot", "dataset": {"id": "' +
+        csMissingDataset + '", "name": "Colours"}, "settings": {"optimizer":' +
+        ' "adam", "epochs": 2, "momentum": null, "flip": true, "note":' +
+        ' "/home/someone"}, "network": {"kind": "own", "layers": ' + csLayers +
+        '}, "start_from": {"id": "added.trained-20200101-000000-001", "name":' +
+        ' "Earlier", "epochs": 1}, "stretches": [{"first_epoch": 1,' +
+        ' "epoch_count": 2, "dataset": {"id": "' + csMissingDataset + '",' +
+        ' "name": "Colours"}, "settings": {"epochs": 2}}], "input": {"width":' +
+        ' 32, "height": 24, "depth": 3, "encoding": "csEncodeRGB", "resizing":' +
+        ' "none"}, "held_out_pass": {"pictures_counted": 9, "pictures": 9,' +
+        ' "averaged": ["picture", "flip"], "crop_size": 0}, "epochs_done": 2,' +
+        ' "best_epoch": 2, "best_held_out_accuracy": 0.5, "epochs": [{"epoch":' +
+        ' 1, "training_accuracy": 0.25, "held_out_accuracy": 0.5,' +
+        ' "held_out_loss": 1.5}], "ended_early": "/home/someone/x is full",' +
+        ' "trained_ms": 1700000000000}';
+      WriteTextFile(FirstFolder + csWebUIClassifierRecordFile, RecordText);
+      Answer := RestoreClassifierFolders(TempRoot, Catalogue, RemovedCount);
+      EntryId := Catalogue.Entries()[Catalogue.Count() - 1].Id;
+      Check(Catalogue.FindById(EntryId).IsTrainedByUser(),
+        'classifier files: a classifier is listed: ' + Answer);
+
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIAddedModelsFeature.Create(
+        Server.CheckpointFeature, ''));
+      Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+        Datasets, TempRoot));
+      Server.Handler.AddFeature(TWebUIClassifierFilesFeature.Create(
+        Server.CheckpointFeature, Uploads, TempRoot));
+      Server.Start('image');
+
+      FirstZip := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      Check((Server.Code = 200) and (Pos('filename="Farben_ Gr_n_Rot' +
+        ' classifier.zip"; filename*=UTF-8''''Farben_%20Gr%C3%BCn_Rot%20classifier.zip',
+        Server.Headers) > 0) and (Pos('application/zip', Server.Headers) > 0),
+        'classifier files: the ZIP comes as an attachment with a safe name: ' +
+        Server.Headers);
+      Answer := '';
+      for Problem in ['fake-a', 'nope', '..%2Fx'] do
+      begin
+        Server.Call('GET', csWebUIClassifiersPath + '/' + Problem + '/file', '');
+        Answer := Answer + IntToStr(Server.Code) + ' ';
+      end;
+      Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId, '');
+      RenameFile(FirstFolder + csWebUIClassifierRecordFile, FirstFolder + 'x');
+      Problem := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      RenameFile(FirstFolder + 'x', FirstFolder + csWebUIClassifierRecordFile);
+      Check((Answer = '400 404 404 ') and (Server.Code = 409) and
+        (Pos('cannot be used', Problem) > 0), 'classifier files: another model,' +
+        ' an unknown one and a damaged one are not sent: ' + Answer + Problem);
+
+      for ValuePos := 0 to Picture.Size - 1 do
+        Picture.FData[ValuePos] := (ValuePos * 37) mod 256;
+      Classify(EntryId, Before);
+      Answer := Add(FirstZip);
+      Check((Answer = '200') and (Pos('"name" : "Farben: Grün/Rot (2)"',
+        Reply.AsJSON) > 0) and (Pos('"name_in_file" : "Farben: Grün/Rot",',
+        Reply.AsJSON) > 0), 'classifier files: a used name gets a free one: ' +
+        Answer + ' ' + Reply.AsJSON);
+      Server.Call('DELETE', '/api/added-models/' + EntryId, '{}');
+      Check((Server.Code = 200) and not DirectoryExists(FirstFolder),
+        'classifier files: the first classifier is deleted');
+      Answer := Add(FirstZip);
+      AddedId := '';
+      if Answer = '200' then
+        AddedId := Reply.Objects['checkpoint'].Get('id', '');
+      Check((AddedId <> '') and (AddedId <> EntryId) and
+        (Catalogue.FindById(AddedId).Name = 'Farben: Grün/Rot'),
+        'classifier files: the deleted classifier comes back under a new id: ' +
+        Answer);
+      if AddedId = '' then exit;
+      Classify(AddedId, After);
+      Problem := '';
+      for ValuePos := 0 to Before.Size - 1 do
+        if Before.FData[ValuePos] <> After.FData[ValuePos] then
+          Problem := Format('%g and %g', [Before.FData[ValuePos],
+            After.FData[ValuePos]]);
+      Check((Before.Size = 3) and (Problem = ''), 'classifier files: it gives' +
+        ' the same picture the same scores: ' + Problem);
+      Problem := FileBytes(IncludeTrailingPathDelimiter(Catalogue.FindById(
+        AddedId).SnapshotDir(0)) + csWebUIClassifierRecordFile);
+      Check((Pos('someone', Problem) = 0) and (Pos('held_out_loss', Problem) > 0),
+        'classifier files: the record keeps its numbers, no path: ' + Problem);
+
+      Answer := Server.Call('GET', csWebUIClassifierTrainingPath + '/' + AddedId,
+        '');
+      Check((Server.Code = 200) and (Pos('"Earlier"', Answer) > 0) and
+        (Pos('"Colours"', Answer) > 0), 'classifier files: training details' +
+        ' name a dataset and a start that are not here: ' + Answer);
+      Answer := Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?start_from=' + AddedId, '');
+      Check((Server.Code = 200) and (Pos('"datasets" : []', Answer) > 0),
+        'classifier files: Train more finds no dataset for it');
+      Check(Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        csMissingDataset + '", "start_from": "' + AddedId + '"}') =
+        '404 dataset_not_found', 'classifier files: Train more on the absent' +
+        ' dataset is refused');
+
+      Answer := Server.Refusal(csWebUIClassifiersPath, '{}') + ',' +
+        Server.Refusal(csWebUIClassifiersPath, '{"upload": "../x"}') + ',' +
+        Server.Refusal(csWebUIClassifiersPath, '{"upload": "x", "name": "y"}') +
+        ',' + Server.Refusal(csWebUIClassifiersPath, '{"upload": "' +
+        Server.PostUpload(#137'PNG', csWebUIClassifierUploadsPath) + '"}');
+      Check(Answer = '400 source_invalid,404 upload_unknown,400 unknown_field,' +
+        '404 upload_unknown', 'classifier files: refused requests: ' + Answer);
+
+      // The ZIP.
+      CheckRefused('a cut ZIP', Copy(FirstZip, 1, Length(FirstZip) - 30),
+        'damaged');
+      CheckRefused('a ZIP without its first files', Copy(FirstZip, 1, 8) +
+        Copy(FirstZip, Length(FirstZip) div 2, MaxInt), 'damaged');
+      Answer := FirstZip;
+      Answer[Length(Answer) div 3] := Chr(Ord(Answer[Length(Answer) div 3]) xor 1);
+      CheckRefused('a ZIP with a changed bit', Answer, 'damaged');
+      CheckRefused('a ZIP with another end record in its comment',
+        Copy(FirstZip, 1, Length(FirstZip) - 2) + #22#0 + Copy(FirstZip,
+        Length(FirstZip) - 21, 20) + #1#0, 'damaged');
+      CheckRefused('a file with a folder above', ZipOf([
+        csWebUIClassifierModelFile, csWebUIClassifierCategoriesFile,
+        '../training.json'], [Network, csCategories, RecordText]), 'contents');
+      CheckRefused('a folder', ZipOf(['x/classifier.nn', 'x/categories.json',
+        'x/training.json'], [Network, csCategories, RecordText]), 'contents');
+      CheckRefused('a further file', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile, 'x.txt'],
+        [Network, csCategories, RecordText, 'x']), 'contents');
+      CheckRefused('a file twice', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierRecordFile, csWebUIClassifierRecordFile], [Network,
+        RecordText, RecordText]), 'contents');
+      CheckRefused('a link', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile], [Network,
+        csCategories, '/etc/passwd'], 2), 'contents');
+      // Another name in front of the data than in the directory.
+      Answer := FirstZip;
+      ValuePos := Pos(csWebUIClassifierRecordFile, Answer);
+      Answer[ValuePos] := '/';
+      CheckRefused('a second name', Answer, 'damaged');
+      Answer := ClassifierZip(Network, csCategories, RecordText +
+        StringOfChar(' ', csWebUIMaxClassifierJSONBytes));
+      CheckRefused('a file above its limit', Answer, 'too_large');
+      CheckRefused('a file that declares less than it holds',
+        WithDeclaredSize(Answer, csWebUIClassifierRecordFile, 100), 'too_large');
+
+      // The JSON files.
+      CheckRefused('a cut training record', ClassifierZip(Network, csCategories,
+        Copy(RecordText, 1, 200)), 'damaged');
+      CheckRefused('JSON nested too deep', ClassifierZip(Network, csCategories,
+        StringOfChar('[', 100000) + StringOfChar(']', 100000)), 'damaged');
+      Answer := '';
+      for ValuePos := 1 to 101 do
+        Answer := Answer + Format('"extra %d": 0, ', [ValuePos]);
+      CheckRefused('a record of too many fields', ClassifierZip(Network,
+        csCategories, '{' + Answer + Copy(RecordText, 2, MaxInt)), 'damaged');
+      CheckRefused('a class name twice', ClassifierZip(Network,
+        '["red", "blue", "red "]', RecordText), 'classes');
+      CheckRefused('a record of another size', ClassifierZip(Network,
+        csCategories, StringReplace(RecordText, '"width": 32', '"width": 33',
+        [])), 'record');
+      CheckRefused('a record with other layers', ClassifierZip(Network,
+        csCategories, StringReplace(RecordText, '"units": 6', '"units": 7',
+        [])), 'record');
+      CheckRefused('a record that is a list', ClassifierZip(Network,
+        csCategories, '[]'), 'record');
+      CheckRefused('a class too few', ClassifierZip(Network, '["red", "blue"]',
+        RecordText), 'classes');
+      CheckRefused('a class name with a line break', ClassifierZip(Network,
+        '["red", "a\nb", "blue"]', RecordText), 'classes');
+      CheckRefused('class names that are no texts', ClassifierZip(Network,
+        '[1, 2, 3]', RecordText), 'classes');
+
+      // The network.
+      CheckRefused('a cut network', ClassifierZip(Copy(Network, 1,
+        Length(Network) - 100), csCategories, RecordText), 'damaged');
+      CheckRefused('a layer out of its range', ClassifierZip(Changed(
+        'TNNetFullConnectReLU:6;', 'TNNetFullConnectReLU:2000000000;'),
+        csCategories, RecordText), 'network');
+      CheckRefused('a network of too many weights', ClassifierZip(Changed(
+        'TNNetInput:32;24;', 'TNNetInput:2048;2048;'), csCategories, RecordText),
+        'too_large');
+      CheckRefused('a layer this program never trains', ClassifierZip(Changed(
+        'TNNetFullConnectReLU', 'TNNetFullConnectSigmoid'), csCategories,
+        RecordText), 'network');
+      CheckRefused('a layer after another one than the last', ClassifierZip(
+        Changed('1)TNNetConvolutionLinear', '0)TNNetConvolutionLinear'),
+        csCategories, RecordText), 'network');
+      // The first neuron's sizes, then its first weight.
+      DataPos := Pos(']1;5;5;3;', Network);
+      CheckRefused('a neuron of a huge size', ClassifierZip(StringReplace(
+        Network, ']1;5;5;3;', ']1;50000;5;3;', []), csCategories, RecordText),
+        'damaged');
+      CheckRefused('a neuron with a weight too many', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;1;', []), csCategories,
+        RecordText), 'damaged');
+      CheckRefused('a weight that is no number', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;N', []), csCategories,
+        RecordText), 'damaged');
+      CheckRefused('a weight beyond single precision', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;9e99', []), csCategories,
+        RecordText), 'damaged');
+      Check(DataPos > 0, 'classifier files: the network data starts as assumed');
+
+      // As re-saved by hand, with Windows line ends and no "network".
+      Answer := Add(ClassifierZip(StringReplace(Network, #10, #13#10,
+        [rfReplaceAll]), csCategories, StringReplace(RecordText, '"network"',
+        '"networks"', [])));
+      Check(Answer = '200', 'classifier files: a record from before it named the' +
+        ' network is taken: ' + Answer);
+    finally
+      Reply.Free;
+      Server.Free;
+      Layers.Free;
+      NN.Free;
+      After.Free;
+      Before.Free;
+      Picture.Free;
+      Catalogue.Free;
+      Uploads.Free;
+      Datasets.Free;
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -27718,30 +28543,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
     // A stored transcript with the subtitles Vtt ('': none); its id.
     function PublishTranscript(const Vtt: string; PartStart: double): string;
-    var
-      Companions: TWebUIOutputCompanions;
-      ItemSettings, ItemInfo: TJSONObject;
     begin
-      Result := Server.Store.AllocateId('transcript');
-      WriteTextFile(Server.Store.TempFileName('transcript', Result, 'txt'), 'text');
-      Companions := nil;
-      if Vtt <> '' then
-      begin
-        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'vtt'), Vtt);
-        SetLength(Companions, 1);
-        Companions[0].Name := 'vtt';
-        Companions[0].Extension := 'vtt';
-      end;
-      ItemSettings := TJSONObject.Create;
-      if PartStart > 0 then ItemSettings.Add('part_start_seconds', PartStart);
-      ItemInfo := TJSONObject.Create;
-      try
-        Server.Store.Publish('transcript', Result, 'txt', '', '', ItemSettings,
-          ItemInfo, Companions).Free;
-      finally
-        ItemInfo.Free;
-        ItemSettings.Free;
-      end;
+      Result := PublishTextWithSubtitles(Server.Store, 'transcript', 'text', Vtt,
+        IfThen(PartStart > 0, '{"part_start_seconds": ' +
+        FloatToStr(PartStart) + '}', '{}'), '{}');
     end;
 
     function PostVideo(const FileName: string): string;
@@ -27754,6 +28559,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
         ' "transcripts": [' + IdList + ']}';
+    end;
+
+    function TranslationBody(const AUploadId, TranslationId: string): string;
+    begin
+      Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
+        ' "translation": "' + TranslationId + '"}';
     end;
 
     function IsUploadHere(const Id: string): boolean;
@@ -27910,6 +28721,43 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('same', Phases) = 0), 'video: PCM sound becomes AAC, and the' +
         ' lines start as late as the sound they were made from: ' + Phases);
 
+      // The translation of a whole sound, then that of a part from 1 s on.
+      FirstId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'eins'#10, csVtt + '00:00:00.250 --> 00:00:01.500'#10'eins'#10#10, '{}',
+        '{}');
+      PartId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'zwei'#10, csVtt + '00:00:00.250 --> 00:00:01.500'#10'zwei'#10#10,
+        '{"part_start_seconds": 1}', '{}');
+      BareId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+        'drei'#10, '', '{}', '{}');
+      UploadId := PostVideo(Clip);
+      ErrorText := Server.Refusal(csPath, StringReplace(Body(UploadId, Ids), '}',
+        ', "translation": "' + FirstId + '"}', [])) + '|' +
+        Server.Refusal(csPath, TranslationBody(UploadId, '')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + FirstId + 'x"')) + '|' +
+        Server.Refusal(csPath, TranslationBody(UploadId, BareId));
+      Phases := Server.Call('POST', csPath, TranslationBody(UploadId, BareId));
+      Check((ErrorText = '400 transcripts_invalid|404 unknown_output|404' +
+        ' unknown_output|409 transcript_without_subtitles') and
+        (Pos('This translation has no subtitles. Translate a text of Transcribe' +
+        ' instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
+        ' refusals of a translation: ' + ErrorText);
+      IsDone := Server.RunJob(csPath, TranslationBody(UploadId, FirstId), 'done',
+        JobId, Output, Phases);
+      if IsDone then
+        Phases := Output.Objects['settings'].AsJSON +
+          Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('00:00.250 --> 00:01.500'#10'eins', Phases) > 0) and
+        (Pos('"translation" : "' + FirstId + '"', Phases) > 0) and
+        (Pos('transcripts', Phases) = 0), 'video: the lines of a translation go' +
+        ' into the clip: ' + Phases);
+      IsDone := Server.RunJob(csPath, TranslationBody(PostVideo(Clip), PartId),
+        'done', JobId, Output, Phases);
+      if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei', Phases) > 0),
+        'video: the translation of a part is at the time of its recording: ' +
+        Phases);
+
       // A file damaged after its check: the job fails and leaves nothing.
       ResultFile := FilesIn(Dir, '');
       UploadId := PostVideo(Clip);
@@ -28011,11 +28859,13 @@ begin
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
     if IsAsked('translate') then SentenceSplitChecks();
+    if IsAsked('translate') then CueTranslationChecks();
     if (ClientDir <> '') and IsAsked('translate') then TranslateChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('classifier-files') then ClassifierFileChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;

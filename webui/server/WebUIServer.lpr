@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
@@ -281,6 +281,8 @@ begin
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
     DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUIClassifierFilesFeature.Create(CheckpointFeature,
+    UploadStore, Opt.DataDir));
   Handler.AddFeature(TWebUINetworksFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));

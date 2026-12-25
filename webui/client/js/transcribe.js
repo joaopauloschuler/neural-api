@@ -40,6 +40,7 @@
   var copyButton = byId('transcribe-copy');
   var speakButton = byId('transcribe-speak');
   var chatButton = byId('transcribe-chat');
+  var translateButton = byId('transcribe-translate');
   var correctButton = byId('transcribe-correct');
   var timesButton = byId('transcribe-times');
   var timesError = byId('transcribe-times-error');
@@ -1039,6 +1040,13 @@
     return typeof seconds === 'number' ? seconds : null;
   }
 
+  // Translate has no model for some languages; the reads this needs wait until the screen shows.
+  function renderTranslateButton() {
+    if (shownOutput && !screen.hidden) {
+      webui.setDisabledReason(translateButton, 'language', webui.translateScreen.languageReason(shownOutput));
+    }
+  }
+
   function renderSubtitleControls(output) {
     var hasSubtitles = Boolean(output.vtt_url);
     webui.setAlertText(timesError, '');
@@ -1047,6 +1055,10 @@
     byId('transcribe-result-part-note').hidden = !hasSubtitles || partStartSeconds(output) === null;
     byId('transcribe-subtitles').hidden = !hasSubtitles;
     byId('transcribe-add-to-video').hidden = !hasSubtitles;
+    translateButton.hidden = !hasSubtitles;
+    byId('transcribe-translate-reason').hidden = !hasSubtitles;
+    webui.setAlertText(byId('transcribe-translate-error'), '');
+    renderTranslateButton();
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
     if (hasSubtitles) {
       subtitleCues.setSaveLinks('transcribe', output, webui.taskScreen.baseName(fileName(output)));
@@ -1241,6 +1253,13 @@
   chatButton.addEventListener('click', function () {
     webui.chatScreen.startWithText(shownText.text);
   });
+
+  translateButton.addEventListener('click', function () {
+    webui.setAlertText(byId('transcribe-translate-error'),
+      webui.translateScreen.takeTranscript(shownOutput, shownText && shownText.text));
+  });
+  webui.checkpoints.subscribe(renderTranslateButton);
+  document.addEventListener('webui:route', renderTranslateButton);
 
   taskScreen = webui.createTaskScreen({
     screen: 'transcribe',

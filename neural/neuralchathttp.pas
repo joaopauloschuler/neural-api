@@ -741,7 +741,13 @@ begin
   // MSG_NOSIGNAL (set by fcl-web) turns a dead socket into an exception that
   // reaches the engine's exception path instead of a SIGPIPE.
   if (SSEResp = nil) or (S = '') then exit;
-  TStreamableResponse(SSEResp).Connection.Socket.WriteBuffer(S[1], Length(S));
+  try
+    TStreamableResponse(SSEResp).Connection.Socket.WriteBuffer(S[1], Length(S));
+  except
+    // No further frame is tried: it could wait for a second send timeout.
+    SSEResp := nil;
+    raise;
+  end;
 end;
 
 // Sends the SSE headers once, with the first token, so a failure before

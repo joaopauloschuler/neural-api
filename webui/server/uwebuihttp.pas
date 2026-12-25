@@ -52,8 +52,11 @@ const
   // any link a browser sends over.
   csWebUIJSONBodyTimeMs = 30 * 1000;
   // No byte for this long while a request is read ends the connection: a
-  // browser that is sending never pauses so long. Writing has no limit.
+  // browser that is sending never pauses so long.
   csWebUIReceiveTimeoutMs = 30 * 1000;
+  // A streamed answer ends when its client takes no data for this long: the
+  // compute thread writes it. Other replies have no such limit.
+  csWebUIStreamSendTimeoutMs = 30 * 1000;
   // The request line and headers must arrive within this time.
   csWebUIRequestHeadTimeMs = 30 * 1000;
   // A refused request's body up to this size is read and dropped, so the
@@ -213,6 +216,8 @@ type
     Handler: TWebUIHTTPHandler;
     // Default csWebUIReceiveTimeoutMs; the selftest sets less.
     ReceiveTimeoutMs: integer;
+    // Likewise csWebUIStreamSendTimeoutMs.
+    StreamSendTimeoutMs: integer;
   end;
 
   // The OnRequest handler of the web UI server. Owns its features; not the
@@ -312,8 +317,11 @@ function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
 function WebUIJSONBodyRule(): TWebUIBodyRule;
 // The Content-Length header as a number; -1 when it is missing or not digits.
 function RequestBodyBytes(ARequest: TFPHTTPConnectionRequest): int64;
-// No body is read past TimeMs; SO_RCVTIMEO only, so writing has no limit.
+// A read that gets no byte for TimeMs fails; writing keeps its own limit.
 procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+// A write fails when the client takes no data for TimeMs. Only for replies a
+// job writes: a paused download may wait without limit.
+procedure SetSocketSendTimeout(Socket: TSocketStream; TimeMs: integer);
 // True when Text is 1..MaxDigits characters, all '0'..'9'.
 function IsDecimalDigits(const Text: string; MaxDigits: integer): boolean;
 // The request path without the query string, still percent-encoded.
@@ -518,7 +526,8 @@ begin
   if Result = 0 then HasEnded := true;
 end;
 
-procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+// OptionName is SO_RCVTIMEO or SO_SNDTIMEO.
+procedure SetSocketTimeout(Socket: TSocketStream; OptionName, TimeMs: integer);
 var
   {$IFDEF UNIX}
   Time: TTimeVal;
@@ -532,7 +541,17 @@ begin
   {$ELSE}
   Time := TimeMs;
   {$ENDIF}
-  fpsetsockopt(Socket.Handle, SOL_SOCKET, SO_RCVTIMEO, @Time, SizeOf(Time));
+  fpsetsockopt(Socket.Handle, SOL_SOCKET, OptionName, @Time, SizeOf(Time));
+end;
+
+procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+begin
+  SetSocketTimeout(Socket, SO_RCVTIMEO, TimeMs);
+end;
+
+procedure SetSocketSendTimeout(Socket: TSocketStream; TimeMs: integer);
+begin
+  SetSocketTimeout(Socket, SO_SNDTIMEO, TimeMs);
 end;
 
 { TWebUIHTTPConnection }
@@ -655,6 +674,7 @@ begin
   Result := TWebUIHTTPServer.Create(nil);
   Result.Handler := Handler;
   Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
+  Result.StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
   Result.Address := Host;
   // fcl-net does not look names up: it would listen on every network.
   if SameText(Host, 'localhost') then Result.Address := '127.0.0.1';

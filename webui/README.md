@@ -77,11 +77,13 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   their times; pressing a line plays the sound from there. **Correct text** changes
   the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
   of a long recording can be saved as one file. **Add to a video…** puts them into the MP4 or MOV video they were
-  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe and libx264). A chosen
+  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe and libx264).
+  **Translate…** opens the text in Translate. A chosen
   sound can be played and a recording saved.
 - **Translate**: translates a text of up to 5,000 characters on this computer with OPUS-MT, between English and
   German, French or Spanish; English is always one side. Each direction is a download of about 300 MB. The original
-  and the translation show side by side; copy the translation or save it as a text file. It can be wrong, so check
+  and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
+  (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video. It can be wrong, so check
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
@@ -139,6 +141,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a
   classified picture which areas raised the score of a class.
+  **Save to a file** saves a trained classifier as a ZIP file, as a backup or for
+  your own Pascal program, and **Add a classifier from a file…** adds it to this
+  or another WebUI. **Training details** shows a Pascal example.
 - **Datasets** lists saved datasets and a catalogue of image, text and
   chat datasets. Use **Add a dataset** to register an absolute folder
   path on the server, upload a folder from your computer or look up a public

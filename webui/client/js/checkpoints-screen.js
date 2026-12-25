@@ -28,7 +28,7 @@
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
   var BUNDLED_TEXT = 'Part of the program';
-  var TRAINED_TEXT = 'Trained on the server';
+  var TRAINED_TEXT = 'Saved on the server';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -142,7 +142,7 @@
       group.isAddedByUser = group.entries.some(function (entry) {
         return entry.added_by_user === true;
       });
-      // A classifier trained here is also added_by_user; it is marked "Trained by you" instead.
+      // A classifier trained here or added from a file is also added_by_user; it is marked "Your classifier" instead.
       group.isTrainedByUser = group.entries.some(function (entry) {
         return entry.trained_by_user === true;
       });

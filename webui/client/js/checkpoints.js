@@ -1061,7 +1061,7 @@
       return webui.confirm({
         title: 'Delete ' + entry.name + '?',
         text: 'The trained model is deleted from the server. ' + freedText +
-          'Its dataset stays; to have the model again, train it again.' + memoryText,
+          'Datasets stay. To have the model again, you need a file you saved with “Save to a file”, or you train it again.' + memoryText,
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
       });

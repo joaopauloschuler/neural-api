@@ -32,6 +32,8 @@ them too. The request checks every route passes are in
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
+  - [Save a classifier to a file](#get-apiclassifiersmodel-idfile)
+  - [Add a classifier from a file](#post-apiclassifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
   - [Show where a classifier looked](#post-apiclassify-explanation)
@@ -364,7 +366,7 @@ Background entries (family `depth_anything_v2`), Erase entries (family `lama`) a
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
-`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000}`.
+`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000, "max_transcript_chars": 20000}`.
 Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
@@ -819,6 +821,7 @@ The server returns `null` for a measurement it lacks.
 | Failed before the reply started (load failure) | 500 with the job's sentence |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
+| The client keeps the connection open but takes no data for 30 s | The same, and the server closes the connection: the stream ends without an error frame and without `[DONE]` |
 | Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
 
 A non-streamed reply notices a closed connection only when it is finished.
@@ -1663,19 +1666,21 @@ ones, never larger ones (the store uses the smaller of the two).
 Which image formats are accepted, and why, is in [`SECURITY.md`](SECURITY.md#uploaded-images).
 
 **Store** (`TWebUIUploadStore`, storage only; the routes' transfer slots
-belong to `TWebUIUploadsFeature`): one store for images and sounds
-(`TWebUIUploadKind`: `wukImage`, `wukAudio`), at most 10 waiting uploads of
-each kind (a new one pushes out the oldest of its own kind only, so sounds
-never push out an image). `AddImage` decodes the image once, here, and writes it
+belong to `TWebUIUploadsFeature`): one store for every kind
+(`TWebUIUploadKind`: images, sounds, two kinds of video and saved
+classifiers), at most 10 waiting images, 10 sounds and 2 of each other kind (a
+new one pushes out the oldest of its own kind only, so sounds never push out
+an image). `AddImage` decodes the image once, here, and writes it
 as PNG; `AddAudio` checks the WAV file (`CheckUploadedWav`) and keeps its
-bytes as sent; both go through `Keep`, which writes `<id>.<png|wav>.tmp`,
-then renames it to `<id>.png` or `<id>.wav`. At start the server deletes the
-files of `<data>/uploads/` whose names the store writes (`<id>.png`,
-`<id>.wav` and their `.tmp` with an id of the outputs shape; the names are
+bytes as sent; `AddVideo` and `AddClassifierFile` keep the bytes too. All go
+through `Keep`, which writes `<id>.<extension>.tmp`, then renames it to
+`<id>.png`, `.wav`, `.mp4` or `.zip`. At start the server deletes the
+files of `<data>/uploads/` whose names the store writes (those four and their
+`.tmp`, with an id of the outputs shape; the names are
 collected first, then deleted) and prints how many; other files, folders and
 anything behind a linked `uploads` folder stay. `Take(Id, Kind, Upload)`
 hands a waiting upload of that kind to a job once (the job deletes the file
-when it ends; an upload of the other kind is "unknown" to it); `Discard(Id)`
+when it ends; an upload of another kind is "unknown" to it); `Discard(Id)`
 deletes a waiting one. For chat: `Find` looks up a waiting or held upload
 without changing anything; `Borrow(Ids, Kinds, ...)` moves the named uploads
 to the held list (all or nothing) and counts one borrow each; `GiveBack(Ids)`
@@ -1787,6 +1792,25 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 | 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
 | 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
 | 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
+
+### `POST /api/uploads/classifier`
+
+Sends one saved classifier for [`POST /api/classifiers`](#post-apiclassifiers).
+The body is the raw bytes of the ZIP file (`Content-Type:
+application/octet-stream` or `application/zip`, with a `Content-Length`); the
+request rules of `POST /api/uploads` with "file" for "image", at most 64 MiB
+(`csWebUIMaxUploadClassifierBytes`), a body slot of its own and at most 2
+waiting uploads. This route only looks at the first bytes; `POST
+/api/classifiers` checks the content.
+
+Reply `{"now_ms": ..., "upload": {"id": "...", "bytes": 812345, "format":
+"zip"}}`.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `upload_empty` | No body | "The request held no file. Choose a file, then send it again." |
+| 400 `classifier_file_not_zip` | Not a ZIP file | "This file is not a classifier saved by this program, which is a ZIP file. Choose another file." |
+| 413 `request_too_large` | Above 64 MiB | "This file is larger than 64 MB. A classifier saved by this program is smaller. Choose another file." |
 
 ### `POST /api/uploads/subtitle-video`
 
@@ -2906,7 +2930,7 @@ routes and for Erase itself.
 
 ### `POST /api/translate`
 
-Translates a text with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+Translates a text, or a transcript with its subtitle times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
 model translates from one language into another: `defaults.source_language` and
 `defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
 translation can be wrong.
@@ -2914,9 +2938,12 @@ translation can be wrong.
 ```jsonc
 {"text": "The cat sleeps.\nIt is late.",  // 1 to 5000 characters (limits.max_text_chars)
  "model": "opus-mt-en-de"}                // optional: the recommended model
+{"transcript": "<id>", "model": "opus-mt-en-de"}  // instead of "text"; at most 20000 characters
+                                          // (limits.max_transcript_chars)
 ```
 
-The job has the kind `translation` and the title "Translate · <text>". Its `detail` is
+The job has the kind `translation` and the title "Translate · <text, or name of the
+transcript>". Its `detail` is
 "Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
 
 How it computes: the server keeps the line breaks, the spaces and list or heading marks at
@@ -2926,7 +2953,7 @@ nearest to its middle, or at its middle when it has no space. The decoder takes 
 times the tokens of the source plus 20, and never more than 511.
 
 Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
-`{"text", "source_language", "target_language"}`. `info`:
+`{"text", "source_language", "target_language"}`, and more for a transcript. `info`:
 
 ```json
 {"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
@@ -2936,10 +2963,30 @@ Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
 `cut_sentence_count` counts the sentences whose translation reached that token limit and
 ends too early.
 
+**Transcripts.** The server takes the text and subtitles of the transcript at the request, so
+a later correction or deletion does not change the translation. Its text language is English
+when `settings.task` is `translate`, else `info.language`; when that is unknown, every model is
+accepted. The server translates the subtitle cues of a sentence as one line
+(`GroupCuesBySentence`; a silence of 2 seconds, 8 cues or a cue without words such as "♪" also
+end a group). It then gives the translated words to those cues in their order, each cue as large
+a share as its old text had (`ShareTextOverCues`), so a word can be shown one cue too early or
+too late. The times stay; a cue that gets no word is left out and a neighbour takes over its time.
+A cue can have three lines.
+
+The output also has `<id>.srt` and `<id>.vtt` (`srt_url`, `vtt_url`, as for a transcript).
+`settings` adds `"source": {"kind": "transcript", "id", "name"}` (the user's name of the
+transcript, else its sound file's; absent when it has neither) and the transcript's
+`part_start_seconds` when it has one: the subtitle times count from there. `info` adds
+`cue_count`.
+
 | Status, `error.code` | When |
 | --- | --- |
+| 400 `source_invalid` | Both `text` and `transcript` are there, or `transcript` is not a text |
 | 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
-| 400 `text_too_long` | More than 5000 characters |
+| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript |
+| 404 `unknown_output` | The transcript does not exist |
+| 409 `transcript_without_subtitles` | The transcript has no subtitles, or they do not match its text |
+| 400 `language_mismatch` | "This text is in German, and OPUS-MT English to German translates from English. Choose another model." |
 | 400 `invalid_model`, `wrong_model` | `model` is not a text, or is a model of another task |
 | 404 `unknown_model` | No such model, or the catalogue has no translation model |
 | 409 `model_not_downloaded` | The model is not on disk |
@@ -3774,11 +3821,12 @@ training job:
 | `classifier` | `{id, name}` of the model |
 | `epoch_count` | The epochs behind the model, with those of a model it continued |
 | `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
+| `is_legacy_input` (optional) | True for an older record with a 64 x 64 input: Classify shrinks the long side of a picture before it stretches it, and may average a centre crop |
 | `dataset` (optional) | `{id, name}` |
 | `best_epoch` (optional) | The epoch of the saved network |
 | `settings`, `network`, `start_from`, `reused_from` (optional) | As in the job's result. Check the type of each setting |
 | `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and `start_from` or `reused_from` when it had one |
-| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
+| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `held_out_loss`, `learning_rate` and `seconds` |
 
 The server leaves out an optional field that the record lacks or holds with
 another type. It passes on only the epochs that rise from 1 to `epoch_count`
@@ -4098,6 +4146,62 @@ shown `unusable`. `ReadTrainedClassifierFacts` reads the category names and
 checks the `training.json` record for classification, starting points
 and `GET /api/checkpoints/<id>`. `LoadTrainedClassifierNetwork(Folder,
 Facts)` also checks the network's input dimensions and one output per name.
+
+### `GET /api/classifiers/<model id>/file`
+
+Sends a trained classifier as one ZIP file (`application/zip`, an attachment
+named "<name> classifier.zip"). Code: `server/uwebuiclassifierfiles.pas`. The
+ZIP holds exactly `classifier.nn` (unchanged), `categories.json` and
+`training.json`. `PortableTrainingRecord` writes the record: the fields of the
+table above with the model's present name, without `ended_early`, whose text
+can name a folder of this computer. The names and ids of the dataset and of a
+starting model stay in it.
+
+The reply starts once the file is packed: up to about 5 seconds for the
+largest network. A page that wants to show a refusal reads the reply with
+`fetch` instead of following a link.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 | No model has this id. A training that has not ended is no model yet |
+| 400 `not_classifier` | "<name> is not a classifier trained here, so it cannot be saved to a file." |
+| 409 `model_not_downloaded` | A file of the classifier is missing or damaged; the sentence of [Classify](#classify) |
+| 429 `classifier_file_busy` | Another file is being packed or checked: "Another classifier is being saved to a file or added from one. Wait until that is done, then try again." |
+
+### `POST /api/classifiers`
+
+Adds the classifier of a saved file: `{"upload": "<id>"}`, the id from [`POST
+/api/uploads/classifier`](#post-apiuploadsclassifier). The model always gets a
+new id and folder. When a model has its name already, it gets " (2)", " (3)"
+and so on. The reply comes when the model is listed (a few seconds for a large
+network):
+
+```json
+{"now_ms": 1798205762256, "catalogue_version": "31d2642328fd68aa",
+ "name_in_file": "Shapes",
+ "checkpoint": {"id": "added.trained-20261225-133602-226", "name": "Shapes (2)", ...}}
+```
+
+`checkpoint` is that of `GET /api/checkpoints/<id>`. The model then works like
+one trained here. Its dataset and its starting model may be absent: Training
+details still show their names, and `datasets` of `GET
+/api/classifier-training?start_from=<id>` lists only the datasets here that fit.
+
+Every answer but 429 and a malformed request uses up the upload, so after a
+refusal the page sends the file again. A refused file leaves nothing behind.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `source_invalid` | `upload` missing or not a text | "\"upload\" must be the id that POST /api/uploads/classifier gave. Choose the file again." |
+| 404 `upload_unknown` | Used up, dropped or never sent | "This file is no longer on the server. Choose the file again." |
+| 400 `classifier_file_contents` | Another file, a folder, a link, a file twice or missing | "This ZIP file is not a classifier saved by this program: such a file holds classifier.nn, categories.json and training.json, once each, and nothing else. Choose another file." |
+| 400 `classifier_file_damaged` | The ZIP, a JSON file or the numbers of the network are cut short or broken | "This classifier file is damaged or incomplete. Copy it again, or save the classifier to a new file." |
+| 400 `classifier_file_too_large` | A file or the network is above the limits | "The classifier in this file is larger than this program takes (at most 32 layers and 5,000,000 weights). Choose another file." |
+| 400 `classifier_file_network` | A network that the Train screen cannot build | "The network in this file is not one that this program trains as a classifier. Choose another file." |
+| 400 `classifier_file_classes` | Bad class names, or not one per output of the network | "This file names 2 classes, but its network tells 3 apart. Save the classifier to a new file." / "The categories.json in this file is not a list of 2 to 1,000 different class names of at most 100 characters. Save the classifier to a new file." |
+| 400 `classifier_file_record` | A training record that is unusable or describes another network | "The training.json in this file is not the record of a training this program can use. Save the classifier to a new file." |
+| 429 `classifier_file_busy` | As for the GET | |
+| 500 `classifier_not_saved`, `added_models_not_saved` | The folder or the model list could not be written | |
 
 ## Networks built by hand
 
@@ -5620,15 +5724,16 @@ or save this one again."
 
 ### `POST /api/subtitle-video`
 
-`server/uwebuisubtitlevideo.pas` puts the lines of transcripts into the video they were made
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript, into the video they were made
 from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads/subtitle-video>", "name": "clip.mp4",  // name: optional
  "transcripts": ["<id>", "<id>"]}                                             // 1 to 100, all different
+// or, instead of "transcripts": "translation": "<id>"
 ```
 
-The lines are read at the request, corrections included. Each transcript starts at its
+The lines are read at the request, corrections included. Each transcript or translation starts at its
 `settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
 sound, so all lines move by the time that sound starts late. They are sorted by time; those
 that start after the end of the video are left out, and the last ones end with it. The track
@@ -5641,9 +5746,9 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 | Status, `error.code` | When |
 | --- | --- |
 | 409 `ffmpeg_missing` | As `POST /api/upscale/video` |
-| 400 `transcripts_invalid` | `transcripts` is not a list of 1 to 100 different ids |
-| 404 `unknown_output` | A transcript does not exist |
-| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out |
+| 400 `transcripts_invalid` | Not exactly one of `transcripts`, a list of 1 to 100 different ids, and `translation`, an id |
+| 404 `unknown_output` | A transcript or the translation does not exist |
+| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out. The translation of a typed text has none either |
 | 400 `video_codec_not_supported` | The picture is not H.264, HEVC, AV1, VP9 or MPEG-4 |
 | 400 `subtitles_outside_video` | Every line starts after the end of the video |
 | 429 `video_jobs_busy` | 2 video jobs of any kind are queued or running |
@@ -5651,9 +5756,9 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 
 The output is an MP4. Its picture is copied unchanged with its times and rotation; the sound is
 copied when it is AAC or MP3, else made AAC 192 kb/s. Other tracks, metadata
-(the place too) and chapters are dropped. The words are those of the transcript, except that
+(the place too) and chapters are dropped. The words are those of the transcript or translation, except that
 `-->` becomes `→`, as in its `.srt`, and an invisible character (U+2060) stands on both sides of
-each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` and `info`:
+each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` or `{"source", "translation"}`, and `info`:
 
 | Field | Meaning |
 | --- | --- |

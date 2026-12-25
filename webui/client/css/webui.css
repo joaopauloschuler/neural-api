@@ -5455,12 +5455,43 @@ button.transcript-cue .transcript-cue-time {
 
 /* Training details: the settings of a saved model and the trainings it went through. */
 .classifiers-details-settings,
-.classifiers-details-stretches {
+.classifiers-details-stretches,
+.classifiers-details-own {
   margin-top: 1.25rem;
 }
 
 .classifiers-details-settings {
   max-width: 40rem;
+}
+
+.classifiers-details-own .result-note {
+  margin-bottom: 0.75rem;
+}
+
+.classifiers-details-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.classifiers-details-own > p,
+.classifiers-details-own > ul {
+  max-width: 48rem;
+}
+
+.classifiers-details-own .code-block pre {
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+}
+
+#add-classifier-name:empty {
+  display: none;
+}
+
+/* Takes the focus when the classifier is added; it is not a control. */
+#add-classifier-done:focus {
+  outline: none;
 }
 
 .classifiers-details-settings td {

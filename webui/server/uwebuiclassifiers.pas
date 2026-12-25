@@ -207,6 +207,21 @@ function CheckClassifierSettings(RequestObject: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 // The defaults and limits shared by all GET /api/classifier-training replies.
 function ClassifierTrainingLimitsJSON(): TJSONObject;
+// Makes <DataDir>/classifiers/<FolderName>.partial/ under a new time id and
+// returns it with its trailing delimiter; raises with a sentence.
+function MakePartialClassifierFolder(const DataDir: string;
+  out FolderName: string): string;
+// Name when CheckAddedModelName takes it, else DatasetName, else a general one.
+function TrainedClassifierName(const Name, DatasetName: string): string;
+// The added-models.json item (without "id" and "sources") of the trained
+// classifier in Folder, whose files ReadTrainedClassifierFacts read as Facts.
+function TrainedClassifierItem(const Folder, Name: string;
+  const Facts: TWebUITrainedClassifierFacts): TJSONObject;
+// A copy of a training record of any origin with only the fields the server
+// reads, each of its type; never the texts that may hold paths (ended_early).
+function PortableTrainingRecord(TrainingRecord: TJSONObject): TJSONObject;
+// Message without its last full stop, to go on inside a sentence.
+function WithoutFullStop(const Message: string): string;
 // At start: lists the unlisted trained classifiers of <DataDir>/classifiers or
 // keeps them, deletes only folders without a network; the lines to print.
 function RestoreClassifierFolders(const DataDir: string;
@@ -878,8 +893,46 @@ begin
     Count]);
 end;
 
-// The added-models.json item (without "id" and "sources") of the trained
-// classifier in Folder, whose files ReadTrainedClassifierFacts read as Facts.
+function TrainedClassifierName(const Name, DatasetName: string): string;
+var
+  ErrorText: string;
+begin
+  Result := Name;
+  if not CheckAddedModelName(Result, ErrorText) then Result := DatasetName;
+  if not CheckAddedModelName(Result, ErrorText) then
+    Result := 'Trained classifier';
+end;
+
+function MakePartialClassifierFolder(const DataDir: string;
+  out FolderName: string): string;
+var
+  ClassifiersFolder: string;
+
+  function IsTaken(const Id: string): boolean;
+  begin
+    Result := DirectoryExists(ClassifiersFolder + Id) or
+      DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension)
+      or DirectoryExists(ClassifiersFolder + Id + csWebUIKeptClassifierExtension);
+  end;
+
+begin
+  ClassifiersFolder := IncludeTrailingPathDelimiter(DataDir) +
+    csWebUIClassifiersFolder;
+  if IsSymbolicLink(ClassifiersFolder) then
+    raise EWebUITrainingError.CreateFmt('%s is a link to another place; this' +
+      ' program writes classifiers only into a real folder. Replace the link' +
+      ' with a folder, then try again.', [ClassifiersFolder]);
+  ClassifiersFolder := ClassifiersFolder + PathDelim;
+  FolderName := NewWebUITimeId(@IsTaken);
+  Result := ClassifiersFolder + FolderName + csWebUIPartialClassifierExtension +
+    PathDelim;
+  // CreateDir fails when the folder is there: two makers never share one.
+  if not ForceDirectories(ClassifiersFolder) or not CreateDir(Result) then
+    raise EWebUITrainingError.CreateFmt('The folder %s could not be made.' +
+      ' Check the free space and the rights of %s.', [Result,
+      ClassifiersFolder]);
+end;
+
 function TrainedClassifierItem(const Folder, Name: string;
   const Facts: TWebUITrainedClassifierFacts): TJSONObject;
 var
@@ -906,7 +959,6 @@ begin
   Result.Add('added_ms', TJSONInt64Number.Create(Facts.TrainedMs));
 end;
 
-// Message without its last full stop, to go on inside a sentence.
 function WithoutFullStop(const Message: string): string;
 begin
   Result := TrimRight(Message);
@@ -1022,15 +1074,11 @@ var
   var
     Facts: TWebUITrainedClassifierFacts;
     Item: TJSONObject;
-    Name, ErrorText: string;
   begin
     CheckNetworkOpens();
     Facts := ReadTrainedClassifierFacts(Path);
-    Name := Facts.Name;
-    if not CheckAddedModelName(Name, ErrorText) then Name := Facts.DatasetName;
-    if not CheckAddedModelName(Name, ErrorText) then
-      Name := 'Trained classifier';
-    Item := TrainedClassifierItem(Path, Name, Facts);
+    Item := TrainedClassifierItem(Path, TrainedClassifierName(Facts.Name,
+      Facts.DatasetName), Facts);
     try
       Result := Catalogue.AddTrainedEntry(Item, Id);
     finally
@@ -1679,18 +1727,10 @@ var
   TrainingList, HeldOutList, TestList: TFileNameList;
   Optimizer: TNeuralOptimizer;
   Callback: TWebUITrainingCallback;
-  ClassifiersFolder, FolderName, PartialFolder, UnloadedName, Summary,
-    FailureText: string;
+  FolderName, PartialFolder, UnloadedName, Summary, FailureText: string;
   CategoryCount: integer;
   Entry: TWebUICheckpointEntry;
   NetworkError: TWebUINetworkError;
-
-  function IsTaken(const Id: string): boolean;
-  begin
-    Result := DirectoryExists(ClassifiersFolder + Id) or
-      DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension)
-      or DirectoryExists(ClassifiersFolder + Id + csWebUIKeptClassifierExtension);
-  end;
 
   procedure WriteCategoryNames(const FileName: string);
   var
@@ -1704,7 +1744,7 @@ var
       if not WriteFileReplacing(FileName, Categories.FormatJSON()) then
         raise EWebUITrainingError.CreateFmt('The file %s could not be written.' +
           ' Check the free space and the rights of %s.', [FileName,
-          ClassifiersFolder]);
+          ExtractFilePath(ExcludeTrailingPathDelimiter(PartialFolder))]);
     finally
       Categories.Free;
     end;
@@ -1719,13 +1759,6 @@ begin
     AddPhase('Unloaded ' + UnloadedName);
   end;
   ReportProgress(-1, 0, 0, 'Reading the dataset');
-  ClassifiersFolder := IncludeTrailingPathDelimiter(FDataDir) +
-    csWebUIClassifiersFolder;
-  if IsSymbolicLink(ClassifiersFolder) then
-    raise EWebUITrainingError.CreateFmt('%s is a link to another place; this' +
-      ' program writes classifiers only into a real folder. Replace the link' +
-      ' with a folder, then train again.', [ClassifiersFolder]);
-  ClassifiersFolder := ClassifiersFolder + PathDelim;
   TrainingList := nil;
   HeldOutList := nil;
   TestList := TFileNameList.Create();
@@ -1778,13 +1811,7 @@ begin
         FHeldOutCounted));
       SetResultValue('held_out_pictures', TJSONIntegerNumber.Create(
         FHeldOutCount));
-      FolderName := NewWebUITimeId(@IsTaken);
-      PartialFolder := ClassifiersFolder + FolderName +
-        csWebUIPartialClassifierExtension + PathDelim;
-      if not ForceDirectories(PartialFolder) then
-        raise EWebUITrainingError.CreateFmt('The folder %s could not be made.' +
-          ' Check the free space and the rights of %s.', [PartialFolder,
-          ClassifiersFolder]);
+      PartialFolder := MakePartialClassifierFolder(FDataDir, FolderName);
       // Now, not at the end: a network left by a crash has its class names.
       WriteCategoryNames(PartialFolder + csWebUIClassifierCategoriesFile);
       FModelFile := PartialFolder + csWebUIClassifierModelFile;
@@ -2163,10 +2190,163 @@ begin
     Epoch := TJSONObject.Create(['epoch', LastEpoch, 'training_accuracy',
       Item.Floats['training_accuracy'], 'held_out_accuracy',
       Item.Floats['held_out_accuracy']]);
-    for FieldName in ['learning_rate', 'seconds'] do
+    for FieldName in ['held_out_loss', 'learning_rate', 'seconds'] do
       if IsWebUINumberIn(Item.Find(FieldName), 0, MaxInt, false) then
         Epoch.Add(FieldName, Item.Floats[FieldName]);
     Result.Add(Epoch);
+  end;
+end;
+
+function PortableTrainingRecord(TrainingRecord: TJSONObject): TJSONObject;
+const
+  csSettingNumbers: array[0..7] of string = ('learning_rate', 'epochs',
+    'batch_size', 'learning_rate_decay', 'l2_decay', 'momentum',
+    'colour_shift', 'staircase_epochs');
+  // The last time a page's Date can show; every other number is smaller.
+  csMaxNumber = 8.64e15;
+var
+  Source, Copied: TJSONObject;
+  Stretches: TJSONArray;
+  Specs: TWebUILayerSpecArray;
+  LayersError: TWebUINetworkError;
+  Item: TJSONData;
+  Kind: string;
+  ItemPos: integer;
+
+  procedure CopyNumbers(From, Target: TJSONObject; const Names: array of string);
+  var
+    Name: string;
+  begin
+    for Name in Names do
+      if IsWebUINumberIn(From.Find(Name), 0, csMaxNumber, false) then
+        Target.Add(Name, From.Find(Name).Clone);
+  end;
+
+  // A text of a fixed vocabulary.
+  procedure CopyWord(From, Target: TJSONObject; const Name: string;
+    const Words: array of string);
+  begin
+    if (From.Find(Name) is TJSONString) and
+      IsStringInList(From.Strings[Name], Words) then
+      Target.Add(Name, From.Strings[Name]);
+  end;
+
+  // The {id, name} (and epochs) of a dataset or model that FieldName names.
+  procedure CopyReference(From, Target: TJSONObject; const FieldName: string);
+  const
+    csMaxIdLength = 200;
+  var
+    Reference: TJSONObject;
+    Id, Name: string;
+    CharPos: integer;
+  begin
+    if not (From.Find(FieldName) is TJSONObject) then exit;
+    Reference := From.Objects[FieldName];
+    Id := Reference.Get('id', '');
+    if Length(Id) > csMaxIdLength then Id := '';
+    for CharPos := 1 to Length(Id) do
+      if not (Id[CharPos] in ['0'..'9', 'A'..'Z', 'a'..'z', '-', '_', '.']) then
+      begin
+        Id := '';
+        break;
+      end;
+    // Only a dataset may stay without an id (ReadTrainedClassifierFacts).
+    if (Id = '') and (FieldName <> 'dataset') then exit;
+    Name := Trim(Reference.Get('name', ''));
+    if not IsWebUIDisplayText(Name, csWebUIMaxAddedNameLength) then
+      Name := 'unnamed';
+    Target.Add(FieldName, TJSONObject.Create(['id', Id, 'name', Name]));
+    CopyNumbers(Reference, Target.Objects[FieldName], ['epochs']);
+  end;
+
+  procedure CopySettings(From, Target: TJSONObject);
+  var
+    Settings, Known: TJSONObject;
+    Name: string;
+  begin
+    if not (From.Find('settings') is TJSONObject) then exit;
+    Settings := From.Objects['settings'];
+    Known := TJSONObject.Create;
+    Target.Add('settings', Known);
+    CopyWord(Settings, Known, 'optimizer', csWebUIClassifierOptimizers);
+    CopyNumbers(Settings, Known, csSettingNumbers);
+    // Null: the optimizer takes no momentum (SettingsJSON).
+    if Settings.Find('momentum') is TJSONNull then
+      Known.Add('momentum', TJSONNull.Create);
+    for Name in ['flip', 'grey'] do
+      if Settings.Find(Name) is TJSONBoolean then
+        Known.Add(Name, Settings.Booleans[Name]);
+  end;
+
+begin
+  Result := TJSONObject.Create;
+  try
+    if (TrainingRecord.Find('name') is TJSONString) and IsWebUIDisplayText(
+      TrainingRecord.Strings['name'], csWebUIMaxAddedNameLength) then
+      Result.Add('name', Trim(TrainingRecord.Strings['name']));
+    CopyReference(TrainingRecord, Result, 'dataset');
+    CopySettings(TrainingRecord, Result);
+    if TrainingRecord.Find('network') is TJSONObject then
+    begin
+      Source := TrainingRecord.Objects['network'];
+      Kind := Source.Get('kind', '');
+      if ((Kind = 'ready_made') or (Kind = 'own')) and
+        ReadNetworkLayers(Source.Find('layers'), Specs, LayersError) then
+        Result.Add('network', TJSONObject.Create(['kind', Kind, 'layers',
+          LayerSpecsJSON(Specs)]));
+    end;
+    CopyReference(TrainingRecord, Result, 'start_from');
+    CopyReference(TrainingRecord, Result, 'reused_from');
+    Item := TrainingRecord.Find('stretches');
+    if (Item <> nil) and (Item.Count <= csWebUIClassifierMaxChainEpochs) and
+      IsStretchList(Item) then
+    begin
+      Stretches := TJSONArray.Create;
+      Result.Add('stretches', Stretches);
+      for ItemPos := 0 to Item.Count - 1 do
+      begin
+        Source := TJSONObject(Item.Items[ItemPos]);
+        Copied := TJSONObject.Create;
+        Stretches.Add(Copied);
+        CopyNumbers(Source, Copied, ['first_epoch', 'epoch_count']);
+        CopyReference(Source, Copied, 'dataset');
+        CopySettings(Source, Copied);
+        CopyReference(Source, Copied, 'start_from');
+        CopyReference(Source, Copied, 'reused_from');
+      end;
+    end;
+    CopyNumbers(TrainingRecord, Result, ['threads']);
+    if TrainingRecord.Find('input') is TJSONObject then
+    begin
+      Source := TrainingRecord.Objects['input'];
+      Copied := TJSONObject.Create;
+      Result.Add('input', Copied);
+      CopyNumbers(Source, Copied, ['width', 'height', 'side', 'depth']);
+      CopyWord(Source, Copied, 'encoding', ['csEncodeRGB']);
+      CopyWord(Source, Copied, 'resizing', ['none', 'stretched']);
+    end;
+    if TrainingRecord.Find('held_out_pass') is TJSONObject then
+    begin
+      Source := TrainingRecord.Objects['held_out_pass'];
+      Copied := TJSONObject.Create;
+      Result.Add('held_out_pass', Copied);
+      CopyNumbers(Source, Copied, ['pictures_counted', 'pictures', 'crop_size']);
+      Item := Source.Find('averaged');
+      // Three words at most; ReadTrainedClassifierFacts checks them.
+      if (Item is TJSONArray) and (Item.Count <= 3) and
+        (Length(Item.AsJSON) < 100) then Copied.Add('averaged', Item.Clone);
+    end;
+    CopyNumbers(TrainingRecord, Result, ['epochs_done', 'best_epoch',
+      'best_held_out_accuracy']);
+    Item := TrainingRecord.Find('epochs');
+    if (Item is TJSONArray) and
+      (Item.Count <= csWebUIClassifierMaxChainEpochs) then
+      Result.Add('epochs', DrawableEpochsJSON(TJSONArray(Item),
+        csWebUIClassifierMaxChainEpochs));
+    CopyNumbers(TrainingRecord, Result, ['trained_ms']);
+  except
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -2190,6 +2370,7 @@ begin
       Facts.HeldOutCounted, 'held_out_pictures', Facts.HeldOutPictures,
       'input_width', Facts.InputWidth, 'input_height', Facts.InputHeight]);
     Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+    if Facts.IsLegacyInput then Result.Add('is_legacy_input', true);
     if Facts.DatasetName <> '' then
       Result.Add('dataset', TJSONObject.Create(['id', Facts.DatasetId, 'name',
         Facts.DatasetName]));

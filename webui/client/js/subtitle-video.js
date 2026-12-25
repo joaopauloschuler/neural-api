@@ -1,7 +1,7 @@
 /*
  * subtitle-video.js -- the screen Add subtitles to a video (no model), opened with "Add to a video…"
- * on a text of Transcribe: one video chosen and sent (video-choice.js), then POST /api/subtitle-video
- * with that text, or all texts of its recording. Results: GET /api/outputs/video_subtitle.
+ * on a text of Transcribe or a translation with subtitles: one video chosen and sent (video-choice.js), then
+ * POST /api/subtitle-video with that text, or all texts of its recording. Results: GET /api/outputs/video_subtitle.
  * See docs/CLIENT.md "Subtitles into a video".
  */
 (function () {
@@ -18,7 +18,7 @@
   var SCREEN_NAME = 'subtitle-video';
   var SUBMIT_LABEL = 'Add subtitles';
   var OTHER_VIDEO_NAME = /\.(webm|mkv)$/i;
-  var CHOOSE_TEXT = 'Open a text in Transcribe, then press "Add to a video…".';
+  var CHOOSE_TEXT = 'Open a text in Transcribe or Translate, then press "Add to a video…".';
 
   var screen = byId('screen-subtitle-video');
   var chooseButton = byId('subtitle-video-choose');
@@ -28,7 +28,8 @@
   var sectionRadio = byId('subtitle-video-scope-section');
   var player = byId('subtitle-video-player');
   var taskScreen = null;
-  var textId = '';              // the transcript to add, '' for none
+  var textKind = 'transcript';  // the kind of output of the text: transcript or translation
+  var textId = '';              // the text to add, '' for none
   // What the server has of it: {output, entries (of transcriptJoin.entriesOf; [] without a recording)};
   // null until read, output null when it is no longer there.
   var text = null;
@@ -36,12 +37,16 @@
 
   // ------------------------------------------------------------ the text
 
+  function isTranslation() {
+    return textKind === 'translation';
+  }
+
   function isWhole() {
     return text.entries.length > 0 && wholeRadio.checked;
   }
 
-  // The transcripts to send. A section without speech has no lines, and the server refuses it.
-  function chosenTranscripts() {
+  // The texts to send. A section without speech has no lines, and the server refuses it.
+  function chosenTexts() {
     return !isWhole() ? [text.output] : text.entries.filter(function (entry) {
       return entry.output && entry.output.info.preview;
     }).map(function (entry) {
@@ -55,15 +60,16 @@
       return 'Choose a text first.';
     }
     if (hasReadFailed) {
-      return 'The text could not be read. Open it again in Transcribe.';
+      return 'The text could not be read. Open it again in ' + (isTranslation() ? 'Translate' : 'Transcribe') + '.';
     }
     if (!text) {
       return 'Wait until the text has been read.';
     }
-    var withoutFile = chosenTranscripts().find(function (output) {
+    var withoutFile = chosenTexts().find(function (output) {
       return !output.vtt_url;
     });
     return !withoutFile ? ''
+      : isTranslation() ? 'This translation has no subtitles. Translate a text of Transcribe instead.'
       : (isWhole() ? 'The text of ' + join.rangeText(text.entries.find(function (entry) {
         return entry.output === withoutFile;
       })) : 'This text') + ' has no subtitles. Transcribe the sound again.';
@@ -84,8 +90,8 @@
     if (output) {
       var source = outputSource(output);
       webui.setTextIfChanged(byId('subtitle-video-text-name'), webui.taskScreen.shownName(output, source.name || 'Sound file'));
-      webui.setTextIfChanged(byId('subtitle-video-text-preview'), webui.taskScreen.excerpt(output.info.preview || ''));
-      byId('subtitle-video-text-link').href = webui.outputHash('transcript', output.id);
+      webui.setTextIfChanged(byId('subtitle-video-text-preview'), webui.taskScreen.excerpt(isTranslation() ? output.info.translation : output.info.preview));
+      byId('subtitle-video-text-link').href = webui.outputHash(textKind, output.id);
     }
     if (!scopeFieldset.hidden) {
       webui.setTextIfChanged(byId('subtitle-video-scope-section-label'), 'This section (' +
@@ -98,12 +104,16 @@
   // Reads the text and the others of its recording again: they may be corrected, deleted or new. A promise.
   function readText() {
     var askedId = textId;
+    var askedKind = textKind;
+    function isStillAsked() {
+      return askedId === textId && askedKind === textKind;
+    }
     if (!askedId) {
       renderText();
       return Promise.resolve();
     }
-    return webui.api.get('/api/outputs/transcript?limit=200').then(function (reply) {
-      if (askedId !== textId) {
+    return webui.api.get('/api/outputs/' + askedKind + '?limit=200').then(function (reply) {
+      if (!isStillAsked()) {
         return;
       }
       var output = reply.outputs.find(function (item) {
@@ -113,7 +123,7 @@
       hasReadFailed = false;
       text = { output: output, entries: recording ? join.entriesOf(reply.outputs, recording.id) : [] };
     }, function (error) {
-      if (askedId === textId) {
+      if (isStillAsked()) {
         window.console.error('Add subtitles: the texts could not be read', error);
         hasReadFailed = true;
         text = null;
@@ -124,25 +134,39 @@
     });
   }
 
-  function setTextId(id) {
-    if (id !== textId) {
+  function setText(kind, id) {
+    if (id !== textId || kind !== textKind) {
+      textKind = kind;
       textId = id;
       text = null;
       hasReadFailed = false;
     }
   }
 
-  // Opens the screen with this text of Transcribe. A video chosen for another recording goes.
-  function openText(output) {
+  // The id of the transcript that a text is or was translated from.
+  function transcriptIdOf(output) {
+    return output.kind === 'translation' ? outputSource(output).id : output.id;
+  }
+
+  // Whether output comes from the same recording as the text on the screen.
+  function isSameSound(output) {
     var recording = recordingOf(output);
     var known = text && text.output && recordingOf(text.output);
-    if (output.id !== textId) {
+    return Boolean(text && text.output) && ((recording && known && recording.id === known.id) ||
+      [text].concat(text.entries).some(function (entry) {
+        return entry.output && transcriptIdOf(entry.output) === transcriptIdOf(output);
+      }));
+  }
+
+  // Opens the screen with this text of Transcribe or Translate. A video chosen for another recording goes.
+  function openText(output) {
+    if (output.id !== textId || output.kind !== textKind) {
       wholeRadio.checked = true;
-      if (!(recording && known && recording.id === known.id)) {
+      if (!isSameSound(output)) {
         choice.clear();
       }
     }
-    setTextId(output.id);
+    setText(output.kind, output.id);
     taskScreen.rememberForm();
     webui.openScreen(SCREEN_NAME, function () {});
   }
@@ -188,9 +212,9 @@
     }
   });
 
-  // Transcribe drew its list again: a section of a running recording is ready, or a text was corrected or deleted.
+  // The screen of the text drew its list again: a section of a running recording is ready, or a text was corrected or deleted.
   document.addEventListener('webui:outputs', function (event) {
-    if (event.detail.kind === 'transcript' && !screen.hidden) {
+    if (event.detail.kind === textKind && !screen.hidden) {
       readText();
     }
   });
@@ -206,11 +230,11 @@
       if (reason) {
         throw new Error(reason);
       }
-      var ids = chosenTranscripts().map(function (output) {
+      var ids = chosenTexts().map(function (output) {
         return output.id;
       });
       return choice.sourceBody().then(function (source) {
-        return Object.assign(source, { transcripts: ids });
+        return Object.assign(source, isTranslation() ? { translation: ids[0] } : { transcripts: ids });
       });
     });
   }
@@ -302,10 +326,10 @@
     progressText: webui.taskScreen.jobDetailText,
     stoppingText: 'Stopping… nothing of this video is kept.',
     readForm: function () {
-      return { textId: textId, isWhole: wholeRadio.checked };
+      return { textKind: textKind, textId: textId, isWhole: wholeRadio.checked };
     },
     writeForm: function (values) {
-      setTextId(typeof values.textId === 'string' ? values.textId : '');
+      setText(values.textKind === 'translation' ? 'translation' : 'transcript', typeof values.textId === 'string' ? values.textId : '');
       (values.isWhole === false ? sectionRadio : wholeRadio).checked = true;
     },
     validate: validate,

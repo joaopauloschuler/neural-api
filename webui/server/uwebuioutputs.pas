@@ -75,6 +75,8 @@ const
   // The most text, in bytes, that GET /api/outputs/transcript?texts=1 answers with.
   csWebUIOutputTextsMaxBytes = 4 * 1024 * 1024;
   csWebUIMaxOutputIdLength = 64;
+  // The sidecar field of the name the user gives a result.
+  csWebUINameByUserField = 'name_by_user';
   // The most characters of the name the user gives a result.
   csWebUIMaxOutputNameChars = 80;
   // The most characters of a description the user writes.
@@ -661,7 +663,6 @@ const
   csSidecarExtension = '.json';
   csTempExtension = '.tmp';
   csKeptByUserField = 'kept_by_user';
-  csNameByUserField = 'name_by_user';
   csDescriptionByUserField = 'description_by_user';
   // {"revision", "original": {"file", "companions", "bytes", "preview"}};
   // "original" is absent while the original files are the item's files.
@@ -1174,7 +1175,7 @@ end;
 // Whether the user gave the item of Sidecar a name (only a valid text counts).
 function IsNamedByUser(Sidecar: TJSONObject): boolean;
 begin
-  Result := HasTextByUser(Sidecar, csNameByUserField, csWebUIMaxOutputNameChars);
+  Result := HasTextByUser(Sidecar, csWebUINameByUserField, csWebUIMaxOutputNameChars);
 end;
 
 // Target's Name becomes a copy of Source's, or absent when Source has none.
@@ -1248,7 +1249,7 @@ begin
   Result := ReadStoredSidecar(Kind, Id);
   if Result = nil then exit;
   if not IsKeptByUser(Result) then Result.Delete(csKeptByUserField);
-  if not IsNamedByUser(Result) then Result.Delete(csNameByUserField);
+  if not IsNamedByUser(Result) then Result.Delete(csWebUINameByUserField);
   if not HasTextByUser(Result, csDescriptionByUserField, csWebUIMaxDescriptionChars) then
     Result.Delete(csDescriptionByUserField);
   Result.Delete('url');
@@ -1297,7 +1298,7 @@ begin
         Sidecar.Add(csKeptByUserField, true);
       NamedPos := NamedRecordings.IndexOf(RecordingIdOf(Sidecar));
       if NamedPos >= 0 then
-        CopyField(TJSONObject(NamedRecordings.Objects[NamedPos]), Sidecar, csNameByUserField);
+        CopyField(TJSONObject(NamedRecordings.Objects[NamedPos]), Sidecar, csWebUINameByUserField);
     end;
   finally
     NamedRecordings.Free;
@@ -1318,7 +1319,7 @@ begin
     if RecordingIdOf(TJSONObject(Sidecars[ItemPos])) = RecordingId then
     begin
       CopyField(TJSONObject(Sidecars[ItemPos]), Item, csKeptByUserField);
-      CopyField(TJSONObject(Sidecars[ItemPos]), Item, csNameByUserField);
+      CopyField(TJSONObject(Sidecars[ItemPos]), Item, csWebUINameByUserField);
       break;
     end;
   FreeSidecars(Sidecars);
@@ -1737,7 +1738,7 @@ begin
     end;
     if (Item <> nil) and IsKeptByUser(Listed) and not IsKeptByUser(Item) then
       Item.Add(csKeptByUserField, true);
-    if Item <> nil then CopyField(Listed, Item, csNameByUserField);
+    if Item <> nil then CopyField(Listed, Item, csWebUINameByUserField);
     // The item of the text: a correction may have changed its url since the listing.
     Outputs.Delete(ItemPos - 1);
     if Item = nil then
@@ -1977,7 +1978,7 @@ begin
     SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
     if SectionIds = nil then
       Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    Result := SaveFieldByUser(Kind, Id, SectionIds, csNameByUserField, NewName,
+    Result := SaveFieldByUser(Kind, Id, SectionIds, csWebUINameByUserField, NewName,
       'name_not_saved', 'The name', Item, Status, ErrorCode, ErrorText);
   finally
     FLock.Leave;
@@ -2045,8 +2046,8 @@ var
   begin
     Item := ItemJSON(Kind, Id);
     try
-      Result := (Item = nil) or WriteFieldToItems(Kind, SectionIds, csNameByUserField,
-        Item.Find(csNameByUserField));
+      Result := (Item = nil) or WriteFieldToItems(Kind, SectionIds, csWebUINameByUserField,
+        Item.Find(csWebUINameByUserField));
     finally
       Item.Free;
     end;

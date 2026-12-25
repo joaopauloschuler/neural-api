@@ -1738,6 +1738,9 @@ begin
       if ChatMode then Title := 'Chat' else Title := 'Complete';
       if not RequestObject.Get('require_loaded', false) then
         Title := WebUIJobTitle(Title, ChatRequestTopic(RequestObject));
+      if RequestObject.Get('stream', false) then
+        SetSocketSendTimeout(ARequest.Connection.Socket,
+          (ARequest.Connection.Server as TWebUIHTTPServer).StreamSendTimeoutMs);
     end;
   except
     RequestObject.Free;
