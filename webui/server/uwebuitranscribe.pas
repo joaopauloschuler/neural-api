@@ -119,6 +119,14 @@ const
     (Code: 'su'; Name: 'Sundanese'));
 
 type
+  // When a part counts as digital silence, as without speech (both), and when its
+  // end counts as repeated (both).
+  TWebUIWhisperLimits = record
+    SilencePeakMax: TNeuralFloat;
+    NoSpeechProbabilityAbove, MeanLogProbabilityBelow: double;
+    CopiesMin, RepeatedTokensMin: integer;
+  end;
+
   // A piece of the transcript and when it is spoken: one word with the space
   // before it, or one subtitle cue with its lines separated by LF.
   TWebUITimedText = record
@@ -135,6 +143,8 @@ type
     FLanguageTokenIds: array of integer;
     // <|notimestamps|>; the ids above it are timestamps (-1: none).
     FNoTimestampsId: integer;
+    // The token that says a part has no speech (-1: none).
+    FNoSpeechId: integer;
   public
     Config: TWhisperConfig;
     Encoder, Decoder: TNNet;
@@ -155,6 +165,15 @@ type
     // timestamps left out; IsCut when it ended without the end token.
     function DecodePart(const Prologue: array of integer;
       out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
+    // The text of the decoded tokens Generated, timestamps left out.
+    function TextOfTokens(const Generated: TNeuralIntegerArray): string;
+    // TrimRepeatedTokens, then keeps the sentence end after the kept copy, which the
+    // text before the repetition can share with it (". Thank you. Thank you.").
+    function TrimRepeatedEnd(var Generated: TNeuralIntegerArray): boolean;
+    // The probability of the no-speech token (0: none) and the mean log probability of
+    // DecodePart's tokens. The decoder must not have run since: it holds the logits.
+    procedure MeasurePart(const Prologue, Generated: array of integer;
+      IsCut: boolean; out NoSpeechProbability, MeanLogProbability: double);
     // The words of Samples, whose DecodePart just returned PartText, timed from its
     // start. The decoder must not have run since: it holds the attention.
     function PartWords(const Prologue, Generated: array of integer;
@@ -233,6 +252,15 @@ function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // ends at the quietest moment of its last sixth, or at full length without a pause.
 function WhisperPartStarts(Samples: TNNetVolume;
   PartSampleCount: integer): TIntegerDynArray;
+// True when no sample is above the peak of digital silence, far below quiet speech.
+function IsDigitalSilence(Samples: TNNetVolume): boolean;
+// openai-whisper's rule for a part whose text is invented: the no-speech token is
+// likely and the decoder was unsure of its own tokens.
+function IsWhisperPartWithoutSpeech(NoSpeechProbability,
+  MeanLogProbability: double): boolean;
+// Keeps one copy of tokens that repeat up to the end of Tokens (the last copy may be
+// unfinished); false when they repeat too little and all stay.
+function TrimRepeatedTokens(var Tokens: TNeuralIntegerArray): boolean;
 // Moves the times of a word inside Samples past the quiet at its ends, judged by
 // its loudest moment; a word in even sound keeps its times.
 procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
@@ -264,6 +292,11 @@ function JoinCueLines(var Cues: TWebUITimedTexts;
 var
   // Set only by the self test: SaveSubtitleFiles then fails between the two files.
   WebUISubtitleFailureForTest: boolean = false;
+  // Changed only by the self test. The peak is -80 dB of full scale; the next two are
+  // openai-whisper's no_speech_threshold and logprob_threshold.
+  WebUIWhisperLimits: TWebUIWhisperLimits = (SilencePeakMax: 1e-4;
+    NoSpeechProbabilityAbove: 0.6; MeanLogProbabilityBelow: -1.0; 
+    CopiesMin: 5; RepeatedTokensMin: 20);
 
 implementation
 
@@ -407,6 +440,40 @@ begin
     end;
     Insert(PartStart, Result, Length(Result));
   end;
+end;
+
+function IsDigitalSilence(Samples: TNNetVolume): boolean;
+begin
+  Result := Samples.GetMaxAbs() <= WebUIWhisperLimits.SilencePeakMax;
+end;
+
+function IsWhisperPartWithoutSpeech(NoSpeechProbability,
+  MeanLogProbability: double): boolean;
+begin
+  Result := (NoSpeechProbability > WebUIWhisperLimits.NoSpeechProbabilityAbove) and
+    (MeanLogProbability < WebUIWhisperLimits.MeanLogProbabilityBelow);
+end;
+
+function TrimRepeatedTokens(var Tokens: TNeuralIntegerArray): boolean;
+var
+  TokenCount, Period, RepeatStart: integer;
+begin
+  TokenCount := Length(Tokens);
+  for Period := 1 to TokenCount div WebUIWhisperLimits.CopiesMin do
+  begin
+    // The tokens from RepeatStart on repeat every Period tokens.
+    RepeatStart := TokenCount - Period;
+    while (RepeatStart > 0) and
+      (Tokens[RepeatStart - 1] = Tokens[RepeatStart - 1 + Period]) do
+      Dec(RepeatStart);
+    if (TokenCount - RepeatStart >= WebUIWhisperLimits.RepeatedTokensMin) and
+      ((TokenCount - RepeatStart) div Period >= WebUIWhisperLimits.CopiesMin) then
+    begin
+      SetLength(Tokens, RepeatStart + Period);
+      Exit(true);
+    end;
+  end;
+  Result := false;
 end;
 
 procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
@@ -765,6 +832,9 @@ begin
   Tokenizer := TNeuralHFTokenizer.Create;
   Tokenizer.LoadFromFile(Dir + 'tokenizer.json');
   FNoTimestampsId := Tokenizer.TokenToId('<|notimestamps|>');
+  FNoSpeechId := Tokenizer.TokenToId('<|nospeech|>');
+  // The older name of the same token, as in whisper-base.
+  if FNoSpeechId < 0 then FNoSpeechId := Tokenizer.TokenToId('<|nocaptions|>');
   SetLength(FLanguageTokenIds, Length(csWebUIWhisperLanguages));
   for LanguagePos := 0 to High(csWebUIWhisperLanguages) do
     FLanguageTokenIds[LanguagePos] := Tokenizer.TokenToId('<|' +
@@ -837,15 +907,22 @@ end;
 
 function TWebUIWhisperModel.DecodePart(const Prologue: array of integer;
   out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
+begin
+  Generated := DecodeWhisperGreedy(Decoder, Encoder.GetLastLayer().Output,
+    Prologue, Config, {Parallel=}true);
+  // The decode stops at the end token or when the decoder is full.
+  IsCut := Length(Prologue) + Length(Generated) >=
+    Decoder.GetFirstLayer().Output.Size;
+  Result := TextOfTokens(Generated);
+end;
+
+function TWebUIWhisperModel.TextOfTokens(
+  const Generated: TNeuralIntegerArray): string;
 var
   TextIds: TNeuralIntegerArray;
   TokenPos, TextCount, TokenCount: integer;
 begin
-  Generated := DecodeWhisperGreedy(Decoder, Encoder.GetLastLayer().Output,
-    Prologue, Config, {Parallel=}true);
   TokenCount := Length(Generated);
-  // The decode stops at the end token or when the decoder is full.
-  IsCut := Length(Prologue) + TokenCount >= Decoder.GetFirstLayer().Output.Size;
   SetLength(TextIds, TokenCount);
   TextCount := 0;
   for TokenPos := 0 to TokenCount - 1 do
@@ -859,6 +936,68 @@ begin
   // A cut decode may end inside a character's bytes.
   SetLength(Result, Length(Result) - Utf8IncompleteTailLen(Result));
   Result := Trim(Result);
+end;
+
+function TWebUIWhisperModel.TrimRepeatedEnd(
+  var Generated: TNeuralIntegerArray): boolean;
+var
+  AllTokens, NextToken: TNeuralIntegerArray;
+  KeptCount: integer;
+  NextText: string;
+begin
+  AllTokens := Copy(Generated);
+  Result := TrimRepeatedTokens(Generated);
+  KeptCount := Length(Generated);
+  // Equal to the last kept token only when a single token repeats.
+  if not Result or (AllTokens[KeptCount] = AllTokens[KeptCount - 1]) then exit;
+  NextToken := Copy(AllTokens, KeptCount, 1);
+  NextText := TextOfTokens(NextToken);
+  if (NextText = '.') or (NextText = '?') or (NextText = '!') or
+    EndsWithOneOf(NextText, csUnspacedSentenceEnds) then
+    Insert(NextToken, Generated, KeptCount);
+end;
+
+procedure TWebUIWhisperModel.MeasurePart(const Prologue,
+  Generated: array of integer; IsCut: boolean;
+  out NoSpeechProbability, MeanLogProbability: double);
+var
+  Logits: TNNetVolume;
+
+  // The log of the softmax probability of TokenId after position Row.
+  function LogProbability(Row, TokenId: integer): double;
+  var
+    RowBase, DepthPos: integer;
+    MaxLogit: TNeuralFloat;
+    ExpSum: double;
+  begin
+    RowBase := Logits.GetRawPos(Row, 0);
+    MaxLogit := Logits.FData[RowBase + Logits.GetClassOnPixel(Row, 0)];
+    ExpSum := 0;
+    for DepthPos := 0 to Logits.Depth - 1 do
+      ExpSum := ExpSum + Exp(Logits.FData[RowBase + DepthPos] - MaxLogit);
+    Result := Logits.FData[RowBase + TokenId] - MaxLogit - Ln(ExpSum);
+  end;
+
+var
+  TokenPos, ScoredCount: integer;
+begin
+  Logits := Decoder.GetLastLayer().Output;
+  NoSpeechProbability := 0;
+  if (FNoSpeechId >= 0) and (FNoSpeechId < Logits.Depth) then
+    NoSpeechProbability := Exp(LogProbability(0, FNoSpeechId));
+  MeanLogProbability := 0;
+  // The row of a token is the one that predicted it: the row before its own.
+  for TokenPos := 0 to High(Generated) do
+    MeanLogProbability += LogProbability(High(Prologue) + TokenPos,
+      Generated[TokenPos]);
+  ScoredCount := Length(Generated);
+  if not IsCut then
+  begin
+    MeanLogProbability += LogProbability(High(Prologue) + ScoredCount,
+      Config.EosTokenId);
+    Inc(ScoredCount);
+  end;
+  if ScoredCount > 0 then MeanLogProbability /= ScoredCount;
 end;
 
 function TWebUIWhisperModel.PartWords(const Prologue, Generated: array of integer;
@@ -982,11 +1121,19 @@ var
   PartStarts: TIntegerDynArray;
   SampleRate, PartCount, PartIndex, PartEnd: integer;
   LanguagePos, AllTokenCount, CutPartCount: integer;
+  LeftOutPartCount, RepeatedPartCount: integer;
+  NoSpeechProbability, MeanLogProbability: double;
   Generated: TNeuralIntegerArray;
   LanguageCode, PartText, Text: string;
-  IsTranslating, IsDetected, IsCut, HasSubtitles: boolean;
+  IsTranslating, IsDetected, IsCut, IsTrimmed, HasSubtitles: boolean;
   StartTick: QWord;
   Words: TWebUITimedTexts;
+
+  procedure ReportPartDone();
+  begin
+    ReportStep((PartIndex + 1) / PartCount, PartIndex + 1, PartCount,
+      Format('Part %d of %d', [PartIndex + 1, PartCount]));
+  end;
 
   // Subtitles are an extra: their failure keeps the transcript.
   procedure GiveUpSubtitles(E: Exception);
@@ -1004,7 +1151,8 @@ var
     PartStartSeconds: double;
   begin
     PartStartSeconds := PartStarts[PartIndex] / SampleRate;
-    NewWords := Model.PartWords(Prologue, Generated, IsCut,
+    // After a trim, the row of the first dropped token does the end token's job.
+    NewWords := Model.PartWords(Prologue, Generated, IsCut and not IsTrimmed,
       IsWhisperTextUnspaced(LanguageCode, IsTranslating), PartText,
       PartSamples, SampleRate);
     for WordPos := 0 to High(NewWords) do
@@ -1070,9 +1218,12 @@ begin
     Text := '';
     AllTokenCount := 0;
     CutPartCount := 0;
+    LeftOutPartCount := 0;
+    RepeatedPartCount := 0;
     IsDetected := false;
     HasSubtitles := true;
     Words := nil;
+    Prologue := nil;
     for PartIndex := 0 to PartCount - 1 do
     begin
       ReportProgress(PartIndex / PartCount, PartIndex + 1, PartCount,
@@ -1082,10 +1233,17 @@ begin
       PartSamples.ReSize(PartEnd - PartStarts[PartIndex], 1, 1);
       Move(Samples.FData[PartStarts[PartIndex]], PartSamples.FData[0],
         PartSamples.Size * SizeOf(TNeuralFloat));
-      Model.EncodePart(PartSamples);
-      if PartIndex = 0 then
+      // Whisper can be sure of an invented word here, so it does not get the part.
+      if IsDigitalSilence(PartSamples) then
       begin
-        // The first part also picks the language, unless an earlier section of
+        Inc(LeftOutPartCount);
+        ReportPartDone();
+        continue;
+      end;
+      Model.EncodePart(PartSamples);
+      if Prologue = nil then
+      begin
+        // The first part with sound also picks the language, unless an earlier section of
         // the recording did; the prologue is then the same for every part.
         if (LanguagePos < 0) and (Model.Config.VocabSize >= csWebUIWhisperMultilingualVocab) then
         begin
@@ -1101,18 +1259,30 @@ begin
           IsTranslating);
       end;
       PartText := Model.DecodePart(Prologue, Generated, IsCut);
-      if HasSubtitles then
-        try
-          AddPartWords();
-        except
-          on E: Exception do GiveUpSubtitles(E);
+      Model.MeasurePart(Prologue, Generated, IsCut, NoSpeechProbability,
+        MeanLogProbability);
+      if IsWhisperPartWithoutSpeech(NoSpeechProbability, MeanLogProbability) then
+        Inc(LeftOutPartCount)
+      else
+      begin
+        IsTrimmed := Model.TrimRepeatedEnd(Generated);
+        if IsTrimmed then
+        begin
+          Inc(RepeatedPartCount);
+          PartText := Model.TextOfTokens(Generated);
         end;
-      Inc(AllTokenCount, Length(Generated));
-      if IsCut then Inc(CutPartCount);
-      if (Text <> '') and (PartText <> '') then Text := Text + ' ';
-      Text := Text + PartText;
-      ReportStep((PartIndex + 1) / PartCount, PartIndex + 1, PartCount,
-        Format('Part %d of %d', [PartIndex + 1, PartCount]));
+        if HasSubtitles then
+          try
+            AddPartWords();
+          except
+            on E: Exception do GiveUpSubtitles(E);
+          end;
+        Inc(AllTokenCount, Length(Generated));
+        if IsCut then Inc(CutPartCount);
+        if (Text <> '') and (PartText <> '') then Text := Text + ' ';
+        Text := Text + PartText;
+      end;
+      ReportPartDone();
     end;
   finally
     PartSamples.Free;
@@ -1142,6 +1312,8 @@ begin
   Info.Add('part_count', PartCount);
   Info.Add('token_count', AllTokenCount);
   Info.Add('cut_part_count', CutPartCount);
+  Info.Add('left_out_part_count', LeftOutPartCount);
+  Info.Add('repeated_part_count', RepeatedPartCount);
   Info.Add('preview', WebUIOneLineStart(Text, csWebUITranscriptPreviewBytes));
   Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
 end;
@@ -1272,21 +1444,6 @@ begin
   Handler.AddRoute('POST', csWebUITranscribePath + '/', @HandleSaveLines);
 end;
 
-// The Id of "<Id>/lines"; false after it sent 404.
-function ParseLinesPath(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string;
-  out Id: string): boolean;
-var
-  Parts: TStringArray;
-begin
-  Id := '';
-  Parts := PathRest.Split(['/']);
-  Result := (Length(Parts) = 2) and (Parts[1] = 'lines');
-  if Result then Id := Parts[0]
-  else SendError(AResponse, 404, Format('No such address: %s %s.',
-    [ARequest.Method, RequestPath(ARequest)]));
-end;
-
 // The lines of a transcript, from its text and its .vtt file; false with the refusal.
 function FindTranscriptLines(const Text, SubtitleText: string;
   out Cues: TWebUITimedTexts; out Separators: TStringArray; out Status: integer;
@@ -1315,7 +1472,7 @@ var
   Status, Revision, CuePos: integer;
   IsCorrected: boolean;
 begin
-  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) then exit;
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'lines', Id) then exit;
   Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
   if Item = nil then
   begin
@@ -1447,7 +1604,7 @@ var
   Status: integer;
   IsSaved, IsKeepLimitReached: boolean;
 begin
-  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) or
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'lines', Id) or
     not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
     IsSaved := SaveLines(Id, RequestObject, Item, IsKeepLimitReached, Status,

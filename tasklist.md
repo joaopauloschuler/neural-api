@@ -1985,6 +1985,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       code. `OnAncestralNoise` with a private generator would avoid it.
 - [ ] Erase runs on the CPU only, but a change of the graphics card settings
       loads its net again (`webui/server/uwebuierase.pas`).
+- [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s
+      for the picture, then 1 s per token, and Stop waits for the end.
+      `DecodeBlipCaptionGreedy` (`neural/neuralpretrained.pas`) recomputes the whole
+      decoder and the image's keys and values per token and has no stop check.
 - [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
       "Unable to open file ... .png: Try again" while it opens a stored result
       (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
@@ -2156,15 +2160,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
-- [ ] Coder: an approved save replaces the user's file without a backup
-      (`TNCAgentLoop.WriteFile`, `neuralcoder/ncagent.pas`). Proposal: "Undo
-      this save", which restores the old bytes only while the file still holds
-      what Coder wrote.
-- [ ] Transcribe has no silence check and no repetition check
-      (`TWebUITranscribeJob.Generate`, `uwebuitranscribe.pas`): Whisper can
-      write invented phrases for parts without speech. Proposal: OpenAI's rule
-      (no-speech probability above 0.6 and mean log probability below -1), and
-      a note that counts the parts left out.
+- [ ] Coder: a save that the server writes in place (a file with other hard links or
+      of another owner) can fail halfway. The card then says "Not saved" and offers
+      no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
+      `neuralcoder/ncagent.pas`). Read in the code.
+- [ ] Transcribe with "Detect": faint noise before the speech picks the language of
+      the whole text, even when that part is then left out (`Generate`,
+      `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:
+      detect again on the next part after a part is left out.
 - [ ] Train: about a quarter of the training pictures always turn grey
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it
@@ -4116,9 +4119,9 @@ Open points left by removed tasks:
 - [ ] TrOCR optical-character-recognition importer follow-up (BuildTrOCRFromSafeTensors
       LANDED, commit 2000f69; DeiT encoder + Bart decoder on the T5EncoderStates two-net
       convention, TestTrOCRParity decoder logits < 1e-4 + examples/OCRTranscribe):
-  - [ ] tensor-name mapping targets the transformers 5.11 layout
-        (encoder.layers.N.attention.q_proj, decoder.model.decoder.*); add the published
-        checkpoints' older DeiT naming if it differs (the fixture is the parity contract).
+  - [ ] microsoft/trocr-small-printed does not load: map its `encoder.encoder.layer.N.attention.attention.query` names to
+        `LoadTrOCREncoderBlock`, and accept its decoder `relu` and its `d_model` 256 beside encoder width 384
+        (`ReadTrOCRConfigFromJSONFile`, cross-attention K/V). Pico fixture with these names, `relu` and two widths.
 - [ ] DBNet text detection (Liao et al., AAAI 2020, arXiv:1911.08947; the docTR /
       PaddleOCR / mmocr detector) + examples/DocumentOCR follow-ups. LANDED: docTR
       db_mobilenet_v3_large / db_resnet50 importer + DB post-processing (c71d2c74,

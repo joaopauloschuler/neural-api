@@ -49,7 +49,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  neuralvolume, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
+  neuralvolume, neuralpretrained, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
   uwebuioutputs;
 
 const
@@ -409,6 +409,13 @@ procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
 // Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
 // model whose pictures have no transparency.
 procedure LayImageOverWhite(Image: TNNetVolume);
+// Color (W, H, 3) laid over white where Alpha (its scratch afterwards) is
+// see-through; does nothing without HasAlpha.
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+// Raises a sentence part unless Processor stretches a picture to Side x Side,
+// the size the config.json of its model asks for.
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
 // Color (W, H, 3) and, if HasAlpha, Alpha (W, H, 1) of 0..255 into the PNG
 // FileName; adds "width", "height" and "has_alpha" to Info.
 procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
@@ -2628,6 +2635,25 @@ begin
     Color.Free;
     Alpha.Free;
   end;
+end;
+
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+begin
+  if not HasAlpha then exit;
+  MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+  LayImageOverWhite(Alpha);
+  Color.Copy(Alpha);
+end;
+
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
+begin
+  if Processor.ResizeKeepsAspect or not Processor.DoResize or
+    (Processor.ResizeWidth <> Side) or (Processor.ResizeHeight <> Side) or
+    (Processor.CropWidth <> Side) or (Processor.CropHeight <> Side) then
+    raise Exception.Create(Format('its preprocessor_config.json does not' +
+      ' stretch a picture to %d × %d pixels, the size its config.json asks for',
+      [Side, Side]));
 end;
 
 procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
