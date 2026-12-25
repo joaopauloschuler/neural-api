@@ -4115,9 +4115,9 @@ Open points left by removed tasks:
 - [ ] TrOCR optical-character-recognition importer follow-up (BuildTrOCRFromSafeTensors
       LANDED, commit 2000f69; DeiT encoder + Bart decoder on the T5EncoderStates two-net
       convention, TestTrOCRParity decoder logits < 1e-4 + examples/OCRTranscribe):
-  - [ ] tensor-name mapping targets the transformers 5.11 layout
-        (encoder.layers.N.attention.q_proj, decoder.model.decoder.*); add the published
-        checkpoints' older DeiT naming if it differs (the fixture is the parity contract).
+  - [ ] microsoft/trocr-small-printed does not load: map its `encoder.encoder.layer.N.attention.attention.query` names to
+        `LoadTrOCREncoderBlock`, and accept its decoder `relu` and its `d_model` 256 beside encoder width 384
+        (`ReadTrOCRConfigFromJSONFile`, cross-attention K/V). Pico fixture with these names, `relu` and two widths.
 - [ ] DBNet text detection (Liao et al., AAAI 2020, arXiv:1911.08947; the docTR /
       PaddleOCR / mmocr detector) + examples/DocumentOCR follow-ups. LANDED: docTR
       db_mobilenet_v3_large / db_resnet50 importer + DB post-processing (c71d2c74,
