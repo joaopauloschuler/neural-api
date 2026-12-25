@@ -920,19 +920,11 @@ end;
 function FindWebUIChatEntry(Catalogue: TWebUICheckpointCatalogue;
   Slot: TWebUICheckpointSlot; const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
-  out Entry: TWebUICheckpointEntry; RequireLoaded: boolean): boolean;
+  out Entry: TWebUICheckpointEntry): boolean;
 var
   Local: TWebUICheckpointLocal;
   SlotState, SlotId, ErrorText: string;
 begin
-  if RequireLoaded then
-  begin
-    Entry := LoadedChatEntry(FCatalogue, Handler.JobSystem.CheckpointSlot,
-      Handler.EngineSettings, ModelId);
-    if Entry = nil then
-      SendError(AResponse, 409, csChatModelNotLoadedText, csChatModelNotLoaded);
-    exit(Entry <> nil);
-  end;
   Result := false;
   Entry := nil;
   if ModelId <> '' then Entry := Catalogue.FindById(ModelId)
