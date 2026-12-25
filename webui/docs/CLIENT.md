@@ -1711,7 +1711,8 @@ no output. It uses the routes of [`API.md`](API.md#sort-texts) and `store.select
 - **Limits** come from `GET /api/sort-texts` when the screen first shows. `textsProblem` and `categoriesProblem` give
   the submit reason, with the lengths counted as the server counts them.
 - **Job**: `newestJob` follows the newest `sort_texts` job of `webui.jobs`, so a reload and another tab show it too.
-- **Tables**: `keptTable` ("Kept tables" below) holds them; `drawTable` draws the shown one and `saveCsv` marks it as saved.
+- **Tables**: `keptTable` ("Kept tables" below) holds them; `drawTable` draws the shown one, and announces it
+  when the user asked for it; `saveCsv` marks it as saved.
 - **Percent**: `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
 
 ### Kept tables

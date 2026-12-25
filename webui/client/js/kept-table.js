@@ -7,8 +7,8 @@
 
   var webui = window.webui;
 
-  // options: jobKind; path, whose "/<job id>" answers a table; isShown() of the screen; draw(reply) after another
-  // table took the place of the shown one; onChange() after each reading.
+  // options: jobKind; path, whose "/<job id>" answers a table; isShown() of the screen; draw(reply, isAskedByUser) after
+  // another table took the place of the shown one; onChange() after each reading.
   function create(options) {
     var tables = [];          // newest first: {jobId, reply, isSaved}; the job id is 0 after a restart
     var shown = null;         // one of tables
@@ -24,10 +24,10 @@
       });
     }
 
-    function show(table) {
+    function show(table, isAskedByUser) {
       shown = table;
       problem = '';
-      options.draw(table.reply);
+      options.draw(table.reply, isAskedByUser);
     }
 
     function readJob(job, tablePos, isAskedByUser) {
@@ -37,7 +37,7 @@
         if (run === serverRun) {
           var table = { jobId: job.id, reply: reply, isSaved: false };
           tables.splice(tablePos, 0, table);
-          show(table);
+          show(table, isAskedByUser);
         }
       }, function (error) {
         if (run !== serverRun) {
@@ -87,7 +87,7 @@
       if (before && before.job) {
         readJob(before.job, tables.indexOf(shown) + 1, true);
       } else {
-        show(before ? before.table : tables[0]);
+        show(before ? before.table : tables[0], true);
         options.onChange();
       }
     }

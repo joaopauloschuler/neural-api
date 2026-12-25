@@ -378,7 +378,7 @@
     return element;
   }
 
-  function drawTable(reply) {
+  function drawTable(reply, isAskedByUser) {
     var body = byId('sort-texts-rows');
     var unsureCount = reply.rows.filter(isUnsure).length;
     byId('sort-texts-result-detail').textContent = [
@@ -392,6 +392,10 @@
     body.closest('.classifiers-table-box').scrollTop = 0;
     unsureBox.checked = false;
     filterRows();
+    if (isAskedByUser) {
+      webui.announce((keptTable.isNewestShown() ? 'Newest table: ' : 'Table from before: ') +
+        byId('sort-texts-result-detail').textContent + '.');
+    }
   }
 
   function filterRows() {
