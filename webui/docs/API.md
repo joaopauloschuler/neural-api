@@ -819,6 +819,7 @@ The server returns `null` for a measurement it lacks.
 | Failed before the reply started (load failure) | 500 with the job's sentence |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
+| The client keeps the connection open but takes no data for 30 s | The same, and the server closes the connection: the stream ends without an error frame and without `[DONE]` |
 | Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
 
 A non-streamed reply notices a closed connection only when it is finished.
