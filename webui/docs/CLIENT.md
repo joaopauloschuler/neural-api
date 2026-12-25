@@ -1672,6 +1672,9 @@ stores search, Downloaded only and sort order in the current history entry.
 Back restores the filters and row. For a saved or linked dataset, `showRows()`
 adjusts filters that hide the row and focuses it after the dialog closes.
 A missing row sends focus to the heading. A failed list request offers **Try again**.
+A Text or Chat catalogue row with `partial_bytes` and no job shows **Continue
+download** with the bytes already on the server, and **Delete partial files**,
+which asks first and leaves the row under Available.
 
 Add a dataset opens a dialog for a server path, a client folder or a
 public Hugging Face repository. Server folders stay in place. The client

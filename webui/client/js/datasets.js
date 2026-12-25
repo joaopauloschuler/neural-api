@@ -146,7 +146,7 @@
   function perform(button, request) {
     showError('');
     webui.setDisabledReason(button, 'pending', true);
-    request.catch(failed).then(refresh).finally(function () {
+    return request.catch(failed).then(refresh).finally(function () {
       webui.setDisabledReason(button, 'pending', null);
     });
   }
@@ -161,6 +161,23 @@
           }
           webui.announce('Dataset ' + classifiers.quoted(entry.name) + (entry.external ? ' removed.' : ' deleted.'));
         }));
+      }
+    });
+  }
+
+  function removePartial(entry, button, download, path) {
+    webui.confirm({
+      title: 'Delete partial files?',
+      text: 'Delete the partial files of ' + classifiers.quoted(entry.name) + '? The next download starts from the beginning.'
+    }).then(function (accepted) {
+      if (accepted && button.isConnected && !button.hidden && !button.disabled && !screen.hidden) {
+        perform(button, webui.api.del(path).then(function () {
+          webui.announce('Partial files of ' + classifiers.quoted(entry.name) + ' deleted.');
+        })).then(function () {
+          if (button.hidden && !screen.hidden) {
+            download.focus();
+          }
+        });
       }
     });
   }
@@ -550,8 +567,9 @@
     var download = webui.field(row, 'download');
     var cancel = webui.field(row, 'cancel');
     var deleteButton = webui.field(row, 'delete');
+    var deletePartial = webui.field(row, 'delete-partial');
     webui.field(row, 'view').hidden = true;
-    link.hidden = download.hidden = cancel.hidden = deleteButton.hidden = true;
+    link.hidden = download.hidden = cancel.hidden = deleteButton.hidden = deletePartial.hidden = true;
     hub.hidden = !entry.repo;
     if (entry.repo) {
       hub.textContent = entry.repo + ' on Hugging Face ↗';
@@ -596,6 +614,11 @@
         cancel.onclick = function () { perform(cancel, webui.jobs.cancel(entry.job_id)); };
       } else {
         download.hidden = false;
+        deletePartial.hidden = !entry.partial_bytes;
+        download.textContent = entry.partial_bytes ?
+          'Continue download (' + webui.formatBytesOf(entry.partial_bytes, entry.download_bytes) + ')' : 'Download';
+        deletePartial.setAttribute('aria-label', 'Delete partial files of ' + entry.name);
+        deletePartial.onclick = function () { removePartial(entry, deletePartial, download, path); };
         download.onclick = function () {
           perform(download, webui.api.post(path + '/download').then(function (reply) {
             watchDatasetJob(reply.job.id);

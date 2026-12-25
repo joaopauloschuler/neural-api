@@ -170,6 +170,8 @@ type
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
     InspectGate, DownloadGate: TEvent;
+    // Drops the connection there instead.
+    IsCutFileDropped: boolean;
     // Holds the second half of cut.bin, the file with an ETag.
     CutGate: TEvent;
     // 'Range|If-Range' of each GET of cut.bin; read it while none runs.
@@ -594,6 +596,14 @@ const
   csFakeRevision = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
   csFakeOtherRevision = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';
   csFakeForeignLink = 'https://evil.example/x.jpg';
+  // The test entry of the dataset catalogue: a plain file, then cut.bin's bytes.
+  csFakeCorpusFolder = '/__url/huggingface.co/datasets/hubdata/cut/resolve/' +
+    csFakeRevision + '/data/';
+  csFakeCorpusPlainPath = csFakeCorpusFolder + 'train-00000-of-00001.parquet';
+  csFakeCorpusCutPath = csFakeCorpusFolder + 'test-00000-of-00001.parquet';
+  csFakeCorpusEntry: TWebUIDatasetEntry = (Id: 'cut-corpus'; Name: 'Cut corpus';
+    Kind: 'text'; Repo: 'hubdata/cut'; Revision: csFakeRevision; FilePath: 'data/';
+    TrainingShards: 1; HasTestShard: true; DownloadBytes: 5 + csFakeHubCutBytes);
 
 // A W x H JPEG of one colour: red for an even Category, else blue.
 function SampleJpeg(W, H, Category: integer): string;
@@ -1002,6 +1012,11 @@ begin
   AResponse.ContentStream := TStringStream.Create(Copy(Body, 1, csHalfBytes));
   AResponse.ContentLength := csFakeHubCutBytes;
   AResponse.SendContent;
+  if IsCutFileDropped then
+  begin
+    fpShutdown(TStreamableResponse(AResponse).Connection.Socket.Handle, 2);
+    exit;
+  end;
   CutGate.WaitFor(10000);
   try
     TStreamableResponse(AResponse).Connection.Socket.WriteBuffer(Body[csHalfBytes + 1],
@@ -1055,7 +1070,7 @@ begin
   end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
-  if ARequest.URI = csFakeHubCutPath then
+  if (ARequest.URI = csFakeHubCutPath) or (ARequest.URI = csFakeCorpusCutPath) then
   begin
     SendCutFile(ARequest, AResponse);
     exit;
@@ -24975,6 +24990,122 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A field of the test corpus in the catalogue reply; -1 when absent.
+    function CorpusBytes(AServer: TGenerateTestServer; const Field: string): int64;
+    var
+      ListReply: TJSONObject;
+      Node: TJSONEnum;
+    begin
+      Result := -1;
+      ListReply := ParseJSONObject(AServer.Call('GET', '/api/dataset-catalogue', ''));
+      if ListReply = nil then exit;
+      for Node in ListReply.Arrays['entries'] do
+        if TJSONObject(Node.Value).Get('id', '') = csFakeCorpusEntry.Id then
+          Result := TJSONObject(Node.Value).Get(Field, int64(-1));
+      ListReply.Free;
+    end;
+
+    // Interrupted downloads of a catalogue corpus: continue, cancel, delete.
+    procedure CorpusResumeChecks();
+    const
+      csDownload = '/api/dataset-catalogue/cut-corpus/download';
+      csHalfBytes = csFakeHubCutBytes div 2;
+    var
+      Root, Installed, Partial, Stale, PartFile, Bytes: string;
+      OtherServer: TGenerateTestServer;
+      IsRight: boolean;
+      BytesDone: int64;
+    begin
+      Root := TempRoot + PathDelim + 'corpora' + PathDelim;
+      Installed := Root + csFakeCorpusEntry.Id;
+      Partial := Installed + '.' + csFakeRevision + '.partial';
+      PartFile := Partial + PathDelim + 'test-00000-of-00001.parquet.part';
+      Check(not DirectoryExists(Installed + '.old.partial') and
+        not DirectoryExists(Installed + '.partial'),
+        'hub datasets: the start removes partial folders of another revision');
+
+      // A cut transfer, then the rest.
+      FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, 'plain');
+      FakeHub.IsCutFileDropped := true;
+      JobId := Server.Submit(csDownload, '{}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        FileExists(PartFile) and (FileByteCount(PartFile) = csHalfBytes) and
+        (CorpusBytes(Server, 'partial_bytes') = 5 + csHalfBytes) and
+        (CorpusBytes(Server, 'stored_bytes') = -1),
+        'hub datasets: a cut corpus download keeps its files');
+      FakeHub.IsCutFileDropped := false;
+      FakeHub.CutRanges.Clear;
+      JobId := Server.Submit(csDownload, '{}');
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 10000);
+      Bytes := '';
+      if IsRight then
+        Bytes := ReadFileBytes(Installed + PathDelim + 'train-00000-of-00001.parquet') +
+          ReadFileBytes(Installed + PathDelim + 'test-00000-of-00001.parquet');
+      Check(IsRight and (Trim(FakeHub.CutRanges.Text) = Format('bytes=%d-|"v1"',
+        [csHalfBytes])) and (FakeHub.ServedCount(csFakeCorpusPlainPath) = 1) and
+        (Bytes = 'plain' + FakeHubCutBody()) and not DirectoryExists(Partial) and
+        (CorpusBytes(Server, 'partial_bytes') = -1) and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: the next corpus download asks for the rest only and' +
+        ' publishes the same bytes: ' + Trim(FakeHub.CutRanges.Text));
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      Check((Server.Code = 200) and not DirectoryExists(Installed),
+        'hub datasets: DELETE removes the installed corpus');
+
+      // A cancel inside the second file, then a new start of the server.
+      FakeHub.CutGate.ResetEvent;
+      JobId := Server.Submit(csDownload, '{}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(10);
+        BytesDone := 0;
+        Server.WaitJob(JobId, 'running', 100);
+        if Server.JobObject <> nil then
+          BytesDone := Server.JobObject.Get('bytes_done', int64(0));
+      until (BytesDone > 5) or (GetTickCount64() - StartTick > 5000);
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      IsRight := Server.Code = 409;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      FakeHub.CutGate.SetEvent;
+      IsRight := IsRight and Server.WaitJob(JobId, 'cancelled', 10000);
+      Stale := Root + 'tiny-stories.old.partial';
+      ForceDirectories(Stale);
+      OtherServer := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      try
+        OtherServer.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(
+          TempRoot, HubURL, [csFakeCorpusEntry]));
+        OtherServer.Start('image');
+        Check(IsRight and (CorpusBytes(OtherServer, 'partial_bytes') > 5) and
+          not DirectoryExists(Stale), 'hub datasets: a cancelled corpus download' +
+          ' is still there after a new start');
+      finally
+        OtherServer.Free;
+      end;
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      Check((Server.Code = 200) and not DirectoryExists(Partial) and
+        (CorpusBytes(Server, 'partial_bytes') = -1),
+        'hub datasets: DELETE removes the partial files of a corpus');
+
+      // Finished files with a wrong size: too few bytes, too many, an empty one.
+      IsRight := true;
+      for Bytes in TStringArray.Create('cut', 'plain and more') do
+      begin
+        FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, Bytes);
+        JobId := Server.Submit(csDownload, '{}');
+        IsRight := (JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+          (Pos('did not match the dataset', Server.JobObject.Get('error', '')) > 0)
+          and not DirectoryExists(Partial) and IsRight;
+      end;
+      FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, 'plain');
+      ForceDirectories(Partial);
+      WriteTextFile(Partial + PathDelim + 'train-00000-of-00001.parquet', '');
+      JobId := Server.Submit(csDownload, '{}');
+      Check(IsRight and (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: corpus files of the wrong size are deleted and the next' +
+        ' download works');
+    end;
+
     // The dataset id the last job named, '' when none.
     function JobDatasetId(): string;
     begin
@@ -25006,8 +25137,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       HubFeature := TWebUIHubDatasetsFeature.Create(Store, HubURL);
       HubFeature.TestPictureWorkers := 4;
       Server.Handler.AddFeature(HubFeature);
-      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
+      // A folder of another revision, and one without a revision in its name.
+      ForceDirectories(TempRoot + '/corpora/cut-corpus.old.partial');
+      ForceDirectories(TempRoot + '/corpora/cut-corpus.partial');
+      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot,
+        HubURL, [csFakeCorpusEntry]));
       Server.Start('image');
+      CorpusResumeChecks();
 
       LookUp('hubdata/corpora', '', '/api/dataset-hub/look-up');
       Check((Facts <> nil) and (Facts.Get('config', '') = 'talk')

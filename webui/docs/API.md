@@ -2996,6 +2996,8 @@ image datasets through `GET /api/datasets`, including uploads and subsets.
 
 Text and chat entries also have a pinned Hub `revision`, `download_bytes`,
 `job_id` (zero when idle), and `stored_bytes` only when on the server.
+`partial_bytes` appears only when the dataset is not on the server and the
+next download can reuse that many bytes.
 The server keeps the original ZIP, Parquet or JSONL files under
 `<data>/corpora/<id>/`. The two SmolTalk entries include train and test
 files. SmolTalk uses the all configuration. The server does no extraction
@@ -3005,12 +3007,18 @@ or tokenization.
   `now_ms`. The server reuses a queued or running download for that id.
   The download lane runs a `dataset_download` job. Cancel through
   `POST /api/jobs/<job_id>/cancel`. The server checks the total size before
-  renaming the partial folder. It discards partial downloads on cancellation,
-  failure and restart. Success returns `result.catalogue_id` in the job.
-- `DELETE /api/dataset-catalogue/<id>` removes the folder and returns
+  renaming the partial folder `<data>/corpora/<id>.<revision>.partial/`. That
+  folder stays after a cancellation, a failure or a restart. The next download
+  keeps its finished files and continues the unfinished one when Hugging Face
+  allows it. When the sizes do not match the catalogue, the job fails and
+  deletes the folder. At start the server deletes partial folders of other
+  revisions and of installed datasets. Success returns `result.catalogue_id`
+  in the job.
+- `DELETE /api/dataset-catalogue/<id>` removes the dataset folder and the
+  partial folder and returns
   `deleted: true` and `now_ms`. The server refuses deletion during download
-  and download of an installed entry with HTTP 409. Both routes accept only
-  catalogue text and chat ids.
+  and download of an installed entry with HTTP 409. A linked folder answers
+  409 `dataset_linked`. Both routes accept only catalogue text and chat ids.
 
 ### Image classification datasets
 

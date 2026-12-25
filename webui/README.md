@@ -141,7 +141,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   For text and chat, check the download size before starting.
   The server keeps catalogue files in `<data>/corpora/<id>/` and custom
   Text and Chat imports under `<data>/imported-datasets/`. You can cancel
-  downloads or delete saved datasets. WebUI does not train language models.
+  downloads or delete saved datasets. **Continue download** goes on with an
+  interrupted Text or Chat catalogue download. WebUI does not train language models.
 - **Models** lists models by task. Open a model to see its details and
   available actions. **Free up space…** deletes the files of several
   downloaded models at once. **Add a chat model** accepts a folder on the server,

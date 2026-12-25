@@ -1893,8 +1893,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] Dataset downloads do not resume: their job deletes its `.partial`
+- [ ] Image dataset downloads do not resume: their job deletes its `.partial`
       folder at each start and fetches every picture again.
+- [ ] Datasets: a refresh of the list takes the keyboard focus off a row's
+      button, because `makeRow` hides every button before it shows the right
+      ones (`webui/client/js/datasets.js`).
 - [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
       may hold `<file>.part.info` open at the moment
       `THubFetcher.ForgetPartVersion` deletes it (the server sent the whole

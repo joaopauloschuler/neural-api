@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 *)
 
 {$mode objfpc}{$H+}
+{$WARN SYMBOL_PLATFORM OFF}
 
 interface
 
@@ -27,12 +28,22 @@ uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver, uwebuihttp, uwebuijobs;
 
 type
+  TWebUIDatasetEntry = record
+    Id, Name, Kind, Repo, Revision, FilePath: string;
+    TrainingShards: integer;
+    HasTestShard: boolean;
+    DownloadBytes: int64;
+  end;
+  TWebUIDatasetEntries = array of TWebUIDatasetEntry;
+
   TWebUIDatasetCatalogueFeature = class(TWebUIFeature)
   private
     FRoot, FTestEndpoint, FImports: string;
+    FEntries: TWebUIDatasetEntries;
     FSlots: TWebUIBodySlots;
     FLock: TCriticalSection;
     FDownloadJobs: TWebUIHeldJobs;
+    procedure DeleteStalePartialFolders();
     procedure HandleHub(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleList(ARequest: TFPHTTPConnectionRequest;
@@ -40,7 +51,9 @@ type
     procedure HandleChange(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(const DataDir, TestEndpoint: string);
+    // TestEntries join the built-in catalogue (selftest).
+    constructor Create(const DataDir, TestEndpoint: string;
+      const TestEntries: TWebUIDatasetEntries = nil);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
   end;
@@ -51,18 +64,10 @@ uses
   neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets,
   uwebuidatasets, uwebuiaddedmodels, uwebuidatasetimports;
 
-type
-  TDatasetEntry = record
-    Id, Name, Kind, Repo, Revision, FilePath: string;
-    TrainingShards: integer;
-    HasTestShard: boolean;
-    DownloadBytes: int64;
-  end;
-
 const
   csCataloguePath = '/api/dataset-catalogue';
   // Paths and sizes from the Hub dataset API at each pinned revision.
-  Entries: array[0..9] of TDatasetEntry = (
+  Entries: array[0..9] of TWebUIDatasetEntry = (
     (Id: 'cifar10'; Name: 'CIFAR-10'; Kind: 'image';
      Repo: 'uoft-cs/cifar10'; Revision: '';
      FilePath: '';
@@ -105,27 +110,40 @@ const
      TrainingShards: 0; HasTestShard: false; DownloadBytes: 4581983383));
 
 type
+  // The bytes on disk cannot become the dataset, so they are not worth keeping.
+  EDownloadMismatch = class(Exception);
+
   TCorpusDownloadJob = class(TWebUIJob)
   private
-    FEntry: TDatasetEntry;
-    FFolder, FTestEndpoint: string;
+    FEntry: TWebUIDatasetEntry;
+    FFolder, FStage, FTestEndpoint: string;
     FFiles: TWebUIHubFileArray;
     FConfig: string;
     FCompletedBytes: int64;
+    FReusedBytes: int64; // of earlier jobs, without the current file's resumed part
+    FResumedBytes: int64; // of the current file
     procedure Progress(Sender: TObject; const Data: THubFetchProgress;
       var Cancel: boolean);
   protected
     procedure Execute(); override;
   public
-    constructor Create(const Entry: TDatasetEntry; const Folder, TestEndpoint: string);
+    constructor Create(const Entry: TWebUIDatasetEntry;
+      const Folder, Stage, TestEndpoint: string);
   end;
 
-constructor TCorpusDownloadJob.Create(const Entry: TDatasetEntry;
-  const Folder, TestEndpoint: string);
+function MismatchError(): EDownloadMismatch;
+begin
+  Result := EDownloadMismatch.Create('The downloaded files did not match the' +
+    ' dataset, so they were deleted. Download it again.');
+end;
+
+constructor TCorpusDownloadJob.Create(const Entry: TWebUIDatasetEntry;
+  const Folder, Stage, TestEndpoint: string);
 begin
   inherited Create(csWebUIDatasetDownloadJobKind, 'Download ' + Entry.Name, wjlDownload);
   FEntry := Entry;
   FFolder := Folder;
+  FStage := Stage;
   FTestEndpoint := TestEndpoint;
 end;
 
@@ -137,12 +155,14 @@ begin
   Cancel := CancelRequested;
   Received := FCompletedBytes + Data.FileBytesReceived;
   if Received > FEntry.DownloadBytes then
-    raise Exception.Create('Hugging Face sent more bytes than the dataset size.');
-  ReportTransfer(Received, FEntry.DownloadBytes, Received);
+    raise MismatchError();
+  FResumedBytes := Data.FileBytesResumed;
+  ReportTransfer(Received, FEntry.DownloadBytes,
+    Received - FReusedBytes - FResumedBytes);
   ReportProgress(Received / FEntry.DownloadBytes, 0, 0, Data.FileName);
 end;
 
-function DatasetFile(const Entry: TDatasetEntry; Index: integer): string;
+function DatasetFile(const Entry: TWebUIDatasetEntry; Index: integer): string;
 begin
   Result := Entry.FilePath;
   if Entry.TrainingShards = 0 then exit;
@@ -152,11 +172,41 @@ begin
     [Index, Entry.TrainingShards]);
 end;
 
+function DatasetFileCount(const Entry: TWebUIDatasetEntry): integer;
+begin
+  Result := Entry.TrainingShards;
+  if (Result = 0) or Entry.HasTestShard then Inc(Result);
+end;
+
+// The revision keeps files of two catalogue versions apart.
+function PartialFolder(const Root: string; const Entry: TWebUIDatasetEntry): string;
+begin
+  Result := Root + PathDelim + Entry.Id + '.' + Entry.Revision + '.partial';
+end;
+
+// The bytes in Stage that the next download of Entry does not fetch again.
+function PartialBytes(const Entry: TWebUIDatasetEntry; const Stage: string): int64;
+var
+  FilePos: integer;
+  FileBytes: int64;
+  LocalPath: string;
+begin
+  Result := 0;
+  for FilePos := 0 to DatasetFileCount(Entry) - 1 do
+  begin
+    LocalPath := Stage + PathDelim + ExtractFileName(DatasetFile(Entry, FilePos));
+    FileBytes := HubLocalFileSize(LocalPath);
+    if FileBytes <= 0 then FileBytes := HubPartFileSize(LocalPath);
+    Inc(Result, FileBytes);
+  end;
+end;
+
 procedure TCorpusDownloadJob.Execute();
 var
   Fetcher: THubFetcher;
-  Stage, RepoPath, URL, LocalPath: string;
-  FreeBytes, FileBytes: int64;
+  RepoPath, URL, LocalPath: string;
+  FreeBytes, FileBytes, KeptBytes: int64;
+  IsStageKept: boolean;
   FilePos, FileCount: integer;
   Item: TJSONObject;
 
@@ -168,7 +218,7 @@ var
       ' failed (HTTP ' + IntToStr(Error.Status) + '): ', '', []);
     Detail := StringReplace(Detail, 'neuralhfhub: GET ' + URL, 'The transfer', []);
     Detail := StringReplace(Detail, 'neuralhfhub: ', '', []);
-    Detail := StringReplace(Detail, Stage + PathDelim, '', [rfReplaceAll]);
+    Detail := StringReplace(Detail, FStage + PathDelim, '', [rfReplaceAll]);
     LowerDetail := LowerCase(Detail);
     // Redirects may contain signed URLs.
     if (Pos('://', Detail) > 0) or (Pos('?', Detail) > 0) or
@@ -204,23 +254,28 @@ var
   end;
 
 begin
-  Stage := FFolder + '.partial';
-  if IsSymbolicLink(ExtractFileDir(FFolder)) or not RemoveFolderTree(Stage) then
+  if IsSymbolicLink(ExtractFileDir(FFolder)) or
+    ((FFiles <> nil) and not RemoveFolderTree(FStage)) or
+    IsSymbolicLink(FStage) then
     raise Exception.Create('Cannot prepare the dataset folder.');
+  KeptBytes := 0;
+  if FFiles = nil then KeptBytes := PartialBytes(FEntry, FStage);
+  if KeptBytes > FEntry.DownloadBytes then
+  begin
+    RemoveFolderTree(FStage);
+    raise MismatchError();
+  end;
   FreeBytes := FreeDiskBytes(ExtractFileDir(FFolder));
-  if (FreeBytes >= 0) and (FreeBytes < FEntry.DownloadBytes) then
+  if (FreeBytes >= 0) and (FreeBytes < FEntry.DownloadBytes - KeptBytes) then
     raise Exception.Create('There is too little disk space for ' + FEntry.Name + '.');
+  IsStageKept := FFiles = nil;
   Fetcher := THubFetcher.Create;
   try
     if FTestEndpoint <> '' then Fetcher.Endpoint := FTestEndpoint;
     Fetcher.OnProgress := @Progress;
     SetCancelTarget(@Fetcher.Cancel);
     FileCount := Length(FFiles);
-    if FileCount = 0 then
-    begin
-      FileCount := FEntry.TrainingShards;
-      if (FileCount = 0) or FEntry.HasTestShard then Inc(FileCount);
-    end;
+    if FileCount = 0 then FileCount := DatasetFileCount(FEntry);
     for FilePos := 0 to FileCount - 1 do
     begin
       CheckCancelled();
@@ -229,12 +284,20 @@ begin
       URL := HubDefaultEndpoint + '/datasets/' + FEntry.Repo + '/resolve/' +
         FEntry.Revision + '/' + RepoPath;
       if FTestEndpoint <> '' then URL := TestHubURL(FTestEndpoint, URL);
-      if FFiles <> nil then LocalPath := Stage + PathDelim +
+      if FFiles <> nil then LocalPath := FStage + PathDelim +
         Format('%.6d', [FilePos]) + LowerCase(ExtractFileExt(RepoPath))
-      else LocalPath := Stage + PathDelim + ExtractFileName(RepoPath);
+      else LocalPath := FStage + PathDelim + ExtractFileName(RepoPath);
+      FileBytes := HubLocalFileSize(LocalPath);
+      if FileBytes = 0 then DeleteFile(LocalPath)
+      else if FileBytes > 0 then Inc(FReusedBytes, FileBytes);
       try
         Fetcher.FetchURLToPath(URL, RepoPath, LocalPath);
       except
+        on EDownloadMismatch do
+        begin
+          IsStageKept := false;
+          raise;
+        end;
         on E: EHubCancelled do raise EWebUIJobCancelled.Create('cancelled');
         on E: EHubError do raise Exception.CreateFmt('Could not download %s from %s. %s',
           [RepoPath, FEntry.Repo, DownloadFailureReason(E)]);
@@ -244,10 +307,16 @@ begin
       if (FFiles <> nil) and (FileBytes <> FFiles[FilePos].SizeBytes) then
         raise Exception.Create('Unexpected size for ' + RepoPath);
       Inc(FCompletedBytes, FileBytes);
+      Inc(FReusedBytes, FResumedBytes);
+      // A stop right after the last rename leaves the part's info file.
+      HubDeletePartFiles(LocalPath);
     end;
     CheckCancelled();
     if FCompletedBytes <> FEntry.DownloadBytes then
-      raise Exception.Create('The download size differs from the catalogue.');
+    begin
+      IsStageKept := false;
+      raise MismatchError();
+    end;
     EndCancel();
     if FFiles <> nil then
     begin
@@ -258,39 +327,63 @@ begin
         Item.Add('config', FConfig);
         Item.Add('file_count', FileCount);
         Item.Add('stored_bytes', FCompletedBytes);
-        PublishDatasetImport(ExtractFileDir(FFolder), Stage, Item);
+        PublishDatasetImport(ExtractFileDir(FFolder), FStage, Item);
         SetResultValue('import_id', Item.Find('id').Clone);
       finally
         Item.Free;
       end;
       exit;
     end;
-    if not RenameFile(Stage, FFolder) then
+    if not RenameFile(FStage, FFolder) then
       raise Exception.Create('Cannot save ' + FEntry.Name + ' in ' + FFolder);
     SetResultValue('catalogue_id', TJSONString.Create(FEntry.Id));
   finally
     ClearCancelTarget();
     Fetcher.Free;
-    if not IsSymbolicLink(ExtractFileDir(FFolder)) then RemoveFolderTree(Stage);
+    // Without usable bytes there is nothing to continue.
+    if not IsSymbolicLink(ExtractFileDir(FFolder)) and
+      not (IsStageKept and (PartialBytes(FEntry, FStage) > 0)) then
+      RemoveFolderTree(FStage);
   end;
 end;
 
-constructor TWebUIDatasetCatalogueFeature.Create(const DataDir, TestEndpoint: string);
+constructor TWebUIDatasetCatalogueFeature.Create(const DataDir, TestEndpoint: string;
+  const TestEntries: TWebUIDatasetEntries);
 var
   Index: integer;
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FRoot := IncludeTrailingPathDelimiter(ExpandFileName(DataDir)) + 'corpora';
+  SetLength(FEntries, Length(Entries));
+  for Index := 0 to High(Entries) do FEntries[Index] := Entries[Index];
+  FEntries := Concat(FEntries, TestEntries);
   FTestEndpoint := TestEndpoint;
   FImports := DatasetImportsRoot(DataDir);
   FSlots := TWebUIBodySlots.Create(csWebUIMaxHubLookUps);
   if not IsSymbolicLink(FImports) then RemoveFolderTree(FImports + PathDelim + 'hub.partial');
   FDownloadJobs := TWebUIHeldJobs.Create;
-  if not IsSymbolicLink(FRoot) then
-    for Index := 0 to High(Entries) do
-      if Entries[Index].Kind <> 'image' then
-        RemoveFolderTree(FRoot + PathDelim + Entries[Index].Id + '.partial');
+  if not IsSymbolicLink(FRoot) then DeleteStalePartialFolders();
+end;
+
+// Keeps only what a download of a catalogue entry can still continue.
+procedure TWebUIDatasetCatalogueFeature.DeleteStalePartialFolders();
+var
+  Info: TSearchRec;
+  Entry: TWebUIDatasetEntry;
+  Path: string;
+  IsKept: boolean;
+begin
+  if FindFirst(FRoot + PathDelim + '*.partial', faAnyFile or faSymLink, Info) = 0 then
+    repeat
+      Path := FRoot + PathDelim + Info.Name;
+      IsKept := false;
+      for Entry in FEntries do
+        if (Entry.Kind <> 'image') and (Path = PartialFolder(FRoot, Entry)) then
+          IsKept := not DirectoryExists(FRoot + PathDelim + Entry.Id);
+      if not IsKept then RemoveFolderTree(Path);
+    until FindNext(Info) <> 0;
+  FindClose(Info);
 end;
 
 destructor TWebUIDatasetCatalogueFeature.Destroy;
@@ -316,16 +409,17 @@ var
   Item: TJSONObject;
   Job: TWebUIJob;
   Index: integer;
-  Folder: string;
-  Entry: TDatasetEntry;
+  Folder, Stage: string;
+  KeptBytes: int64;
+  Entry: TWebUIDatasetEntry;
 begin
   Items := TJSONArray.Create;
   FLock.Enter;
   try
     FDownloadJobs.ReleaseFinished(nil);
-    for Index := 0 to High(Entries) do
+    for Index := 0 to High(FEntries) do
     begin
-      Entry := Entries[Index];
+      Entry := FEntries[Index];
       Item := TJSONObject.Create(['id', Entry.Id, 'name', Entry.Name,
         'kind', Entry.Kind, 'repo', Entry.Repo]);
       Items.Add(Item);
@@ -335,8 +429,14 @@ begin
       Item.Add('download_bytes', Entry.DownloadBytes);
       Job := FDownloadJobs.Active(Entry.Id, false);
       if Job = nil then Item.Add('job_id', 0) else Item.Add('job_id', Job.Id);
-      if not IsSymbolicLink(FRoot) and not IsSymbolicLink(Folder) and
-        DirectoryExists(Folder) then Item.Add('stored_bytes', FolderByteCount(Folder));
+      if IsSymbolicLink(FRoot) or IsSymbolicLink(Folder) then continue;
+      Stage := PartialFolder(FRoot, Entry);
+      if DirectoryExists(Folder) then Item.Add('stored_bytes', FolderByteCount(Folder))
+      else if DirectoryExists(Stage) and not IsSymbolicLink(Stage) then
+      begin
+        KeptBytes := PartialBytes(Entry, Stage);
+        if KeptBytes > 0 then Item.Add('partial_bytes', KeptBytes);
+      end;
     end;
   finally
     FLock.Leave;
@@ -349,33 +449,34 @@ procedure TWebUIDatasetCatalogueFeature.HandleChange(ARequest: TFPHTTPConnection
 var
   Index: integer;
   Job: TWebUIJob;
-  Folder, Suffix: string;
+  Folder, Stage, Suffix: string;
   Snapshot: TJSONObject;
 begin
   if ARequest.Method = 'POST' then Suffix := '/download' else Suffix := '';
-  Index := High(Entries);
-  while (Index >= 0) and (Entries[Index].Id + Suffix <> PathRest) do Dec(Index);
-  if (Index < 0) or (Entries[Index].Kind = 'image') then
+  Index := High(FEntries);
+  while (Index >= 0) and (FEntries[Index].Id + Suffix <> PathRest) do Dec(Index);
+  if (Index < 0) or (FEntries[Index].Kind = 'image') then
   begin
     SendError(AResponse, 404, 'No such text or chat dataset.', 'dataset_unknown');
     exit;
   end;
-  Folder := FRoot + PathDelim + Entries[Index].Id;
+  Folder := FRoot + PathDelim + FEntries[Index].Id;
+  Stage := PartialFolder(FRoot, FEntries[Index]);
   FLock.Enter;
   try
-    if IsSymbolicLink(FRoot) or IsSymbolicLink(Folder) then
+    if IsSymbolicLink(FRoot) or IsSymbolicLink(Folder) or IsSymbolicLink(Stage) then
     begin
       SendError(AResponse, 409, 'The dataset folder is a link.', 'dataset_linked');
       exit;
     end;
     FDownloadJobs.ReleaseFinished(nil);
-    Job := FDownloadJobs.Active(Entries[Index].Id, false);
+    Job := FDownloadJobs.Active(FEntries[Index].Id, false);
     if ARequest.Method = 'DELETE' then
     begin
       if Job <> nil then SendError(AResponse, 409,
         'Cancel the download before deleting this dataset.', 'dataset_busy')
-      else if not RemoveFolderTree(Folder) then SendError(AResponse, 500,
-        'Cannot delete the dataset folder.', 'dataset_delete_failed')
+      else if not RemoveFolderTree(Folder) or not RemoveFolderTree(Stage) then
+        SendError(AResponse, 500, 'Cannot delete the dataset folder.', 'dataset_delete_failed')
       else SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
       exit;
     end;
@@ -386,9 +487,9 @@ begin
         SendError(AResponse, 409, 'This dataset is on the server.', 'dataset_present');
         exit;
       end;
-      Job := Handler.JobSystem.SubmitHeld(TCorpusDownloadJob.Create(Entries[Index],
-        Folder, FTestEndpoint));
-      FDownloadJobs.Add(Entries[Index].Id, Job);
+      Job := Handler.JobSystem.SubmitHeld(TCorpusDownloadJob.Create(FEntries[Index],
+        Folder, Stage, FTestEndpoint));
+      FDownloadJobs.Add(FEntries[Index].Id, Job);
     end;
     Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(Job.Id);
   finally
@@ -403,7 +504,7 @@ procedure TWebUIDatasetCatalogueFeature.HandleHub(ARequest: TFPHTTPConnectionReq
 var
   Request, Facts, Snapshot: TJSONObject;
   Files: TWebUIHubFileArray;
-  Entry: TDatasetEntry;
+  Entry: TWebUIDatasetEntry;
   Job: TCorpusDownloadJob;
   Index, JobId: integer;
 begin
@@ -434,20 +535,20 @@ begin
     finally
       FSlots.Leave;
     end;
-    Entry := Default(TDatasetEntry);
+    Entry := Default(TWebUIDatasetEntry);
     Entry.Repo := Facts.Get('repo', '');
     Entry.Revision := Facts.Get('revision', '');
     Entry.DownloadBytes := Facts.Get('download_bytes', int64(0));
     if PathRest = 'look-up' then
     begin
-      for Index := 0 to High(Entries) do
-        if SameText(Entries[Index].Repo, Entry.Repo) then
+      for Index := 0 to High(FEntries) do
+        if SameText(FEntries[Index].Repo, Entry.Repo) then
         begin
-          if (Entries[Index].Kind = 'image') or
-            ((Entry.Revision = Entries[Index].Revision) and
-             (Entry.DownloadBytes = Entries[Index].DownloadBytes)) then
-            Facts.Add('catalogue_id', Entries[Index].Id);
-          if Facts.Get('kind', '') = '' then Facts.Strings['kind'] := Entries[Index].Kind;
+          if (FEntries[Index].Kind = 'image') or
+            ((Entry.Revision = FEntries[Index].Revision) and
+             (Entry.DownloadBytes = FEntries[Index].DownloadBytes)) then
+            Facts.Add('catalogue_id', FEntries[Index].Id);
+          if Facts.Get('kind', '') = '' then Facts.Strings['kind'] := FEntries[Index].Kind;
           break;
         end;
       SendJSONWithTime(AResponse, 200, 'dataset', Facts.Clone);
@@ -477,7 +578,8 @@ begin
       SendError(AResponse, 409, 'Cannot create the dataset folder.', 'dataset_folder');
       exit;
     end;
-    Job := TCorpusDownloadJob.Create(Entry, FImports + PathDelim + 'hub', FTestEndpoint);
+    Job := TCorpusDownloadJob.Create(Entry, FImports + PathDelim + 'hub',
+      FImports + PathDelim + 'hub.partial', FTestEndpoint);
     Job.FFiles := Files;
     Job.FConfig := Facts.Get('config', '');
     JobId := Handler.JobSystem.Submit(Job);
