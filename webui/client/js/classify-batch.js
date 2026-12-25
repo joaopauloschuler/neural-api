@@ -3,7 +3,8 @@
  * takes the place of the single picture's layout, and the run that reads, uploads and classifies the
  * pictures one after another with POST /api/classify. A sample of a dataset's held-out pictures (View
  * pictures) is compared with the dataset's classes. A thumbnail in a Done row opens a dialog with the
- * larger picture and its classes. See docs/CLIENT.md "Classifiers".
+ * larger picture and its classes. "Add to a dataset…" puts the ticked pictures into a dataset with the
+ * model's classes (dataset-add.js). See docs/CLIENT.md "Classifiers".
  */
 (function () {
   'use strict';
@@ -21,6 +22,7 @@
   var STATUS_TEXT = { waiting: 'Waiting', sending: 'Sending', classifying: 'Classifying', done: 'Done',
     failed: 'Failed', stopped: 'Stopped' };
   var DATASET_READ_ERROR = 'This picture could not be read from the dataset.';
+  var NO_DATASET_TEXT = 'No dataset here has the same classes and picture size as this model.';
   var LOST_CONTACT_REASON = 'The program does not answer now. Wait until this page has contact with it again.';
 
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
@@ -39,7 +41,8 @@
     // {file, name, thumbnailUrl, status, className, probability, isClose, output, error, element} per picture, in
     // the order chosen; className, probability and output are set when status is 'done', error when it is
     // 'failed'. A picture of a sample also has url (fetched as file at its turn), datasetClass and, when 'done',
-    // agreement: 'Yes', 'No' or '' when the model does not have datasetClass.
+    // agreement: 'Yes', 'No' or '' when the model does not have datasetClass. A picture of the user has rightClass
+    // (the model's answer until isClassSet), isTicked and isAdded (to a dataset).
     var rows = [];
     var isSample = false;
     // {modelId, modelName, classNames, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
@@ -47,6 +50,14 @@
     var firstModel = null;    // {id, name}: the model of the last run, so of every Done row; null before the first run
     var keptJobs = readKeptJobs();
     var isRefusalForBusy = false;
+    var addPanel = byId('classify-add');
+    var addButton = byId('classify-batch-add');
+    var addSelect = byId('classify-add-dataset');
+    var addSubmit = byId('classify-add-submit');
+    var addClassNames = null;   // the model's classes while the ticks show, else null
+    var addSerial = 0;          // a new number for each opening and closing of the panel
+    var adder = webui.createDatasetAdd(byId('classify-add-run'), { hasDatasetName: true, onAdded: onPictureAdded,
+      onEnd: onAddEnd });
 
     // ---------------------------------------------------------------- the jobs of a run
 
@@ -109,6 +120,7 @@
       if (isDone) {
         webui.field(row.element, 'thumbnail').src = row.thumbnailUrl;
       }
+      renderRightClass(row);
     }
 
     function thumbnailButton(row) {
@@ -160,6 +172,7 @@
       chooseButton.hidden = Boolean(run);
       closeButton.hidden = Boolean(run);
       saveButton.hidden = Boolean(run) || !hasStarted;
+      addButton.hidden = Boolean(run) || isSample || rows.every(isLeft);
       byId('classify-batch-counts').hidden = Boolean(run) || !hasStarted;
       byId('classify-batch-filter').hidden = Boolean(run) || !rows.some(isDisagreement);
     }
@@ -230,6 +243,7 @@
     // sampleText: the line above the table of a sample, '' for the user's own pictures.
     function open(pictureItems, sampleText) {
       detail.close();
+      closeAdd();
       var hadFocus = hasFocusIn(singleLayout) || hasFocusIn(panel);
       config.onOpen();
       var list = byId('classify-batch-rows');
@@ -240,12 +254,14 @@
       rows = pictureItems.map(function (item) {
         var row = Object.assign({ file: null, url: '', datasetClass: '', thumbnailUrl: '', status: 'waiting',
           className: '', probability: null, isClose: false, output: null, agreement: '', error: '',
+          rightClass: '', isClassSet: false, isTicked: false, isAdded: false,
           element: webui.cloneTemplate('tpl-classify-batch-row') }, item);
         webui.field(row.element, 'dataset-class').hidden = !isSample;
         thumbnailButton(row).setAttribute('aria-label', 'Show ' + row.name + ' and its classes');
         thumbnailButton(row).addEventListener('click', function () {
           detail.open(row);
         });
+        wireRightClass(row);
         renderRow(row);
         list.appendChild(row.element);
         return row;
@@ -271,6 +287,7 @@
     // The single picture's layout comes back; the focus is the caller's.
     function close() {
       detail.close();
+      closeAdd();
       showRefusal('');
       showDisagreementsOnly(false);
       rows = [];
@@ -282,7 +299,7 @@
     // The files of one choice, drop or paste: true when they are taken or refused here;
     // one file is left to the single picture's screen.
     function takeFiles(files) {
-      if (run) {
+      if (refusalText()) {
         showRefusal(refusalText());
         return true;
       }
@@ -312,7 +329,7 @@
 
     // The pictures of a dataset {text, pictures: [{url, name, className}]} in the table; returns '', or why not.
     function openSample(sample) {
-      if (run) {
+      if (refusalText()) {
         return refusalText();
       }
       if (config.busyText()) {
@@ -327,7 +344,174 @@
 
     // Why no picture can be taken now, or ''.
     function refusalText() {
-      return run ? 'Wait until the ' + rows.length + ' pictures are classified, or press Stop in Classify.' : '';
+      return run ? 'Wait until the ' + rows.length + ' pictures are classified, or press Stop in Classify.'
+        : adder.isRunning() ? 'Wait until the pictures are added to the dataset, or press Stop in Classify.' : '';
+    }
+
+    // ---------------------------------------------------------------- adding pictures to a dataset
+
+    // The class the user checked, or ''.
+    function checkedClass(row) {
+      return row.isTicked || row.isClassSet || row.isAdded ? row.rightClass : '';
+    }
+
+    function wireRightClass(row) {
+      var tick = webui.field(row.element, 'add');
+      var select = webui.field(row.element, 'right-class');
+      tick.setAttribute('aria-label', 'Add ' + row.name);
+      select.setAttribute('aria-label', 'Right class of ' + row.name);
+      tick.addEventListener('change', function () {
+        row.isTicked = tick.checked;
+        renderAdd();
+      });
+      select.addEventListener('change', function () {
+        row.rightClass = select.value;
+        row.isClassSet = row.isTicked = tick.checked = true;
+        renderAdd();
+      });
+    }
+
+    function renderRightClass(row) {
+      var isShown = addClassNames !== null && row.status === 'done';
+      var select = webui.field(row.element, 'right-class');
+      webui.field(row.element, 'right-class-cell').hidden = addClassNames === null;
+      webui.field(row.element, 'right-class-choice').hidden = !isShown || row.isAdded;
+      webui.setTextIfChanged(webui.field(row.element, 'added'), isShown && row.isAdded ? 'Added · ' + row.rightClass : '');
+      if (isShown && !row.isAdded) {
+        if (!select.options.length) {
+          select.replaceChildren.apply(select, addClassNames.map(function (className) {
+            return new Option(className, className);
+          }));
+        }
+        row.rightClass = row.rightClass || row.className;
+        select.value = row.rightClass;
+        webui.field(row.element, 'add').checked = row.isTicked;
+      }
+    }
+
+    function tickedRows() {
+      return rows.filter(function (row) {
+        return row.isTicked && !row.isAdded;
+      });
+    }
+
+    function renderAdd() {
+      var count = tickedRows().length;
+      var isAdding = adder.isRunning();
+      byId('classify-batch-right-class').hidden = addClassNames === null;
+      addButton.setAttribute('aria-expanded', String(!addPanel.hidden));
+      rows.forEach(renderRightClass);
+      byId('classify-add-inputs').disabled = isAdding;
+      byId('classify-batch-rows').querySelectorAll('[data-field="add"], [data-field="right-class"]')
+        .forEach(function (control) {
+          control.disabled = isAdding;
+        });
+      webui.setTextIfChanged(addSubmit, count ? 'Add ' + webui.classifiers.count(count, 'picture') : 'Add pictures');
+      webui.setDisabledReason(addSubmit, 'ticks', isAdding ? true : count ? '' : 'Tick the pictures to add first.');
+      [submitButton, chooseButton, closeButton, addButton].forEach(function (button) {
+        webui.setDisabledReason(button, 'adding', isAdding || null);
+      });
+    }
+
+    function closeAdd() {
+      addSerial++;
+      addClassNames = null;
+      addPanel.hidden = true;
+      byId('classify-add-train').hidden = true;
+      adder.clear();
+      renderAdd();
+    }
+
+    function showAddText(text) {
+      webui.setTextIfChanged(byId('classify-add-text'), text);
+      byId('classify-add-text').hidden = !text;
+    }
+
+    // The datasets here that this model can train on: they have its classes in its order and its picture size.
+    async function readDatasets(modelId) {
+      try {
+        var reply = await webui.api.get('/api/classifier-training?start_from=' + encodeURIComponent(modelId));
+      } catch (error) {
+        if (error.code === 'start_from_not_classifier') {
+          return [];
+        }
+        throw error;
+      }
+      await webui.classifiers.refreshList();
+      return reply.datasets.filter(function (dataset) {
+        var listed = webui.classifiers.listedDataset(dataset.id);
+        return listed && !listed.external;
+      });
+    }
+
+    async function readClassNames(modelId) {
+      if (!config.classNamesOf(modelId)) {
+        await webui.checkpoints.fetchDetails(modelId);
+      }
+      return config.classNamesOf(modelId);
+    }
+
+    async function openAdd() {
+      closeAdd();
+      var serial = addSerial;
+      var datasets = [];
+      var classNames = null;
+      var text = '';
+      addPanel.hidden = false;
+      byId('classify-add-inputs').hidden = true;
+      addButton.setAttribute('aria-expanded', 'true');
+      showAddText('Looking for datasets with the classes of this model…');
+      try {
+        datasets = await readDatasets(firstModel.id);
+        classNames = datasets.length ? await readClassNames(firstModel.id) : [];
+        text = !datasets.length ? NO_DATASET_TEXT
+          : classNames ? '' : 'WebUI could not read the classes of this model. Reload the page, then try again.';
+      } catch (error) {
+        text = webui.classifiers.failureText(error);
+      }
+      if (serial !== addSerial) {
+        return;
+      }
+      showAddText(text);
+      if (text) {
+        webui.announce(text);
+        return;
+      }
+      addClassNames = classNames;
+      addSelect.replaceChildren.apply(addSelect, datasets.map(function (dataset) {
+        return new Option(dataset.name + (dataset.is_trained_on ? ' (trained this model)' : ''), dataset.id);
+      }));
+      byId('classify-add-inputs').hidden = false;
+      renderAdd();
+      if (document.activeElement === addButton) {
+        addSelect.focus();
+      }
+    }
+
+    function onPictureAdded(picture) {
+      picture.row.isAdded = true;
+      renderRightClass(picture.row);
+    }
+
+    function onAddEnd(result) {
+      byId('classify-add-train').hidden = !result.addedCount;
+      byId('classify-add-train').onclick = function () {
+        webui.classifierTraining.trainMore(firstModel.id, result.datasetId);
+      };
+      showRefusal('');
+      renderAdd();
+    }
+
+    function startAdd(event) {
+      event.preventDefault();
+      if (addSubmit.disabled) {
+        return;
+      }
+      byId('classify-add-train').hidden = true;
+      adder.start(addSelect.value, 'auto', tickedRows().map(function (row) {
+        return { row: row, name: row.name, url: row.output.url, classIndex: addClassNames.indexOf(row.rightClass) };
+      }));
+      renderAdd();
     }
 
     // ---------------------------------------------------------------- one picture
@@ -655,14 +839,15 @@
 
     // The table as a file: every text is quoted, the probability is the model's number.
     function saveCsv() {
+      var hasRightClass = rows.some(checkedClass);
       var lines = ['No.,File,Status,Best class,Probability,Close call,Model,Error' +
-        (isSample ? ',Dataset class,Agrees' : '')];
+        (isSample ? ',Dataset class,Agrees' : '') + (hasRightClass ? ',Right class' : '')];
       rows.forEach(function (row, rowPos) {
         var isDone = row.status === 'done';
         lines.push([rowPos + 1, csvText(row.name), csvText(STATUS_TEXT[row.status]), csvText(row.className),
           isDone ? row.probability : '', csvText(isDone ? (row.isClose ? 'Yes' : 'No') : ''),
           csvText(firstModel.name), csvText(row.error)].concat(isSample ? [csvText(row.datasetClass),
-          csvText(row.agreement)] : []).join(','));
+          csvText(row.agreement)] : [], hasRightClass ? csvText(checkedClass(row)) : []).join(','));
       });
       webui.csvFile.save(lines, 'classified-pictures.csv');
     }
@@ -741,6 +926,7 @@
       var ownRun = { modelId: entry.id, modelName: entry.name, classNames: null, limits: null, isStopping: false,
         endText: '', jobId: null, interrupt: null, upload: new window.AbortController() };
       run = ownRun;
+      closeAdd();
       showRefusal('');
       showError('');
       setStarting(true);
@@ -805,6 +991,18 @@
     submitButton.addEventListener('click', start);
     stopButton.addEventListener('click', stop);
     saveButton.addEventListener('click', saveCsv);
+    addButton.addEventListener('click', function () {
+      if (addPanel.hidden) {
+        openAdd();
+      } else {
+        closeAdd();
+      }
+    });
+    addPanel.addEventListener('submit', startAdd);
+    byId('classify-add-cancel').addEventListener('click', function () {
+      closeAdd();
+      addButton.focus();
+    });
     disagreementsButton.addEventListener('click', function () {
       showDisagreementsOnly(disagreementsButton.getAttribute('aria-pressed') !== 'true');
     });
@@ -816,7 +1014,7 @@
       byId('classify-choose').focus();
     });
     webui.askBeforeUnload(function () {
-      return run !== null;
+      return run !== null || adder.isRunning();
     });
     webui.jobNotices.leaveOut(isBatchJob);
     webui.connection.subscribe(function (isLost) {

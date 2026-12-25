@@ -22,6 +22,15 @@
   var external = byId('dataset-pictures-external');
   var partInputs = element.querySelectorAll('[name="dataset-pictures-part"]');
   var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+  var addButton = byId('dataset-pictures-add');
+  var addForm = byId('dataset-add-form');
+  var addClass = byId('dataset-add-class');
+  var addFiles = byId('dataset-add-files');
+  var addSubmit = byId('dataset-add-submit');
+  var addGuard = webui.guardUpload(element, 'Stop adding pictures? The pictures added so far stay in the dataset.');
+  var adder = webui.createDatasetAdd(byId('dataset-add-run'), { onAdded: function (picture, dataset) {
+    updateDataset(dataset);
+  }, onEnd: onAddEnd });
   // The largest class has at least this many times the training pictures of the smallest.
   var IMBALANCE_RATIO_MIN = 5;
   var PICTURES_PER_STEP = 12;
@@ -29,6 +38,8 @@
   var IN_USE_CHECK_MS = 3000;
   // The most pictures Classify takes at once.
   var SAMPLE_PICTURES_MAX = 50;
+  var ADDED_PICTURES_MAX = 100;
+  var ADD_IN_USE_TEXT = 'A training run, transform or check uses this dataset. Wait until it ends to add pictures.';
   var datasetId = '';
   var datasetName = '';
   var shownDataset = null;    // the dataset the dialog shows; null while it shows none
@@ -86,13 +97,14 @@
   function clear() {
     showError('');
     clearGrid();
+    hideAddForm();
     webui.datasetCheck.hide();
     change.hide();
     window.clearTimeout(inUseTimer);
     shownDataset = null;
     status.textContent = warning.textContent = body.textContent = '';
     status.hidden = warning.hidden = tableBox.hidden = retry.hidden = area.hidden = external.hidden =
-      checkButton.hidden = true;
+      checkButton.hidden = addButton.hidden = true;
   }
 
   function showDeleted() {
@@ -110,6 +122,7 @@
   // The picture buttons wait for a usable classifier; one line says why, or what a press does.
   function renderClassifyReason() {
     var reason = !store.reply ? 'Reading the list of models…'
+      : adder.isRunning() ? 'Wait until the pictures are added, or press Stop.'
       : store.onDisk('classify').length ? '' : 'Train a classifier first to classify these pictures.';
     grid.querySelectorAll('.dataset-picture-square button').forEach(function (button) {
       webui.setDisabledReason(button, 'model', reason);
@@ -234,6 +247,7 @@
     showCounts();
     change.update(dataset);
     webui.datasetCheck.update(dataset);
+    renderAdd();
     watchUse();
   }
 
@@ -369,6 +383,9 @@
       body.rows[rowIndex].querySelector('button').setAttribute('aria-pressed', String(isChosen));
     });
     classIndex = index;
+    if (!adder.isRunning()) {
+      addClass.value = String(index);
+    }
     showPictures();
   }
 
@@ -382,6 +399,101 @@
     button.onclick = chooseClass.bind(null, index);
     row.cells[0].replaceChildren(button);
   }
+
+  // ---------------------------------------------------------------- adding pictures
+
+  function hideAddForm() {
+    addForm.hidden = true;
+    addButton.setAttribute('aria-expanded', 'false');
+    addFiles.value = '';
+    if (!adder.isRunning()) {
+      adder.clear();
+    }
+  }
+
+  // Why no picture can be added now; the button says it while the form is closed, else the form's.
+  function renderAdd() {
+    var isRunning = adder.isRunning();
+    var inUse = !isRunning && shownDataset && shownDataset.in_use ? ADD_IN_USE_TEXT : '';
+    var fileCount = addFiles.files.length;
+    byId('dataset-add-inputs').disabled = isRunning;
+    webui.setDisabledReason(addButton, 'running', isRunning ? 'Wait until the pictures are added.' : '');
+    webui.setDisabledReason(addButton, 'in-use', addForm.hidden ? inUse : '');
+    webui.setDisabledReason(addSubmit, 'in-use', inUse);
+    webui.setDisabledReason(addSubmit, 'files', isRunning ? true : !fileCount ? 'Choose the pictures first.'
+      : fileCount > ADDED_PICTURES_MAX ? 'Choose up to ' + ADDED_PICTURES_MAX + ' pictures at once. You chose ' +
+        fileCount.toLocaleString('en-US') + '.' : '');
+    webui.setTextIfChanged(addSubmit, fileCount ? 'Add ' + classifiers.count(fileCount, 'picture') : 'Add pictures');
+  }
+
+  function showAddForm() {
+    addClass.replaceChildren.apply(addClass, classes.map(function (category, index) {
+      return new Option(category.name, String(index));
+    }));
+    addClass.value = String(classIndex);
+    byId('dataset-add-part').value = 'auto';
+    var sizeNote = byId('dataset-add-size-note');
+    sizeNote.hidden = !classifiers.hasUniformResolution(shownDataset);
+    sizeNote.textContent = 'Pictures are cropped and resized to ' + classifiers.datasetResolutionText(shownDataset) + ' px.';
+    addForm.hidden = false;
+    addButton.setAttribute('aria-expanded', 'true');
+    renderAdd();
+    addClass.focus();
+  }
+
+  function onAddEnd(result) {
+    addGuard.setSending(false);
+    if (!shownDataset || shownDataset.id !== result.datasetId) {
+      adder.clear();
+      renderAdd();
+      return;
+    }
+    if (result.error && result.error.code === 'dataset_not_found') {
+      showDeleted();
+      return;
+    }
+    // The browser cannot choose the same files again while they are still chosen.
+    addFiles.value = '';
+    renderAdd();
+    renderClassifyReason();
+    if (result.addedCount || result.isUnknown) {
+      reloadPictures();
+    } else {
+      refreshDataset();
+    }
+  }
+
+  addButton.onclick = function () {
+    if (addForm.hidden) {
+      showAddForm();
+    } else {
+      hideAddForm();
+      renderAdd();
+    }
+  };
+  byId('dataset-add-cancel').onclick = function () {
+    hideAddForm();
+    renderAdd();
+    (addButton.disabled ? element : addButton).focus();
+  };
+  addFiles.onchange = function () {
+    adder.clear();
+    renderAdd();
+  };
+  addForm.onsubmit = function (event) {
+    event.preventDefault();
+    if (addSubmit.disabled) {
+      return;
+    }
+    var pictures = Array.from(addFiles.files).map(function (file, position) {
+      return { file: file, name: webui.fileChoice.displayName(file.name) || 'Picture ' + (position + 1),
+        classIndex: Number(addClass.value) };
+    });
+    adder.start(datasetId, byId('dataset-add-part').value, pictures);
+    addGuard.setSending(true);
+    renderAdd();
+    renderClassifyReason();
+  };
 
   function showClasses(dataset) {
     var categories = dataset.categories;
@@ -400,7 +512,8 @@
     webui.datasetCheck.show(dataset);
     watchUse();
     if (!dataset.external) {
-      checkButton.hidden = false;
+      checkButton.hidden = addButton.hidden = false;
+      renderAdd();
       Array.prototype.forEach.call(body.rows, addClassButton);
       classIndex = 0;
       part = 'training';
@@ -463,13 +576,14 @@
 
   element.addEventListener('hidden.bs.modal', function () {
     requestSerial++;
+    adder.stop();
     clear();
     var isOpenerShown = openerButton.isConnected && openerButton.getClientRects().length;
     (isOpenerShown ? openerButton : document.querySelector('[data-screen]:not([hidden]) h1')).focus();
     openerButton = null;
   });
   document.addEventListener('webui:route', function () {
-    modal.hide();
+    addGuard.hide();
   });
 
   webui.openDatasetPictures = function (dataset, opener) {

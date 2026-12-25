@@ -491,10 +491,11 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   // Keep the original dimensions, converting only when the server needs an upright PNG.
-  async function preparePicture(item) {
+  // record: {getFile()}. Resolves {blob}, with problem when the picture cannot be sent.
+  async function preparePicture(record) {
     var picture;
     try {
-      var file = await item.record.getFile();
+      var file = await record.getFile();
       var imageLimits = Object.assign({ taker: 'this program' }, limits());
       picture = await imageChoice.readPicture(file);
       var bitmap = picture.bitmap;
@@ -523,6 +524,11 @@ window.webui.createImageDatasetForm = function (dialog) {
 
   function stoppedError() {
     return new Error('stopped');
+  }
+
+  // The server refused only this picture.
+  function isPictureRefusal(error) {
+    return error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0;
   }
 
   // Waits before the next try of a request without contact; an outage is announced at its first wait.
@@ -570,7 +576,7 @@ window.webui.createImageDatasetForm = function (dialog) {
         if (current.isStopped) {
           break;
         }
-        if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
+        if (isPictureRefusal(error)) {
           current.refused.push(item.label + ': ' + error.message);
           return 'refused';
         }
@@ -624,7 +630,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       if (current.isStopped) {
         throw stoppedError();
       }
-      nextPrepared = pos + 1 < current.queue.length ? preparePicture(current.queue[pos + 1]) : null;
+      nextPrepared = pos + 1 < current.queue.length ? preparePicture(current.queue[pos + 1].record) : null;
       if (result.problem) {
         current.refused.push(item.label + ': ' + result.problem);
         return 'refused';
@@ -858,7 +864,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       return '';
     });
     createRequest.then(function () {
-      return sendFrom(current, 0, preparePicture(queue[0]));
+      return sendFrom(current, 0, preparePicture(queue[0].record));
     }).then(function () {
       renderSendProgress(current, queue.length);
       current.isFinishing = true;
@@ -1547,6 +1553,12 @@ window.webui.createImageDatasetForm = function (dialog) {
     hasDataset: function (id) {
       return listReply && listReply.datasets.some(function (dataset) { return dataset.id === id; });
     },
+    listedDataset: function (id) {
+      return listReply && listReply.datasets.find(function (dataset) { return dataset.id === id; });
+    },
+    preparePicture: preparePicture,
+    isPictureRefusal: isPictureRefusal,
+    hasUniformResolution: hasUniformResolution,
     failureText: failureText,
     datasetPath: datasetPath,
     datasetStateText: datasetStateText,

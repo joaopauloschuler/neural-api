@@ -4038,16 +4038,33 @@ end.</code></pre>
                 <button type="button" class="btn btn-danger" id="classify-batch-stop" hidden><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
                 <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
                 <button type="button" class="btn btn-outline-secondary" id="classify-batch-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as CSV</button>
+                <button type="button" class="btn btn-outline-secondary" id="classify-batch-add" aria-expanded="false" aria-controls="classify-add" hidden>Add to a dataset…</button>
                 <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
               </div>
               <div class="disabled-reason text-start" id="classify-batch-submit-reason"></div>
+              <form class="classify-add" id="classify-add" aria-labelledby="classify-add-heading" hidden>
+                <h3 class="h6" id="classify-add-heading">Add to a dataset</h3>
+                <p class="mb-0" id="classify-add-text" hidden></p>
+                <fieldset id="classify-add-inputs">
+                  <label class="form-label small mb-1" for="classify-add-dataset">Dataset</label>
+                  <select class="form-select form-select-sm" id="classify-add-dataset" autocomplete="off"></select>
+                  <p class="result-note my-2">Tick the pictures whose class you checked.</p>
+                  <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-sm btn-primary" type="submit" id="classify-add-submit" aria-describedby="classify-add-reason">Add pictures</button>
+                    <button class="btn btn-sm btn-outline-secondary" type="button" id="classify-add-cancel">Close</button>
+                  </div>
+                  <div class="disabled-reason text-start" id="classify-add-reason"></div>
+                </fieldset>
+                <div id="classify-add-run"></div>
+                <button class="btn btn-sm btn-outline-primary mt-2" type="button" id="classify-add-train" hidden>Train more</button>
+              </form>
               <div class="classify-batch-actions" id="classify-batch-filter" hidden>
                 <button type="button" class="text-button keep-toggle" id="classify-batch-disagreements" aria-pressed="false" aria-controls="classify-batch-rows">Disagreements only</button>
                 <span class="result-note m-0" id="classify-batch-shown" role="status"></span>
               </div>
               <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">
                 <table class="table table-sm classifiers-table classifiers-list-table" aria-labelledby="classify-batch-heading">
-                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col" id="classify-batch-dataset-class" hidden>Dataset class</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th></tr></thead>
+                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col" id="classify-batch-dataset-class" hidden>Dataset class</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th><th scope="col" id="classify-batch-right-class" hidden>Right class</th></tr></thead>
                   <tbody id="classify-batch-rows"></tbody>
                 </table>
               </div>
@@ -5643,7 +5660,7 @@ end.</code></pre>
 
 <template id="tpl-upload-question">
   <div class="upload-question" hidden>
-    <p role="alert">Stop sending? What was sent so far is deleted.</p>
+    <p role="alert" data-field="question">Stop sending? What was sent so far is deleted.</p>
     <button type="button" class="btn btn-outline-secondary" data-field="keep">Keep sending</button>
     <button type="button" class="btn btn-danger" data-field="stop"></button>
   </div>
@@ -5831,6 +5848,25 @@ end.</code></pre>
         </div>
         <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
         <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-check" hidden>Check with held-out pictures</button>
+        <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-add" aria-expanded="false" aria-controls="dataset-add-form" aria-describedby="dataset-pictures-add-reason" hidden>Add pictures…</button>
+        <div class="disabled-reason text-start" id="dataset-pictures-add-reason"></div>
+        <form class="mt-3 pt-3 border-top" id="dataset-add-form" aria-labelledby="dataset-add-heading" hidden>
+          <h3 class="h6" id="dataset-add-heading">Add pictures</h3>
+          <fieldset id="dataset-add-inputs">
+            <div class="dataset-add-fields">
+              <div><label class="form-label small mb-1" for="dataset-add-class">Class</label><select class="form-select form-select-sm" id="dataset-add-class" autocomplete="off"></select></div>
+              <div><label class="form-label small mb-1" for="dataset-add-files">Pictures (up to 100)</label><input class="form-control form-control-sm" type="file" accept="image/*" multiple id="dataset-add-files"></div>
+              <div><label class="form-label small mb-1" for="dataset-add-part">Part</label><select class="form-select form-select-sm" id="dataset-add-part" autocomplete="off"><option value="auto">Automatic (about 1 in 10 held out)</option><option value="training">Training</option><option value="held-out">Held out</option></select></div>
+            </div>
+            <p class="small text-body-secondary mt-2 mb-0" id="dataset-add-size-note" hidden></p>
+            <div class="d-flex flex-wrap gap-2 mt-2">
+              <button class="btn btn-sm btn-primary" type="submit" id="dataset-add-submit" aria-describedby="dataset-add-reason">Add pictures</button>
+              <button class="btn btn-sm btn-outline-secondary" type="button" id="dataset-add-cancel">Close</button>
+            </div>
+            <div class="disabled-reason text-start" id="dataset-add-reason"></div>
+          </fieldset>
+          <div id="dataset-add-run"></div>
+        </form>
         <section class="dataset-check mt-3 py-3 border-top border-bottom" id="dataset-check" aria-labelledby="dataset-check-heading" hidden>
           <h3 class="h6" id="dataset-check-heading">Check every held-out picture</h3>
           <div id="dataset-check-controls">
@@ -5912,6 +5948,19 @@ end.</code></pre>
     </div>
   </div>
 </div>
+
+<template id="tpl-dataset-add-run">
+  <div>
+    <div class="mt-2" data-field="running" hidden>
+      <div class="progress-caption"><span data-field="progress-text"></span></div>
+      <div class="progress" role="progressbar" data-field="progress" aria-label="Pictures added" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+      <button class="btn btn-sm btn-outline-secondary mt-2" type="button" data-field="stop">Stop</button>
+    </div>
+    <p class="fw-semibold mt-2 mb-0" tabindex="-1" data-field="summary" hidden></p>
+    <ul class="small mt-1 mb-0 text-break" data-field="refused" aria-label="Pictures not taken" hidden></ul>
+    <div class="alert alert-danger mt-2 mb-0" role="alert" data-field="error" hidden></div>
+  </div>
+</template>
 
 <template id="tpl-dataset-picture-change">
   <li class="dataset-picture-change">
@@ -6089,6 +6138,10 @@ end.</code></pre>
     <td class="classify-batch-class" data-label="Best class" data-field="class"></td>
     <td class="text-end" data-label="Probability" data-field="probability"></td>
     <td data-label="Note" data-field="note"></td>
+    <td class="classify-batch-class" data-label="Right class" data-field="right-class-cell" hidden>
+      <span class="classify-right-class" data-field="right-class-choice"><input class="form-check-input" type="checkbox" data-field="add" autocomplete="off"><select class="form-select form-select-sm" data-field="right-class" autocomplete="off"></select></span>
+      <span data-field="added"></span>
+    </td>
   </tr>
 </template>
 
@@ -6231,6 +6284,7 @@ end.</code></pre>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-file.js"></script>
 <script src="js/classifiers-details.js"></script>
+<script src="js/dataset-add.js"></script>
 <script src="js/classify-batch.js"></script>
 <script src="js/classify-explanation.js"></script>
 <script src="js/classifiers-classify.js"></script>

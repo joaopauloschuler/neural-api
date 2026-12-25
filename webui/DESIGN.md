@@ -34,7 +34,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
-| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, moving or removing a picture, and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -1865,6 +1865,30 @@ has no such button.
   removal to the button of the next picture. Escape closes the panel first,
   then the dialog.
 
+**Add pictures.** “Add pictures…” (`#dataset-pictures-add`), under the table,
+opens a form (`#dataset-add-form`) in the dialog. An external folder has no such
+button.
+
+- **Fields**: “Class” (at first the shown one, and it follows a press in the
+  table), “Pictures (up to 100)” and “Part”: “Automatic (about 1 in 10 held
+  out)”, “Training” or “Held out”. For a uniform dataset: “Pictures are cropped
+  and resized to 32 × 32 px.”
+- **Running**: “Adding picture 3 of 20”, a bar and “Stop”. The counts grow with
+  each picture. The pictures cannot be sent to Classify meanwhile. Closing the
+  dialog asks “Stop adding pictures? The pictures added so far stay in the
+  dataset.”
+- **End**: “Added 7 of 20 pictures.” and a list of the pictures not taken, each
+  with its reason. The tiles are read again. A refusal that concerns every
+  picture, such as a job that uses the dataset, stops the run with the server's
+  sentence.
+- **Lost contact** stops the run. The page finds out whether the last picture
+  arrived and counts it, else it says “It is not known whether "x.png" was
+  added: look in View pictures before you add it again.”
+- **Disabled** while a job or a transform preview uses the dataset: “A training
+  run, transform or check uses this dataset. Wait until it ends to add
+  pictures.”
+- **Focus**: to “Class”, then to “Stop”, then to the result.
+
 “Check with held-out pictures” (`#dataset-pictures-check`), under the table,
 opens Classify with up to 50 held-out pictures as a [table of several
 pictures](#classifiers-screen-classifiers). The user chooses the model and
@@ -1892,7 +1916,7 @@ these pictures.”
   classes or fewer a second table counts each answer (rows: dataset class,
   columns: answer); a box and bold digits mark the correct ones. With more
   classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
-  note says how long the result stays. When pictures were moved or removed
+  note says how long the result stays. When pictures were added, moved or removed
   since, the figures stay and a line above them says “The pictures changed
   after this check. Check again for new figures.”
 - **Wrong answers**: “The 60 most confident of 214 wrong answers.” or “All 7
@@ -2459,6 +2483,25 @@ saves the table as `classified-pictures.csv` with the columns No., File, Status,
 Best class, Probability (the model’s number, not “over 99%”), Close call, Model
 and Error, and announces “CSV file saved.” One picture chosen or dropped then,
 or “Close this list”, brings the single layout back.
+
+**Add to a dataset.** After a run with the user's own pictures, “Add to a
+dataset…” (`#classify-batch-add`) opens a panel (`#classify-add`) and a last
+column “Right class”. The select “Dataset” has the datasets here with exactly
+the model's classes and picture size, without external folders, the one that
+trained the model first. Without one: “No dataset here has the same classes and
+picture size as this model.”
+
+- Each Done row gets a tick and a select, at first the model's answer. Nothing
+  is ticked at first; a new class ticks the row. “Tick the pictures whose class
+  you checked.”
+- “Add 12 pictures” adds them one after another, with the part “Automatic” and
+  with the progress, Stop, result and lost contact of View pictures. The table
+  takes no other picture and starts no run meanwhile. An added row reads “Added
+  · dog” and cannot be added again.
+- “Added 12 pictures to "Pets".” comes with “Train more”, which opens the
+  training form for this model and that dataset.
+- The CSV file gets a last column “Right class” when the user ticked a row or
+  set a class. It is empty for the other rows.
 
 **Held-out pictures of a dataset**, sent from View pictures, use the same table
 with a “Dataset class” column. The line above it (`#classify-batch-sample`)

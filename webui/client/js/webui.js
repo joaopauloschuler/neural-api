@@ -428,8 +428,8 @@
   }
 
   // Asks above the footer of the dialog before an upload is thrown away. The upload code calls
-  // setSending as its transfer starts and ends; hide() closes the dialog without asking.
-  function guardUpload(dialogElement) {
+  // setSending as its transfer starts and ends; hide() closes the dialog without asking. questionText is optional.
+  function guardUpload(dialogElement, questionText) {
     var modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
     var question = cloneTemplate('tpl-upload-question');
     var keepButton = field(question, 'keep');
@@ -477,7 +477,15 @@
       modal.hide();
     }
 
-    dialogElement.querySelector('.modal-footer').before(question);
+    if (questionText) {
+      field(question, 'question').textContent = questionText;
+    }
+    var footer = dialogElement.querySelector('.modal-footer');
+    if (footer) {
+      footer.before(question);
+    } else {
+      dialogElement.querySelector('.modal-content').appendChild(question);
+    }
     keepButton.addEventListener('click', closeQuestion);
     stopButton.addEventListener('click', function () { stopUpload(); });
     dialogElement.addEventListener('hide.bs.modal', function (event) {
@@ -1131,6 +1139,7 @@
   }
 
   webui.isUploadRetryable = isUploadRetryable;
+  webui.waitOrAbort = waitOrAbort;
 
   // Resolves after the time, or at once when the signal aborts.
   function waitOrAbort(milliseconds, signal) {
