@@ -800,8 +800,8 @@ h4[tabindex="-1"]:focus {
   }
 }
 
-/* Tighter links below 1400 px, so that they take fewer rows. */
-@media (min-width: 992px) and (max-width: 1399.98px) {
+/* Tighter links below 1500 px, so that they take fewer rows. */
+@media (min-width: 992px) and (max-width: 1499.98px) {
   .app-nav {
     gap: 0.125rem;
     padding: 0.5rem;
