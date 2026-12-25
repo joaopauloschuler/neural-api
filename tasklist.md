@@ -1965,6 +1965,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 - [ ] Sort Texts: user check of the sorting quality with a real chat model, by
       default and with "More careful" (the test fixture has random weights).
+- [ ] Sort Texts: a model whose chat template the program does not recognise gets the ChatML prompt, as in Chat, even
+      when its tokenizer lacks the ChatML marks (`TChatEngine.LoadModel`, `neural/neuralchatengine.pas`).
+- [ ] Sort Texts (`webui/client/js/kept-table.js`): when the server refuses the only older table after a reload, the
+      focused button hides and the focus is lost. The note "Save it before you close the page" stays after the save.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
