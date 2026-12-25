@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, describe, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -315,7 +315,7 @@ puts it in `result.output`. A failure inside `Generate` becomes
 published file nor a `.tmp` file. A session descends from
 `TWebUIOpenCLSession` (`uwebuioutputs`): its constructor takes the
 `OpenCLChoice` and selects the device (or says why the CPU is used in
-`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Transcribe and Classify build their
+`ComputeDescription`). Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures, Transcribe and Classify build their
 nets themselves and arm each with `EnableOpenCLOn(Net)` after
 `SetTrainable(false)`; a net the OpenCL program did not take turns the session
 into a CPU session ("CPU (the OpenCL program did not build)"), and
@@ -759,11 +759,11 @@ routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Cut Out, Colorize, Blur Background, Find Objects and Erase share them all, Transcribe all but the image
+`DeleteSourceUpload`; Cut Out, Colorize, Blur Background, Find Objects, Erase and Describe Pictures share them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
 `csImageSourceKinds` (`image`, `upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`), and
 `ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out,
-Colorize, Blur Background, Find Objects, Erase and Classify. `limits.edit` of the details reply is added by
+Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -826,7 +826,7 @@ which a restore names again.
 Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
 the upload), then its `CheckSourceShape`, for an `rvm` entry `IsRVMFrameTooNarrow` (a side
 that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
-the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase share the bases
+the upload is deleted). Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Describe Pictures share the bases
 `TWebUIImageSourceFeature` (that request check, the job title from
 `ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
 companion, the upload's deletion, `ReadSplitImageSource`) of
@@ -954,6 +954,18 @@ same pixels, so no colour of the erased thing reaches a pixel the net takes as k
 so a photo of 2048 × 2048 pixels adds only about 0.2 GB; the kept net holds about 2.1 GB.
 The selftest compares the filled pixels of `tests/fixtures/tiny_lama.safetensors` with
 a net without shared outputs, and erases a result again: it must not change.
+
+**Describe Pictures (`server/uwebuidescribe.pas`)**: `TWebUIDescribeFeature` serves `POST
+/api/describe` for the entries of task `describe` (family `blip`) on the same bases, and
+the picture is the output file, as in Classify. `TWebUIDescribeJob` loads the entry into a
+`TWebUIBlipCaptioner`, kept in the slot between requests: BLIP's vision net at 384 × 384,
+its text decoder of 30 tokens in the vision net's OpenCL context, and the tokenizer.
+`DecodeBlipCaptionGreedy` runs the whole decoder once per token. The end token is the
+config's (`TBlipConfig.EosTokenId`), not one looked up in the tokenizer.
+`POST /api/describe/<id>/description` calls `TWebUIOutputStore.SetDescriptionByUser`,
+which writes only the sidecar; `ReplaceItemFiles` would drop the picture. The selftest
+compares the texts of `tests/fixtures/tiny_blip.bin` with the library's own calls on new
+nets.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

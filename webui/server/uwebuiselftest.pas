@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -2875,13 +2875,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
         (Catalogue.FindById('qwen3.5-0.8b') <> nil) and
         (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'erase') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'describe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), erase last; Qwen3 has' +
+        ' pictures and sounds), describe last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -19690,6 +19690,353 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/describe with the pico BLIP fixture: refusals, records and texts,
+  // alpha, an output as source, failures, Stop, then the user's own description.
+  procedure DescribeChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csBlipEntry = ', {"id": "%0:s", "name": "%1:s", "task": "describe",' +
+      ' "family": "blip", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "pytorch_model.bin", "tokenizer.json"]}]}';
+    // Of the published checkpoint, for the pico net's 16 x 16 input.
+    csProcessor = '{"do_normalize": true, "do_resize": true, "image_mean":' +
+      ' [0.48145466, 0.4578275, 0.40821073], "image_processor_type":' +
+      ' "BlipImageProcessor", "image_std": [0.26862954, 0.26130258,' +
+      ' 0.27577711], "size": 16}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    FixturesDir, ConfigText, TempRoot, OldCacheDir, CatDir, DescribeDir, Body,
+      ErrorText, UploadId, FirstId, FirstText, SecondText, Phases,
+      Expected: string;
+    JobId, ExpectedCount: integer;
+    Output: TJSONObject;
+    IsDone: boolean;
+
+    procedure PlaceModel(const Repo, Config, Processor, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipConfigFile, csRevision), Config);
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipProcessorFile, csRevision),
+        Processor);
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIBlipWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_wordpiece_tokenizer.json', HubLocalPath(
+        Repo, csWebUIBlipTokenizerFile, csRevision));
+    end;
+
+    function RunJob(const RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUIDescribePath, RequestBody, State, JobId,
+        Output, Phases);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // The text of the picture at URL laid over white, by the library's calls on
+    // new nets; TokenCount without the end token.
+    function ReferenceText(const URL: string; out TokenCount: integer): string;
+    var
+      VisionNet, TextNet: TNNet;
+      Config: TBlipConfig;
+      Picture, PixelValues: TNNetVolume;
+      Tokenizer: TNeuralHFTokenizer;
+      TokenIds: TNeuralIntegerArray;
+    begin
+      Result := '';
+      TokenCount := 0;
+      VisionNet := nil;
+      TextNet := nil;
+      Picture := TNNetVolume.Create;
+      PixelValues := TNNetVolume.Create;
+      Tokenizer := TNeuralHFTokenizer.Create;
+      try
+        if not Server.LoadPicture(URL, Picture) then exit;
+        if Picture.Depth = 4 then LayImageOverWhite(Picture);
+        ClipPreprocessImage(Picture, PixelValues,
+          ReadClipImageProcessorConfigFromJSONText(csProcessor, 'test'));
+        BuildBlipForCaptioningFromSafeTensors(FixturesDir +
+          'tiny_blip.safetensors', VisionNet, TextNet, Config, {DecSeqLen=}32,
+          {pTrainable=}false, FixturesDir + 'tiny_blip_config.json');
+        TokenIds := DecodeBlipCaptionGreedy(VisionNet, TextNet, PixelValues,
+          Config, csWebUIDescribeMaxTokens);
+        TokenCount := Length(TokenIds);
+        if TokenIds[TokenCount - 1] = Config.EosTokenId then Dec(TokenCount);
+        SetLength(TokenIds, TokenCount);
+        Tokenizer.LoadFromFile(FixturesDir + 'tiny_wordpiece_tokenizer.json');
+        Result := Trim(Tokenizer.Decode(TokenIds));
+      finally
+        Tokenizer.Free;
+        PixelValues.Free;
+        Picture.Free;
+        TextNet.Free;
+        VisionNet.Free;
+      end;
+    end;
+
+    // The picture at URL with its colours kept and every pixel see-through.
+    function SeeThroughPng(const URL: string): string;
+    var
+      Picture: TNNetVolume;
+      PixelPos: integer;
+    begin
+      Picture := TNNetVolume.Create;
+      try
+        Server.LoadPicture(URL, Picture);
+        for PixelPos := 0 to Picture.SizeX * Picture.SizeY - 1 do
+          Picture.FData[PixelPos * 4 + 3] := 0;
+        SaveImageFromVolumeIntoPNGFile(Picture, TempRoot + '/see-through.png');
+      finally
+        Picture.Free;
+      end;
+      Result := FileBytes(TempRoot + '/see-through.png');
+    end;
+
+    // Describes Picture and checks its record against ReferenceText.
+    procedure CheckPicture(const Picture: string; W, H: integer);
+    begin
+      UploadId := Server.PostUpload(Picture);
+      IsDone := RunJob('{"upload": "' + UploadId + '", "name": "park.png"}',
+        'done');
+      Expected := '';
+      if IsDone then Expected := ReferenceText(Output.Get('url', ''),
+        ExpectedCount);
+      Check(IsDone and (Expected <> '') and
+        (Output.Objects['info'].Get('description', '') = Expected) and
+        (Output.Objects['info'].Get('token_count', -1) = ExpectedCount) and
+        (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and UploadGone(UploadId),
+        Format('describe: a %d x %d picture has the text of the library''s own' +
+        ' calls on new nets, %d tokens "%s": %s', [W, H, ExpectedCount,
+        Expected, Phases]));
+    end;
+
+    // "<status> <error.code> <description>|<description_by_user>" of the answer
+    // to a description of Id; '-': no such field.
+    function SetDescription(const Id, ValueJSON: string): string;
+    var
+      Answer: TJSONObject;
+    begin
+      Body := Server.Call('POST', csWebUIDescribePath + '/' + Id +
+        '/description', '{"description": ' + ValueJSON + '}');
+      Result := IntToStr(Server.Code);
+      Answer := TJSONObject(GetJSON(Body));
+      try
+        if Answer.Find('error') <> nil then
+          Result := Result + ' ' + Answer.Objects['error'].Get('code', '')
+        else Result := Result + ' ' + Answer.Objects['output'].Objects['info'].
+          Get('description', '') + '|' + Answer.Objects['output'].Get(
+          'description_by_user', '-');
+      finally
+        Answer.Free;
+      end;
+    end;
+
+    // The user's own description of FirstId.
+    procedure DescriptionChecks();
+    const
+      // UTF-8 bytes of "caf<e acute>", in JSON.
+      csOwnText = 'A \"park\", caf'#$C3#$A9;
+      csOwnTextRead = 'A "park", caf'#$C3#$A9;
+    var
+      Sidecar, Before, PictureBytes, Facts, LongText: string;
+      IsBlocked: boolean;
+    begin
+      Sidecar := DescribeDir + FirstId + '.json';
+      Before := FileBytes(Sidecar);
+      PictureBytes := FileBytes(DescribeDir + FirstId + '.png');
+      Facts := SetDescription(FirstId, '"  ' + csOwnText + ' "');
+      Check((Facts = '200 ' + FirstText + '|' + csOwnTextRead) and
+        (Pos('"now_ms"', Body) > 0) and (Pos(csOwnText, Server.Call('GET',
+        '/api/outputs/describe', '')) > 0) and
+        (FileBytes(DescribeDir + FirstId + '.png') = PictureBytes),
+        'describe: the user''s text is trimmed and stands beside the model''s,' +
+        ' also in the list; the picture stays: ' + Facts);
+      Before := FileBytes(Sidecar);
+      LongText := DupeString(#$C3#$A9, csWebUIMaxDescriptionChars);
+      Facts := SetDescription(FirstId, '"a\nb"') + '|' +
+        SetDescription(FirstId, '"a\u0007b"') + '|' +
+        SetDescription(FirstId, '" "') + '|' + SetDescription(FirstId, '5') +
+        '|' + SetDescription(FirstId, '"' + LongText + 'x"') + '|' +
+        SetDescription('20200101-000000-000', '"a"') + '|' +
+        SetDescription('..', '"a"') + '|' + Server.Refusal(csWebUIDescribePath +
+        '/' + FirstId + '/description', '{}');
+      Check((Facts = '400 description_invalid|400 description_invalid|400' +
+        ' description_invalid|400 description_invalid|400 description_invalid|' +
+        '404 unknown_output|404 unknown_output|400 description_invalid') and
+        (FileBytes(Sidecar) = Before), 'describe: a line break, a control' +
+        ' character, blanks, a number, 501 characters, an unknown output and no' +
+        ' description are refused: ' + Facts);
+      Server.Call('POST', csWebUIDescribePath + '/' + FirstId + '/other', '{}');
+      Check(Server.Code = 404, 'describe: another address below an output is 404');
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(Sidecar + '.tmp');
+      Facts := SetDescription(FirstId, '"other"');
+      RemoveDir(Sidecar + '.tmp');
+      Check(IsBlocked and (Facts = '500 description_not_saved') and
+        (FileBytes(Sidecar) = Before) and (Pos(ExcludeTrailingPathDelimiter(
+        DescribeDir), Body) > 0), 'describe: a failed write names the folder and' +
+        ' leaves the old text: ' + Body);
+      Facts := SetDescription(FirstId, '"' + LongText + '"');
+      Check(Facts = '200 ' + FirstText + '|' + LongText,
+        'describe: 500 characters are taken');
+      Facts := SetDescription(FirstId, 'null');
+      SetDescription(FirstId, '"mine"');
+      Facts := Facts + ' ' + SetDescription(FirstId, '"' + FirstText + ' "');
+      Check((Facts = '200 ' + FirstText + '|- 200 ' + FirstText + '|-') and
+        (Pos('description_by_user', FileBytes(Sidecar)) = 0), 'describe: null' +
+        ' and the model''s own text both restore it: ' + Facts);
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended(csWebUIDescribeTask);
+      Check((Entry <> nil) and (Entry.Id = 'blip-image-captioning-base') and
+        (Entry.Family = csWebUIBlipFamily) and (Entry.LicenceKind = 'open') and
+        (Entry.SizeBytes = 990537095) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = csWebUIBlipConfigFile +
+        ' ' + csWebUIBlipProcessorFile + ' ' + csWebUIBlipWeightsFile + ' ' +
+        csWebUIBlipTokenizerFile), 'describe: webui/catalogue recommends BLIP' +
+        ' Base (the four files the loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-describe-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    ConfigText := FileBytes(FixturesDir + 'tiny_blip_config.json');
+    PlaceModel('test/pico-blip', ConfigText, csProcessor, 'tiny_blip.bin');
+    // Ends at the first token the pico net gives.
+    PlaceModel('test/mute-blip', StringReplace(ConfigText, '"sep_token_id": 2',
+      '"sep_token_id": 37', []), csProcessor, 'tiny_blip.bin');
+    PlaceModel('test/odd-blip', ConfigText, StringReplace(csProcessor,
+      '"size": 16', '"size": 24', []), 'tiny_blip.bin');
+    // The weights of another model.
+    PlaceModel('test/wrong-blip', ConfigText, csProcessor, 'tiny_ddcolor.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    WriteTextFile(CatDir + 'describe-test.json', TestCatalogueText(
+      Format(csBlipEntry, ['pico-blip', 'Pico BLIP', 'true']) +
+      Format(csBlipEntry, ['mute-blip', 'Mute BLIP', 'false']) +
+      Format(csBlipEntry, ['odd-blip', 'Odd BLIP', 'false']) +
+      Format(csBlipEntry, ['wrong-blip', 'Wrong BLIP', 'false']) +
+      Format(csBlipEntry, ['missing-blip', 'Missing BLIP', 'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'describe-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIDescribeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      DescribeDir := Server.Store.KindDir(csWebUIDescribeTask);
+      Server.Start(csWebUIDescribeTask);
+      Check(Server.Code = 200, 'describe: GET /api/outputs/describe answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-blip', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'describe: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIDescribePath, '{}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "describe",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "colorize",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "fake-c"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "missing-blip"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded') and not UploadGone(UploadId),
+        'describe: the refusals (a description is no picture source); the' +
+        ' upload stays: ' + ErrorText);
+
+      CheckPicture(SamplePng(44, 36, true), 44, 36);
+      if IsDone then
+      begin
+        FirstId := Output.Get('id', '');
+        FirstText := Output.Objects['info'].Get('description', '');
+      end;
+      Check(IsDone and (Output.Objects['info'].Find('elapsed_seconds') is
+        TJSONNumber) and (Output.Objects['settings'].AsJSON =
+        '{ "source" : { "kind" : "upload", "name" : "park.png" } }') and
+        (Output.Get('url', '') = '/files/describe/' + FirstId + '.png') and
+        (Output.Find('input_url') = nil) and
+        (Output.Find('description_by_user') = nil) and
+        (Pos('"Loaded Pico BLIP"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Reading the image"', Phases) > 0) and
+        (Pos('"Describing the image"', Phases) > 0) and
+        (Pos('Describe · park.png', Phases) > 0) and
+        (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an upload gives its record, phases and title: ' + Phases);
+      CheckPicture(SamplePng(9, 1, false), 9, 1);
+      Check(Pos('Loading', Phases) = 0, 'describe: the model is kept for the' +
+        ' next picture');
+      CheckPicture(SamplePng(300, 40, false), 300, 40);
+      SecondText := Expected;
+      if IsDone then CheckPicture(SeeThroughPng(Output.Get('url', '')), 300, 40);
+      Check(IsDone and (Expected <> SecondText), 'describe: the colours of' +
+        ' see-through pixels do not count');
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "mute-blip"}',
+        'failed');
+      Check(IsDone and (Pos('The model gave no description for this image.' +
+        ' Choose another image and try again.', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an empty text fails with its sentence, no file stays: ' +
+        Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "wrong-blip"}',
+        'failed');
+      Check(IsDone and (Pos('Wrong BLIP could not be loaded', Phases) > 0) and
+        UploadGone(UploadId), 'describe: the file of another model fails the' +
+        ' load with its sentence: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "odd-blip"}',
+        'failed');
+      Check(IsDone and (Pos('does not stretch a picture to 16 × 16', Phases) > 0),
+        'describe: a preprocessor of another size fails the load: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') =
+        ''), 'describe: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+      if FirstId <> '' then DescriptionChecks();
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // BlurByDepth on made-up depths: no colour bleeds out of the sharp subject,
   // strength, flat depths, transparent pixels, the automatic focus.
   procedure BlurByDepthChecks();
@@ -25733,6 +26080,7 @@ begin
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

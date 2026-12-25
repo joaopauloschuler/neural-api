@@ -1985,6 +1985,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       code. `OnAncestralNoise` with a private generator would avoid it.
 - [ ] Erase runs on the CPU only, but a change of the graphics card settings
       loads its net again (`webui/server/uwebuierase.pas`).
+- [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s
+      for the picture, then 1 s per token, and Stop waits for the end.
+      `DecodeBlipCaptionGreedy` (`neural/neuralpretrained.pas`) recomputes the whole
+      decoder and the image's keys and values per token and has no stop check.
 - [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
       "Unable to open file ... .png: Try again" while it opens a stored result
       (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.

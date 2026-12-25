@@ -27,6 +27,7 @@ them too. The request checks every route passes are in
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Describe Pictures](#describe-pictures)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -205,7 +206,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -357,7 +358,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
+Background entries (family `depth_anything_v2`), Erase entries (family `lama`) and Describe Pictures entries (family `blip`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -367,7 +368,7 @@ Background entries (family `depth_anything_v2`) and Erase entries (family `lama`
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuidescribe` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -974,7 +975,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -999,7 +1000,9 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
 Keep has `"kept_by_user": true`; other items lack the field. A result the user
-named has `"name_by_user": "Interview Ana"`; other items lack the field.
+named has `"name_by_user": "Interview Ana"`; other items lack the field. A `describe`
+item whose text the user changed has `description_by_user`
+([Describe Pictures](#describe-pictures)).
 
 The transcripts of one recording (the same `settings.recording.id`) are kept and
 deleted by the cap together: a mark on one section shows on all, and a new section
@@ -2840,6 +2843,57 @@ Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
 255). `info` is `{"width", "height", "has_alpha", "elapsed_seconds"}`, and
 `settings.source` is Image Enlarge's. The result is a source for the other picture
 routes and for Erase itself.
+
+## Describe Pictures
+
+### `POST /api/describe`
+
+Writes one short English sentence about a picture (`server/uwebuidescribe.pas`): BLIP,
+on the graphics card or the CPU as `use_graphics_card` says. The sentence can be wrong.
+The body, the answer and the refusals are those of [`POST /api/colorize`](#colorize):
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "blip-image-captioning-base"}                         // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
+```
+
+One request describes one picture. The job has the kind `describe` and the title
+"Describe · <name>"; its phases are `Reading the image` and `Describing the image`.
+Stop does not interrupt the second one.
+
+How it computes (`TWebUIBlipCaptioner.Describe`): the net sees the picture stretched to
+384 × 384, a see-through part laid over white. The decoder then takes the likeliest
+token each time, at most 30 (`csWebUIDescribeMaxTokens`). The text is the model's own,
+usually without a capital letter or a full stop.
+
+Output: the picture itself as `<id>.png` in `outputs/describe/` (the upload moved, or an
+output copied; no `input_url`). `settings.source` is Image Enlarge's. The result is no
+source for the other picture routes. `info`:
+
+```json
+{"width": 941, "height": 518,
+ "description": "people are sitting in the grass in a park",
+ "token_count": 9, "elapsed_seconds": 14.063}
+```
+
+A job without a text fails: "The model gave no description for this image. Choose
+another image and try again." Any other failure: "The image could not be described
+(<reason>). Choose another image and try again."
+
+### `POST /api/describe/<id>/description`
+
+Body `{"description": "Our picnic in the park"}` puts the user's text beside the
+model's: the server trims it and stores it as `description_by_user` of the item.
+`info.description` never changes. `{"description": null}`, or the model's own text,
+removes the field. The answer is `{"now_ms", "output"}` with the item as
+`GET /api/outputs/describe/<id>` gives it.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `description_invalid` | "The description must be one line of 1 to 500 characters, with no control characters or text-direction marks." Also when `description` is missing or not a text |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 500 `description_not_saved` | "The description could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." The old text stays |
 
 ## Datasets
 
