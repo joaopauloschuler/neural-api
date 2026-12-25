@@ -2815,7 +2815,11 @@ begin
     try
       Fit.HideMessages;
       Fit.Verbose := False;
-      Fit.FileNameBase := Base;
+      // zwj: independent file name per case. Case 0's FitLoading exception can
+      // skip CloseFile(CSVFile) (the library's handle leak), and reusing the
+      // same base makes case 1's ReWrite fail with EInOutError "Access denied"
+      // on Windows before the worker error surfaces.
+      Fit.FileNameBase := Base + IntToStr(CaseIdx);
       Fit.MaxThreadNum := 4;
       Fit.FDefaultThreadCount := 4;
       Fit.InferHitFn := @EvenPictureHit;

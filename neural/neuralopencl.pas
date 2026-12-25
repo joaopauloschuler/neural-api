@@ -57,6 +57,14 @@ type
   cl_mem_flags     = TCL_mem_flags;
   cl_mem           = PCL_mem ;
   cl_kernel        = PCL_kernel;
+
+  // zwj: the Delphi CL unit headers spell these with the TCL_/PCL_ prefixes,
+  // while the code below uses the OpenCL C names (FPC's CL unit defines the
+  // C names itself, so the aliases are only needed in the Delphi branch).
+  Pcsize_t         = CL.PSize_t;
+  cl_ulong         = TCL_ulong;
+  cl_event         = CL.PCL_event;
+  cl_command_queue_properties     = CL.TCL_command_queue_properties;
   {$ENDIF}
 
 const
@@ -2389,6 +2397,9 @@ var
   Magnitude, Exponent: LongWord;
   ScalePos: longint;
 begin
+  {$IFNDEF FPC}
+    {$POINTERMATH ON}
+  {$ENDIF}
   Result := false;
   Bits := PLongWord(pScales);
   for ScalePos := 0 to pCount - 1 do
@@ -5199,7 +5210,11 @@ begin
     if ProgramDevices[DeviceIdx] = FCurrentDevice then
       ProgramDeviceIdx := DeviceIdx;
     if BinarySizes[DeviceIdx] > 0
+    {$IFDEF FPC}
       then Binaries[DeviceIdx] := GetMem(BinarySizes[DeviceIdx])
+    {$ELSE}
+      then GetMem(Binaries[DeviceIdx], BinarySizes[DeviceIdx])
+    {$ENDIF}
       else Binaries[DeviceIdx] := nil;
   end;
   try
@@ -5511,7 +5526,11 @@ begin
 end;
 
 // The counters wrap: their difference decides, so overflow checks are off.
-{$PUSH}{$Q-}{$R-}
+{$IFDEF FPC}
+  {$PUSH}{$Q-}{$R-}
+{$ELSE}
+  {$PUSHOPT} {$Q-}{$R-}
+{$ENDIF}
 procedure TEasyOpenCL.MarkUploadsCompleted(UploadCount: LongInt);
 var
   Completed: LongInt;
@@ -5530,7 +5549,11 @@ begin
     {$IFDEF FPC}InterLockedExchangeAdd{$ELSE}AtomicIncrement{$ENDIF}(
     FQueueOwner.FUploadsCompleted, 0)) > 0;
 end;
-{$POP}
+{$IFDEF FPC}
+  {$POP}
+{$ELSE}
+  {$POPOPT}
+{$ENDIF}
 
 function TEasyOpenCL.HasPrivateQueue(): boolean;
 begin

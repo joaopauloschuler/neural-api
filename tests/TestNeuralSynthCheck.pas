@@ -417,7 +417,10 @@ begin
     Names.Free;
   end;
   AssertSameFindings(Name, Report, Expected.Arrays['findings'], True);
-  TAssert.AssertEquals(Name + ' text', Reworded(Expected.Strings['text']), SynthCheckText(Report));
+  // zwj: as below in TestAudioCheckMatchesPython, the fixture text has plain
+  // LF newlines while the report joins with LineEnding (CRLF on Windows).
+  TAssert.AssertEquals(Name + ' text', Reworded(StringReplace(Expected.Strings['text'], #10,
+    LineEnding, [rfReplaceAll])), SynthCheckText(Report));
   if Name = 'loop_check' then
   begin
     TAssert.AssertEquals('a thin piece: a bass note', 'note', Levels(Report, 'bass'));

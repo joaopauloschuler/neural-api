@@ -35,7 +35,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpjson,
-  neuralsynththeory, neuralsynthinstruments, neuralsynthscore, neuralsynthevents, neuralsynthsounds, neuralsynthcheck;
+  neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore, neuralsynthevents, neuralsynthsounds, neuralsynthcheck;
 
 const
   // The template folder below the repository folder.
@@ -268,7 +268,7 @@ begin
     Item.Add('tempo', SynthNumberJSON(Score.Tempo));
     Item.Add('time', IntToStr(Score.TimeBeats) + '/' + IntToStr(Score.TimeUnit));
     Item.Add('bars', Facts.Bars);
-    Item.Add('seconds', SynthNumberJSON(RoundTo(Facts.Seconds, -3)));
+    Item.Add('seconds', SynthNumberJSON(SynthRound(Facts.Seconds, 3)));
     Item.Add('loop', Score.Loop);
     Sections := TJSONArray.Create;
     for SectionPos := 0 to High(Score.Sections) do Sections.Add(Score.Sections[SectionPos].Name);
