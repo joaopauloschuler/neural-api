@@ -903,6 +903,15 @@ begin
     // Both biquads in transposed direct form II.
     for SamplePos := 0 to SampleCount - 1 do
     begin
+      // In digital silence the states would shrink to denormal numbers, over 40 times slower.
+      if (SamplePos mod csGateStep = 0) and
+        (Abs(ShelfState1) + Abs(ShelfState2) + Abs(RlbState1) + Abs(RlbState2) < 1e-30) then
+      begin
+        ShelfState1 := 0;
+        ShelfState2 := 0;
+        RlbState1 := 0;
+        RlbState2 := 0;
+      end;
       Input := Channels[ChannelPos][SamplePos];
       Shelved := csShelfB[0] * Input + ShelfState1;
       ShelfState1 := csShelfB[1] * Input - csShelfA[1] * Shelved + ShelfState2;
