@@ -3016,6 +3016,21 @@ button.transcript-cue .transcript-cue-time {
   margin: 0;
 }
 
+/* ---------- Translate ---------- */
+
+/* Side by side where both have room for a readable line, else one above the other. */
+.translate-texts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+
+.translate-text-heading {
+  margin-bottom: 0.375rem;
+  font-size: 1rem;
+  font-weight: 500;
+}
+
 /* ---------- Check a Sound ---------- */
 
 .sound-check-figures {
