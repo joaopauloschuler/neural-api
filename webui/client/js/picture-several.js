@@ -1,6 +1,6 @@
 /*
- * picture-several.js -- 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Find Objects and Blur
- * Background (picture-screen.js): what the list of files (file-several.js) needs to know about
+ * picture-several.js -- 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Find Objects, Blur
+ * Background and Describe Pictures (picture-screen.js): what the list of files (file-several.js) needs to know about
  * pictures. See docs/CLIENT.md "Picture screens".
  */
 (function () {

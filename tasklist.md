@@ -1893,8 +1893,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       into a local variable and assign last.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
-- [ ] Dataset downloads do not resume: their job deletes its `.partial`
+- [ ] Image dataset downloads do not resume: their job deletes its `.partial`
       folder at each start and fetches every picture again.
+- [ ] Datasets: a refresh of the list takes the keyboard focus off a row's
+      button, because `makeRow` hides every button before it shows the right
+      ones (`webui/client/js/datasets.js`).
 - [ ] On Windows, `HubPartFileSize` (`GET /api/checkpoints/<id>`, a rescan)
       may hold `<file>.part.info` open at the moment
       `THubFetcher.ForgetPartVersion` deletes it (the server sent the whole
@@ -1989,6 +1992,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       for the picture, then 1 s per token, and Stop waits for the end.
       `DecodeBlipCaptionGreedy` (`neural/neuralpretrained.pas`) recomputes the whole
       decoder and the image's keys and values per token and has no stop check.
+- [ ] Picture screens: while a job runs, a press on a card of the recent list shows nothing, because the
+      result area is hidden then (`data-show-in` of `#<prefix>-result`, `webui/client/index.html`). A run of
+      20 pictures on Describe Pictures takes about 5 minutes.
 - [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
       "Unable to open file ... .png: Try again" while it opens a stored result
       (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
@@ -2007,6 +2013,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
+- [ ] Datasets, "Delete partial files": when another client finishes the same
+      download while the question is open, the confirmed `DELETE` removes the
+      finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
@@ -2146,6 +2155,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Chat: a long word without spaces runs out of its message box
+      (`.chat-message-text`, `.markdown-body`, `webui/client/css/webui.css`).
 - [ ] Chat, offer to get a missing model file: after Close, Send still says "The
       picture is not added..." until something else redraws it
       (`closeMissingOffer`, `webui/client/js/chat.js`).
