@@ -19892,6 +19892,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Facts = '200 ' + FirstText + '|- 200 ' + FirstText + '|-') and
         (Pos('description_by_user', FileBytes(Sidecar)) = 0), 'describe: null' +
         ' and the model''s own text both restore it: ' + Facts);
+      Before := FileBytes(Sidecar);
+      WriteTextFile(Sidecar, StringReplace(Before, '{',
+        '{"description_by_user": "a\nb", ', []));
+      Facts := Server.Call('GET', '/api/outputs/describe/' + FirstId, '');
+      WriteTextFile(Sidecar, Before);
+      Check((Pos(FirstId, Facts) > 0) and (Pos('description_by_user', Facts) = 0),
+        'describe: a stored text the route would refuse is left out');
     end;
 
   begin

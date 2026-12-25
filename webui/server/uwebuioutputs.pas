@@ -1158,14 +1158,20 @@ begin
   Result := (Node is TJSONBoolean) and Node.AsBoolean;
 end;
 
-// Whether the user gave the item of Sidecar a name (only a valid text counts).
-function IsNamedByUser(Sidecar: TJSONObject): boolean;
+// Whether Sidecar has a text in Name that the user could have written: a record
+// changed by hand can hold anything.
+function HasTextByUser(Sidecar: TJSONObject; const Name: string; MaxChars: integer): boolean;
 var
   Node: TJSONData;
 begin
-  Node := Sidecar.Find(csNameByUserField);
-  Result := (Node is TJSONString) and
-    IsWebUIDisplayText(Node.AsString, csWebUIMaxOutputNameChars);
+  Node := Sidecar.Find(Name);
+  Result := (Node is TJSONString) and IsWebUIDisplayText(Node.AsString, MaxChars);
+end;
+
+// Whether the user gave the item of Sidecar a name (only a valid text counts).
+function IsNamedByUser(Sidecar: TJSONObject): boolean;
+begin
+  Result := HasTextByUser(Sidecar, csNameByUserField, csWebUIMaxOutputNameChars);
 end;
 
 // Target's Name becomes a copy of Source's, or absent when Source has none.
@@ -1240,7 +1246,7 @@ begin
   if Result = nil then exit;
   if not IsKeptByUser(Result) then Result.Delete(csKeptByUserField);
   if not IsNamedByUser(Result) then Result.Delete(csNameByUserField);
-  if not (Result.Find(csDescriptionByUserField) is TJSONString) then
+  if not HasTextByUser(Result, csDescriptionByUserField, csWebUIMaxDescriptionChars) then
     Result.Delete(csDescriptionByUserField);
   Result.Delete('url');
   Result.Add('url', csWebUIFilesURL + Kind + '/' + Result.Get('file', ''));
