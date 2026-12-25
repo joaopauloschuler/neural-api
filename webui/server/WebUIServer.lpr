@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
@@ -132,7 +132,7 @@ var
   OutputsFeature: TWebUIOutputsFeature;
   CoderFeature: TWebUICoderFeature;
   Ffmpeg: TWebUIFfmpeg;
-  VideoProber: TWebUIVideoProber;
+  VideoProber, SubtitleVideoProber: TWebUIVideoProber;
   // Open until the program ends, which releases the lock.
   DataFolderLock: THandle;
   OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote,
@@ -226,6 +226,7 @@ begin
   // Found once; when missing only what needs it is off.
   Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
   VideoProber := TWebUIVideoProber.Create(Ffmpeg);
+  SubtitleVideoProber := TWebUIVideoProber.Create(Ffmpeg, true);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -246,7 +247,8 @@ begin
     OutputStore, Ffmpeg));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore,
     UploadStore, StyleStore));
-  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber,
+    SubtitleVideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue, OutputStore,
@@ -294,6 +296,8 @@ begin
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoHideFacesFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
+  Handler.AddFeature(TWebUISubtitleVideoFeature.Create(OutputStore,
+    UploadStore, Ffmpeg));
   CoderFeature := TWebUICoderFeature.Create(Catalogue, Opt.CoderFolder);
   Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
@@ -381,6 +385,7 @@ begin
     DatasetStore.Free;
     StyleStore.Free;
     SynthSessionStore.Free;
+    SubtitleVideoProber.Free;
     VideoProber.Free;
     Ffmpeg.Free;
   end;

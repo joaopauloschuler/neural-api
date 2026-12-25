@@ -65,14 +65,15 @@ const
   csWebUIVideoCutoutKind = 'video_cutout';
   csWebUIVideoHideFacesPath = '/api/detect/video';
   csWebUIVideoHideFacesKind = 'video_detect';
+  csWebUISubtitleVideoKind = 'video_subtitle';    // uwebuisubtitlevideo
   // The score, in percent, from which a face of a video is covered: lower than
   // for a picture, where the user sees and chooses the faces.
   csWebUIVideoFaceMinConfidence = 30;
   // The faces this long before and after a frame are covered in it too.
   csWebUIVideoFaceWindowSeconds = 0.5;
   // The output kinds of the video jobs (csWebUIMaxActiveVideoJobs counts them all).
-  csWebUIVideoJobKinds: array[0..2] of string = (csWebUIVideoUpscaleKind,
-    csWebUIVideoCutoutKind, csWebUIVideoHideFacesKind);
+  csWebUIVideoJobKinds: array[0..3] of string = (csWebUIVideoUpscaleKind,
+    csWebUIVideoCutoutKind, csWebUIVideoHideFacesKind, csWebUISubtitleVideoKind);
   // ffprobe reads the container's index only: seconds even for 512 MiB.
   csWebUIVideoProbeTimeLimitMs = 60 * 1000;
   // ffprobe's JSON kept: far above the few KB of a usual video; more is refused.
@@ -95,6 +96,7 @@ type
   TWebUIVideoProber = class(TWebUIVideoProbe)
   private
     FFfmpeg: TWebUIFfmpeg;
+    FIsCopyOnly: boolean;
     // ffprobe's stdout on FileName (stderr kept apart), at most
     // csWebUIVideoProbeOutputBytes.
     function ProbeOutput(const FileName: string;
@@ -104,7 +106,9 @@ type
       out AverageRate: double);
   public
     MaxSeconds, MaxFrames, MaxSide, MaxPixels: integer;
-    constructor Create(AFfmpeg: TWebUIFfmpeg);
+    // AIsCopyOnly: for a video whose streams are only copied, so any size and
+    // frame rate, up to csWebUIMaxSubtitleVideoSeconds of the whole file.
+    constructor Create(AFfmpeg: TWebUIFfmpeg; AIsCopyOnly: boolean = false);
     function UnavailableText(): string; override;
     procedure Probe(const FileName: string; out Info: TWebUIVideoInfo;
       StopCheck: TWebUIStopCheck = nil); override;
@@ -373,6 +377,12 @@ type
 
 // '' when videos can be read and made with Ffmpeg, else the sentence of the refusal.
 function VideoUnavailableText(Ffmpeg: TWebUIFfmpeg): string;
+// Counts one more start of a video job of any kind against csWebUIMaxActiveVideoJobs;
+// false with video_jobs_busy. After true: ReleaseVideoStart once the job is
+// submitted or refused.
+function ReserveVideoStart(Jobs: TWebUIJobList; const ButtonName: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+procedure ReleaseVideoStart();
 // "N/D" of Info's frame rate.
 function VideoFrameRateText(const Info: TWebUIVideoInfo): string;
 // True when the MP4 takes the sound codec as it is (and browsers play it).
@@ -402,6 +412,32 @@ begin
   finally
     VideoStartLock.Leave;
   end;
+end;
+
+function ReserveVideoStart(Jobs: TWebUIJobList; const ButtonName: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  KindPos, ActiveCount: integer;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  VideoStartLock.Enter;
+  try
+    ActiveCount := VideoStartsReserved;
+    for KindPos := 0 to High(csWebUIVideoJobKinds) do
+      Inc(ActiveCount, Jobs.ActiveCount(csWebUIVideoJobKinds[KindPos]));
+    Result := ActiveCount < csWebUIMaxActiveVideoJobs;
+    if Result then Inc(VideoStartsReserved);
+  finally
+    VideoStartLock.Leave;
+  end;
+  if not Result then
+    WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
+      ' being made or waiting (Image Enlarge, Cut Out, Find Objects and' +
+      ' Transcribe together). Wait until one is done, or stop one, then press' +
+      ' %s again.', [csWebUIMaxActiveVideoJobs, ButtonName]), Status,
+      ErrorCode, ErrorText);
 end;
 
 const
@@ -539,7 +575,8 @@ end;
 
 { TWebUIVideoProber }
 
-constructor TWebUIVideoProber.Create(AFfmpeg: TWebUIFfmpeg);
+constructor TWebUIVideoProber.Create(AFfmpeg: TWebUIFfmpeg;
+  AIsCopyOnly: boolean);
 begin
   inherited Create;
   FFfmpeg := AFfmpeg;
@@ -547,6 +584,12 @@ begin
   MaxFrames := csWebUIMaxVideoFrames;
   MaxSide := csWebUIUpscaleMaxSide;
   MaxPixels := csWebUIUpscaleMaxPixels;
+  FIsCopyOnly := AIsCopyOnly;
+  if not FIsCopyOnly then exit;
+  MaxSeconds := csWebUIMaxSubtitleVideoSeconds;
+  MaxFrames := MaxInt - 1;
+  MaxSide := MaxInt;
+  MaxPixels := MaxInt;
 end;
 
 function TWebUIVideoProber.UnavailableText(): string;
@@ -606,9 +649,9 @@ procedure TWebUIVideoProber.ReadProbeReply(const Output: string;
 var
   Reply: TJSONData;
   Streams: TJSONArray;
-  Stream, Disposition: TJSONObject;
+  Stream, Disposition, Container: TJSONObject;
   StreamPos, AverageNum, AverageDen, Divisor: integer;
-  StreamFrames, BestFrames, Number: double;
+  StreamFrames, BestFrames, Number, SoundStart: double;
   IsDefault, IsBestDefault: boolean;
   Chosen: TJSONObject;
 
@@ -639,6 +682,7 @@ begin
   Info.SampleAspectNum := 1;
   Info.SampleAspectDen := 1;
   AverageRate := 0;
+  SoundStart := 0;
   Reply := nil;
   if IsJSONNestingWithin(Output) then Reply := GetJSON(Output);
   try
@@ -677,12 +721,14 @@ begin
         Info.AudioStreamIndex := Count(JSONTextNumber(Stream, 'index'), 65535);
         Info.HasAudio := true;
         Info.AudioCodec := Stream.Get('codec_name', '');
+        SoundStart := JSONTextNumber(Stream, 'start_time');
       end;
     end;
     if Chosen = nil then
       RefuseUpload('video_no_picture', 'This file holds no moving picture,' +
         ' only sound or data. Choose a video file.');
     Info.VideoStreamIndex := Count(JSONTextNumber(Chosen, 'index'), 65535);
+    Info.VideoCodec := Chosen.Get('codec_name', '');
     Info.Width := Count(JSONTextNumber(Chosen, 'width'), 1000000);
     Info.Height := Count(JSONTextNumber(Chosen, 'height'), 1000000);
     if not ParseRational(Chosen.Get('r_frame_rate', ''), '/', MaxInt,
@@ -696,8 +742,16 @@ begin
     // Frames beyond the limit are refused below; the count only has to fit.
     Info.FrameCount := Count(Min(BestFrames, MaxFrames + 1.0), MaxInt);
     Number := JSONTextNumber(Chosen, 'duration');
-    if (Number = 0) and (TJSONObject(Reply).Find('format') is TJSONObject) then
-      Number := JSONTextNumber(TJSONObject(Reply).Objects['format'], 'duration');
+    if TJSONObject(Reply).Find('format') is TJSONObject then
+    begin
+      Container := TJSONObject(Reply).Objects['format'];
+      // The whole file: its picture may start late or end before the sound.
+      if (Number = 0) or FIsCopyOnly then
+        Number := JSONTextNumber(Container, 'duration');
+      SoundStart := SoundStart - JSONTextNumber(Container, 'start_time');
+      if Info.HasAudio and not IsNan(SoundStart) then
+        Info.SoundDelaySeconds := EnsureRange(SoundStart, 0, MaxSeconds);
+    end;
     if IsNan(Number) or (Number < 0) then
       RefuseUpload('video_damaged', csVideoDamagedText);
     Info.DurationSeconds := Min(Number, MaxSeconds + 1.0);
@@ -758,10 +812,10 @@ begin
   end;
   RateValue := 0;
   if Info.FrameRateNum > 0 then RateValue := Info.FrameRateNum / Info.FrameRateDen;
-  if (RateValue < csWebUIMinVideoFrameRate) or
+  if not FIsCopyOnly and ((RateValue < csWebUIMinVideoFrameRate) or
     (RateValue > csWebUIMaxVideoFrameRate) or ((AverageRate > 0) and
-    (Abs(AverageRate - RateValue) > csWebUIVideoFrameRateTolerance * RateValue))
-  then
+    (Abs(AverageRate - RateValue) > csWebUIVideoFrameRateTolerance *
+    RateValue))) then
     RefuseUpload('video_frame_rate', Format('This video has no fixed frame' +
       ' rate between %d and %d frames a second, so this program cannot keep' +
       ' its timing. Save it again with a fixed frame rate (for example 30' +
@@ -777,7 +831,7 @@ begin
   if Info.FrameCount <= 0 then
     Info.FrameCount := Round(Min(Info.DurationSeconds * RateValue,
       MaxFrames + 1.0));
-  if Info.DurationSeconds <= 0 then
+  if (Info.DurationSeconds <= 0) and (RateValue > 0) then
     Info.DurationSeconds := Info.FrameCount / RateValue;
   if Info.FrameCount <= 0 then
     RefuseUpload('video_damaged', 'This video holds no frames.' +
@@ -1474,7 +1528,6 @@ function TWebUIVideoSourceFeature.CheckRequest(RequestObject: TJSONObject;
 var
   Source: TWebUISourceFile;
   Upload: TWebUIUpload;
-  KindPos, ActiveCount: integer;
 
   // wrong_model for a model of FTask that takes pictures only.
   function PicturesOnlyText(): string;
@@ -1503,21 +1556,8 @@ begin
     if ErrorCode = 'wrong_model' then ErrorText := PicturesOnlyText();
     Exit(false);
   end;
-  VideoStartLock.Enter;
-  try
-    ActiveCount := VideoStartsReserved;
-    for KindPos := 0 to High(csWebUIVideoJobKinds) do
-      Inc(ActiveCount, Handler.JobSystem.Jobs.ActiveCount(
-        csWebUIVideoJobKinds[KindPos]));
-    if ActiveCount < csWebUIMaxActiveVideoJobs then Inc(VideoStartsReserved);
-  finally
-    VideoStartLock.Leave;
-  end;
-  if ActiveCount >= csWebUIMaxActiveVideoJobs then
-    Exit(WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
-      ' being made or waiting (Image Enlarge, Cut Out and Find Objects' +
-      ' together). Wait until one is done, or stop one, then press %s again.',
-      [csWebUIMaxActiveVideoJobs, FButtonName]), Status, ErrorCode, ErrorText));
+  if not ReserveVideoStart(Handler.JobSystem.Jobs, FButtonName, Status,
+    ErrorCode, ErrorText) then Exit(false);
   Result := false;
   Settings := TJSONObject.Create;
   try

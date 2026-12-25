@@ -103,6 +103,10 @@ Enlarge's picture limits (4,096 pixels a side, 4,194,304 pixels).
 T4). All video kinds share the limit of 2 videos being made or
 waiting.
 
+**Subtitles into a video.** The picture is copied, so this takes seconds and no graphics
+card. Limits: MP4 or MOV, 512 MiB and 4 hours per video, any size and frame rate. The disk
+needs room for the video twice, and the server holds the file in memory while it arrives.
+
 The chat flags of ChatServer that this program takes (`--kv-int8`,
 `--kv-fp32`, `--ctx`, `--max-threads`, `--gpu-platform`, `--gpu-device`;
 any other flag is refused as an unknown option) are parsed by
@@ -191,8 +195,8 @@ folder <data>. Close it, or start this one with another folder, for example
 | --- | --- |
 | `<data>/server.lock` | An empty file that the server locks at start, before it changes anything else (`LockDataFolder` of `server/uwebuisettings.pas`). The operating system releases the lock when the server ends, also after a crash; the file stays and must not be deleted while a server runs. On a file system without locks the server prints a warning and starts |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`, with its subtitles `<id>.srt` and `<id>.vtt`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize`, `blur`, `detect` or `erase` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; `erase` and an image whose marked part changed also have `<id>.mask.png`), `describe` (`.png`: the picture described, the text in the record), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect), `synth_render` (`.wav`: a studio render) or `sound_check` (`.png`: the picture of a checked sound, the figures in the record) |
-| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound`, `synth_render` and `sound_check`), time, size and the numbers the client shows |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`, with its subtitles `<id>.srt` and `<id>.vtt`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize`, `blur`, `detect` or `erase` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; `erase` and an image whose marked part changed also have `<id>.mask.png`), `describe` (`.png`: the picture described, the text in the record), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect), `synth_render` (`.wav`: a studio render), `sound_check` (`.png`: the picture of a checked sound, the figures in the record) or `video_subtitle` (`.mp4`: a video with subtitles) |
+| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound`, `synth_render`, `sound_check` and `video_subtitle`), time, size and the numbers the client shows |
 | `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 | `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |

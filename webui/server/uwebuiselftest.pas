@@ -46,7 +46,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
@@ -26826,6 +26826,290 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/subtitle-video: a 3.5 s phone-like clip (turned, no fixed frame rate,
+  // its picture starts late) and a MOV with a PCM sound that starts late.
+  procedure SubtitleVideoChecks(const ClientDir: string);
+  const
+    csPath = csWebUISubtitleVideoPath;
+    csVtt = 'WEBVTT'#10#10;
+    csExpectedArguments = '-protocol_whitelist file -f mov -i file:/d/a.mp4' +
+      ' -protocol_whitelist file -f webvtt -i file:/d/b.vtt.tmp -map 0:2 -c:v' +
+      ' copy -tag:v hvc1 -map 0:1 -c:a aac -b:a 192k -map 1:0 -c:s mov_text' +
+      ' -disposition:s:0 default -map_metadata -1 -map_chapters -1 -movflags' +
+      ' +faststart -f mp4 -y file:/d/c.mp4.tmp';
+    csLines = csVtt + '00:00.100 --> 00:00.600'#10'A <foo> & '#$C3#$A9' (x)' +
+      ' \'#$E2#$81#$A0'N'#10#10'00:01.000 --> 00:01.500'#10'corrected'#10#10 +
+      '00:02.000 --> 00:02.500'#10'part two'#10'same time'#10#10 +
+      '00:03.200 --> 00:03.500'#10'last';
+  var
+    Ffmpeg: TWebUIFfmpeg;
+    Prober, CopyProber: TWebUIVideoProber;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Item: TJSONObject;
+    Files: TWebUICorrectedFiles;
+    Info: TWebUIVideoInfo;
+    TempRoot, Clip, LateSoundClip, OtherClip, Bytes, Dir, ResultFile, FirstId,
+      PartId, FarId, BareId, UploadId, OtherUploadId, Phases, ErrorText,
+      Ids: string;
+    JobId, OtherJobId, UploadCode, PartPos: integer;
+    IsDone, IsLimit: boolean;
+
+    // The output of ffmpeg with Arguments, or its failure into ErrorText.
+    function FfmpegOutput(const Arguments: array of string): string;
+    var
+      Run: TWebUIFfmpegRun;
+    begin
+      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Arguments, 60000);
+      try
+        Result := '';
+        if Run.Execute('test', '', ErrorText) then Result := Run.Output;
+      finally
+        Run.Free;
+      end;
+    end;
+
+    // The packets of Stream ("v:0") with their times.
+    function Packets(const FileName, Stream: string): string;
+    begin
+      Result := FfmpegOutput(['-copyts', '-i', FileName, '-map', '0:' + Stream,
+        '-c', 'copy', '-f', 'framemd5', 'pipe:1']);
+    end;
+
+    function Subtitles(const FileName: string): string;
+    begin
+      Result := FfmpegOutput(['-i', FileName, '-map', '0:s:0', '-f', 'webvtt',
+        'pipe:1']);
+    end;
+
+    // A stored transcript with the subtitles Vtt ('': none); its id.
+    function PublishTranscript(const Vtt: string; PartStart: double): string;
+    var
+      Companions: TWebUIOutputCompanions;
+      ItemSettings, ItemInfo: TJSONObject;
+    begin
+      Result := Server.Store.AllocateId('transcript');
+      WriteTextFile(Server.Store.TempFileName('transcript', Result, 'txt'), 'text');
+      Companions := nil;
+      if Vtt <> '' then
+      begin
+        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'vtt'), Vtt);
+        SetLength(Companions, 1);
+        Companions[0].Name := 'vtt';
+        Companions[0].Extension := 'vtt';
+      end;
+      ItemSettings := TJSONObject.Create;
+      if PartStart > 0 then ItemSettings.Add('part_start_seconds', PartStart);
+      ItemInfo := TJSONObject.Create;
+      try
+        Server.Store.Publish('transcript', Result, 'txt', '', '', ItemSettings,
+          ItemInfo, Companions).Free;
+      finally
+        ItemInfo.Free;
+        ItemSettings.Free;
+      end;
+    end;
+
+    function PostVideo(const FileName: string): string;
+    begin
+      Result := Server.PostUpload(FileBytes(FileName),
+        csWebUISubtitleVideoUploadsPath);
+    end;
+
+    function Body(const AUploadId, IdList: string): string;
+    begin
+      Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
+        ' "transcripts": [' + IdList + ']}';
+    end;
+
+    function IsUploadHere(const Id: string): boolean;
+    begin
+      Result := FileExists(Uploads.UploadsDir + Id + '.mp4');
+    end;
+
+  begin
+    ErrorText := string.Join(' ', FfmpegSubtitleVideoArguments('/d/a.mp4',
+      '/d/b.vtt.tmp', 2, 1, true, false, '/d/c.mp4.tmp'));
+    Check(ErrorText = csExpectedArguments, 'video: the subtitle run reads two' +
+      ' files with fixed demuxers and copies the picture: ' + ErrorText);
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
+    CopyProber := TWebUIVideoProber.Create(Ffmpeg, true);
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-subtitle-video-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      if Prober.UnavailableText() <> '' then
+      begin
+        Skip('video: subtitles into a video', Prober.UnavailableText());
+        exit;
+      end;
+      Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober,
+        CopyProber));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUISubtitleVideoFeature.Create(Server.Store,
+        Uploads, Ffmpeg));
+      Server.Start(csWebUISubtitleVideoKind);
+      Dir := Server.Store.KindDir(csWebUISubtitleVideoKind);
+      ForceDirectories(TempRoot);
+      Clip := TempRoot + '/clip.mp4';
+      LateSoundClip := TempRoot + '/late-sound.mov';
+      OtherClip := TempRoot + '/mjpeg.mov';
+      ErrorText := '';
+      FfmpegOutput(['-itsoffset', '0.5', '-f', 'lavfi', '-i',
+        'testsrc=size=48x32:rate=10:duration=3', '-f', 'lavfi', '-i',
+        'sine=duration=3.2', '-vf', 'select=not(eq(mod(n\,7)\,3))', '-vsync', 'vfr', '-c:v',
+        'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-metadata',
+        'title=secret place', '-f', 'mp4', '-y', Clip]);
+      if ErrorText = '' then
+        FfmpegOutput(['-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=10:duration=2',
+          '-itsoffset', '0.5', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v',
+          'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', '-f', 'mov',
+          '-y', LateSoundClip]);
+      if ErrorText = '' then
+        FfmpegOutput(['-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=10:duration=2',
+          '-c:v', 'mjpeg', '-f', 'mov', '-y', OtherClip]);
+      Check(ErrorText = '', 'video: ffmpeg makes the clips for subtitles: ' +
+        ErrorText);
+      if ErrorText <> '' then exit;
+      // A quarter turn in the matrix of the first track, as phones write it.
+      Bytes := FileBytes(Clip);
+      PartPos := Pos('tkhd', Bytes) + 44;
+      Move(PChar(#0#0#0#0 + #0#1#0#0 + #0#0#0#0 + #$FF#$FF#0#0 + #0#0#0#0)^,
+        Bytes[PartPos], 20);
+      SaveTextFile(Clip, Bytes);
+
+      FirstId := PublishTranscript(csVtt + '00:00:00.100 --> 00:00:00.600'#10 +
+        'A &lt;foo&gt; &amp; '#$C3#$A9' {x} \N'#10#10'00:00:01.000 -->' +
+        ' 00:00:01.500'#10'heard'#10#10'00:00:02.000 --> 00:00:02.200'#10 +
+        'same time'#10#10, 0);
+      PartId := PublishTranscript(csVtt + '00:00:00.000 --> 00:00:00.500'#10 +
+        'part two'#10#10'00:00:01.200 --> 00:00:03.000'#10'last'#10#10 +
+        '00:00:03.000 --> 00:00:04.000'#10'after the end'#10#10, 2);
+      FarId := PublishTranscript(csVtt + '00:00:00.000 --> 00:00:00.500'#10 +
+        'far'#10#10, 1e300);
+      BareId := PublishTranscript('', 0);
+      SetLength(Files, 2);
+      Files[0].Name := '';
+      Files[0].Extension := 'txt';
+      Files[0].Text := 'text';
+      Files[1].Name := 'vtt';
+      Files[1].Extension := 'vtt';
+      Files[1].Text := StringReplace(ReadFileBytes(Server.Store.KindDir(
+        'transcript') + FirstId + '.vtt'), 'heard', 'corrected', []);
+      Server.Store.ReplaceItemFiles('transcript', FirstId, 0, Files, 'text',
+        Item, IsLimit);
+      FreeAndNil(Item);
+      // The later part first: the lines are sorted by time.
+      Ids := '"' + PartId + '", "' + FirstId + '"';
+
+      ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIVideoUploadsPath, FileBytes(Clip),
+        ['Content-Type: application/octet-stream'], UploadCode, Phases)).Free;
+      UploadId := PostVideo(Clip);
+      OtherUploadId := Server.PostUpload(FileBytes(LateSoundClip),
+        csWebUIVideoUploadsPath);
+      ErrorText := IntToStr(UploadCode) + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, Body(UploadId, Ids)) + '|' +
+        Server.Refusal(csPath, Body(OtherUploadId, Ids));
+      Check((ErrorText = '400|404 upload_unknown|404 upload_unknown') and
+        IsUploadHere(UploadId) and IsUploadHere(OtherUploadId), 'video: a clip' +
+        ' without a fixed frame rate is taken only for subtitles; no frame job' +
+        ' takes that upload, and subtitles take no other: ' + ErrorText);
+      Uploads.Discard(OtherUploadId);
+
+      OtherUploadId := PostVideo(OtherClip);
+      ErrorText := Server.Refusal(csPath, Body(UploadId, '')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, Ids + ', "' + FirstId + '"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '1')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"../transcript"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + BareId + '"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + FarId + '"')) + '|' +
+        Server.Refusal(csPath, Body(OtherUploadId, Ids));
+      Check((ErrorText = '400 transcripts_invalid|400 transcripts_invalid|400' +
+        ' transcripts_invalid|404 unknown_output|409' +
+        ' transcript_without_subtitles|400 subtitles_outside_video|400' +
+        ' video_codec_not_supported') and IsUploadHere(UploadId), 'video:' +
+        ' subtitles: each refusal keeps the upload: ' + ErrorText);
+      Uploads.Discard(OtherUploadId);
+
+      IsDone := Server.RunJob(csPath, Body(UploadId, Ids), 'done', JobId, Output,
+        Phases);
+      Check(IsDone, 'video: subtitles go into the clip: ' + Phases);
+      if not IsDone then exit;
+      ResultFile := Dir + Output.Get('file', '');
+      CopyProber.Probe(ResultFile, Info);
+      ErrorText := Output.Objects['info'].AsJSON;
+      Check((Pos('"cue_count" : 5, "left_out_cue_count" : 1, "duration_seconds"' +
+        ' : 3.5', ErrorText) > 0) and (Pos('"width" : 32, "height" : 48,' +
+        ' "sound" : "copied"', ErrorText) > 0) and (Abs(Info.Rotation) = 90) and
+        (Pos('secret', FileBytes(ResultFile)) = 0) and
+        not IsUploadHere(UploadId) and (FilesIn(Dir, '.tmp') = ''), 'video:' +
+        ' the video with subtitles keeps its turn, not its title; upload and' +
+        Format(' temporary files are gone: %d degrees, %s', [Info.Rotation,
+        ErrorText]));
+      ErrorText := '';
+      Check((Packets(Clip, 'v:0') <> '') and (Packets(Clip, 'v:0') =
+        Packets(ResultFile, 'v:0')) and (Packets(Clip, 'a:0') <> '') and
+        (Packets(Clip, 'a:0') = Packets(ResultFile, 'a:0')), 'video: picture' +
+        ' and sound are the same packets at the same times, the picture from' +
+        ' 0.5 s: ' + ErrorText);
+      Phases := Subtitles(ResultFile);
+      Check(Trim(Phases) = csLines, 'video: the lines of two parts, one corrected,' +
+        ' are at their times, the last ended with the video: ' + Phases);
+
+      UploadId := PostVideo(LateSoundClip);
+      IsDone := Server.RunJob(csPath, Body(UploadId, '"' + FirstId + '"'),
+        'done', JobId, Output, Phases);
+      if IsDone then
+        Phases := Output.Objects['info'].Get('sound', '') + ' ' +
+          Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('aac ' + csVtt + '00:00.600 -->', Phases) = 1) and
+        (Pos('00:01.500 --> 00:02.000'#10'corrected', Phases) > 0) and
+        (Pos('same', Phases) = 0), 'video: PCM sound becomes AAC, and the' +
+        ' lines start as late as the sound they were made from: ' + Phases);
+
+      // A file damaged after its check: the job fails and leaves nothing.
+      ResultFile := FilesIn(Dir, '');
+      UploadId := PostVideo(Clip);
+      SaveTextFile(Uploads.UploadsDir + UploadId + '.mp4', 'no video');
+      IsDone := Server.RunJob(csPath, Body(UploadId, Ids), 'failed', JobId,
+        Output, Phases);
+      Check(IsDone and (FilesIn(Dir, '') = ResultFile) and
+        not IsUploadHere(UploadId), 'video: a failed subtitle job leaves no' +
+        ' file: ' + Phases);
+
+      Server.Handler.Options.TestStepDelayMs := 1500;
+      UploadId := PostVideo(Clip);
+      JobId := Server.Submit(csPath, Body(UploadId, Ids));
+      OtherUploadId := PostVideo(Clip);
+      OtherJobId := Server.Submit(csPath, Body(OtherUploadId, Ids));
+      ErrorText := Server.Refusal(csPath, Body(PostVideo(Clip), Ids));
+      Server.Call('POST', '/api/jobs/' + IntToStr(OtherJobId) + '/cancel', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 20000) and
+        Server.WaitJob(OtherJobId, 'cancelled', 20000);
+      Check(IsDone and (ErrorText = '429 video_jobs_busy') and
+        (FilesIn(Dir, '') = ResultFile) and not IsUploadHere(UploadId) and
+        not IsUploadHere(OtherUploadId), 'video: a third video waits, and Stop' +
+        ' leaves no file of a running or a waiting subtitle job: ' + ErrorText);
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      CopyProber.Free;
+      Prober.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -26874,6 +27158,7 @@ begin
     if (ClientDir <> '') and IsAsked('studio') then SynthStudioChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('ffmpeg') then FfmpegChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('video') then VideoChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('video') then SubtitleVideoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image') then ImageChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image-styles') then ImageStyleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('uploads') then UploadChecks(ClientDir);

@@ -976,9 +976,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -1786,6 +1786,15 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 | 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
 | 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
 
+### `POST /api/uploads/subtitle-video`
+
+Sends one video for `POST /api/subtitle-video`. Body, checks, reply and refusals are
+those of `POST /api/uploads/video`, but only the streams are copied later, so any frame rate
+(also a variable one), size and frame count is taken, up to 4 hours
+(`csWebUIMaxSubtitleVideoSeconds`). `duration_seconds` is that of the whole file. Both routes
+share the one body slot; at most 2 uploads of each wait. An upload serves only the
+job of its route: any other job answers 404 `upload_unknown`.
+
 ## Image Enlarge
 
 ### `POST /api/upscale`
@@ -1902,7 +1911,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
 queued or running, all kinds of `csWebUIVideoJobKinds` counted together
 (`csWebUIMaxActiveVideoJobs`: each holds its upload of up to 512 MiB on disk
 until it ends; "2 videos are already being made or waiting (Image Enlarge,
-Cut Out and Find Objects together). Wait until one is done, or stop one, then press
+Cut Out, Find Objects and Transcribe together). Wait until one is done, or stop one, then press
 Enlarge video again."); 400 `start_seconds_out_of_range`,
 `end_seconds_out_of_range` (not a number from 0 to 600, or outside the video:
 "This video is 3.2 seconds long. Choose a To time within it."; an end at most
@@ -5512,6 +5521,50 @@ Failures: "This sound is silent, so there is nothing to measure. Choose another
 file.", "The server ran out of memory while checking the sound. Choose a shorter
 sound.", "The sound could not be checked (<reason>). Choose another sound file,
 or save this one again."
+
+## Subtitles into a video
+
+### `POST /api/subtitle-video`
+
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts into the video they were made
+from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/subtitle-video>", "name": "clip.mp4",  // name: optional
+ "transcripts": ["<id>", "<id>"]}                                             // 1 to 100, all different
+```
+
+The lines are read at the request, corrections included. Each transcript starts at its
+`settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
+sound, so all lines move by the time that sound starts late. They are sorted by time; those
+that start after the end of the video are left out, and the last ones end with it.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add subtitles ·
+<name>". The upload is taken last and deleted when the job ends. Refusals, in this order:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 409 `ffmpeg_missing` | As `POST /api/upscale/video` |
+| 400 `transcripts_invalid` | `transcripts` is not a list of 1 to 100 different ids |
+| 404 `unknown_output` | A transcript does not exist |
+| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote |
+| 400 `video_codec_not_supported` | The picture is not H.264, HEVC, AV1, VP9 or MPEG-4 |
+| 400 `subtitles_outside_video` | Every line starts after the end of the video |
+| 429 `video_jobs_busy` | 2 video jobs of any kind are queued or running |
+| other | The refusals of `name` and `upload`, as in `POST /api/upscale/video` |
+
+The output is an MP4. Its picture is copied unchanged with its times and rotation; the sound is
+copied when it is AAC or MP3, else made AAC 192 kb/s. Other tracks, metadata
+(the place too) and chapters are dropped. `{` and `}` in a line become `(` and `)`, which
+ffmpeg's subtitle reader needs. `settings` is `{"source", "transcripts"}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `cue_count` | Lines in the video |
+| `left_out_cue_count` | Lines after its end, left out |
+| `duration_seconds`, `width`, `height` | Of the video, upright |
+| `sound` | `copied`, `aac` or `none` |
+| `bytes` | Size of the MP4 |
 
 ## Coder
 

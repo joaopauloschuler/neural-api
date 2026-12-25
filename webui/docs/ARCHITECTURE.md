@@ -405,6 +405,13 @@ rate, resamples each channel in place to 48 kHz, then measures loudness
 (`SynthRecordingLoudness`) and bands. It gives figures only: the verdict of
 `SynthCheckAudio` is about music under narration.
 
+**Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
+serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts, puts their lines on the
+video's time (`LinesForVideo`) and takes a `wukSubtitleVideo` upload, which a second
+`TWebUIVideoProber` with `AIsCopyOnly` probed. It counts against the bound on video jobs with
+`ReserveVideoStart` of `uwebuivideo`. `TWebUISubtitleVideoJob` (a `TWebUIOutputJob`, no model) runs
+ffmpeg once.
+
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
 `app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working
