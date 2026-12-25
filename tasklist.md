@@ -2043,7 +2043,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
       under that other result (`setKept`, `webui/client/js/taskscreen.js`).
-- [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
+- [ ] Video screens (`webui/client/js/video-choice.js`): when Start sends the
       video again, "Cancel sending" stays hidden.
 - [ ] A part of a video that starts after its sound has ended is reported as
       `sound: aac` (`TWebUIVideoSourceJob.Generate`, `uwebuivideo.pas`), though

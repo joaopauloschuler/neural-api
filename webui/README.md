@@ -76,7 +76,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Subtitles can be saved as SRT or VTT, or shown as lines with
   their times; pressing a line plays the sound from there. **Correct text** changes
   the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
-  of a long recording can be saved as one file. A chosen
+  of a long recording can be saved as one file. **Add to a video…** puts them into the MP4 or MOV video they were
+  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe). A chosen
   sound can be played and a recording saved.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice

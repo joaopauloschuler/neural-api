@@ -39,10 +39,12 @@ folder.
 - [Erase](#erase)
 - [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
+- [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
+- [Video choice (`client/js/video-choice.js`)](#video-choice-clientjsvideo-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Transcript texts (`client/js/transcript-texts.js`)](#transcript-texts-clientjstranscript-textsjs)
 - [Subtitle cues (`client/js/subtitle-cues.js`)](#subtitle-cues-clientjssubtitle-cuesjs)
@@ -182,7 +184,8 @@ takes the focus and the page scrolls to the top. Below 992 px the navigation
 bar scrolls sideways. `revealCurrentScreen()` fits whole links into the room
 beside **All** and the scroll buttons and brings the active screen into view.
 `buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
-links and the screens without one. `closeScreensPanel()` in `webui.js` closes
+links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
+screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
 then focuses the shown screen's `h1`. A close asked for while the panel opens
 waits until it is open. `revealTask()` keeps
@@ -195,7 +198,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>` and `#sound-check/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1320,8 +1323,8 @@ and `#screen-enlarge-video`. The script shows the part of the route on
 `webui:route` and hides both when another screen shows (the file choice takes
 drops and pastes only while its part is not hidden). The video part is a
 task screen (`createTaskScreen`, prefix `enlarge-video`, task `upscale`, kind
-`video_upscale`, `POST /api/upscale/video`) with a file choice
-(`createFileChoice`) whose `read` sends the file at once to
+`video_upscale`, `POST /api/upscale/video`) with a [video choice](#video-choice-clientjsvideo-choicejs)
+whose `read` sends the file at once to
 `POST /api/uploads/video` (no local preview: no `blob:` URL) and keeps the
 server's facts, or its refusal sentence as the file's problem; a file above
 `limits.video.upload_bytes_max` is refused before sending. A new choice
@@ -1669,6 +1672,21 @@ the new sound is accepted; `onSettled` of the file choice chooses it again after
 a refused one, and `#transcribe-record-note` says why.
 From 5 seconds on, `cancelRecording` asks before it discards a running
 recording; one that ends during the question is kept, even after Discard.
+
+## Subtitles into a video
+
+`client/js/subtitle-video.js` ([`DESIGN.md`](../DESIGN.md) "Add subtitles to a video") is the screen
+`#subtitle-video`, on the shared task screen (`task` null, output `kind` `video_subtitle`,
+[`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
+that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe calls
+`webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared. The dialog
+"Correct text" covers that button, so unsaved corrections are saved or discarded first.
+
+The saved form holds the text's id and the choice "Whole recording" or "This section", so both survive a
+reload. `readText` reads the list of texts when the screen shows and again at Start; the server takes the
+lines with their corrections. `chosenTranscripts` gives the ids: `transcriptJoin.entriesOf` without the
+missing sections and those with an empty `info.preview`. The upload limit is a constant of the script, as no
+route reports it; WebM and MKV files are refused by their name before they are sent.
 
 ## Check a Sound
 
@@ -2020,6 +2038,17 @@ again up to 5 times, 1 s apart, while the server answers `busy`.
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
 the drag rule; Chat uses both.
+
+## Video choice (`client/js/video-choice.js`)
+
+Loaded before `video-mode.js` and `subtitle-video.js`. `webui.createVideoChoice(config)` is a file choice that
+sends the video as soon as it is chosen, with the rules for uploads under [Image Enlarge](#image-enlarge) "Video mode"
+(try again while busy, "Cancel sending", delete what no job took, send again). `config`: `prefix`, `screen`,
+`uploadPath`, `uploadBytesMax()` (null while unknown), `submitLabel`, `waitingButtons`,
+`factsText(upload)`, `onChange()`, and optional `onSent(upload)` and `fileProblem(file)` (a refusal before
+sending). It returns the file choice with `busyText()` (for `webui.fileTargets`), `leave()` (the
+screen is left) and `onStarted` and `onRefused` for the task screen. It also turns the Choose buttons off with
+`ffmpeg.video_unavailable_text`.
 
 ## Picture choice (`client/js/image-choice.js`)
 

@@ -1046,6 +1046,7 @@
     correctButton.hidden = !hasSubtitles;
     byId('transcribe-result-part-note').hidden = !hasSubtitles || partStartSeconds(output) === null;
     byId('transcribe-subtitles').hidden = !hasSubtitles;
+    byId('transcribe-add-to-video').hidden = !hasSubtitles;
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
     if (hasSubtitles) {
       subtitleCues.setSaveLinks('transcribe', output, webui.taskScreen.baseName(fileName(output)));
@@ -1124,6 +1125,10 @@
   timesButton.addEventListener('click', function () {
     isTimesWanted = !isTimesWanted;
     renderResult(shownOutput);
+  });
+
+  byId('transcribe-add-to-video').addEventListener('click', function () {
+    webui.subtitleVideoScreen.openText(shownOutput);
   });
 
   // ------------------------------------------------------------ the whole recording

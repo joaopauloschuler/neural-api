@@ -1,0 +1,343 @@
+/*
+ * subtitle-video.js -- the screen Add subtitles to a video (no model), opened with "Add to a video…"
+ * on a text of Transcribe: one video chosen and sent (video-choice.js), then POST /api/subtitle-video
+ * with that text, or all texts of its recording. Results: GET /api/outputs/video_subtitle.
+ * See docs/CLIENT.md "Subtitles into a video".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var join = webui.transcriptJoin;
+  var outputSource = webui.taskScreen.outputSource;
+  var recordingOf = webui.taskScreen.recordingOf;
+
+  // The limit of the server for this route (uwebuiuploads.pas); no route reports it.
+  var UPLOAD_BYTES_MAX = 512 * 1024 * 1024;
+  var SCREEN_NAME = 'subtitle-video';
+  var SUBMIT_LABEL = 'Add subtitles';
+  var OTHER_VIDEO_NAME = /\.(webm|mkv)$/i;
+  var CHOOSE_TEXT = 'Open a text in Transcribe, then press "Add to a video…".';
+
+  var screen = byId('screen-subtitle-video');
+  var chooseButton = byId('subtitle-video-choose');
+  var chooseOtherButton = byId('subtitle-video-choose-other');
+  var scopeFieldset = byId('subtitle-video-scope');
+  var wholeRadio = byId('subtitle-video-scope-whole');
+  var sectionRadio = byId('subtitle-video-scope-section');
+  var player = byId('subtitle-video-player');
+  var taskScreen = null;
+  var textId = '';              // the transcript to add, '' for none
+  // What the server has of it: {output, entries (of transcriptJoin.entriesOf; [] without a recording)};
+  // null until read, output null when it is no longer there.
+  var text = null;
+  var hasReadFailed = false;
+
+  // ------------------------------------------------------------ the text
+
+  function isWhole() {
+    return text.entries.length > 0 && wholeRadio.checked;
+  }
+
+  // The transcripts to send. A section without speech has no lines, and the server refuses it.
+  function chosenTranscripts() {
+    return !isWhole() ? [text.output] : text.entries.filter(function (entry) {
+      return entry.output && entry.output.info.preview;
+    }).map(function (entry) {
+      return entry.output;
+    });
+  }
+
+  // Why the text cannot be added, or ''.
+  function textReason() {
+    if (!textId || (text && !text.output)) {
+      return 'Choose a text first.';
+    }
+    if (hasReadFailed) {
+      return 'The text could not be read. Open it again in Transcribe.';
+    }
+    if (!text) {
+      return 'Wait until the text has been read.';
+    }
+    var withoutFile = chosenTranscripts().find(function (output) {
+      return !output.vtt_url;
+    });
+    return !withoutFile ? ''
+      : (isWhole() ? 'The text of ' + join.rangeText(text.entries.find(function (entry) {
+        return entry.output === withoutFile;
+      })) : 'This text') + ' has no subtitles. Transcribe the sound again.';
+  }
+
+  function renderText() {
+    var output = text && text.output;
+    var missing = output && isWhole() ? text.entries.filter(function (entry) {
+      return !entry.output;
+    }).map(join.rangeText).join(', ') : '';
+    byId('subtitle-video-text').hidden = !output;
+    byId('subtitle-video-no-text').hidden = Boolean(output) || (textId !== '' && !text && !hasReadFailed);
+    webui.setTextIfChanged(byId('subtitle-video-no-text-reason'), !textId ? CHOOSE_TEXT
+      : hasReadFailed ? textReason() : 'The text is no longer on the server. ' + CHOOSE_TEXT);
+    scopeFieldset.hidden = !output || text.entries.length === 0;
+    byId('subtitle-video-missing-note').hidden = missing === '';
+    webui.setTextIfChanged(byId('subtitle-video-missing-note'), missing && 'No text for ' + missing + '.');
+    if (output) {
+      var source = outputSource(output);
+      webui.setTextIfChanged(byId('subtitle-video-text-name'), webui.taskScreen.shownName(output, source.name || 'Sound file'));
+      webui.setTextIfChanged(byId('subtitle-video-text-preview'), webui.taskScreen.excerpt(output.info.preview || ''));
+      byId('subtitle-video-text-link').href = webui.outputHash('transcript', output.id);
+    }
+    if (!scopeFieldset.hidden) {
+      webui.setTextIfChanged(byId('subtitle-video-scope-section-label'), 'This section (' +
+        join.rangeText(text.entries.find(function (entry) {
+          return entry.output && entry.output.id === output.id;
+        })) + ')');
+    }
+  }
+
+  // Reads the text and the others of its recording again: they may be corrected, deleted or new. A promise.
+  function readText() {
+    var askedId = textId;
+    if (!askedId) {
+      renderText();
+      return Promise.resolve();
+    }
+    return webui.api.get('/api/outputs/transcript?limit=200').then(function (reply) {
+      if (askedId !== textId) {
+        return;
+      }
+      var output = reply.outputs.find(function (item) {
+        return item.id === askedId;
+      }) || null;
+      var recording = output && recordingOf(output);
+      hasReadFailed = false;
+      text = { output: output, entries: recording ? join.entriesOf(reply.outputs, recording.id) : [] };
+    }, function (error) {
+      if (askedId === textId) {
+        window.console.error('Add subtitles: the texts could not be read', error);
+        hasReadFailed = true;
+        text = null;
+      }
+    }).then(function () {
+      renderText();
+      taskScreen.validate();
+    });
+  }
+
+  function setTextId(id) {
+    if (id !== textId) {
+      textId = id;
+      text = null;
+      hasReadFailed = false;
+    }
+  }
+
+  // Opens the screen with this text of Transcribe. A video chosen for another recording goes.
+  function openText(output) {
+    var recording = recordingOf(output);
+    var known = text && text.output && recordingOf(text.output);
+    if (output.id !== textId) {
+      wholeRadio.checked = true;
+      if (!(recording && known && recording.id === known.id)) {
+        choice.clear();
+      }
+    }
+    setTextId(output.id);
+    taskScreen.rememberForm();
+    webui.openScreen(SCREEN_NAME, function () {});
+  }
+
+  // ------------------------------------------------------------ the video
+
+  // "640 × 360 · 0:45 · with sound".
+  function factsText(upload) {
+    return [upload.width + ' × ' + upload.height, webui.taskScreen.clipDuration(upload.duration_seconds),
+      upload.has_audio ? 'with sound' : 'no sound'].join(' · ');
+  }
+
+  var choice = webui.createVideoChoice({
+    prefix: 'subtitle-video',
+    screen: screen,
+    uploadPath: '/api/uploads/subtitle-video',
+    uploadBytesMax: function () {
+      return UPLOAD_BYTES_MAX;
+    },
+    fileProblem: function (file) {
+      return OTHER_VIDEO_NAME.test(file.name) ? 'WebM and MKV videos cannot be used here. Save the video as MP4 first.' : '';
+    },
+    submitLabel: SUBMIT_LABEL,
+    waitingButtons: [scopeFieldset],
+    factsText: factsText,
+    onChange: function () {
+      if (taskScreen) {
+        taskScreen.validate();
+      }
+    }
+  });
+
+  scopeFieldset.addEventListener('change', renderText);
+
+  document.addEventListener('webui:route', function (event) {
+    if (event.detail.screenName === SCREEN_NAME) {
+      readText();
+      return;
+    }
+    player.pause();
+    if (!taskScreen.isBusy() && !taskScreen.isSending()) {
+      choice.leave();
+    }
+  });
+
+  function validate() {
+    return textReason() || (choice.chosen() ? choice.reason() : 'Choose a video first.');
+  }
+
+  // The texts are read again first, so that the request names those the server has now.
+  function requestBody() {
+    return readText().then(function () {
+      var reason = validate();
+      if (reason) {
+        throw new Error(reason);
+      }
+      var ids = chosenTranscripts().map(function (output) {
+        return output.id;
+      });
+      return choice.sourceBody().then(function (source) {
+        return Object.assign(source, { transcripts: ids });
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ results
+
+  function sourceName(output) {
+    return outputSource(output).name || 'Video';
+  }
+
+  function resultName(output) {
+    return webui.taskScreen.shownName(output, sourceName(output));
+  }
+
+  // "clip.mp4" -> "clip-subtitled.mp4".
+  function fileName(output) {
+    var name = outputSource(output).name;
+    return webui.taskScreen.savedBase(output,
+      name ? webui.taskScreen.baseName(name) + '-subtitled' : 'subtitled-video-' + output.id) + '.mp4';
+  }
+
+  function linesText(count) {
+    return count === 1 ? '1 line' : count + ' lines';
+  }
+
+  function leftOutText(info) {
+    return info.left_out_cue_count > 0 ? linesText(info.left_out_cue_count) + ' after the end of the video ' +
+      (info.left_out_cue_count === 1 ? 'was' : 'were') + ' left out.' : '';
+  }
+
+  // "640 × 360 · 0:45 · 12 lines · sound kept".
+  function resultDetailText(output) {
+    var info = output.info;
+    return webui.taskScreen.namedDetail(output, outputSource(output).name, [info.width + ' × ' + info.height,
+      webui.taskScreen.clipDuration(info.duration_seconds), linesText(info.cue_count),
+      info.sound === 'none' ? 'no sound' : info.sound === 'copied' ? 'sound kept' : 'sound kept (as AAC)'].join(' · '));
+  }
+
+  function renderResult(output) {
+    var leftOut = leftOutText(output.info);
+    webui.setTextIfChanged(byId('subtitle-video-result-name'), resultName(output));
+    webui.setTextIfChanged(byId('subtitle-video-result-detail'), resultDetailText(output));
+    webui.setTextIfChanged(byId('subtitle-video-left-out-note'), leftOut);
+    byId('subtitle-video-left-out-note').hidden = leftOut === '';
+    if (player.getAttribute('data-output-id') !== output.id) {
+      player.setAttribute('data-output-id', output.id);
+      player.src = output.url;
+    }
+  }
+
+  function renderItem(output) {
+    var row = webui.cloneTemplate('tpl-transcript-row');
+    var saveLink = row.querySelector('[data-action="download"]');
+    row.removeAttribute('data-transcript-id');
+    webui.fillFields(row, {
+      name: resultName(output),
+      preview: linesText(output.info.cue_count) + ' of subtitles',
+      duration: webui.taskScreen.namedDetail(output, outputSource(output).name,
+        webui.taskScreen.clipDuration(output.info.duration_seconds))
+    });
+    saveLink.setAttribute('aria-label', 'Save video');
+    saveLink.title = 'Save video';
+    row.querySelector('[data-action="delete"]').setAttribute('aria-label', 'Delete video');
+    return row;
+  }
+
+  taskScreen = webui.createTaskScreen({
+    screen: 'subtitle-video',
+    task: null,
+    kind: 'video_subtitle',
+    endpoint: '/api/subtitle-video',
+    submitLabel: SUBMIT_LABEL,
+    failureTitle: 'The subtitles were not added.',
+    doneAnnouncement: function (job) {
+      return ['The video with subtitles is ready.', leftOutText(job.result.output.info)].filter(Boolean).join(' ');
+    },
+    deleteTitle: 'Delete this video with subtitles?',
+    deleteText: function (output) {
+      var name = outputSource(output).name;
+      return (name ? 'The video with subtitles made from "' + webui.taskScreen.excerpt(name) + '"'
+        : 'This video with subtitles') + ' is deleted from the server.';
+    },
+    deletedAnnouncement: 'Video deleted.',
+    deleteFailureTitle: 'The video was not deleted.',
+    keptNoun: 'videos with subtitles',
+    keptNote: 'The videos you choose are not kept.',
+    fileName: fileName,
+    // "Adding the subtitles".
+    progressText: webui.taskScreen.jobDetailText,
+    stoppingText: 'Stopping… nothing of this video is kept.',
+    readForm: function () {
+      return { textId: textId, isWhole: wholeRadio.checked };
+    },
+    writeForm: function (values) {
+      setTextId(typeof values.textId === 'string' ? values.textId : '');
+      (values.isWhole === false ? sectionRadio : wholeRadio).checked = true;
+    },
+    validate: validate,
+    requestBody: requestBody,
+    onStarted: choice.onStarted,
+    // A text can go between the last reading and the request.
+    onRefused: function (body, error) {
+      var sentence = choice.onRefused(body, error);
+      if (error.code === 'unknown_output') {
+        readText();
+        return 'A text was deleted meanwhile. Check what is chosen, then press ' + SUBMIT_LABEL + ' again.';
+      }
+      return sentence;
+    },
+    formFocus: function () {
+      return choice.chosen() ? chooseOtherButton : chooseButton;
+    },
+    // The player lets go of a deleted video.
+    onDelete: function (output) {
+      if (player.getAttribute('data-output-id') === output.id) {
+        player.removeAttribute('data-output-id');
+        player.removeAttribute('src');
+        player.load();
+      }
+    },
+    resultBodyId: 'subtitle-video-result-body',
+    recentListId: 'subtitle-video-list',
+    resultActionIds: { remove: 'subtitle-video-delete' },
+    focusAfterDoneId: 'subtitle-video-download',
+    renderResult: renderResult,
+    renderItem: renderItem,
+    resultName: resultName
+  });
+
+  webui.subtitleVideoScreen = { openText: openText };
+  // The first webui:route came before this script.
+  if (!screen.hidden) {
+    readText();
+  } else {
+    renderText();
+  }
+})();

@@ -1418,7 +1418,7 @@
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
-    synth_render: '#synth-music', sound_check: '#sound-check'
+    synth_render: '#synth-music', sound_check: '#sound-check', video_subtitle: '#subtitle-video'
   };
 
   function datasetHash(kind, id) {
@@ -1463,7 +1463,7 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, sound_check: true
+    video_detect: true, transcript: true, sound_check: true, video_subtitle: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
