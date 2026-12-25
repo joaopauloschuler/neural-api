@@ -411,6 +411,7 @@ type
     procedure TestMarianWeightOwnerMustHaveFullPositionTables;
     procedure TestForcedPrefixCachedSuppressesToken;
     procedure TestForcedPrefixCachedTokenEvent;
+    procedure TestForcedPrefixCachedStopsAtLastPosition;
     procedure TestDecodeSeq2SeqRejectsInvalidArguments;
     // Seq2seq token-id beam search (DecodeSeq2SeqBeamSearch[All]) on the
     // hand-rigged Markov pair (exact closed-form log-probs) + T5 fixture.
@@ -9876,6 +9877,37 @@ begin
       AssertEquals('token after an exception ' + IntToStr(I), Plain[I], Again[I]);
   finally
     FRaiseAtTokenCount := 0;
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+// The position table of the fixture has 16 rows: a longer request stops there.
+procedure TTestNeuralDecode.TestForcedPrefixCachedStopsAtLastPosition;
+var
+  Enc, Dec: TNNet;
+  Expected, Capped: TNeuralIntegerArray;
+  LongPrefix: array[0..16] of integer;
+  I: integer;
+  Raised: boolean;
+begin
+  BuildMarianPair(Enc, Dec, 10, 1);
+  try
+    Expected := MarianCachedDecode(Enc, Dec, -1, 16, -1, false);
+    Capped := MarianCachedDecode(Enc, Dec, -1, 40, -1, false);
+    AssertEquals('one token per position', 16, Length(Capped));
+    for I := 0 to High(Capped) do
+      AssertEquals('token ' + IntToStr(I), Expected[I], Capped[I]);
+    for I := 0 to High(LongPrefix) do LongPrefix[I] := csMarianPadId;
+    Raised := false;
+    try
+      DecodeSeq2SeqForcedPrefixCached(Dec, Enc.GetLastLayer().Output,
+        LongPrefix, -1, 1);
+    except
+      on EArgumentException do Raised := true;
+    end;
+    AssertTrue('a prefix beyond the table is refused', Raised);
+  finally
     Dec.Free;
     Enc.Free;
   end;

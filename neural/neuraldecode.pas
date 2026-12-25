@@ -2415,6 +2415,8 @@ type
 // ForcedPrefix must be non-empty (it seeds the first logits row). The encoder
 // states / decoder-second-input size match is validated; mismatches and an empty
 // prefix raise EArgumentException. MaxNewTokens < 1 returns empty.
+// A decoder with a learned position table stops at the table's last row; a
+// ForcedPrefix longer than the table raises EArgumentException.
 //
 // SuppressedTokenId (-1 = none) is never generated (the pad token of Marian).
 // OnToken runs after every generated token, EOSTokenId included; an exception
@@ -10973,7 +10975,8 @@ var
   EncStates: TNNetLayer;
   Session: TNNetStreamingDecoder;
   StepIn, Logits: TNNetVolume;
-  DecSeqLen, AbsPos, Next, MaxCache, PrefixHi, i, ResCount: integer;
+  DecSeqLen, AbsPos, Next, MaxCache, MaxLearnedPos, PrefixHi, i,
+    ResCount: integer;
 begin
   SetLength(Result, 0);
   if MaxNewTokens < 1 then exit;
@@ -11018,6 +11021,14 @@ begin
   SetLength(Result, MaxNewTokens);
   ResCount := 0;
   try
+    // A step past the last row of a position table would read foreign memory.
+    MaxLearnedPos := High(Session.FLearnedPos);
+    for i := 0 to MaxLearnedPos do
+      MaxCache := Min(MaxCache, Session.FLearnedPos[i].MaxPosition);
+    if Length(ForcedPrefix) > MaxCache then
+      raise EArgumentException.Create('DecodeSeq2SeqForcedPrefixCached: ' +
+        'ForcedPrefix has ' + IntToStr(Length(ForcedPrefix)) + ' tokens, ' +
+        'the decoder only ' + IntToStr(MaxCache) + ' positions.');
     Session.Reset();
     AbsPos := 0;
     // Prefill all forced tokens. Each appends only its K/V to the cache; only
