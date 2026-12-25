@@ -11,7 +11,7 @@ The painter is a tiny network that gets a place within a pattern that repeats an
 to make the eye say: this moves to the right. The picture never moves. It arrives at black, dark gray, white, light gray: the order that makes
 people see wheels turn, too.
 
-Usage: StillWheelsThatTurn [ROUNDS]        lessons of each eye, 16 pictures each, 2500 rounds by default
+Usage: StillWheelsThatTurn [ROUNDS]        lessons of each eye, 16 looks each, 2500 rounds by default
 
 Coded by Claude (AI).
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
@@ -469,7 +469,7 @@ begin
     School.Eyes[i] := TEye.Create(i + 1);
     for p := 0 to PAINTER_COUNT - 1 do begin School.Painters[i, p] := TPainter.Create(10 * (i + 1) + p + 1, 4); School.First[i, p] := Copy(School.Painters[i, p].Grays); end;
   end;
-  WriteLn(EYE_COUNT, ' eyes of ', School.Eyes[0].Net.CountWeights(), ' weights learn from ', 16 * School.Lessons, ' random pictures each, then ', PAINTER_COUNT, ' painters of ', School.Painters[0, 0].Net.CountWeights(), ' weights practise with each.');
+  WriteLn(EYE_COUNT, ' eyes of ', School.Eyes[0].Net.CountWeights(), ' weights learn from ', 16 * School.Lessons, ' looks at random pictures each, then ', PAINTER_COUNT, ' painters of ', School.Painters[0, 0].Net.CountWeights(), ' weights practise with each.');
   Threads := TNeuralThreadList.Create(EYE_COUNT); Start := SysUtils.Now(); Threads.StartProc(@School.Run); WriteLn(Format('That took %.0f s.', [(SysUtils.Now() - Start) * 86400])); WriteLn;
 
   WriteLn('Grays of four tiles that repeat (0 black, 1 white), and what the eye says to them:');
