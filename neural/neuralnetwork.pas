@@ -50,6 +50,7 @@ uses
   {$IFDEF FPC}
   fgl,
   {$ENDIF}
+  {$IFNDEF FPC} neuraldelphi, {$ENDIF}
   Classes, SysUtils, math, syncobjs, neuralvolume, neuralgeneric,
   neuralbyteprediction, neuralcache, neuralab, neuralthread,
   pascoremath32, pascoremathhelperfuncs;
@@ -189,6 +190,28 @@ const
   csDWT1DCDF53 = 1;   // CDF / LeGall 5/3
   csDWT1DDaub4 = 2;   // Daubechies-4 (db2) lifting
 
+{$IFDEF OpenCL}
+const
+  // Lanes per work-group of every TNNetFusedSDPACL launch. A power of two (the
+  // tree reductions halve it) within every device's max work-group size.
+  csFusedSDPALocalSize = 256;
+  // Local memory left unrequested per work-group: NVIDIA keeps about 1 KB per
+  // work-group for the driver and rejects (CL_OUT_OF_RESOURCES) a launch taking it.
+  csFusedSDPALocalMemReserveBytes = 1024;
+  // Lanes per work-group of cai_sdpa_flash and cai_sdpa_flash_int8, and the
+  // widest head they take (16 column chunks of 256).
+  csFusedSDPAFlashLanes = 256;
+  csFusedSDPAFlashMaxDk = 4096;
+{$ENDIF OpenCL}
+
+{$IFDEF OpenCL}
+// True when a flash step's cache (KVHeads*CacheMax*Dk) and one key split of
+// partials (QHeads*TokenCnt*(Dk+2)) index in 32 bits, as the kernels do.
+function FusedSDPAFlashIndicesFit(QHeads, KVHeads, TokenCnt, CacheMax,
+  Dk: integer): boolean;
+{$ENDIF OpenCL}
+
+const
   // TNNetRealFFT2D / TNNetInverseRealFFT2D norm selectors (FStruct[0]), as torch.fft.
   csFFTNormBackward = 0;  // forward unscaled, inverse scaled by 1/(H*W)
   csFFTNormOrtho    = 1;  // both scaled by 1/sqrt(H*W)
@@ -5247,18 +5270,6 @@ type
   end;
 
 {$IFDEF OpenCL}
-const
-  // Lanes per work-group of every TNNetFusedSDPACL launch. A power of two (the
-  // tree reductions halve it) within every device's max work-group size.
-  csFusedSDPALocalSize = 256;
-  // Local memory left unrequested per work-group: NVIDIA keeps about 1 KB per
-  // work-group for the driver and rejects (CL_OUT_OF_RESOURCES) a launch taking it.
-  csFusedSDPALocalMemReserveBytes = 1024;
-  // Lanes per work-group of cai_sdpa_flash and cai_sdpa_flash_int8, and the
-  // widest head they take (16 column chunks of 256).
-  csFusedSDPAFlashLanes = 256;
-  csFusedSDPAFlashMaxDk = 4096;
-
 type
   // RowCount token rows of external K and V in OpenCL memory, all K rows then
   // all V rows (TNNetFusedSDPA.NewCacheRowsOnOpenCL); the owner releases Buffer.
@@ -5583,12 +5594,6 @@ type
     property LastPath: TFusedSDPAOpenCLPath read FLastPath;
   end;
 
-// True when a flash step's cache (KVHeads*CacheMax*Dk) and one key split of
-// partials (QHeads*TokenCnt*(Dk+2)) index in 32 bits, as the kernels do.
-function FusedSDPAFlashIndicesFit(QHeads, KVHeads, TokenCnt, CacheMax,
-  Dk: integer): boolean;
-
-type
   /// OpenCL forward helper for TNNetSAMVisionAttention: the qkv and out
   // projections on cai_row_dot_products, the window planes, the per-query
   // rel-pos tables, and one cai_sdpa_flash launch over every (window, head)
@@ -5671,8 +5676,6 @@ type
     function BufferBytes(): int64; override;
   end;
 {$ENDIF}
-
-type
 
   /// Fused multi-head scaled-dot-product attention (GQA-aware): ALL query
   /// heads of one attention sub-layer in ONE layer, replacing the per-head
@@ -9886,7 +9889,7 @@ type
     // Rotary index of Row on one axis before PositionOffset: the set position,
     // or Row itself when no positions are set.
     function AxisRowPosition(const pAxisPositions: array of integer;
-      Row: integer): integer; inline;
+      Row: integer): integer; {$IFDEF FPC}inline;{$ENDIF}
     {$IFDEF OpenCL}
     procedure ComputeOpenCL();
     // The forward with positions set: angle table built and cached on the host.
@@ -19219,7 +19222,7 @@ type
     FsBuf, FdBuf: array of Double;                 // ComputeCPU split bands
     FIlsBuf, FIldBuf: array of Double;             // InverseChannel working bands
     FgsBuf, FgdBuf, FsFBuf, FdFBuf, FoddInBuf: array of Double; // BackpropagateCPU
-    FhistSBuf, FhistDBuf: array of array of Double; // [step][FHalf] pre-step forward state
+    FhistSBuf, FhistDBuf: {$IFDEF FPC}array of array of Double;{$ELSE}TNeuralDoubleDynArr2D;{$ENDIF} // [step][FHalf] pre-step forward state
     procedure BuildFilter();
     function TapPtr(): TNNetVolume;     // weights when learnable, nil otherwise
     function GetTap(idx: integer): TNeuralFloat;
@@ -26928,7 +26931,20 @@ type
     var pTopVal: array of TNeuralFloat);
 
   {$IFNDEF FPC}
-  procedure FillDWord(var X; Count: NativeUInt; Value: Cardinal);
+  // Delphi: inline functions in the interface section must not use local
+  // symbols, so these grid_sample helpers need visible declarations here
+  // (their implementations are further down this unit).
+  // torch grid_sampler_unnormalize: normalized c in [-1, 1] -> pixel coordinate
+  // along an axis of Dim pixels (align_corners maps to [0, Dim-1], else [-0.5, Dim-0.5]).
+  function NeuralGridUnnormalize(c: TNeuralFloat; Dim: integer; AlignCorners: boolean): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
+
+  // d(NeuralGridUnnormalize)/dc.
+  function NeuralGridUnnormalizeGrad(Dim: integer; AlignCorners: boolean): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
+
+  // torch grid_sampler_compute_source_index_set_grad: pixel coordinate and its
+  // derivative; BorderPad clips to [0, Dim-1] with derivative 0 where it clips.
+  function NeuralGridSourceIndex(c: TNeuralFloat; Dim: integer;
+    AlignCorners, BorderPad: boolean; out dPixeldNorm: TNeuralFloat): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
   {$ENDIF}
 
 const
@@ -26992,23 +27008,6 @@ var
 // FShouldOpenCL (compared against cNeuralOpenCLMinWork) and WillOpenCL routes the
 // forward, exactly as TNNetConvolution. NeuralForceOpenCL bypasses the size
 // verdict for the parity tests. Coded by Claude (AI).
-{$ENDIF}
-
-{$IFNDEF FPC}
-procedure FillDWord(var X; Count: NativeUInt; Value: Cardinal);
-var
-  P: PCardinal;
-  I: NativeUInt;
-  CountM1: NativeUInt;
-begin
-  P := @X;
-  CountM1 := Count - 1;
-  for I := 0 to CountM1 do
-  begin
-    P^ := Value;
-    Inc(P);
-  end;
-end;
 {$ENDIF}
 
 function BoolToString(B: Boolean; const TrueS, FalseS: string): String; inline;
@@ -47438,8 +47437,13 @@ begin
       Table[TableStarts[AxisPos] + CoordPos] :=
         CoordPos * Strides[AxisPos] + Bases[AxisPos];
   end;
+  {$IFDEF FPC}
   PlanLen := PackGatherCopyPlan(AxisCount, Extents,
     TableStarts[0..MaxAxisPos], Table, TableLen, PlanHost);
+  {$ELSE}
+  PlanLen := PackGatherCopyPlan(AxisCount, Extents,
+    Slice(TableStarts, AxisCount), Table, TableLen, PlanHost);
+  {$ENDIF}
   FKernel.EnsureBuffer(Buf, Cap, CL_MEM_READ_ONLY, PlanLen * csLongintSize);
   FKernel.WriteBuffer(Buf, PlanLen * csLongintSize, @PlanHost[0], CL_TRUE);
 end;
@@ -65775,7 +65779,7 @@ begin
             DestPos := DestBase + TapOfs;
             for groupCount := 0 to GroupMax do
             begin
-              {$IFDEF AVXANY}
+              {$IF Defined(AVXANY) and Defined(FPC)}
               SourceRawPos := FInputCopy.GetRawPtr(SrcPos);
               DestRawPos := FInputPrepared.GetRawPtr(DestPos);
               asm_dword_copy;
@@ -103324,7 +103328,7 @@ var
   TwoDepth, PadIdx, HalfBytes: integer;
   PrevOut, LocalPrevError, W, WDelta: TNNetVolume;
   tap, g, dsum: Double;
-  histRow: array of Double;
+  histRow: {$IFDEF FPC}array of Double;{$ELSE} TNeuralDoubleDynArr; {$ENDIF}
   offRow: {$IFDEF FPC}array of integer{$ELSE} TNeuralIntegerArray {$ENDIF};
   haveTapGrad, havePrev: boolean;
 begin
@@ -116920,7 +116924,7 @@ begin
     begin
       for Y := 0 to MaxY do
       begin
-        {$IFDEF AVXANY}
+        {$IF Defined(AVXANY) and Defined(FPC)}
         SourceRawPos := LocalOutput.GetRawPtr(X,Y,OrigChannel);
         DestRawPos := FOutput.GetRawPtr(X,Y,OutputDeepCnt);
         asm_dword_copy;
@@ -127450,8 +127454,13 @@ begin
                 TNeuralFloatArrPtr(@RowPrevPtr^[TapRunCnt * TapRunSrcStep]),
                 TNeuralFloatArrPtr(@RowWeightPtr^[TapRunCnt * TapRunSize]),
                 Deriv, TapRunSize);
+            {$IFDEF FPC}
             RowPrevPtr := TNeuralFloatArrPtr(pointer(RowPrevPtr) + PrevTapRowBytes);
             RowWeightPtr := TNeuralFloatArrPtr(pointer(RowWeightPtr) + WeightRowBytes);
+            {$ELSE}
+            RowPrevPtr := TNeuralFloatArrPtr(PByte(RowPrevPtr) + PrevTapRowBytes);
+            RowWeightPtr := TNeuralFloatArrPtr(PByte(RowWeightPtr) + WeightRowBytes);
+            {$ENDIF}
           end;
         end;
       end;
