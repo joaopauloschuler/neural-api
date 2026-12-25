@@ -18824,6 +18824,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Check((Length(Areas) = 131) and AreAllCovered(), Format('detect: faces of' +
       ' a video: %d areas for 131 faces, all inside the picture',
       [Length(Areas)]));
+    // Two boxes of one face, a face half behind it, one far away, surest first.
+    StartFrames(2);
+    AddFace(0, 100, 100, 40, 60);
+    AddFace(0, 95, 96, 42, 66);
+    AddFace(0, 114, 100, 40, 60);
+    AddFace(0, 300, 100, 40, 60);
+    Frames[1] := JoinedFaces(Frames[0], csWidth, csHeight);
+    IsKept := (Length(Frames[1]) = 3) and (DistinctFaceCount(Frames[1]) = 2);
+    // The areas of frame 1, which has the joined boxes, hold the boxes of frame 0.
+    Check(IsKept and (AreasText(1) = '(88,86 59x86)(108,91 52x78)(294,91 52x78)')
+      and AreAllCovered(), 'detect: faces of a video: two boxes of one face are' +
+      ' joined, the face half behind it stays: ' + AreasText(1));
     // Made-up faces that come, go and move anywhere.
     IsKept := true;
     for StepPos := 1 to 20 do
@@ -19472,7 +19484,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'test/pico-retinaface', csWebUIRetinaFaceWeightsFile)),
           Default(TWebUIOpenCLChoice));
         try
-          Detector.MaxObjects := 0;
+          Detector.IsForHiding := true;
           for FramePos := 0 to csFrames - 1 do
           begin
             for ValuePos := 0 to Frame.Size - 1 do
@@ -19481,7 +19493,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             EvenFrame.CopyCropping(Frame, 0, 0, EvenWidth, EvenHeight);
             Faces := Detector.FindObjects(EvenFrame,
               csWebUIVideoFaceMinConfidence / 100);
-            FaceCount := Max(FaceCount, Length(Faces));
+            FaceCount := Max(FaceCount, DistinctFaceCount(JoinedFaces(Faces,
+              EvenWidth, EvenHeight)));
             for FacePos := 0 to High(Faces) do
               for Y := Faces[FacePos].Y to Faces[FacePos].Y +
                 Faces[FacePos].Height - 1 do

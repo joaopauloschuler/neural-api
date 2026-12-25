@@ -687,7 +687,8 @@ when there is one and `ComposeOverBackground` of `uwebuicutout` to the MP4;
 list `csWebUICutoutBackgrounds`. `TWebUIVideoHideFacesJob` takes RetinaFace through
 `CreateDetectorSession` and reads the video twice, because a frame also needs the
 faces of later frames: `BeforeFrames` runs a loop without an output, which stores
-only the boxes, and `ConvertFrame` covers the areas `FacesToCover` gives.
+only the boxes (with `IsForHiding` the detector drops no overlapping face;
+`JoinedFaces` joins the boxes of one face), and `ConvertFrame` covers the areas `FacesToCover` gives.
 `CreateFrameLoop` gives both loops the same part and options, so a frame number means
 the same frame in both. `FacesToCover` leaves a nearby face out only when it lies
 wholly in an area already covered. The

@@ -1357,25 +1357,24 @@ end;
 
 procedure TWebUIVideoHideFacesJob.FindFaces(Frame: TNNetVolume);
 begin
+  Frame := FrameOfEvenSides(Frame);
   SetLength(FFramesFaces, Length(FFramesFaces) + 1);
-  FFramesFaces[High(FFramesFaces)] := FDetector.FindObjects(
-    FrameOfEvenSides(Frame), csWebUIVideoFaceMinConfidence / 100);
+  FFramesFaces[High(FFramesFaces)] := JoinedFaces(FDetector.FindObjects(Frame,
+    csWebUIVideoFaceMinConfidence / 100), Frame.SizeX, Frame.SizeY);
 end;
 
 procedure TWebUIVideoHideFacesJob.BeforeFrames();
 var
   SearchLoop: TWebUIVideoFrameLoop;
-  EarlierMaxObjects: integer;
 begin
-  // The picture jobs use the same session with their own limit.
-  EarlierMaxObjects := FDetector.MaxObjects;
-  FDetector.MaxObjects := 0;
+  FDetector.IsForHiding := true;
   SearchLoop := CreateFrameLoop(0, 0, '');
   try
     RunFrameLoop(SearchLoop, 'Finding faces', 0, FBeforeFramesShare, @FindFaces);
   finally
     SearchLoop.Free;
-    FDetector.MaxObjects := EarlierMaxObjects;
+    // The picture jobs use the same session.
+    FDetector.IsForHiding := false;
   end;
 end;
 
@@ -1405,7 +1404,7 @@ begin
   for FramePos := 0 to High(FFramesFaces) do
   begin
     if Length(FFramesFaces[FramePos]) > 0 then Inc(FramesWithFaces);
-    MaxFaceCount := Max(MaxFaceCount, Length(FFramesFaces[FramePos]));
+    MaxFaceCount := Max(MaxFaceCount, DistinctFaceCount(FFramesFaces[FramePos]));
   end;
   Info.Add('style', Settings.Get('style', ''));
   Info.Add('frames_with_faces', FramesWithFaces);

@@ -825,7 +825,7 @@ MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<o
 WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
 
-The `style` of hiding faces is one of two fixed words and never in an argument.
+The `style` of hiding faces is one of two fixed words and is never in an argument.
 The background colour of Video Cut Out is a name from a fixed list
 (`csWebUICutoutBackgrounds`; another value is refused) and is never in an
 argument: the server composites the frames itself.

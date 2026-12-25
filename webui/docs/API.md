@@ -2820,8 +2820,8 @@ place of `background_not_supported`; `wrong_model` for a model that takes pictur
 only names the one to choose.
 
 The job reads the video twice. `Finding faces` (0 to 90% of the progress) looks for
-faces in every frame, at a certainty of 30%, without the limit of 100 faces of a
-picture. `Covering faces` reads the same frames again and covers in each one every
+faces in every frame of the part, at a certainty of 30%, without the limit of 100 faces
+of a picture, and also takes a face partly behind another one or outside the picture. `Covering faces` reads the same frames again and covers in each one every
 face found in it or up to 0.5 seconds before or after it, so a face the model misses
 for a moment stays covered. Both have `detail` "Frame 12 of 72". A box is grown by
 15% of its sides on every side; where a frame has no face near one of a nearby frame,
@@ -2838,7 +2838,7 @@ Video Enlarge without `scale`, and:
 ```jsonc
 "style": "solid",
 "frames_with_faces": 39,   // frames in which a face was found; 0: nothing was covered
-"faces_max": 1             // the most faces found in one frame
+"faces_max": 1             // the most faces found in one frame; two that mostly overlap count as one
 ```
 
 ## Erase
