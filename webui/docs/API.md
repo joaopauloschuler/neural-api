@@ -2919,7 +2919,7 @@ The job has the kind `translation` and the title "Translate · <text>". Its `det
 How it computes: the server keeps the line breaks, the spaces and list or heading marks at
 the start of a line, and lines without a letter or digit. It translates each line sentence by
 sentence (`SplitIntoSentences`); a sentence of more than 256 tokens is split at the space
-nearest to its middle. The decoder takes the likeliest token each time, at most three
+nearest to its middle, or at its middle when it has no space. The decoder takes the likeliest token each time, at most three
 times the tokens of the source plus 20, and never more than 511.
 
 Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is

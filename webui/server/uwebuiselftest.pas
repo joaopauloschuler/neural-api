@@ -20316,7 +20316,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   procedure SentenceSplitChecks();
   const
     // A line and its sentences, joined with '|'.
-    csLines: array[0..23, 0..1] of string = (
+    csLines: array[0..25, 0..1] of string = (
       ('One. Two! Three? Four', 'One.|Two!|Three?|Four'),
       ('  One.   Two.  ', 'One.|Two.'),
       ('Wait... Now. Hm… Yes', 'Wait...|Now.|Hm…|Yes'),
@@ -20339,6 +20339,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ('Il dit : « Viens ! » Elle vient.', 'Il dit : « Viens ! »|Elle vient.'),
       ('M. Dupont et Mme. Dupont. Oui !', 'M. Dupont et Mme. Dupont.|Oui !'),
       ('El Sr. García. ¿Viene? ¡Sí!', 'El Sr. García.|¿Viene?|¡Sí!'),
+      ('He met “Dr. Miller.” He left.', 'He met “Dr. Miller.”|He left.'),
+      ('¿Sr. García? «M. Dupont.» Sí.', '¿Sr. García?|«M. Dupont.»|Sí.'),
       ('"Really?" he asked. "Yes." She left.',
        '"Really?" he asked.|"Yes."|She left.'),
       ('(It rained.) We left.', '(It rained.)|We left.'),
@@ -20573,6 +20575,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Output.Objects['info'].Get('sentence_count', 0) = 4) and
         (Output.Objects['info'].Get('translation', '') = Expected),
         'translate: a sentence of too many tokens is split at spaces: ' + Phases);
+      Expected := Reference(DupeString('a', 10));
+      Expected := '😀'#10'———'#10 + Expected + Expected + #10#$E2#$80#$8B#10 +
+        Reference('the cat');
+      IsDone := RunJob('😀\r———\r' + DupeString('a', 20) + '\r'#$E2#$80#$8B +
+        '\rthe cat', 'pico-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('sentence_count', 0) = 3) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: #13 breaks lines, lines of signs are copied, and a long run' +
+        ' without spaces is split without adding one: ' + Phases);
 
       IsDone := RunJob('the cat', 'mute-marian', 'failed');
       Check(IsDone and (Pos('The model gave no translation of this text. Change' +

@@ -148,6 +148,10 @@ const
   // What may stand between the end of a sentence and the space after it.
   csSentenceClosers: array[0..9] of string = ('"', '''', ')', ']', '”', '“',
     '’', '‘', csClosingGuillemet, '«');
+  // What may stand right before an abbreviation; IsAbbreviationDot itself stops
+  // at the ASCII ones.
+  csWordOpeners: array[0..9] of string = ('„', '“', '”', '‚', '‘', '«',
+    csClosingGuillemet, '¿', '¡', '—');
   // English, German, French and Spanish, in lower case and without the dot.
   csAbbreviations: array[0..66] of string = ('mr', 'mrs', 'ms', 'dr', 'prof',
     'st', 'vs', 'approx', 'dept', 'gen', 'col', 'sgt', 'capt', 'lt', 'rev',
@@ -207,7 +211,7 @@ end;
 // start of the next word.
 function IsAbbreviationDot(const Line: string; DotPos, NextPos: integer): boolean;
 var
-  WordStart, CharPos: integer;
+  WordStart, CharPos, OpenerPos: integer;
   Word: string;
   IsNumber: boolean;
 begin
@@ -216,6 +220,12 @@ begin
     '"', '''', '/', '-']) do
     Dec(WordStart);
   Word := LowerCase(Copy(Line, WordStart, DotPos - WordStart));
+  for OpenerPos := 0 to High(csWordOpeners) do
+    if Pos(csWordOpeners[OpenerPos], Word) = 1 then
+    begin
+      Delete(Word, 1, Length(csWordOpeners[OpenerPos]));
+      Break;
+    end;
   if Word = '' then Exit(false);
   IsNumber := true;
   for CharPos := 1 to Length(Word) do
@@ -290,14 +300,20 @@ begin
   AddSentence(LineLen + 1);
 end;
 
-// True when Text has a letter or a digit; every character beyond ASCII counts.
+// True when Text has a letter or a digit. A model answers a line of other
+// characters ("😀", "———") with invented text.
 function HasWords(const Text: string): boolean;
 var
-  CharPos: integer;
+  BytePos: integer;
+  CodePoint: cardinal;
 begin
-  for CharPos := 1 to Length(Text) do
-    if Text[CharPos] in ['0'..'9', 'A'..'Z', 'a'..'z', #$80..#$FF] then
-      Exit(true);
+  BytePos := 1;
+  while BytePos <= Length(Text) do
+  begin
+    CodePoint := NextCodePoint(Text, BytePos);
+    if ((CodePoint >= Ord('0')) and (CodePoint <= Ord('9'))) or
+      IsLetterCP(CodePoint) then Exit(true);
+  end;
   Result := false;
 end;
 
@@ -352,6 +368,11 @@ var
     SourceIds: TNeuralIntegerArray;
     BreakPos: integer;
   begin
+    if not HasWords(Sentence) then
+    begin
+      AddPart(Sentence, nil);
+      exit;
+    end;
     SourceIds := Translator.Encode(Sentence);
     BreakPos := 1;
     if Length(SourceIds) > MaxTokenCount then
@@ -362,7 +383,7 @@ var
       exit;
     end;
     AddSentence(Trim(Copy(Sentence, 1, BreakPos - 1)));
-    AddPart(' ', nil);
+    if Sentence[BreakPos] = ' ' then AddPart(' ', nil);
     AddSentence(Trim(Copy(Sentence, BreakPos, Length(Sentence))));
   end;
 
@@ -373,7 +394,9 @@ begin
   Result := nil;
   PartCount := 0;
   MaxTokenCount := Translator.MaxSourceTokenCount();
-  Lines := AdjustLineBreaks(Text, tlbsLF).Split([#10]);
+  // AdjustLineBreaks leaves a text whose only line breaks are #13 as it is.
+  Lines := StringReplace(StringReplace(Text, #13#10, #10, [rfReplaceAll]), #13,
+    #10, [rfReplaceAll]).Split([#10]);
   for LinePos := 0 to High(Lines) do
   begin
     if LinePos > 0 then AddPart(#10, nil);
@@ -389,9 +412,7 @@ begin
     for SentencePos := 0 to High(Sentences) do
     begin
       if SentencePos > 0 then AddPart(' ', nil);
-      if HasWords(Sentences[SentencePos]) then
-        AddSentence(Sentences[SentencePos])
-      else AddPart(Sentences[SentencePos], nil);
+      AddSentence(Sentences[SentencePos]);
     end;
   end;
   SetLength(Result, PartCount);
