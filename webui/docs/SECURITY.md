@@ -21,6 +21,7 @@ are relative to the `webui/` folder.
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
+- [Missing files of a model](#missing-files-of-a-model)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -427,8 +428,9 @@ The routes are in [`API.md`](API.md#classifier-training).
 - **Write**: below `<data>/classifiers/` only: `<folder>.partial/` while a
   training runs, renamed to `<folder>/` when a network is kept, both names
   made by the server (a time id), holding `classifier.nn`, `categories.json`,
-  `training.json` and, while training, the library's `fit.nn` and `fit.csv`
-  (deleted before the rename). The name a request gives and the class names
+  `training.json` and, while training, the `.tmp` files of the network and the
+  record and the library's `fit.nn` and `fit.csv` (deleted before the rename).
+  The name a request gives and the class names
   are data in `training.json`, `categories.json` and `added-models.json`, never
   part of a path. When `<data>/classifiers` is a link, the training fails with a
   sentence that names it and writes nothing.
@@ -443,11 +445,15 @@ The routes are in [`API.md`](API.md#classifier-training).
   `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
   training that ends without a saved epoch deletes its `.partial` folder; one
   that cannot be listed renames its folder to `<folder>.kept/`. Start-up
-  (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
-  deletes every `<time id>.partial` folder and, only when `added-models.json`
-  was read whole and listed every item, every `<time id>` folder no item
-  names, after the same `IsSafeCheckpointPath` check; a folder of any other
-  name is never deleted, and a link is removed, never followed.
+  (`RestoreClassifierFolders`, below a plain `classifiers` folder) deletes a
+  `<time id>.partial` folder, or a `<time id>` folder no item names, only when
+  its `classifier.nn` is missing or empty, after the same
+  `IsSafeCheckpointPath` check; it lists, renames or leaves the ones with a network.
+  It lists a `.partial` folder only after `ReadTrainedClassifierFacts` and
+  `LoadTrainedClassifierNetwork` accept its files.
+  While `added-models.json` may name a model that is not listed, it leaves
+  every `<time id>` folder, and every `.partial` folder with a network, alone.
+  It never touches a folder of any other name or a link.
 - **Continuing a trained model** (C12): `start_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
   classifier of this program (`IsTrainedByUser`, family
@@ -653,6 +659,17 @@ What a page can make the server write and read there:
   `session.json` before reading a session. Keep the data directory under
   your control. These checks do not protect against local processes
   swapping files or folders between a check and an open.
+
+## Missing files of a model
+
+A download for a model on disk, and `POST /api/added-models/<id>/refresh`, read
+only from the repository and revision the entry names; the request cannot name
+another. From a repository's file list the refresh takes over only which names
+of `csWebUIChatOptionalFiles`, a fixed list, are there, and the sizes. A file on
+disk is never fetched again or replaced. Each missing file may have at most
+64 MiB, whatever the list or the server says; a larger one is stopped and its
+`.part` file deleted. The `.absent` marks are empty files the server names; they
+count as no file of the model.
 
 ## Hugging Face token
 
@@ -889,6 +906,10 @@ updated from the system's packages.
   control characters that hide a part of it, and text it read from a file or the
   network can steer the model. The page shows the whole content as plain text
   with such characters marked ([`CLIENT.md`](CLIENT.md#coder)).
+
+- **Long outputs are on disk for a while.** The whole text of an output that was cut
+  is in a file in the temporary folder that only this user can read. A new
+  conversation and the end of the program remove these files.
 
 Stop and the end of the program reject the pending request and kill the running
 command with everything it started in its session.

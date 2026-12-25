@@ -168,9 +168,9 @@ setting is off), `not_built` (built without OpenCL; the CPU is used),
 `not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
 `in_use` (`detail`: the load's description, "OpenCL on <platform> /
 <device>" with what the task adds, e.g. Speak's " (stage A; stages B and C on
-the CPU)") or `unusable` (the last load found no usable device
-and used the CPU; `detail` says why). A program built without OpenCL
-reports `not_built` whatever the setting. `reload_pending` is true when the
+the CPU)") or `unusable` (the last load found no usable device, or the
+device could not take the model, and used the CPU; `detail` says why). A
+program built without OpenCL reports `not_built` whatever the setting. `reload_pending` is true when the
 checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
 values of the settings it uses than the ones this reply shows.
 
@@ -251,7 +251,7 @@ body stays the same.
 {"catalogue_version": "3f0c2a9e5b1d7c44",
  "checkpoints": [{"id": "qwen2.5-3b-instruct", "group": "qwen2.5-instruct",
    "group_name": "Qwen2.5 Instruct", "variant": "3B",
-   "name": "Qwen2.5 3B Instruct", "task": "chat", "maker": "Qwen",
+   "name": "Qwen2.5 3B Instruct", "task": "chat", "family": "chat-engine", "maker": "Qwen",
    "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
    "ram_bytes_is_lower_bound": false,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
@@ -283,8 +283,8 @@ changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
 /api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
 and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
-(`IsWebUIWordsEntry`) is true for a model of `POST /api/cutout` that needs
-`words`: CLIPSeg.
+(`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
+/api/cutout`) and OWL-ViT (`POST /api/detect`).
 
 ### `GET /api/checkpoint-states`
 
@@ -310,7 +310,14 @@ it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 that is part of the program whose file is missing or damaged; such an entry
 also carries `unusable_message`, the sentence of `model_not_downloaded`, here
 and in `GET /api/checkpoints/<id>`). `download_error` is the
-sentence of the last failed download, cleared by the next one. An entry not
+sentence of the last failed download, cleared by the next one. Three fields
+come only with an entry that is `on_disk` and only where they apply:
+`missing_files`, the optional files the entry names that are not on disk (a
+file the repository answered 404 for is not among them), `missing_bytes`,
+their size (null when unknown, also when the entry's size does not fit the
+files on disk), and `file_list_outdated` true for an added
+model whose saved file list was made before the program asked for some file
+(`POST /api/added-models/<id>/refresh`). An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
 entry was last read; `free_bytes` is asked of the file system
 on each request (null when unknown).
@@ -318,7 +325,7 @@ on each request (null when unknown).
 ### `GET /api/checkpoints/<id>`
 
 `{"now_ms", "checkpoint"}`: one entry with every field: those of
-`/api/catalogue`, `family`, those of `/api/checkpoint-states`, `folders`
+`/api/catalogue`, those of `/api/checkpoint-states`, `folders`
 (the snapshot folder of each source), and per task `voices`,
 `default_voice`, `sizes`, `limits` and `defaults` (below). The entry's files
 are read again first. 404 for an unknown id; `GET .../<id>/download` is 405.
@@ -350,7 +357,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`), Find Objects entries (family `rt_detr`) and Erase entries (family `lama`) carry the picture limits. Transcribe entries
+Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -373,6 +380,13 @@ lane, titled "Download <name>"; while one runs for the entry, the same job is
 returned. Files come one by one through one `THubFetcher` (a file in the
 cache is not fetched again, so a new download goes on after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
+For an entry that is on disk but has `missing_files` the job is titled
+"Download the missing files of <name>", asks only for those files, and its
+`bytes_*` count only them. Each may have at most 64 MiB
+(`csWebUIMaxMissingFileBytes`); a larger one fails the job. For an entry on
+disk without `missing_files` the job asks again for the files that answered
+404 before. A model in memory stays usable meanwhile and is
+loaded again by the next request once a file has come.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
 "File i of n: <name>" (the page shows "Part i of n" with the name as its
 tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
@@ -443,7 +457,7 @@ nothing changes on the server.
 | `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
 | `model_type` | From `config.json` |
 | `maker` | The owner, as written |
-| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja`, `generation_config.json`, `preprocessor_config.json` and `processor_config.json` it has; `size_bytes` null when the Hub gave none |
 | `size_bytes` | The sum of the known sizes |
 | `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
 | `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
@@ -574,9 +588,19 @@ the same order (`freed_bytes`: the folder's bytes). For a classifier
 it, so they cannot be kept."); 409 `unsafe_path` when a folder between
 `<data>` and its network file is a link.
 
-Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+### `POST /api/added-models/<id>/refresh`
+
+Body `{}`. Reads the repository's file list again and saves it; id, name and
+place in the list stay. When the model is on disk and the new list has files
+that are not, the download job of those files starts. Reply `{"now_ms",
+"catalogue_version", "job", "checkpoint"}`, `job` null when nothing is missing.
+409 `no_repository` for a classifier trained here, 409 `downloading` while the
+model downloads, 429 `hub_busy`, and the Hugging Face errors of `POST
+/api/hub/inspect`; after an error the saved list is as before.
+
+All three: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
 ("<name> is in the program's model list, so it cannot be renamed. Only the
-models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+models you added can."; the DELETE says "cannot be removed", the refresh has its own words); 500 `added_models_not_saved` when `added-models.json` cannot be
 written ("The change could not be saved to <file>, so the model list did not
 change. Free some disk space or check the folder's rights, then try again.").
 An add answers that too.
@@ -641,9 +665,11 @@ options turn reasoning off): a reply then starts with reasoning, without
 a model may write a thinking block between those marks inside its reply (see
 below). `"attachments"` lists what a message to this model may carry,
 `"image"` and/or `"audio"`, read from its files by the engine's own test
-(`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
-`audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
-model. `"attachment_limits"` goes with a non-empty `attachments` (null
+(`ReadChatAttachmentConfig`: a Gemma 4 or Qwen3.5 `model_type`, a
+`vision_config` / `audio_config` in `config.json`, `model.safetensors`, and
+for Qwen3.5 `preprocessor_config.json` or `processor_config.json`); `[]` for a text
+model. `"attachments_incomplete"` is true when the model has a picture or sound
+part but its files on disk are not enough to use it (`attachments` is `[]`). `"attachment_limits"` goes with a non-empty `attachments` (null
 otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 {"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
 "sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
@@ -815,7 +841,7 @@ Synth Sound and Synth Music Studio put only the answer in **Agent’s reply**.
 
 A model whose `"attachments"` (in `GET /api/chat/defaults/<id>`) is not empty
 reads pictures and/or sounds sent with a message: Gemma 4 E2B and E4B
-(`gemma4` checkpoints with a vision and an audio tower). The bytes never go in
+(pictures and sounds), Qwen3.5, Qwen3.6 and Qwen3.8 (pictures). The bytes never go in
 the chat JSON (the 1 MiB rule of the chat routes stays): the page first sends
 each file to [`POST /api/uploads`](#post-apiuploads) (a picture; the server
 stores a PNG it wrote) or [`POST /api/uploads/audio`](#post-apiuploadsaudio)
@@ -863,9 +889,10 @@ nothing (it exists, waiting or held, with the part's kind; a sound is at most
 leaves the uploads as they were: waiting ones still waiting, held ones held.
 The job reads each file with the engine's `LoadChatAttachmentFile` (a WAV
 resampled to 16 kHz mono); a picture with transparent pixels is laid over white
-first, as the model's pictures have no transparency. The engine turns a
+first, as the model's pictures have no transparency. Gemma 4 turns a
 picture into at most 280 soft tokens (the checkpoint's
-`vision_soft_tokens_per_image`) and a sound into one soft token per 40 ms
+`vision_soft_tokens_per_image`), Qwen3.5 into one per 32 × 32 pixels, and
+Gemma 4 a sound into one soft token per 40 ms
 (Gemma 4 E2B: a 512 × 512 picture with "What is in this picture?" was a
 273-token prompt, an 8.55 s clip with a one-line question 232 tokens); the
 towers load at the first attachment and stay loaded. The engine takes all
@@ -1122,6 +1149,15 @@ moves after stages A, B and the C decoder of each part. A text without
 words fails with "The text has no words that can be spoken. Type words in
 English, then press Speak again." (`EKokoroNoWords`).
 
+The item has `srt_url` and `vtt_url`, the text of the clip with its times, in
+the format of "Subtitles" under [Transcribe](#transcribe). The times come from
+the voice model: a word ends with its last sound, before the time of a full
+stop. The model may count up to half a second of the pause to that sound. Words
+the pronunciation step could not read have a place but no length; words cut from
+an overlong part are left out. Both URLs are absent when making the subtitles
+failed (the clip stays; phase `The subtitles could not be made`) and for a clip
+made by a version without subtitles.
+
 Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
 `{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
 (`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
@@ -1145,7 +1181,9 @@ The new clip has the checkpoint, `voice` and `speed` of part 1. Its
 `settings.joined` is `{"series_id", "part_count"}`; it has no
 `settings.series`. In `info`, `duration_seconds` is the whole length,
 `part_count` and `unknown_word_count` are sums, `skipped_symbols` holds those of
-all parts, and `truncated` is true when it is true for one part.
+all parts, and `truncated` is true when it is true for one part. `srt_url` and
+`vtt_url` hold the cues of all parts at their times in the new clip; both are
+absent when one part has no valid subtitles.
 
 | Status, `code` | When |
 | --- | --- |
@@ -1765,7 +1803,7 @@ control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
 from Image", "Enlarge · enlarged image", "Enlarge · cut-out image", "Enlarge ·
-colorized image", "Enlarge · blurred image", "Enlarge · image with marked objects" and "Enlarge · image with an erased part" for an output source). Refusals
+colorized image", "Enlarge · blurred image", "Enlarge · image from Find Objects" and "Enlarge · image with an erased part" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1959,7 +1997,7 @@ order:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
-| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Download it again on the Models screen, then press Edit again." |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Get its missing file on the Models screen, then press Edit again." ("Delete it and download it again on …" when no file is known to be missing) |
 | 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
 | 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
 | 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |
@@ -2341,7 +2379,7 @@ Body, one source as Image Enlarge, and `words` for CLIPSeg:
 ```
 
 `model` absent or null: the recommended `cutout` entry. `words`: English,
-at most 200 characters (`csWebUICutoutMaxWordsChars`), stored without the
+at most 200 characters (`csWebUIMaxWordsChars`), stored without the
 spaces around them in `settings.words`. No other setting.
 Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
 · <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
@@ -2654,41 +2692,91 @@ first one's `checkpoint` and `settings.source`.
 ### `POST /api/detect`
 
 Finds things in a picture and marks each with a labelled box
-(`server/uwebuidetect.pas`), with RT-DETR on the graphics card or the CPU as
-`use_graphics_card` says. The body, the answer and the refusals are those of
-[`POST /api/colorize`](#colorize), with one more field:
+(`server/uwebuidetect.pas`), on the graphics card or the CPU as
+`use_graphics_card` says. A model of the family `rt_detr` finds the classes it was
+trained on; one of the family `owlvit` (`takes_words`) finds what `words` name, in
+English; one of the family `retinaface` finds faces, each with the label "face". The body, the answer and the refusals are those of
+[`POST /api/colorize`](#colorize), with two more fields:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "<entry id>",                  // optional
- "min_confidence": 50}                   // optional: percent, 1 to 99
+ "words": "cat, remote control",         // owlvit only, and required there
+ "min_confidence": 10}                   // optional: percent, 1 to 99
 {"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "min_confidence": 50}
 ```
 
 | Status | `error.code` | When |
 | --- | --- | --- |
+| 400 | `words_missing` | An `owlvit` model without `words`, or `words` without a name: "Type what to find." |
+| 400 | `words_invalid` | `words` is not a text, or has more than 200 characters or 10 names |
+| 400 | `words_not_supported` | `words` with an `rt_detr` or `retinaface` model |
 | 400 | `min_confidence_invalid` | `min_confidence` is not a whole number from 1 to 99 |
+
+Commas separate the names in `words`; spaces around a name, empty names and repeats
+(letter case aside) are dropped. The model reads each name as "a photo of a <name>",
+at most 16 tokens; a longer one fails the job: '"<name>" has too many words for this
+model. Use fewer words.'
+
+Without `min_confidence` an `rt_detr` or `retinaface` model takes 50 and an `owlvit` model 10,
+because its scores are lower. `limits` of `GET /api/checkpoints/<id>` holds the
+picture limits and `min_confidence`, the range of the page's slider: `{"min": 10,
+"max": 90, "step": 5, "default": 50}` for `rt_detr` and `retinaface`, `{"min": 5, "max": 90, "step":
+5, "default": 10}` for `owlvit`.
 
 The job has the kind `detect` and the title "Find Objects · <name>". Its phases
 are `Reading the image`, `Finding objects` and `Saving the image`; Stop does not
-interrupt the one pass of the net.
+interrupt the net.
 
 Output: `<id>.png` in `outputs/detect/`, the input's size, always RGB: a picture
 with see-through parts is laid over white first. The input is `<id>.input.png`.
 `info` is `{"detections", "width", "height", "has_alpha", "elapsed_seconds"}`:
 
 ```jsonc
-"detections": [{"label": "cat",                    // the model's name of the class
+"detections": [{"label": "cat",                    // the model's name of the class, or the typed name
                 "score": 0.9481,                   // 0 to 1
                 "x": 10, "y": 56, "width": 307, "height": 417}]
 ```
 
 The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
 surer than `min_confidence`. The numbers are whole pixels of the result, inside
-it. A class without a name in the model's `config.json` is "class N". An empty list is
-a successful result: nothing was sure enough. `settings` holds
-`min_confidence` (the default when none was sent) and `source` as Image
-Enlarge's. The result is a source for the other picture routes too.
+it. A class without a name in the model's `config.json` is "class N". The picture
+shows at most 24 characters of a label, a letter outside ASCII as "?"; `label` holds
+the whole text. An empty list is a successful result: nothing was sure enough. `settings` holds
+`min_confidence` (the default when none was sent), `words` (`owlvit` only: the names
+used, joined with ", ") and `source` as Image Enlarge's. The result is a source for the other picture routes too.
+
+### `POST /api/detect/hide`
+
+Covers chosen objects of a result in its stored input, without drawn boxes and
+without a model: the model may be deleted, and the one in memory stays.
+
+```jsonc
+{"id": "<id of a detect output>",
+ "objects": [0, 3],                      // positions in info.detections, 1 to 100, no repeats
+ "style": "solid"}                       // optional: "solid" (black, the default) or "pixels"
+```
+
+The answer is that of `POST /api/detect`; the job's phases are `Reading the image`,
+`Hiding the objects` and `Saving the image`. The server reads the boxes from the
+stored record. It grows each by 5% of its width and height (rounded up, at least
+2 pixels) on every side, inside the picture, and fills it with black, or with at
+most 6 × 6 cells of one colour, each at least 4 pixels wide and high where the box
+allows it.
+
+The job makes a new result in `outputs/detect/`, always RGB (see-through parts are
+laid over white first), with its own copy of the input, and keeps the first one's
+`checkpoint` and `settings.source`. `settings` is `{"style", "source"}`. `info` is
+`{"width", "height", "has_alpha", "hidden", "elapsed_seconds"}`: `hidden` holds the
+chosen items of `detections`, unchanged. Such a result has no `detections`, which
+tells it from a marked one. A stored box outside the picture fails the job.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 400 | `style_invalid` | `style` is not `"solid"` or `"pixels"` |
+| 404 | `unknown_output` | No detect output has this `id` |
+| 409 | `input_missing` | The result has no input or no objects: "This result has no original image with objects to hide. Find the objects in the original image again." |
+| 400 | `objects_invalid` | `objects` is not a list of 1 to 100 different positions in `info.detections` |
 
 ## Erase
 
@@ -3707,27 +3795,44 @@ epochs: <reason>. Kept the network of epoch 2 (held-out accuracy 62.5% on 24
 of 24 pictures) as \"Shapes\"." `ended_early` is the reason, else null.
 
 **On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
-(`<folder>` a time id) and, when it keeps a network, writes the files below,
-renames the folder to `<data>/classifiers/<folder>/` and only then adds the
-item to `added-models.json`. When that fails the job ends `failed` and renames
-the folder to `<folder>.kept/`; the error names it (or, when the rename fails
-too, the folder to copy before a restart). The server never lists, reads or
-deletes a `.kept` folder. At start,
-after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
-`<folder>.partial/` (a program killed while training) is deleted, and so is a
-`<folder>/` that no `added-models.json` item lists (an item removed by hand,
-or a program killed between the rename and the listing): only a folder named
-as the training names it (a time id, `IsWebUITimeId`), not a link or behind
-one (the delete's check, `IsSafeCheckpointPath`), and only when
-`added-models.json` was read whole and listed every item
-(`IsEveryAddedModelListed`: an unreadable file or a refused item leaves every
-folder alone). The start prints how many of each it deleted.
+(`<folder>` a time id) and writes `categories.json` there first. With each new
+best network it writes `classifier.nn.tmp`, then `training.json.tmp` (whose
+`ended_early` is "The program stopped during the training"), then renames the
+network and last the record, so a crash loses only the epochs after the best
+one. At the end it writes the final `training.json`, renames the folder to
+`<data>/classifiers/<folder>/` and only then adds the item to
+`added-models.json`. When that fails the job ends `failed` and renames the
+folder to `<folder>.kept/`; the error names the folder that holds the network.
+The server never lists, reads or deletes a `.kept` folder.
+
+At start, after it read `added-models.json`, the server
+(`RestoreClassifierFolders`) handles the folders named by a time id
+(`IsWebUITimeId`) that are not links:
+
+| Folder | What the start does |
+| --- | --- |
+| `<folder>/` that no item lists, with a network and a usable record | Lists it again with its id. The name is the one given to the training (a later rename is lost), else the dataset's |
+| `<folder>/` that no item lists, with a network but without a usable record or class names | Renames it to `<folder>.kept/` |
+| `<folder>/` that no item lists, with a network, but one of its files cannot be read now (rights, a disk error) | Leaves it; the next start tries again |
+| `<folder>.partial/` (a crash cut the training off) with a network that loads and a usable record | Deletes the files only a training needs, renames it to `<folder>/` and lists it. When `training.json.tmp` is there without `classifier.nn.tmp`, that record is the network's, and the start takes it first |
+| `<folder>.partial/` with a network that does not load, without a usable record, or beside an existing `<folder>/` | Renames it to `<folder>.kept/` |
+| `<folder>.partial/` with a network, but one of its files cannot be read now | Leaves it; the next start tries again |
+| Either without a network (`classifier.nn` missing or empty) | Deletes it |
+
+It leaves every `<folder>/`, and every `<folder>.partial/` with a network,
+alone while `added-models.json` may name a model that is not listed
+(`MayHideAddedModels`: the file could not be read and is still in its place, or
+an item of it was refused). When the list cannot be saved, the start leaves the
+remaining folders alone; a `.partial` folder it already renamed to `<folder>/`
+keeps that name, and the next start lists it. It never replaces an existing
+`.kept` folder. The start prints one line per listed, kept or left folder, and
+how many it deleted. A file it cannot look at counts as present.
 
 | File | Holds |
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:
@@ -5271,10 +5376,10 @@ all that are kept).
   "folder": "/home/user/project",
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
-  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null},
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
-    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null}]
+    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null}]
 }
 ```
 
@@ -5285,8 +5390,8 @@ all that are kept).
 - `model` and `model_name` are those of the last task, null before the first.
 - `approval` is the request that waits for an answer, or null. Its `id` is above
   2^31 and never used again, also not after a restart.
-- For `savetofile` and `appendtofile`, `approval` also says what is at
-  `write_target`. These fields are not in the `approval` event:
+- For `savetofile`, `appendtofile` and `replaceinfile`, `approval` also says what
+  is at `write_target`. These fields are not in the `approval` event:
 
   | Field | Value |
   | --- | --- |
@@ -5304,12 +5409,12 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `task` | `text`, `model`, `model_name` |
 | `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
 | `commands` | `step`, `text`: a command block, before its approval |
-| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
-| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
+| `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
-| `answer` | `step`, `text`: the final answer |
+| `answer` | `step` (of the reply that holds it: the one before when the model only confirmed it with `<previous_reply_is_final_answer/>`), `text`: the final answer |
 | `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
 | `dropped` | `count`: so many events before this place are gone |
 
@@ -5329,9 +5434,9 @@ path has a byte that is not UTF-8 gets no `approval` either: its `file` event ha
 `result` `failed` and the reason, and the model is told.
 
 An approved file is also `failed`, and stays as it is, when its target changed while
-the request waited: for `savetofile` another content, for both tags a file that
-appeared or went away, or a symbolic link now in the path. The model is told and the
-turn goes on.
+the request waited: for `savetofile` and `replaceinfile` another content, for every
+tag a file that appeared or went away, or a symbolic link now in the path. The
+model is told and the turn goes on.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks
 control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.

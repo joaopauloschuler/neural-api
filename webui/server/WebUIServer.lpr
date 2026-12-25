@@ -51,7 +51,7 @@ uses
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
-  uwebuiselftest;
+  {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -61,20 +61,23 @@ var
   SignalStopHandler: TWebUIHTTPHandler = nil;
 
 {$IFDEF UNIX}
-// Only sets the handler's stop flag; the accept-idle loop acts on it.
+// The first one only sets the handler's stop flag; the accept-idle loop acts on it. The
+// next one kills the running command of Coder, removes its files and ends the program.
 procedure HandleStopSignal(Signal: cint; Info: PSigInfo; Context: PSigContext); cdecl;
 begin
-  if SignalStopHandler <> nil then SignalStopHandler.RequestStop();
+  if (SignalStopHandler <> nil) and not SignalStopHandler.StopRequested() then
+    SignalStopHandler.RequestStop()
+  else KillCommandsAndExit(Signal);
 end;
 
-// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills).
+// SIGINT/SIGTERM request a clean stop; a second one kills.
 procedure InstallStopSignals();
 var
   Action: SigActionRec;
 begin
   FillChar(Action, SizeOf(Action), 0);
   Action.sa_handler := SigActionHandler(@HandleStopSignal);
-  Action.sa_flags := SA_SIGINFO or SA_RESETHAND;
+  Action.sa_flags := SA_SIGINFO;
   fpSigEmptySet(Action.sa_mask);
   fpSigAction(SIGINT, @Action, nil);
   fpSigAction(SIGTERM, @Action, nil);
@@ -132,10 +135,10 @@ var
   VideoProber: TWebUIVideoProber;
   // Open until the program ends, which releases the lock.
   DataFolderLock: THandle;
-  OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote: string;
+  OutputsDir, DataFolderLockText, SettingsFileNote, AddedModelsNote,
+    ClassifiersNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
-    UnreadableDatasetCount, PartialClassifierCount,
-    UnlistedClassifierCount: integer;
+    UnreadableDatasetCount, RemovedClassifierCount: integer;
 begin
   IgnoreBrokenPipes();
   Args := TStringList.Create;
@@ -216,11 +219,10 @@ begin
   SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
   SynthSessionStore := TWebUISynthSessionStore.Create(
     IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUISynthSessionsFolder);
-  // A .partial folder is left by a program killed while training (a clean stop
-  // acts as Stop: the best network of the ended epochs is kept and listed);
-  // after LoadAddedModels: an unlisted trained folder goes too.
-  RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
-    PartialClassifierCount, UnlistedClassifierCount);
+  // After LoadAddedModels: lists the trained classifiers that file lacks,
+  // those of trainings a crash cut off (their .partial folders) too.
+  ClassifiersNote := RestoreClassifierFolders(Opt.DataDir, Catalogue,
+    RemovedClassifierCount);
   // Found once; when missing only what needs it is off.
   Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
   VideoProber := TWebUIVideoProber.Create(Ffmpeg);
@@ -260,6 +262,7 @@ begin
   Handler.AddFeature(TWebUIBlurAdjustFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIDetectHideFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIEraseFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));
@@ -318,17 +321,14 @@ begin
       WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
         DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
         ' not listed');
-    if PartialClassifierCount > 0 then
-      WriteLn('Classifiers:       removed ', PartialClassifierCount,
-        ' unfinished training(s) of an earlier run');
-    if UnlistedClassifierCount > 0 then
-      WriteLn('Classifiers:       removed ', UnlistedClassifierCount,
-        ' trained classifier folder(s) that ', csWebUIAddedModelsFile,
-        ' does not list');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
     Write(AddedModelsNote);
+    Write(ClassifiersNote);
+    if RemovedClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', RemovedClassifierCount,
+        ' unfinished training(s) without a saved network');
     WriteLn(Ffmpeg.StartLine());
     if Opt.CoderFolder <> '' then
       WriteLn('Coding agent:      ', Opt.CoderFolder, ' (it asks in the browser' +

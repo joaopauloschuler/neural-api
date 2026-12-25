@@ -1,7 +1,8 @@
 /*
  * speak.js -- the Speak screen: the voice list of the chosen voice model, the
  * speed slider, webui.createTaskScreen for POST /api/speech and the clips of
- * GET /api/outputs/speech, and "Make one file" (POST /api/speech/join).
+ * GET /api/outputs/speech, "Make one file" (POST /api/speech/join), and the times of a clip's
+ * lines from the .vtt file beside it (subtitle-cues.js).
  */
 (function () {
   'use strict';
@@ -11,6 +12,7 @@
 
   var MAX_CLIPS = 10; // that one press of Speak makes
   var JOIN_TIMEOUT_MS = 60 * 1000;
+  var CUE_START_TOLERANCE = 0.01; // seconds: a player may land just before the time it was set to
   var SENTENCE_ENDS = '.!?…';
   var SENTENCE_CLOSERS = '"\'”’»)]'; // may stand between the end of a sentence and the space
 
@@ -27,6 +29,10 @@
   var clipCountNote = byId('speak-clip-count');
   var joinButton = byId('speak-join');
   var joinError = byId('speak-join-error');
+  var player = byId('speak-player');
+  var resultText = byId('speak-result-text');
+  var timesButton = byId('speak-times');
+  var timesError = byId('speak-times-error');
   var noteModelId = null;       // the model the last reuse chose or kept; its note is about no other
   var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
   var clipVoiceName = '';       // the name of wantedVoice while the note may still have to name it
@@ -38,6 +44,8 @@
   var seriesIds = [];           // the clips of the last long text, played one after another; empty without a series
   var joiningIds = {};          // the texts (settings.series.id) whose clips the server is joining
   var joinErrorId = '';         // the one whose failure joinError tells about
+  var isTimesWanted = false;    // Show times was pressed; a clip without subtitles shows its text
+  var shownTimes = null;        // {url, cues} while times are shown, cues null until read; null while the text is
   var isScreenShown = !byId('screen-speak').hidden;
 
   function codePointCount(text) {
@@ -405,7 +413,7 @@
       window.location.hash = webui.outputHash('speech', output.id); // made earlier, below the listed rows
     }
     if (hasFreeFocus && isScreenShown) {
-      byId('speak-player').focus({ preventScroll: true });
+      player.focus({ preventScroll: true });
     }
   }
 
@@ -440,13 +448,115 @@
     });
   }
 
-  // The player itself is filled by createTaskScreen (config.playerId).
+  // ------------------------------------------------------------ the times
+
+  function renderSubtitleControls(output) {
+    var hasSubtitles = Boolean(output.vtt_url);
+    timesButton.hidden = !hasSubtitles;
+    byId('speak-subtitles').hidden = !hasSubtitles;
+    webui.setTextIfChanged(byId('speak-times-label'), isTimesWanted ? 'Show text' : 'Show times');
+    if (hasSubtitles) {
+      webui.subtitleCues.setSaveLinks('speak', output, webui.taskScreen.baseName(fileName(output)));
+    }
+  }
+
+  function showText() {
+    if (shownTimes || resultText.textContent !== shownClipText) {
+      shownTimes = null;
+      resultText.textContent = shownClipText;
+      resultText.scrollTop = 0;
+    }
+  }
+
+  // Reads the lines once per clip; a reply for a clip no longer shown is dropped.
+  function showTimes(output) {
+    if (shownTimes && shownTimes.url === output.vtt_url) {
+      return;
+    }
+    var request = { url: output.vtt_url, cues: null };
+    shownTimes = request;
+    resultText.textContent = 'Reading the times…';
+    window.fetch(request.url, { cache: 'no-store' }).then(function (reply) {
+      if (!reply.ok) {
+        throw new Error('HTTP ' + reply.status);
+      }
+      return reply.text();
+    }).then(function (vtt) {
+      var cues = webui.subtitleCues.parseCues(vtt, 0);
+      if (shownTimes === request) {
+        request.cues = cues;
+        resultText.replaceChildren.apply(resultText, cues.map(function (cue) {
+          return webui.subtitleCues.cueLine(cue, playCue);
+        }));
+        resultText.scrollTop = 0;
+        markSpokenLine();
+      }
+    }).catch(function (error) {
+      window.console.error('Speak: the subtitle file could not be read', error);
+      if (shownTimes === request) {
+        isTimesWanted = false;
+        renderSubtitleControls(output);
+        showText();
+        webui.setAlertText(timesError, 'The times could not be read. Press Show times to try again.');
+      }
+    });
+  }
+
+  function playCue(cue) {
+    webui.setAlertText(timesError, '');
+    player.currentTime = cue.startSeconds;
+    player.play().catch(function (error) {
+      if (error.name !== 'AbortError') { // Pause or another clip came first
+        webui.setAlertText(timesError, 'The sound could not be played. Press the line again.');
+      }
+    });
+  }
+
+  // Marks the last line that has begun, also in the pause after it, and keeps it in view.
+  function markSpokenLine() {
+    if (!shownTimes || !shownTimes.cues) {
+      return;
+    }
+    var spokenPos = shownTimes.cues.filter(function (cue) {
+      return cue.startSeconds <= player.currentTime + CUE_START_TOLERANCE;
+    }).length - 1;
+    var line = resultText.children[spokenPos];
+    var markedLine = resultText.querySelector('[aria-current]');
+    if (line === (markedLine || undefined)) {
+      return;
+    }
+    if (markedLine) {
+      markedLine.removeAttribute('aria-current');
+    }
+    if (line) {
+      line.setAttribute('aria-current', 'true');
+      scrollToLine(line);
+    }
+  }
+
+  // Scrolls the text box only, and not away from a line that the keyboard is on.
+  function scrollToLine(line) {
+    var boxArea = resultText.getBoundingClientRect();
+    var lineArea = line.getBoundingClientRect();
+    if ((lineArea.top < boxArea.top || lineArea.bottom > boxArea.bottom) &&
+        !resultText.querySelector('.transcript-cue:focus-visible')) {
+      resultText.scrollTop += lineArea.top - boxArea.top;
+    }
+  }
+
+  // The player itself is filled by createTaskScreen (config.playerId). The focus goes to the
+  // text when the control or line that had it went away.
   function renderResult(output) {
     var settings = output.settings || {};
+    var focused = document.activeElement;
+    var hadFocus = byId('speak-result-clip').contains(focused);
     shownClipText = settings.text || '';
-    if (byId('speak-result-text').textContent !== shownClipText) {
-      byId('speak-result-text').textContent = shownClipText;
-      byId('speak-result-text').scrollTop = 0;
+    webui.setAlertText(timesError, '');
+    renderSubtitleControls(output);
+    if (isTimesWanted && output.vtt_url) {
+      showTimes(output);
+    } else {
+      showText();
     }
     if (seriesIds.indexOf(output.id) < 0) {
       seriesIds = [];
@@ -454,6 +564,9 @@
     showDetail(output);
     renderJoin(output);
     resultNote.hidden = !hasSkippedText(output.info);
+    if (hadFocus && (!focused.isConnected || focused.closest('[hidden]'))) {
+      resultText.focus({ preventScroll: true });
+    }
   }
 
   function renderItem(output) {
@@ -565,7 +678,13 @@
     taskScreen.validate();
   });
   joinButton.addEventListener('click', makeOneFile);
-  byId('speak-player').addEventListener('ended', playNextOfSeries);
+  player.addEventListener('ended', playNextOfSeries);
+  player.addEventListener('timeupdate', markSpokenLine);
+  player.addEventListener('seeked', markSpokenLine);
+  timesButton.addEventListener('click', function () {
+    isTimesWanted = !isTimesWanted;
+    renderResult(taskScreen.currentOutput());
+  });
   // One of the clips was deleted, here or in another tab.
   document.addEventListener('webui:outputs', function (event) {
     if (event.detail.kind === 'speech' && !seriesIds.every(findClip)) {

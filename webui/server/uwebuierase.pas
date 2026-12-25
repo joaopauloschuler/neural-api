@@ -98,7 +98,7 @@ type
 implementation
 
 uses
-  Math, neuraldatasets, neuralimageresize;
+  Math, neuraldatasets, neuralhostmemory, neuralimageresize;
 
 { TWebUILaMaEraser }
 

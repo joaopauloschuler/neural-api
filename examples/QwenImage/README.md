@@ -1079,7 +1079,7 @@ plain-loop reference: threshold 0 gives the same latents bit for bit, and a
 threshold that skips some steps gives the reference's skip pattern and
 latents, on the CPU and on OpenCL. No diffusers oracle covers it yet.
 `TestQwenImage21GuidanceOffBitIdentical` checks that guidance off (scale 1,
-or no negative prompt) gives the plain loop's latents bit for bit;
+or no negative prompt) gives the plain loop's latents within 1e-6;
 `TestQwenImage21GuidanceMix` that two prefix caches keep their prompts
 apart and that a guided step equals CFG (and APG on x0 and on the velocity)
 of two separate predictions, with a First-Block Cache and a one-window

@@ -537,10 +537,15 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name. `TWebUISpeechFeature.JoinSeries` serves
+rest after `_` the name. After the WAV, `SpeechWords` turns the report of
+`SpeakTextToWav` into words with the times of `KokoroTokenTimes`, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` (`uwebuitranscribe`) make the `srt`
+and `vtt` companions; an exception there ends only the subtitles.
+`TWebUISpeechFeature.JoinSeries` serves
 `POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
 opens the WAV of every part before it copies, so the cap can delete a part
 meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`JoinedCues` reads the `.vtt` of every part before `Publish` for the same reason.
 `ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
@@ -789,7 +794,7 @@ too), with `ReportStep` after each part. `PartWords` times the words right after
 (`WhisperWordTimestamps`): it gives each token the attention row that
 predicted it, which is the row of the token before. `NarrowToSound` then takes
 the quiet off both ends of a word, so a pause shows as a gap between words. After the text,
-`GroupSubtitleCues`, `SrtText` and `VttText` make the two subtitle files, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` make the two subtitle files, and
 `Generate` declares the `srt` and `vtt` companions only once both are
 written, because `Publish` fails an output whose declared companion is
 missing. Any exception in the subtitle steps ends only the subtitles. The limits of the details reply
@@ -894,22 +899,45 @@ blurred levels, each made on a picture halved until its sigma is at most 2.5 pix
 A pixel weighs in a level by its amount and its alpha, so the colours of the sharp
 subject do not bleed into the blur. An edge between a nearer and a farther part
 passes the depth in focus; `BuildAmounts` blurs it instead of leaving a sharp rim.
-`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIOutputJob` and not a
-`TWebUIGenerateJob`, so it never touches the slot. Two limits: a part in front of the focus is blurred within its own outline, and what
+`POST /api/blur/adjust` runs a `TWebUIBlurAdjustJob`, a `TWebUIStoredInputJob`
+(`uwebuiuploads`): a `TWebUIOutputJob`, not a `TWebUIGenerateJob`, so it never touches
+the slot. That base reads the stored `input` of an earlier result, copies it to the new
+one and keeps the earlier `checkpoint` and `settings.source`. Two limits: a part in front of the focus is blurred within its own outline, and what
 the depth map misses at its size (a small dark head before dark trees) is blurred
 with the background. The selftest compares the stored depth of the pico fixture with
 the library's own calls.
 
 **Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
-/api/detect` for the entries of task `detect` (family `rt_detr`) on the same bases,
-with the request's `min_confidence` in `CheckOwnFields`. `TWebUIDetectJob` loads the
-entry into a `TWebUIRtDetrDetector`, kept in the slot between requests: the net of
+/api/detect` for the entries of task `detect` (families `rt_detr`, `owlvit` and `retinaface`) on the
+same bases, with the request's `min_confidence` and `words` in `CheckOwnFields`.
+`CheckRequestWords` and `EncodeRequestWords` (`uwebuioutputs`) serve Cut Out and Find
+Objects. `TWebUIDetectJob` loads the entry into a `TWebUIObjectDetector` of its family,
+kept in the slot between requests. `TWebUIRtDetrDetector` holds the net of
 `BuildRtDetrFromSafeTensors` at 640 × 640, which sees every picture stretched to that
 square, as the model was trained. `FindObjects` turns the boxes of
 `DecodeRtDetrDetections` into whole pixels, and `DrawLabelledBox`
 (`neural/neuralimageresize.pas`) draws them, a colour per class and the surest on top.
+`TWebUIOwlViTDetector` holds the text net and the vision net of OWL-ViT, which sees a
+picture stretched to 768 × 768. `SetWords` runs the text net once per name, always on
+the CPU, because `OwlViTQueryEmbedding` reads its output in RAM. `FindObjects` runs the
+vision net once; many of its patches find the same thing, so `NeuralGreedyNMS` keeps
+the surest of the boxes of one name that overlap by more than 0.3. OWLv2 is refused: its
+tensor names differ, and it pads a picture instead of stretching it.
+`TWebUIRetinaFaceDetector` fits a picture, without stretching it, into the top left of a
+fixed square, so no net is rebuilt per picture. The 640 × 640 net sees every picture and
+finds large faces. The 1280 × 1280 net, built when first needed, sees a picture with a
+longer side than 640 and finds small faces. It never enlarges. Of a close-up it can find
+only a part, so a box of it over 256 net pixels is left out when more than half of it lies in
+a face of the 640 × 640 net. Any other box stays, as that net can miss a turned or covered face.
+`ObjectsWithoutOverlaps`, shared with OWL-ViT, merges the faces of both (limit 0.4).
 The selftest compares the served pixels and `detections` of
-`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs.
+`tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
+and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` and
+`tests/fixtures/tiny_retinaface_mobilenet.pth` with the library's own calls.
+`POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
+`HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
+opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks
+the boxes, because the record can be edited by hand.
 
 **Erase (`server/uwebuierase.pas`)**: `TWebUIEraseFeature` serves `POST /api/erase` for
 the entries of task `erase` (family `lama`) on the same bases, with a `CheckRequest` of
@@ -1026,12 +1054,15 @@ best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
-`OnEvaluate`) adds each epoch to the result, replaces `classifier.nn` (through
-`classifier.nn.tmp`) when the held-out accuracy is the best so far, and after the last epoch calls
+`OnEvaluate`) adds each epoch to the result, calls `SaveBestNetwork` when the
+held-out accuracy is the best so far, and after the last epoch calls
 `TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
 saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
-end. The job then writes `categories.json` and `training.json`,
-renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
+end. The job writes `categories.json` before it trains. `SaveBestNetwork` writes
+`classifier.nn.tmp` and `training.json.tmp`, then renames the network and last
+the record; the order tells a start which record belongs to the network after a
+crash. `Publish` writes the final `training.json`, renames the folder and lists
+it with `TWebUICheckpointCatalogue.AddTrainedEntry`
 (an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
 and it share `ListUserEntry`). When `Publish` fails, `KeepUnlisted` renames the
 folder to `<folder>.kept`. An entry with such a source is
@@ -1044,13 +1075,17 @@ reads a folder back, `ReadTrainedClassifierFacts` its names and record
 `uwebuiclassify` registers `TrainedClassifierProblem` through
 `RegisterWebUITrainedEntryProblem`, `DiskState` asks it once `classifier.nn`
 has its size, and `LocalFileUnusableText` gives its sentence
-(`TrainedEntryProblemText`). At start `RemoveUnusedClassifierFolders` deletes
-the `.partial` folders and the trained folders `added-models.json` does not
-list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
+(`TrainedEntryProblemText`). At start `RestoreClassifierFolders` lists the
+trained folders `added-models.json` lacks (`TrainedClassifierItem` builds the
+item, as for `Publish`) and those a crash cut off (`FinishPartialFolder` checks
+the network and record of a `.partial` folder and renames it to `<folder>`),
+renames a network it cannot list to `<folder>.kept`
+and deletes only folders without a network. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
-after one epoch, after the last and inside the first, rename, remove, and a
-restart.
+after one epoch, after the last and inside the first, rename, remove, and
+starts with a missing, damaged, partly refused and unsavable list, and with
+trainings cut off at each step of saving a network.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record

@@ -32,17 +32,21 @@ const
   // bpsa writes it into a message as the escape of that surrogate.
   csLoneByteSurrogate = $DC00;
 
+// Whether C is a byte of a UTF-8 character behind its first one.
+function IsUtf8Continuation(C: char): boolean;
 // The bytes of the UTF-8 character at Position, 0 when there is no valid one.
 function ValidCharacterLength(const S: string; Position: integer): integer;
 // Characters of S; each byte that is not part of a valid one counts as one.
 function CharacterCount(const S: string): integer;
 // The escape that stands for the character at Position, '' when it is shown as
-// it is; advances Position past the character.
-function NextDisplayEscape(const S: string; var Position: integer): string;
+// it is; advances Position past the character. MarksUnclear: also for the characters that
+// look like a space or like nothing, which a user who approves S could not tell.
+function NextDisplayEscape(const S: string; var Position: integer;
+  MarksUnclear: boolean = false): string;
 // S with the escapes of NextDisplayEscape; line feeds and tabs stay.
-function VisibleText(const S: string): string;
+function VisibleText(const S: string; MarksUnclear: boolean = false): string;
 // VisibleText on one line: a line feed becomes \n.
-function VisibleLine(const S: string): string;
+function VisibleLine(const S: string; MarksUnclear: boolean = false): string;
 // S as a JSON string in ASCII, with its quotes.
 function JsonLiteral(const S: string): string;
 // S in quotes and in ASCII, as the ascii() of Python writes it.
@@ -112,6 +116,11 @@ begin
   if Similar <> '' then Result := Result + '; did you mean ' + Similar + '?'
   else Result := Result + '.';
   Result := Result + ' Usage: ' + Usage;
+end;
+
+function IsUtf8Continuation(C: char): boolean;
+begin
+  Result := (Ord(C) and $C0) = $80;
 end;
 
 function ValidCharacterLength(const S: string; Position: integer): integer;
@@ -200,32 +209,48 @@ const
     (First: $13430; Last: $1343F), (First: $1BCA0; Last: $1BCA3),
     (First: $1D173; Last: $1D17A), (First: $E0001; Last: $E0001),
     (First: $E0020; Last: $E007F));
+  // Blanks other than the space, tab and line feed, and characters without a shape, that
+  // csFormatCharacters does not have.
+  csUnclearCharacters: array[0..19] of TCodePointRange = (
+    (First: $A0; Last: $A0), (First: $34F; Last: $34F),
+    (First: $115F; Last: $1160), (First: $1680; Last: $1680),
+    (First: $17B4; Last: $17B5), (First: $180B; Last: $180D),
+    (First: $180F; Last: $180F), (First: $2000; Last: $200A),
+    (First: $202F; Last: $202F), (First: $205F; Last: $205F),
+    (First: $2065; Last: $2065), (First: $2800; Last: $2800),
+    (First: $3000; Last: $3000), (First: $3164; Last: $3164),
+    (First: $FE00; Last: $FE0F), (First: $FFA0; Last: $FFA0),
+    (First: $FFF0; Last: $FFF8), (First: $E0000; Last: $E0000),
+    (First: $E0002; Last: $E001F), (First: $E0080; Last: $E0FFF));
 
-function IsFormatCharacter(CodePoint: cardinal): boolean;
+function IsInRanges(CodePoint: cardinal; const Ranges: array of TCodePointRange): boolean;
 var
   RangePos: integer;
 begin
-  for RangePos := 0 to High(csFormatCharacters) do
-    if (CodePoint >= csFormatCharacters[RangePos].First) and
-      (CodePoint <= csFormatCharacters[RangePos].Last) then exit(true);
+  for RangePos := 0 to High(Ranges) do
+    if (CodePoint >= Ranges[RangePos].First) and
+      (CodePoint <= Ranges[RangePos].Last) then exit(true);
   Result := false;
 end;
 
-function NextDisplayEscape(const S: string; var Position: integer): string;
+function NextDisplayEscape(const S: string; var Position: integer;
+  MarksUnclear: boolean): string;
 var
   CodePoint: cardinal;
 begin
   Result := '';
   if not TakeCodePoint(S, Position, CodePoint) then exit(HexEscape('x', CodePoint, 2));
   if (CodePoint = 9) or (CodePoint = 10) then exit;
-  if (CodePoint < 32) or ((CodePoint >= $7F) and (CodePoint < $A0)) then
+  if (CodePoint < 32) or ((CodePoint >= $7F) and (CodePoint < $A0)) or
+    (MarksUnclear and (CodePoint = $A0)) then
     Result := HexEscape('x', CodePoint, 2)
-  else if IsFormatCharacter(CodePoint) then
+  else if IsInRanges(CodePoint, csFormatCharacters) or
+    (MarksUnclear and IsInRanges(CodePoint, csUnclearCharacters)) then
     if CodePoint <= $FFFF then Result := HexEscape('u', CodePoint, 4)
     else Result := HexEscape('U', CodePoint, 8);
 end;
 
-function VisibleText(const S: string): string;
+function VisibleText(const S: string; MarksUnclear: boolean): string;
 var
   Position, CharStart: integer;
   Escaped: string;
@@ -235,15 +260,15 @@ begin
   while Position <= Length(S) do
   begin
     CharStart := Position;
-    Escaped := NextDisplayEscape(S, Position);
+    Escaped := NextDisplayEscape(S, Position, MarksUnclear);
     if Escaped = '' then Escaped := Copy(S, CharStart, Position - CharStart);
     Result := Result + Escaped;
   end;
 end;
 
-function VisibleLine(const S: string): string;
+function VisibleLine(const S: string; MarksUnclear: boolean): string;
 begin
-  Result := StringReplace(VisibleText(S), #10, '\n', [rfReplaceAll]);
+  Result := StringReplace(VisibleText(S, MarksUnclear), #10, '\n', [rfReplaceAll]);
 end;
 
 function JsonLiteral(const S: string): string;

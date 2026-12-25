@@ -738,13 +738,13 @@
   };
 
   // An earlier result (Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase) becomes the picture to change; the description box takes the focus.
+  // Returns '', or why the result was not taken.
   function editOutput(kind, output, name) {
     if (choice.isUploading()) {
-      webui.announce(UPLOAD_WAIT_TEXT);
-      return;
+      return UPLOAD_WAIT_TEXT;
     }
     if (!editModel()) {
-      return;
+      return '';
     }
     selectEditModel();
     choice.chooseOutput(kind, output, name);
@@ -753,11 +753,12 @@
     if (window.location.hash === '#image') {
       promptBox.focus();
       promptBox.scrollIntoView({ block: 'nearest' });
-      return;
+      return '';
     }
     webui.openScreen('image', function () {
       promptBox.focus();
     });
+    return '';
   }
 
   function hideReuseNote() {
@@ -801,7 +802,7 @@
   }
 
   var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out', colorize: 'a colorized image',
-    blur: 'a blurred image', detect: 'an image with marked objects', erase: 'an image with an erased part' };
+    blur: 'a blurred image', detect: 'an image from Find Objects', erase: 'an image with an erased part' };
 
   // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
   function pictureSourceText(output) {
@@ -1200,7 +1201,7 @@
     webui.pictureScreens.wireCardActions(card, 'image', output, imageName(output));
     var editButton = card.querySelector('[data-action="edit"]');
     editButton.addEventListener('click', function () {
-      editOutput('image', output, imageName(output));
+      webui.pictureScreens.showActionRefusal(editButton, editOutput('image', output, imageName(output)));
     });
     showEditBlock(editButton, true, output);
     return card;
@@ -1316,7 +1317,7 @@
   byId('image-edit').addEventListener('click', function () {
     var output = taskScreen.currentOutput();
     if (output) {
-      editOutput('image', output, imageName(output));
+      webui.pictureScreens.showActionRefusal(byId('image-edit'), editOutput('image', output, imageName(output)));
     }
   });
   removePictureButton.addEventListener('click', function () {

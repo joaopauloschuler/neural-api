@@ -1,7 +1,7 @@
 unit nccommand;
 
 (*
-nccommand: runs shell commands with a time limit and cuts long output.
+nccommand: runs shell commands with a time limit.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
 
@@ -28,9 +28,10 @@ interface
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, SysUtils, ncbackend;
+  Classes, SysUtils, ncbackend, ncoutput;
 
 const
+  csDefaultCommandTimeoutSeconds = 120;
   // Directories with tool programs of the user, separated as in PATH.
   csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
   csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
@@ -40,30 +41,16 @@ type
   TNCWaitEvent = procedure() of object;
 
   TNCCommandResult = record
-    Output: string;      // stdout and stderr merged, cut to head and tail
+    Output: string;      // stdout and stderr merged, cut by TNCCommandOutput
     ExitCode: integer;   // 128 + signal number when a signal ended the shell
     TimedOut: boolean;
     Stopped: boolean;    // the stop check ended the run
   end;
 
-  // Collects text, keeping the first and the last MaxChars div 2 bytes.
-  // Coded by Claude (AI).
-  TNCOutputCut = class(TObject)
-  private
-    FHalfLimit: integer;
-    FHead, FTail: string;
-    FOmittedBytes: Int64;
-    procedure DropTailStart(ByteCount: integer);
-  public
-    constructor Create(MaxChars: integer);
-    procedure Add(const Chunk: string);
-    // The text; when bytes of What were left out, a line in the middle says how many.
-    function Text(const What: string = 'output'): string;
-  end;
-
-// S cut by TNCOutputCut.
+// The first and the last MaxChars div 2 bytes of S when it is longer, with a line between
+// them that says how many bytes of What were left out, then Note.
 function CutHeadAndTail(const S: string; MaxChars: integer;
-  const What: string = 'output'): string;
+  const What: string; const Note: string = ''): string;
 // Line, or its start with '...' when it is longer than MaxBytes.
 function CutLine(const Line: string; MaxBytes: integer): string;
 // The file of this program, symbolic links resolved.
@@ -78,16 +65,22 @@ function CommandSearchPath(): string;
 // one argument of the shell, which ends at a NUL byte and has a largest length; the
 // page of the web UI shows any byte that is not UTF-8 as the same character.
 function CommandsProblem(const Commands: string): string;
+// Whether a | outside of quotes, comments and here-documents sends the output of a
+// program to another one. The shell is not parsed further: the | of a case pattern
+// counts, one inside "$(...)" does not. False when Commands name PIPESTATUS or
+// pipefail: they look after the exit codes themselves.
+function PipesOutput(const Commands: string): boolean;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
 // current directory of the process), with empty stdin, CommandSearchPath as PATH and
 // without the API keys in the environment. With a CommandsProblem nothing runs and
 // Output is that text. A run past the time limit, or during
 // which StopCheck becomes true, is killed with its children. OnOutput gets the
 // whole output as it arrives. OnWait must neither wait nor raise an exception.
+// OutputFiles, when given, keeps the whole output when Output is cut.
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
   StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil;
-  OnWait: TNCWaitEvent = nil): TNCCommandResult;
+  OnWait: TNCWaitEvent = nil; OutputFiles: TNCOutputFiles = nil): TNCCommandResult;
 // Adds the environment of the commands: the one of this program without the API keys,
 // with CommandSearchPath and the variables of SetCommandVariable.
 procedure FillCommandEnvironment(Target: TStrings);
@@ -114,8 +107,11 @@ procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
 // ignored. RestoreSignals undoes it.
 procedure TakeSignals(Handler: SignalHandler; out Previous: TNCSignalHandlers);
 procedure RestoreSignals(const Previous: TNCSignalHandlers);
-// A signal handler: kills the running commands, then ends this program.
+// A signal handler: kills the running commands, removes the output files, then ends
+// this program.
 procedure KillCommandsAndExit(Signal: cint); cdecl;
+// Takes this handler back when no commands run and there are no output files.
+procedure ReleaseCommandSignals();
 // For the end of a signal handler: the signal ends this program after all.
 procedure EndBySignal(Signal: cint);
 {$ENDIF}
@@ -125,7 +121,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall,{$ENDIF}
   {$IFDEF UNIX}ctypes,{$ENDIF}
-  process, ncfiles, nctext;
+  process, StrUtils, ncfiles, nctext;
 
 const
   {$IFDEF UNIX}
@@ -151,73 +147,24 @@ begin
   {$ENDIF}
 end;
 
-function IsUtf8Continuation(C: char): boolean;
-begin
-  Result := (Ord(C) and $C0) = $80;
-end;
-
-{ TNCOutputCut }
-
-constructor TNCOutputCut.Create(MaxChars: integer);
-begin
-  inherited Create();
-  FHalfLimit := MaxChars div 2;
-  if FHalfLimit < 1 then FHalfLimit := 1;
-end;
-
-procedure TNCOutputCut.DropTailStart(ByteCount: integer);
-begin
-  Delete(FTail, 1, ByteCount);
-  Inc(FOmittedBytes, ByteCount);
-end;
-
-procedure TNCOutputCut.Add(const Chunk: string);
+function CutHeadAndTail(const S: string; MaxChars: integer; const What: string;
+  const Note: string): string;
 var
-  HeadBytes: integer;
+  HalfLimit, HeadBytes, TailStart: integer;
 begin
-  // Not Min(): fpc 3.2.2 -O2 loses its result here (HeadBytes stays unset).
-  HeadBytes := FHalfLimit - Length(FHead);
-  if HeadBytes > Length(Chunk) then HeadBytes := Length(Chunk);
-  FHead := FHead + Copy(Chunk, 1, HeadBytes);
-  FTail := FTail + Copy(Chunk, HeadBytes + 1, MaxInt);
-  // Trimmed at twice its size, so that short chunks do not move it each time.
-  if Length(FTail) > 2 * FHalfLimit then
-    DropTailStart(Length(FTail) - FHalfLimit);
-end;
-
-function TNCOutputCut.Text(const What: string): string;
-var
-  HeadBytes, SkippedBytes: integer;
-begin
-  if Length(FTail) > FHalfLimit then DropTailStart(Length(FTail) - FHalfLimit);
-  if FOmittedBytes = 0 then exit(FHead + FTail);
+  HalfLimit := MaxChars div 2;
+  if HalfLimit < 1 then HalfLimit := 1;
+  if Length(S) <= 2 * HalfLimit then exit(S);
   // Neither side of the cut keeps a part of a UTF-8 character.
-  HeadBytes := Length(FHead);
-  while (HeadBytes > 1) and (Length(FHead) - HeadBytes < 3) and
-    IsUtf8Continuation(FHead[HeadBytes]) do Dec(HeadBytes);
-  if Ord(FHead[HeadBytes]) >= $C0 then Dec(HeadBytes)
-  else HeadBytes := Length(FHead);
-  SkippedBytes := 0;
-  while (SkippedBytes < 3) and (SkippedBytes < Length(FTail)) and
-    IsUtf8Continuation(FTail[SkippedBytes + 1]) do Inc(SkippedBytes);
-  Result := Copy(FHead, 1, HeadBytes) + LineEnding +
-    Format('... [%d bytes of %s left out here] ...', [FOmittedBytes +
-      Length(FHead) - HeadBytes + SkippedBytes, What]) + LineEnding +
-    Copy(FTail, SkippedBytes + 1, MaxInt);
-end;
-
-function CutHeadAndTail(const S: string; MaxChars: integer;
-  const What: string): string;
-var
-  OutputCut: TNCOutputCut;
-begin
-  OutputCut := TNCOutputCut.Create(MaxChars);
-  try
-    OutputCut.Add(S);
-    Result := OutputCut.Text(What);
-  finally
-    OutputCut.Free;
-  end;
+  HeadBytes := HalfLimit;
+  while (HeadBytes > 0) and (HalfLimit - HeadBytes < 3) and
+    IsUtf8Continuation(S[HeadBytes + 1]) do Dec(HeadBytes);
+  TailStart := Length(S) - HalfLimit + 1;
+  while (TailStart < Length(S)) and (TailStart - Length(S) + HalfLimit < 4) and
+    IsUtf8Continuation(S[TailStart]) do Inc(TailStart);
+  Result := Copy(S, 1, HeadBytes) + LineEnding +
+    Format('... [%d bytes of %s left out here%s] ...', [TailStart - HeadBytes - 1, What,
+      Note]) + LineEnding + Copy(S, TailStart, MaxInt);
 end;
 
 function CutLine(const Line: string; MaxBytes: integer): string;
@@ -289,6 +236,7 @@ end;
 procedure KillCommandsAndExit(Signal: cint); cdecl;
 begin
   if RunningProcessGroup > 0 then FpKill(-RunningProcessGroup, SIGKILL);
+  RemoveOutputFoldersNow();
   EndBySignal(Signal);
 end;
 
@@ -330,6 +278,12 @@ begin
     if (FpSigAction(csForwardedSignals[SignalPos], nil, @Current) = 0) and
       (Pointer(Current.sa_handler) = Pointer(FromHandler)) then
       FpSignal(csForwardedSignals[SignalPos], ToHandler);
+end;
+
+procedure ReleaseCommandSignals();
+begin
+  if (RunningProcessGroup = 0) and not HasOutputFolders() then
+    SetSignalHandlers(@KillCommandsAndExit, SignalHandler(SIG_DFL));
 end;
 {$ENDIF}
 
@@ -510,18 +464,104 @@ begin
   if Result <> '' then Result := 'The commands were not run: ' + Result;
 end;
 
+function PipesOutput(const Commands: string): boolean;
+var
+  Position: integer;
+  HereEnd: string; // the line that ends the here-document of this line, '' for none
+
+  function IsAt(Offset: integer; const Characters: TSysCharSet): boolean;
+  begin
+    Result := (Position + Offset >= 1) and (Position + Offset <= Length(Commands)) and
+      (Commands[Position + Offset] in Characters);
+  end;
+
+  // Moves to the next Quote, or behind the end.
+  procedure SkipTo(Quote: char; HasEscapes: boolean);
+  begin
+    repeat
+      if HasEscapes and IsAt(0, ['\']) then Inc(Position);
+      Inc(Position);
+    until (Position > Length(Commands)) or (Commands[Position] = Quote);
+  end;
+
+  // Reads the END of <<END, <<-END or << 'END', and moves to its last character.
+  procedure TakeHereEnd();
+  const
+    csWordEnds = [' ', #9, #10, ';', '&', '|', '<', '>', '(', ')'];
+  begin
+    Inc(Position, 2);
+    if IsAt(0, ['-']) then Inc(Position);
+    while IsAt(0, [' ', #9]) do Inc(Position);
+    HereEnd := '';
+    while (Position <= Length(Commands)) and not IsAt(0, csWordEnds) do
+    begin
+      if not IsAt(0, ['''', '"', '\']) then HereEnd := HereEnd + Commands[Position];
+      Inc(Position);
+    end;
+    Dec(Position);
+  end;
+
+  // From the end of a line to the end of the line HereEnd. Without such a line the <<
+  // was no here-document, as in $((1 << 2)), and nothing is skipped.
+  procedure SkipHereDocument();
+  var
+    LineStart, LineEnd: integer;
+  begin
+    LineStart := Position + 1;
+    while LineStart <= Length(Commands) do
+    begin
+      LineEnd := PosEx(#10, Commands, LineStart);
+      if LineEnd = 0 then LineEnd := Length(Commands) + 1;
+      if Trim(Copy(Commands, LineStart, LineEnd - LineStart)) = HereEnd then
+      begin
+        Position := LineEnd - 1;
+        break;
+      end;
+      LineStart := LineEnd + 1;
+    end;
+    HereEnd := '';
+  end;
+
+begin
+  Result := false;
+  if (Pos('PIPESTATUS', Commands) > 0) or (Pos('pipefail', Commands) > 0) then exit;
+  HereEnd := '';
+  Position := 1;
+  while Position <= Length(Commands) do
+  begin
+    case Commands[Position] of
+      '\': Inc(Position);
+      '''': SkipTo('''', {HasEscapes=}false);
+      '"': SkipTo('"', {HasEscapes=}true);
+      '#': if (Position = 1) or IsAt(-1, [' ', #9, #10, ';', '&', '|', '(', ')']) then
+      begin
+        SkipTo(#10, {HasEscapes=}false);
+        Dec(Position); // the end of the line is read too
+      end;
+      '<':
+        if IsAt(1, ['<']) and IsAt(2, ['<']) then Inc(Position, 2) // <<< takes a word
+        else if IsAt(1, ['<']) then TakeHereEnd();
+      #10: if HereEnd <> '' then SkipHereDocument();
+      '|':
+        if IsAt(1, ['|']) then Inc(Position)
+        else if not IsAt(-1, ['>']) then exit(true); // >| writes to a file
+    end;
+    Inc(Position);
+  end;
+end;
+
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; OnOutput: TNCTextEvent;
-  OnWait: TNCWaitEvent): TNCCommandResult;
+  OnWait: TNCWaitEvent; OutputFiles: TNCOutputFiles): TNCCommandResult;
 var
   Shell: TNCShellProcess;
-  OutputCut: TNCOutputCut;
+  CommandOutput: TNCCommandOutput;
   Buffer: string;
   Deadline: QWord;
   ParameterPos: integer;
 
-  // Moves what the pipe holds now into OutputCut; false when it held nothing.
+  // Moves what the pipe holds now into CommandOutput; false when it held nothing.
   function ReadAvailable(): boolean;
   var
     ByteCount: integer;
@@ -533,7 +573,7 @@ var
       SetLength(Buffer, ByteCount);
       ByteCount := Shell.Output.Read(Buffer[1], ByteCount);
       SetLength(Buffer, ByteCount);
-      OutputCut.Add(Buffer);
+      CommandOutput.Add(Buffer);
       if Assigned(OnOutput) then OnOutput(Buffer);
     end;
     Result := ByteCount > 0;
@@ -554,7 +594,7 @@ begin
     exit;
   end;
   Shell := TNCShellProcess.Create(nil);
-  OutputCut := TNCOutputCut.Create(MaxOutputChars);
+  CommandOutput := TNCCommandOutput.Create(MaxOutputChars, OutputFiles);
   try
     Shell.Executable := ShellExecutable();
     for ParameterPos := 0 to High(csShellParameters) do
@@ -587,15 +627,15 @@ begin
       // background process may hold the pipe open, or never stop writing.
       ReadAvailable();
       Result.ExitCode := Shell.FinalExitCode();
+      Result.Output := CommandOutput.Text(); // may be what creates the first output file
     {$IFDEF UNIX}
     finally
       RunningProcessGroup := 0;
-      SetSignalHandlers(@KillCommandsAndExit, SignalHandler(SIG_DFL));
+      ReleaseCommandSignals();
     end;
     {$ENDIF}
-    Result.Output := OutputCut.Text();
   finally
-    OutputCut.Free;
+    CommandOutput.Free;
     Shell.Free;
   end;
 end;

@@ -12,10 +12,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser; **Save** writes the open one to a
   Markdown file. With any chat model you can add a text file of up to 100 KB
-  to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
-  can carry pictures and sounds (add, drop or paste them). **Continue the
-  answer** goes on with a stopped or cut-off answer. **Continue in a new
-  chat** under a message copies the conversation up to there. **Search
+  to the message (choose, drop or paste it). A message can carry pictures
+  (Gemma 4, Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or
+  paste them. **Continue the answer** goes on with a stopped or cut-off
+  answer. **Continue in a new chat** under a message copies the conversation up to there. **Search
   conversations** shows the text around the words it found and opens the chat
   at that message. The list groups chats by the day of their last use, and
   **Pin** keeps a chat at the top. **Select** above the list deletes several
@@ -34,7 +34,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once; **Make
-  one file** joins them.
+  one file** joins them. **Show times** shows the lines of a clip with their
+  times and marks the line being spoken; pressing a line plays from there.
+  Subtitles can be saved as SRT or VTT.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
   seconds from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
@@ -99,8 +101,13 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Find Objects**: draws a box and a name on each thing it knows in a picture,
   and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
   everyday things, for example people, animals, vehicles and furniture, and can
-  miss small ones. A slider sets how certain the model must be. Up to 20 pictures
-  chosen at once are searched one after another.
+  miss small ones. With OWL-ViT (a 615 MB download) you type what to find, for example "bicycle, traffic
+  light"; it is less certain and can mark things that only look similar. With RetinaFace (a 2 MB download) it finds faces,
+  for example to hide them; it can miss small, turned or covered ones. A slider sets how certain the model must be. **Hide selected**
+  covers the objects you tick, in black or coarse pixels, in a new picture without
+  boxes; check it before you share it. **Erase…** opens Erase with the ticked objects
+  already marked. Up to 20 pictures chosen at once are searched
+  one after another.
 - **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
   what should go, and the model fills that part from what is around it; the rest of
   the photo stays as it is. Small things give the best result, a large gap can look
@@ -584,11 +591,14 @@ another address on a network you do not trust. The details are in
   OLMo 2 or Granite chat model, from a folder on the server or from your
   computer. Split GGUF models and Hugging Face repositories with only GGUF
   files cannot be added. GGUF models are text only.
-- Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
-  of at most 30 seconds, at most 10 in a conversation. The program keeps the
-  files until no conversation uses them, the program stops, or the limit of
-  kept files pushes out the least recently used; then the page asks to add
-  them again. Other chat models are text only.
+- Pictures and sounds in Chat: Gemma 4 E2B and E4B read both, Qwen3.5,
+  Qwen3.6 and Qwen3.8 read pictures; a sound of at most 30 seconds, at most
+  10 pictures and sounds in a conversation. When a model on the server lacks a
+  small file it needs for them, Chat and the Models screen offer to get only
+  that file. The program keeps the files of a message until no conversation
+  uses them, the program stops, or the limit of kept files pushes out the least
+  recently used; then the page asks to add them again. Other chat models are
+  text only.
 - An image uses at most one style, and only Stable Diffusion takes one. LCM
   styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096

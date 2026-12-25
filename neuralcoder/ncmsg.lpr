@@ -35,7 +35,8 @@ uses
 
 const
   csDescription = 'ncmsg: messages between agents: send, read, wait; start and stop agents';
-  csDefaultWaitSeconds = 300;
+  // Below the time limit of the commands of NeuralCoder: the wait ends by itself.
+  csDefaultWaitSeconds = csDefaultCommandTimeoutSeconds - 30;
   csPollMilliseconds = 500;
   // The command runner of NeuralCoder keeps the first 10000 bytes of an output.
   csMaxPrintedBytes = 9000;
@@ -829,6 +830,9 @@ begin
     '="$(printf ''\n  %s  \n\n'' "$F")"; "$M" new --peek; "$M" wait --peek; "$M" new;' +
     ' "$M" new', DupeString('=== message 2 from a to all ==='#10'| three'#10'|'#10 +
     '=== end of message 2 from a ==='#10, 3), 0, '--peek, and the settings');
+  Check((ParseArguments(['wait']).TimeoutSeconds >= 60) and
+    (ParseArguments(['wait']).TimeoutSeconds <= csDefaultCommandTimeoutSeconds - 15),
+    'wait ends before the time limit of a command block');
   CheckShell('"$M" wait --folder "$F" --name c --timeout 0.2', '', csExitTimeout,
     'wait without a message');
   CheckShell('"$M" reset --folder "$F" --name a --to c; "$M" new --folder "$F" --name c;' +
