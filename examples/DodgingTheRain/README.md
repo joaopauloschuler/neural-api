@@ -23,7 +23,7 @@ after  8000 tries     47.8 % arrive, 2.11 m on average
 after 10000 tries     47.0 % arrive, 2.02 m on average
 ```
 
-With ten times as many tries it brings the flame through in 86 of 100 cloudbursts. A planner written by hand, which knows the exact place of every drop, reaches 91: the network is not needed here, but nobody has told it what a drop means.
+How far it gets differs from seed to seed: with seed 2 it is 72 % after 10,000 tries. With ten times as many tries it brings the flame through in 86 of 100 cloudbursts. A planner written by hand, which knows the exact place of every drop, reaches 91: the network is not needed here, but nobody has told it what a drop means.
 
 The mouse sees every drop without error; splashes, wind and the drizzle under 1 mm are left out.
 
