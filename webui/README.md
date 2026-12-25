@@ -293,6 +293,8 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    **Check with held-out pictures**. Choose the model, then **Classify**.
    **Check all … held-out pictures** in the same dialog counts the correct
    answers per class over every held-out picture and shows the wrong ones.
+   **Move or remove…** under a picture there corrects a wrong class or removes
+   the picture.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

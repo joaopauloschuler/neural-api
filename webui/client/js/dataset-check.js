@@ -1,11 +1,12 @@
 // "Check every held-out picture" in View pictures: starts a classifier_check job of the shown dataset, follows it in
-// webui.jobs and shows its counts. dataset-pictures.js calls show and hide.
+// webui.jobs and shows its counts. dataset-pictures.js calls show, update and hide.
 (function () {
   'use strict';
 
   var webui = window.webui;
   var classifiers = webui.classifiers;
   var store = webui.checkpoints;
+  var change = webui.datasetPictureChange;
   var byId = webui.byId;
   var section = byId('dataset-check');
   var controls = byId('dataset-check-controls');
@@ -21,6 +22,7 @@
   var wrongFiles = byId('dataset-check-wrong-files');
   var wrongShown = byId('dataset-check-wrong-shown');
   var wrongMore = byId('dataset-check-wrong-more');
+  var wrongGroup = change.createGroup(wrongTiles, byId('dataset-check-change-reason'), wrongShown);
   var WRONG_PER_STEP = 12;
   var STOPPED_TEXT = 'Check stopped. No result was kept.';
   var LOST_TEXT = 'The program restarted before the check ended. Check the pictures again.';
@@ -126,21 +128,10 @@
     return wrong.class + '/' + wrong.answer;
   }
 
-  function wrongTile(wrong) {
-    var tile = document.createElement('li');
-    var holder = document.createElement('div');
-    var picture = document.createElement('img');
-    var caption = document.createElement('div');
-    tile.className = 'is-captioned';
-    caption.textContent = picture.alt = mistakeText(wrong) + ' (' + classifiers.percentText(wrong.probability) + ')';
-    picture.loading = 'lazy';
-    picture.onerror = shown.onPictureError.bind(null, holder);
-    holder.appendChild(picture);
-    tile.append(holder, caption);
-    // With the file name the server refuses another picture that took this position.
-    picture.src = classifiers.datasetPath(shown.dataset.id) + '/pictures/' + wrong.class + '/held-out/' + wrong.position +
-      '?file=' + encodeURIComponent(wrong.file);
-    return tile;
+  function addWrongTile(wrong) {
+    var name = mistakeText(wrong) + ' (' + classifiers.percentText(wrong.probability) + ')';
+    change.addTile(wrongGroup, { picture: change.pictureAt(wrong.class, 'held-out', wrong.file), classIndex: wrong.class,
+      name: name, caption: name, answer: wrong.answer });
   }
 
   // The server does not send the pictures of its own folders, so these rows name the files.
@@ -152,19 +143,25 @@
 
   function showMoreWrong() {
     var isExternal = shown.dataset.external;
-    var list = isExternal ? wrongFiles : wrongTiles;
+    var shownCount = isExternal ? wrongFiles.children.length : wrongGroup.tiles.length;
     var chosen = shown.job.result.wrong_pictures.filter(function (wrong) {
       return !wrongFilter.value || mistakeKey(wrong) === wrongFilter.value;
     });
-    chosen.slice(list.children.length, list.children.length + WRONG_PER_STEP).forEach(function (wrong) {
-      list.appendChild(isExternal ? wrongFileRow(wrong) : wrongTile(wrong));
+    chosen.slice(shownCount, shownCount + WRONG_PER_STEP).forEach(function (wrong) {
+      if (isExternal) {
+        wrongFiles.appendChild(wrongFileRow(wrong));
+      } else {
+        addWrongTile(wrong);
+      }
     });
-    wrongShown.textContent = list.children.length + ' of ' + classifiers.count(chosen.length, 'picture');
-    wrongMore.hidden = list.children.length === chosen.length;
+    shownCount = Math.min(shownCount + WRONG_PER_STEP, chosen.length);
+    wrongShown.textContent = shownCount + ' of ' + classifiers.count(chosen.length, 'picture');
+    wrongMore.hidden = shownCount === chosen.length;
   }
 
   function clearWrong() {
-    wrongTiles.textContent = wrongFiles.textContent = wrongShown.textContent = '';
+    change.clearGroup(wrongGroup);
+    wrongFiles.textContent = wrongShown.textContent = '';
   }
 
   function wrongCountText(wrongCount, listedCount) {
@@ -250,9 +247,11 @@
     var isActive = isRunning(job);
     var hasEnded = !isActive && shown.isActive;
     var focused = document.activeElement;
+    var hadFocus = section.contains(focused);
     shown.isActive = isActive;
     renderControls();
     renderError(job);
+    byId('dataset-check-outdated').hidden = !job || job.result.dataset_revision === shown.dataset.revision;
     controls.hidden = isActive;
     running.hidden = !isActive;
     stoppedLine.hidden = !(job && job.state === 'cancelled') || Boolean(shown.problem);
@@ -265,7 +264,7 @@
       showResult(job);
     }
     // The focused part goes, also when another tab starts a check, so the focus moves to what takes its place.
-    if (section.contains(focused) && !focused.getClientRects().length) {
+    if (hadFocus && !focused.getClientRects().length) {
       (isActive ? stop : result.hidden ? start : byId('dataset-check-result-heading')).focus();
     }
     // The alert speaks a failure itself.
@@ -331,18 +330,26 @@
     }
   });
 
+  function heldOutCount(dataset) {
+    return dataset.categories.reduce(function (sum, category) {
+      return sum + category.held_out;
+    }, 0);
+  }
+
+  function showStartText() {
+    var pictureCount = heldOutCount(shown.dataset);
+    webui.setTextIfChanged(start, pictureCount === 1 ? 'Check the held-out picture'
+      : 'Check all ' + classifiers.count(pictureCount, 'held-out picture'));
+  }
+
   webui.datasetCheck = {
-    // dataset: the object of GET /api/datasets/<id>. onPictureError(holder): the picture in holder failed to load.
-    show: function (dataset, onPictureError) {
-      var heldOutCount = dataset.categories.reduce(function (sum, category) {
-        return sum + category.held_out;
-      }, 0);
-      if (!heldOutCount) {
+    // dataset: the object of GET /api/datasets/<id>.
+    show: function (dataset) {
+      if (!heldOutCount(dataset)) {
         return;
       }
-      var current = shown = { dataset: dataset, onPictureError: onPictureError, job: null };
-      start.textContent = heldOutCount === 1 ? 'Check the held-out picture'
-        : 'Check all ' + classifiers.count(heldOutCount, 'held-out picture');
+      var current = shown = { dataset: dataset, job: null };
+      showStartText();
       section.hidden = false;
       render();
       // The trained classifiers with the dataset's classes and resolution, newest first.
@@ -357,6 +364,14 @@
       }, function () {
         // Without it the select keeps Classify's model.
       });
+    },
+    // The same dataset with newer counts: the result keeps its figures and says that they are old.
+    update: function (dataset) {
+      if (shown) {
+        shown.dataset = dataset;
+        showStartText();
+        render();
+      }
     },
     hide: function () {
       if (shown && shown.job) {

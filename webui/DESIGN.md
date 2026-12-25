@@ -34,7 +34,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
-| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, moving or removing a picture, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -1822,7 +1822,9 @@ first class. Choosing a class name in the table changes the class, and
 “Training” / “Held out” changes the part. The dialog shows 12 pictures;
 “Show more” adds 12 and goes when all are shown. A line gives the number
 shown, such as “12 of 90 pictures”. A picture that fails to load reads “This
-picture could not be read.”
+picture could not be read.”, or “This picture was moved or removed.” when it is
+no longer there. When the server refuses the list of pictures, its sentence
+takes the place of that line, with “Try again”.
 
 Each picture is a button, “Classify this picture”. A press opens the
 [Classify view](#classifiers-screen-classifiers) with the picture chosen,
@@ -1832,6 +1834,29 @@ reads “Press a picture to classify it.” The buttons are disabled while it re
 “Reading the list of models…” or “Train a classifier first to classify these
 pictures.” While Classify still sends an image, the dialog stays open and the
 line reads “Wait until the image has been sent.”
+
+**Move or remove a picture.** Below each picture “Move or remove…” opens one
+panel (`tpl-dataset-picture-change`) under that row of pictures, in View
+pictures and under the wrong answers of the held-out check. An external folder
+has no such button.
+
+- “Move to class” with “Move”: the picture keeps its part (training or held
+  out). Under a wrong answer the classifier's answer is chosen at first,
+  elsewhere “Choose a class”.
+- “Remove picture…” asks inside the panel: “Remove this picture for good?”,
+  “Remove picture”, “Keep it”. `webui.confirm` would open a dialog over a dialog.
+- For a held-out picture: “Correct the training pictures too. If you correct
+  only held-out pictures, later scores look better than they are.”
+- **After a move** the tile stays, paler, with “Moved to "dog".” and “Undo”.
+  A removed one reads “Removed.” The counts and the imbalance sentence change;
+  the chosen class, the part and the other tiles stay. A refusal shows the
+  server's sentence in the panel, or in the tile after “Undo”.
+- **Disabled** while a job or a transform preview uses the dataset: “A training
+  run, transform or check uses this dataset. Wait until it ends to move or
+  remove pictures.”
+- **Focus**: from the button to the select; after a move to “Undo”; after a
+  removal to the button of the next picture. Escape closes the panel first,
+  then the dialog.
 
 “Check with held-out pictures” (`#dataset-pictures-check`), under the table,
 opens Classify with up to 50 held-out pictures as a [table of several
@@ -1860,7 +1885,9 @@ these pictures.”
   classes or fewer a second table counts each answer (rows: dataset class,
   columns: answer); a box and bold digits mark the correct ones. With more
   classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
-  note says how long the result stays.
+  note says how long the result stays. When pictures were moved or removed
+  since, the figures stay and a line above them says “The pictures changed
+  after this check. Check again for new figures.”
 - **Wrong answers**: “The 60 most confident of 214 wrong answers.” or “All 7
   wrong answers.” The select “Show” has “All” and each mistake in the list,
   “cat, answered dog (5)”, most frequent first. The pictures come 12 at a time

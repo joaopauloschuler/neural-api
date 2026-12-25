@@ -5,6 +5,7 @@
   var webui = window.webui;
   var classifiers = webui.classifiers;
   var store = webui.checkpoints;
+  var change = webui.datasetPictureChange;
   var byId = webui.byId;
   var element = byId('dataset-pictures');
   var status = byId('dataset-pictures-status');
@@ -24,16 +25,25 @@
   // The largest class has at least this many times the training pictures of the smallest.
   var IMBALANCE_RATIO_MIN = 5;
   var PICTURES_PER_STEP = 12;
+  var NAMES_PER_REQUEST_MAX = 100;
+  var IN_USE_CHECK_MS = 3000;
   // The most pictures Classify takes at once.
   var SAMPLE_PICTURES_MAX = 50;
   var datasetId = '';
   var datasetName = '';
-  var classes = [];
+  var shownDataset = null;    // the dataset the dialog shows; null while it shows none
+  var classes = [];           // its categories
   var classIndex = 0;
   var part = 'training';
   var openerButton = null;
   var requestSerial = 0;
-  var deletionCheck = null;
+  var group = change.createGroup(grid, byId('dataset-pictures-change-reason'), countLine);
+  var gridSerial = 0;         // a new number for each class or part shown
+  var gridRevision = 0;       // the revision of the dataset that the tiles belong to
+  var lastFile = '';          // the last file name read from the list of the server
+  var isReading = false;
+  var inUseTimer = null;
+  var datasetJobsKey = '';
 
   function showError(text) {
     classifiers.showListAlert(byId('dataset-pictures-error'), text);
@@ -62,15 +72,24 @@
   }
 
   function clearGrid() {
-    grid.textContent = countLine.textContent = '';
+    // The focused control hides, so the line that counts the pictures takes the focus.
+    if (grid.contains(document.activeElement) || document.activeElement === more) {
+      countLine.focus();
+    }
+    change.clearGroup(group);
+    countLine.textContent = lastFile = '';
     more.hidden = true;
+    gridSerial++;
+    isReading = false;
   }
 
   function clear() {
     showError('');
     clearGrid();
     webui.datasetCheck.hide();
-    deletionCheck = null;
+    change.hide();
+    window.clearTimeout(inUseTimer);
+    shownDataset = null;
     status.textContent = warning.textContent = body.textContent = '';
     status.hidden = warning.hidden = tableBox.hidden = retry.hidden = area.hidden = external.hidden =
       checkButton.hidden = true;
@@ -84,43 +103,6 @@
     showError('This dataset was deleted.');
   }
 
-  // Asks once for all pictures that fail together; true when the dataset is gone.
-  function checkDeleted() {
-    if (!deletionCheck) {
-      var check = deletionCheck = webui.api.get(classifiers.datasetPath(datasetId)).then(function () {
-        return false;
-      }, function (error) {
-        return error.status === 404;
-      }).finally(function () {
-        if (deletionCheck === check) {
-          deletionCheck = null;
-        }
-      });
-    }
-    return deletionCheck;
-  }
-
-  // holder: the element around the picture. The late error of one no longer shown is dropped.
-  function onPictureError(holder) {
-    if (!holder.isConnected) {
-      return;
-    }
-    checkDeleted().then(function (isDeleted) {
-      if (!holder.isConnected) {
-        return;
-      }
-      if (isDeleted) {
-        showDeleted();
-      } else {
-        if (holder.contains(document.activeElement)) {
-          // The focused button goes, so the dialog keeps the focus.
-          element.focus();
-        }
-        holder.textContent = 'This picture could not be read.';
-      }
-    });
-  }
-
   function partCount() {
     return classes[classIndex][part === 'training' ? 'training' : 'held_out'];
   }
@@ -129,7 +111,7 @@
   function renderClassifyReason() {
     var reason = !store.reply ? 'Reading the list of models…'
       : store.onDisk('classify').length ? '' : 'Train a classifier first to classify these pictures.';
-    grid.querySelectorAll('button').forEach(function (button) {
+    grid.querySelectorAll('.dataset-picture-square button').forEach(function (button) {
       webui.setDisabledReason(button, 'model', reason);
     });
     // While the button is enabled, that line describes only the picture buttons.
@@ -142,11 +124,15 @@
     webui.setTextIfChanged(classifyReason, reason || 'Press a picture to classify it.');
   }
 
+  function picturesPath(index, partName) {
+    return classifiers.datasetPath(datasetId) + '/pictures/' + index + '/' + partName;
+  }
+
   // A stored picture as Classify takes it.
   function storedPicture(index, partName, position) {
     var className = classes[index].name;
     return {
-      url: classifiers.datasetPath(datasetId) + '/pictures/' + index + '/' + partName + '/' + position,
+      url: picturesPath(index, partName) + '/' + position,
       name: className + ', ' + partName + ' picture ' + (position + 1) + '.png',
       className: className,
       part: partName
@@ -210,36 +196,167 @@
     showRefusal(webui.classifyView.takeSample({ text: sampleText(pictures.length), pictures: pictures }));
   };
 
-  function showMore() {
-    var total = partCount();
-    var shownCount = Math.min(grid.children.length + PICTURES_PER_STEP, total);
-    for (var position = grid.children.length; position < shownCount; position++) {
-      var tile = document.createElement('li');
-      var button = document.createElement('button');
-      var picture = document.createElement('img');
-      var stored = storedPicture(classIndex, part, position);
-      picture.loading = 'lazy';
-      picture.alt = 'Picture ' + (position + 1).toLocaleString('en-US');
-      picture.onerror = onPictureError.bind(null, tile);
-      button.type = 'button';
-      button.title = 'Classify this picture';
-      button.setAttribute('aria-label', button.title + ': ' + picture.alt);
-      button.setAttribute('aria-describedby', classifyReason.id);
-      button.onclick = classifyPicture.bind(null, stored);
-      button.appendChild(picture);
-      tile.appendChild(button);
-      grid.appendChild(tile);
-      picture.src = stored.url;
+  // Sets every number of the dialog; the tiles stay.
+  function showCounts() {
+    classes.forEach(function (category, index) {
+      var cells = body.rows[index].cells;
+      webui.setTextIfChanged(cells[1], category.training.toLocaleString('en-US'));
+      webui.setTextIfChanged(cells[2], category.held_out.toLocaleString('en-US'));
+    });
+    var imbalance = imbalanceText(classes);
+    // Shown before it is filled, so a screen reader speaks the sentence.
+    warning.hidden = !imbalance;
+    webui.setTextIfChanged(warning, imbalance);
+    if (group.tiles.length) {
+      showPictureCount();
     }
-    renderClassifyReason();
-    countLine.textContent = shownCount.toLocaleString('en-US') + ' of ' + classifiers.count(total, 'picture');
-    more.hidden = shownCount === total;
+  }
+
+  function showPictureCount() {
+    var total = partCount();
+    var shownCount = group.tiles.filter(change.isInPlace).length;
+    var hadFocus = document.activeElement === more;
+    webui.setTextIfChanged(countLine, shownCount.toLocaleString('en-US') + ' of ' + classifiers.count(total, 'picture'));
+    more.textContent = 'Show more';
+    more.hidden = shownCount >= total;
+    if (more.hidden && hadFocus) {
+      countLine.focus();
+    }
+  }
+
+  // Takes a newer reply for the shown dataset and keeps the chosen class, the part and the tiles.
+  function updateDataset(dataset) {
+    if (!shownDataset || dataset.id !== shownDataset.id || dataset.revision < shownDataset.revision) {
+      return;
+    }
+    shownDataset = dataset;
+    classes = dataset.categories;
+    showCounts();
+    change.update(dataset);
+    webui.datasetCheck.update(dataset);
+    watchUse();
+  }
+
+  // After a change made in this dialog the tiles are current, unless another tab changed pictures too.
+  function onPictureChanged(dataset) {
+    if (gridRevision === dataset.revision - 1) {
+      gridRevision = dataset.revision;
+    }
+    updateDataset(dataset);
+  }
+
+  function refreshDataset() {
+    var serial = requestSerial;
+    return webui.api.get(classifiers.datasetPath(datasetId)).then(function (reply) {
+      if (serial === requestSerial) {
+        updateDataset(reply.dataset);
+      }
+    }, function (error) {
+      if (serial === requestSerial && error.status === 404) {
+        showDeleted();
+      } else if (serial === requestSerial) {
+        watchUse();
+      }
+    });
+  }
+
+  // A transform preview reserves the dataset without a job, so only another read tells its end.
+  function watchUse() {
+    window.clearTimeout(inUseTimer);
+    if (shownDataset && shownDataset.in_use && !shownDataset.external) {
+      inUseTimer = window.setTimeout(refreshDataset, IN_USE_CHECK_MS);
+    }
+  }
+
+  function addTile(file) {
+    var category = classes[classIndex];
+    var name = category.name + ', ' + part + ' picture ' + (group.tiles.length + 1).toLocaleString('en-US');
+    var tilePart = part;
+    change.addTile(group, {
+      picture: change.pictureAt(classIndex, part, file),
+      classIndex: classIndex,
+      name: name,
+      wrapImage: function (image, url) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.title = 'Classify this picture';
+        button.setAttribute('aria-label', button.title + ': ' + name);
+        button.setAttribute('aria-describedby', classifyReason.id);
+        button.onclick = classifyPicture.bind(null, { url: url, name: name + '.png', className: category.name, part: tilePart });
+        button.appendChild(image);
+        return button;
+      }
+    });
+  }
+
+  // The names of the next pictures after lastFile. An undone move gives a picture a new last name, so the list can
+  // name pictures that are shown already. isReloaded: the counts were just read.
+  function showMore(isReloaded, tileCount) {
+    if (isReading) {
+      return;
+    }
+    isReading = true;
+    var serial = gridSerial;
+    var shownPictures = group.tiles.filter(change.isInPlace).map(function (tile) { return tile.picture; });
+    var from = shownPictures.filter(function (picture) { return picture.place.file <= lastFile; }).length;
+    var addCount = tileCount || PICTURES_PER_STEP;
+    var count = Math.min(NAMES_PER_REQUEST_MAX, addCount + shownPictures.length - from);
+    var path = picturesPath(classIndex, part) + '?from=' + from + '&count=' + count;
+    if (!group.tiles.length) {
+      countLine.textContent = 'Reading the pictures…';
+    }
+    change.retryOnce(function () {
+      return webui.api.get(path);
+    }).then(function (reply) {
+      if (serial !== gridSerial) {
+        return;
+      }
+      isReading = false;
+      if (reply.revision !== gridRevision && !isReloaded) {
+        reloadPictures();
+        return;
+      }
+      gridRevision = reply.revision;
+      var newFiles = reply.files.filter(function (file) {
+        return shownPictures.indexOf(change.pictureAt(classIndex, part, file)) < 0;
+      }).slice(0, addCount);
+      newFiles.forEach(addTile);
+      lastFile = newFiles.length ? newFiles[newFiles.length - 1] : reply.files[reply.files.length - 1] || lastFile;
+      renderClassifyReason();
+      showPictureCount();
+    }, function (error) {
+      if (serial !== gridSerial) {
+        return;
+      }
+      isReading = false;
+      if (error.code === 'dataset_not_found') {
+        showDeleted();
+        return;
+      }
+      countLine.textContent = classifiers.failureText(error);
+      more.textContent = 'Try again';
+      more.hidden = false;
+    });
+  }
+
+  // Another tab changed pictures: reads the counts and the shown pictures again.
+  function reloadPictures() {
+    var serial = gridSerial;
+    var tileCount = group.tiles.length + PICTURES_PER_STEP;
+    isReading = true;
+    refreshDataset().then(function () {
+      if (serial === gridSerial) {
+        clearGrid();
+        showMore(true, Math.min(tileCount, NAMES_PER_REQUEST_MAX));
+      }
+    });
   }
 
   function showPictures() {
     clearGrid();
     byId('dataset-pictures-class').textContent = classes[classIndex].name;
     area.hidden = false;
+    gridRevision = shownDataset.revision;
     showMore();
   }
 
@@ -266,6 +383,7 @@
 
   function showClasses(dataset) {
     var categories = dataset.categories;
+    shownDataset = dataset;
     classes = categories;
     categories.forEach(function (category) {
       classifiers.appendTableRow(body, [category.name, category.training.toLocaleString('en-US'),
@@ -275,11 +393,10 @@
     tableBox.classList.toggle('is-choosing', !dataset.external);
     tableBox.hidden = false;
     tableBox.scrollTop = 0;
-    var imbalance = imbalanceText(categories);
-    // Shown before it is filled, so a screen reader speaks the sentence.
-    warning.hidden = !imbalance;
-    warning.textContent = imbalance;
-    webui.datasetCheck.show(dataset, onPictureError);
+    showCounts();
+    change.show(dataset, { changed: onPictureChanged, gone: showCounts, refresh: refreshDataset, deleted: showDeleted });
+    webui.datasetCheck.show(dataset);
+    watchUse();
     if (!dataset.external) {
       checkButton.hidden = false;
       Array.prototype.forEach.call(body.rows, addClassButton);
@@ -318,12 +435,23 @@
   });
   more.onclick = function () {
     showMore();
-    if (more.hidden) {
-      countLine.focus();
-    }
   };
 
   store.subscribe(renderClassifyReason);
+
+  // A job that starts or ends can reserve or free the dataset.
+  webui.jobs.subscribe(function (jobs) {
+    var key = jobs.jobs.filter(function (job) {
+      return ['training', 'dataset_transform', 'classifier_check'].indexOf(job.kind) >= 0;
+    }).map(function (job) {
+      return job.id + ':' + webui.isActiveJob(job);
+    }).join(',');
+    var isChanged = key !== datasetJobsKey;
+    datasetJobsKey = key;
+    if (isChanged && shownDataset && !shownDataset.external) {
+      refreshDataset();
+    }
+  });
 
   retry.onclick = function () {
     // The button hides while the request runs, so the dialog keeps the focus.

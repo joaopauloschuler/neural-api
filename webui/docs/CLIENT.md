@@ -1865,25 +1865,42 @@ For a successful download, `webui.jobScreenHash` adds the saved row id
 `client/js/dataset-pictures.js` reads the class counts from
 `GET /api/datasets/<id>`, drops replies for a dataset shown earlier and
 closes on a route change. Focus returns to `opener`, or to the screen heading
-when the row is gone. For a stored dataset it builds each [picture
-address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
-index and the counts in that reply. When pictures fail to load, one
-`GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
-picture. Errors of pictures no longer on the page are dropped.
+when the row is gone. For a stored dataset `showMore` reads the next 12 names of
+the chosen class and part from the [list
+route](API.md#get-apidatasetsidpicturesclasspartfromncountn) and addresses each
+picture by its file name. Another `revision` in that reply than the one of the
+tiles means that another tab changed pictures: the page then reads the dataset
+and the shown pictures again. `updateDataset` takes a newer dataset object and
+keeps the chosen class, the part and the tiles. The page reads the dataset again
+when a training, transform or check job starts or ends, and every 3 seconds
+while it is `in_use`.
 A press on a picture calls `webui.classifyView.takePicture`. “Check with
 held-out pictures” calls `.takeSample` with the pictures `heldOutSample` picks.
 `renderClassifyReason` runs at each `webui.checkpoints` change and disables
 these buttons while `onDisk('classify')` is empty.
 
+**Move or remove a picture.** `client/js/dataset-picture-change.js` gives
+`webui.datasetPictureChange`. `dataset-pictures.js` and `dataset-check.js` each
+make a group (`createGroup`) and add their tiles to it (`addTile`). The server
+never uses a file name twice, so `pictureAt(class, part, file)` returns one
+object for a picture under its old and new names: after a change every tile of
+that picture is drawn again, and “Undo” works in each. The object lasts until
+the dialog shows another dataset. `retryOnce` repeats a request once after 409
+`dataset_busy` or `dataset_changed`, which a request during another change can
+get. When an image fails to load, a second request tells by its `error.code` a
+moved or removed picture and a deleted dataset from an unreadable picture. Each
+change fires `webui:dataset-changed` on `document`, and `datasets.js` reads the
+lists again.
+
 **Full held-out check.** `client/js/dataset-check.js` gives
-`webui.datasetCheck` `{show(dataset, onPictureError), hide()}`; `dataset-pictures.js` calls
-them when the classes are shown and cleared. Its `render` reads everything from
+`webui.datasetCheck` `{show(dataset), update(dataset), hide()}`; `dataset-pictures.js` calls
+them when the classes are shown, changed and cleared. The result is marked as
+outdated when `dataset_revision` of the job is not the `revision` of the dataset. Its `render` reads everything from
 `webui.jobs`: the newest `classifier_check` job with this `result.dataset_id`,
 also one started in another tab. It has no poll of its own, so nothing late can
 arrive for another dataset. The counts are read only when the job is `done`.
 The result is built once per job, so a poll leaves the filter and the wrong
-pictures as they are. A failed picture goes to `onPictureError` of
-`dataset-pictures.js`.
+pictures as they are.
 While the dialog shows a running check, `webui.jobs.follow` leaves the
 announcement of its end to the dialog; `hide` gives it back to Activity.
 `starting_points` of `GET /api/classifier-training?dataset=<id>` suggests the

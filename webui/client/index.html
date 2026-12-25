@@ -5839,6 +5839,7 @@ end.</code></pre>
           <p class="mt-3 mb-0" id="dataset-check-stopped" hidden>Check stopped. No result was kept.</p>
           <div class="mt-3" id="dataset-check-result" hidden>
             <h4 class="h6" id="dataset-check-result-heading" tabindex="-1">Result</h4>
+            <p class="text-warning-emphasis mb-2" id="dataset-check-outdated" hidden>The pictures changed after this check. Check again for new figures.</p>
             <p class="fw-semibold mb-2" id="dataset-check-summary"></p>
             <div class="classifiers-table-box" tabindex="0" role="region" aria-label="Accuracy per class">
               <table class="table table-sm classifiers-table" aria-label="Accuracy per class, lowest first">
@@ -5867,6 +5868,7 @@ end.</code></pre>
                   <label class="small" for="dataset-check-wrong-filter">Show</label>
                   <select class="form-select form-select-sm dataset-check-model" id="dataset-check-wrong-filter"></select>
                 </div>
+                <p class="disabled-reason text-start mb-2" id="dataset-check-change-reason" tabindex="-1"></p>
                 <ul class="dataset-pictures-grid" id="dataset-check-wrong-tiles" aria-labelledby="dataset-check-wrong-heading"></ul>
                 <ul class="small mb-0" id="dataset-check-wrong-files" aria-labelledby="dataset-check-wrong-heading"></ul>
                 <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
@@ -5887,6 +5889,7 @@ end.</code></pre>
             </div>
           </div>
           <p class="small text-body-secondary mb-2" id="dataset-pictures-classify-reason">Press a picture to classify it.</p>
+          <p class="disabled-reason text-start mb-2" id="dataset-pictures-change-reason" tabindex="-1"></p>
           <ul class="dataset-pictures-grid" id="dataset-pictures-grid" aria-labelledby="dataset-pictures-class"></ul>
           <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
             <p class="small text-body-secondary mb-0" id="dataset-pictures-count" role="status" tabindex="-1"></p>
@@ -5897,6 +5900,33 @@ end.</code></pre>
     </div>
   </div>
 </div>
+
+<template id="tpl-dataset-picture-change">
+  <li class="dataset-picture-change">
+    <div role="group" aria-labelledby="dataset-picture-change-title">
+      <p class="fw-semibold mb-2" id="dataset-picture-change-title" data-field="title"></p>
+      <div data-field="choice">
+        <label class="form-label mb-1" for="dataset-picture-change-class">Move to class</label>
+        <div class="d-flex flex-wrap gap-2">
+          <select class="form-select form-select-sm dataset-check-model" id="dataset-picture-change-class" data-field="class"></select>
+          <button class="btn btn-sm btn-primary" type="button" data-field="move">Move</button>
+          <button class="btn btn-sm btn-outline-danger" type="button" data-field="ask">Remove picture…</button>
+          <button class="btn btn-sm btn-outline-secondary" type="button" data-field="close">Close</button>
+        </div>
+        <p class="text-body-secondary mt-2 mb-0" data-field="held-out-note">Correct the training pictures too. If you correct only held-out pictures, later scores look better than they are.</p>
+      </div>
+      <div role="group" aria-labelledby="dataset-picture-change-question" data-field="question" hidden>
+        <p class="mb-2" id="dataset-picture-change-question">Remove this picture for good?</p>
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-sm btn-danger" type="button" data-field="remove">Remove picture</button>
+          <button class="btn btn-sm btn-outline-secondary" type="button" data-field="keep">Keep it</button>
+        </div>
+      </div>
+      <p class="text-body-secondary mb-0" role="status" data-field="status"></p>
+      <div class="alert alert-danger mt-2 mb-0" role="alert" data-field="error" hidden></div>
+    </div>
+  </li>
+</template>
 
 <template id="tpl-dataset-entry">
   <li class="checkpoint-row" tabindex="-1">
@@ -6179,6 +6209,7 @@ end.</code></pre>
 <script src="js/classify-batch.js"></script>
 <script src="js/classify-explanation.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-picture-change.js"></script>
 <script src="js/dataset-check.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>

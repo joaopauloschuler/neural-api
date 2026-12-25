@@ -770,6 +770,14 @@
   search.addEventListener('change', filter);
   document.addEventListener('webui:route', open);
   document.addEventListener('webui:server-restart', open);
+  // View pictures moved or removed a picture.
+  document.addEventListener('webui:dataset-changed', function () {
+    if (!screen.hidden) {
+      refresh();
+    } else if (classifiers.isDatasetListShown()) {
+      classifiers.refreshList();
+    }
+  });
   webui.connection.subscribe(function (lost) {
     if (!lost && !screen.hidden) {
       refresh();
