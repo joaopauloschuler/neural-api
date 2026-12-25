@@ -12,7 +12,7 @@
       "id": "retinaface-mobilenet0.25",
       "variant": "MobileNet",
       "name": "RetinaFace",
-      "description": "Finds faces in a picture, for example to hide them before you share it. It can miss small, turned or covered faces.",
+      "description": "Finds faces in a picture or a video, for example to hide them before you share it. It can miss small, turned or covered faces.",
       "recommended": false,
       "size_bytes": 1789735,
       "ram_bytes": 1250000000,

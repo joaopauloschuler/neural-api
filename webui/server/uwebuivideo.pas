@@ -1070,12 +1070,13 @@ begin
   Frame := TNNetVolume.Create;
   try
     ALoop.Start();
-    AddPhase(PhaseText);
     ShownCount := FFrameCount;
     while ALoop.ReadFrame(Frame) do
     begin
       // The index may count a frame more or less than the decoder gives.
       ShownCount := Max(ShownCount, ALoop.FramesRead);
+      // With the first frame: the detail still names a frame of the reading before.
+      if ALoop.FramesRead = 1 then AddPhase(PhaseText);
       ReportStep(StartFraction + (EndFraction - StartFraction) *
         (ALoop.FramesRead - 1) / ShownCount, ALoop.FramesRead, ShownCount,
         Format('Frame %d of %d', [ALoop.FramesRead, ShownCount]));

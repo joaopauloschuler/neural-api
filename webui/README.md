@@ -114,7 +114,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   covers the objects you tick, in black or coarse pixels, in a new picture without
   boxes; check it before you share it. **Erase…** opens Erase with the ticked objects
   already marked. Up to 20 pictures chosen at once are searched
-  one after another.
+  one after another. Its Video mode covers every face RetinaFace finds in an MP4 or MOV video and keeps the sound;
+  check the whole video before you share it.
 - **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
   what should go, and the model fills that part from what is around it; the rest of
   the photo stays as it is. Small things give the best result, a large gap can look
@@ -208,7 +209,7 @@ Ctrl+C ends it at once.
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home. Or choose, drop or paste a file there, then pick a
    tool for it: its screen opens with the file and waits for you to start. Enlarge
-   video and Cut Out video send the video to the server when they open.
+   video, Cut Out video and Hide faces in video send the video to the server when they open.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound,
    Check a Sound and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the

@@ -1304,10 +1304,14 @@ and no Download or Delete; `disk_state` `unusable` shows the entry's
 `unusable_message`.
 
 **Video mode** (`client/js/video-mode.js`, `webui.createVideoMode(config)`,
-called by `enlarge.js` and by `cutout.js` for Cut Out's Video mode, below;
+called by `enlarge.js`, and by `cutout.js` and `detect.js` for the Video modes of Cut Out and Find Objects, below;
 `config`: `screenName`, `prefix`, `task`, `kind`, `endpoint`,
-`resultSize(upload, limits)` (the "becomes" size, or null), `hasBackgrounds`,
-`panelId` and `words`). The screen section is
+`resultSize(upload, limits)` (the "becomes" size, or null; by default the even size when
+a side is odd), `hasBackgrounds`, `extraFields` (`{read(), write(values)}`, form values of
+the screen, saved and sent), `resultNote(output)` (the text of `#<prefix>-result-note`),
+`namesFramePhase` (the progress text names the job's phase before the frame), `panelId` and
+`words`; `frameWork`, `failureTitle` and `doneAnnouncement` replace the sentences made from
+`done` and `noun`). The screen section is
 `#enlarge-screen` (`data-screen="enlarge"`, no state of its own) with the h1,
 a two-link switch "Picture" (`#enlarge`) / "Video" (`#enlarge/video`;
 `aria-current="page"` on the shown one) and two parts, each with its own
@@ -1510,6 +1514,13 @@ both files.
 A result with `info.hidden` was made that way: it shows what is hidden and
 `#detect-check-note`, no list, and is named "photo-hidden.png". The other screens get
 its `output.url`, so never the uncovered input.
+
+**Video mode.** As Cut Out: `#detect-screen` holds the switch and the parts `#screen-detect`
+and `#screen-detect-video` (prefix `detect-video`, kind `video_detect`,
+`POST /api/detect/video`), and the checkpoint panel moves with the mode. `pinVideoModel` pins
+RetinaFace, the only entry with `takes_video`. `extraFields` holds the `style`; `videoNote`
+words the warning beside the result, and the end's announcement repeats it. The job reads the
+video twice, so `namesFramePhase` tells "Finding faces" from "Covering faces".
 
 ## Erase
 

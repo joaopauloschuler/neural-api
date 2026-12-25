@@ -165,6 +165,7 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="image" hidden><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Edit in Image</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="enlarge/video" data-task="upscale" hidden><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="cutout/video" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out video<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
               <button type="button" class="text-button" id="home-file-cancel">Cancel</button>
@@ -311,7 +312,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Find Objects</span>
-              <span class="home-tile-description">Mark and count the things in a photo.</span>
+              <span class="home-tile-description">Mark and count the things in a photo, or hide the faces in a video.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -2291,10 +2292,15 @@
     </section>
 
     <!-- ============================== Find Objects ============================== -->
-    <section class="screen screen-task" id="screen-detect" data-screen="detect" data-screen-title="Find Objects" data-screen-state="missing" aria-labelledby="detect-heading" hidden>
+    <section class="screen screen-task" id="detect-screen" data-screen="detect" data-screen-title="Find Objects" aria-labelledby="detect-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="detect-heading" class="screen-heading">Find Objects</h1>
+        <nav class="screen-modes" aria-label="What to search">
+          <a class="screen-mode" id="detect-mode-picture" href="#detect"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Picture</a>
+          <a class="screen-mode" id="detect-mode-video" href="#detect/video"><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Video</a>
+        </nav>
 
+        <div id="screen-detect" data-screen-state="missing" hidden>
         <div id="detect-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
@@ -2451,6 +2457,110 @@
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="detect-recent-more" hidden>Show more</button>
             </section>
           </div>
+        </div>
+        </div>
+
+        <div id="screen-detect-video" data-screen-state="ready" hidden>
+        <div id="detect-video-checkpoint-place"></div>
+        <div class="task-layout">
+          <form class="task-form" id="detect-video-form">
+            <p class="form-text mt-0 mb-2">Covers every face it finds in an MP4 or MOV video. The sound stays, so voices can still be recognised.</p>
+            <div class="file-choice-drop mb-3" id="detect-video-drop" data-state="empty">
+              <input type="file" id="detect-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop an MP4 or MOV video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="detect-video-choose" aria-describedby="detect-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="video-choice" data-show-when="chosen">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="video-choice-text">
+                  <span class="result-caption" id="detect-video-choice-name"></span>
+                  <span class="result-detail" id="detect-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="detect-video-choose-other" aria-describedby="detect-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="detect-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="detect-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="detect-video-send-status" role="status"></p>
+            <fieldset class="mb-3" id="detect-video-part" hidden>
+              <legend class="form-label">How much of the video</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-part-mode" id="detect-video-part-whole" value="whole" checked><label class="form-check-label" for="detect-video-part-whole">Whole video</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-part-mode" id="detect-video-part-range" value="part"><label class="form-check-label" for="detect-video-part-range">Part</label></div>
+              <div class="advanced-grid" id="detect-video-part-boxes" hidden>
+                <div><label class="form-label" for="detect-video-part-start">From (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="detect-video-part-start" data-min="0" aria-describedby="detect-video-submit-reason"></div>
+                <div><label class="form-label" for="detect-video-part-end">To (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="detect-video-part-end" data-min="0" aria-describedby="detect-video-submit-reason"></div>
+              </div>
+            </fieldset>
+            <fieldset class="mb-3" id="detect-video-style" aria-describedby="detect-video-style-hint">
+              <legend class="form-label">Cover faces with</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-style" id="detect-video-style-solid" value="solid" checked autocomplete="off"><label class="form-check-label" for="detect-video-style-solid">Solid</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-style" id="detect-video-style-pixels" value="pixels" autocomplete="off"><label class="form-check-label" for="detect-video-style-pixels">Coarse pixels</label></div>
+              <p class="form-text mt-0 mb-0" id="detect-video-style-hint">Solid is safer: coarse pixels can sometimes be recognised.</p>
+            </fieldset>
+            <p class="form-text" id="detect-video-time-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="detect-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="detect-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="detect-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <p class="form-text" id="detect-video-stop-note" data-show-in="loading generating">Stop ends the work; nothing of this video is kept.</p>
+            <div class="disabled-reason" id="detect-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="detect-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="detect-video-loading-name"></span></h2>
+                <ol class="phase-log" id="detect-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="detect-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="detect-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="detect-video-progress-text"></span><span id="detect-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of hiding faces" aria-valuemin="0" aria-valuemax="100" id="detect-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="detect-video-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="detect-video-error-title"></strong>
+                <span id="detect-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="detect-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="detect-video-result-empty" data-show-in="ready failed unusable">Your video with the faces hidden appears here.</p>
+              <figure class="video-result" id="detect-video-result-body" hidden>
+                <video id="detect-video-player" controls preload="metadata" playsinline aria-label="Video with hidden faces"></video>
+                <figcaption>
+                  <span class="result-caption" id="detect-video-result-name"></span>
+                  <span class="result-detail" id="detect-video-result-detail"></span>
+                </figcaption>
+                <p class="alert alert-warning video-result-note" id="detect-video-result-note"></p>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="detect-video-download" href="#" download="faces-hidden.mp4" aria-describedby="detect-video-result-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="detect-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="form-text" id="detect-video-large-note" hidden></p>
+              </figure>
+            </div>
+
+            <section class="recent" id="detect-video-recent" aria-labelledby="detect-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="detect-video-recent-heading">Recent videos with hidden faces</h2>
+              <ul class="image-gallery" id="detect-video-gallery">
+              </ul>
+              <p class="recent-note" id="detect-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="detect-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
         </div>
       </div>
     </section>

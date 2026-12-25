@@ -26,6 +26,7 @@
     colorize: { name: 'Colorize', icon: 'colorize' },
     blur: { name: 'Blur Background', icon: 'blur' },
     detect: { name: 'Find Objects', icon: 'detect' },
+    video_detect: { name: 'Find Objects · Video', icon: 'video' },
     erase: { name: 'Erase', icon: 'erase' },
     describe: { name: 'Describe Pictures', icon: 'describe' },
     transcript: { name: 'Transcribe', icon: 'microphone' },

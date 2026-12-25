@@ -137,12 +137,6 @@
     task: 'cutout',
     kind: 'video_cutout',
     endpoint: '/api/cutout/video',
-    // H.264 and VP9 take even sides: the server drops an odd last column or row.
-    resultSize: function (upload) {
-      var width = upload.width - upload.width % 2;
-      var height = upload.height - upload.height % 2;
-      return width !== upload.width || height !== upload.height ? { width: width, height: height } : null;
-    },
     hasBackgrounds: true,
     panelId: 'cutout-checkpoint-panel',
     words: {

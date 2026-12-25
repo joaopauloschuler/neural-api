@@ -3065,7 +3065,7 @@ button.transcript-cue .transcript-cue-time {
   line-clamp: 6;
 }
 
-/* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */
+/* ---------- Image Enlarge, Cut Out and Find Objects: Picture and Video modes ---------- */
 
 .screen-modes {
   display: inline-flex;
@@ -3119,6 +3119,11 @@ button.transcript-cue .transcript-cue-time {
 .video-result figcaption {
   display: flex;
   flex-direction: column;
+}
+
+.video-result-note {
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
 }
 
 /* Cut Out: the backgrounds as swatches with their names. */

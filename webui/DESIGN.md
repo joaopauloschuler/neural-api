@@ -274,7 +274,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | File | Tools |
 | --- | --- |
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
-| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
+| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
 | Sound or WebM | "Transcribe", "Check a Sound" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
@@ -383,7 +383,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Check a Sound, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Check a Sound, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -1463,11 +1463,10 @@ No result of another screen has a Blur button.
 
 ## Find Objects (`#screen-detect`)
 
-Cut Out's Picture mode with the prefix `detect`, without backgrounds and without
-a Video mode: choose a picture, press "Find objects", get it with a box and a name
+Cut Out's Picture mode with the prefix `detect`, without backgrounds: choose a picture, press "Find objects", get it with a box and a name
 on each thing found. The server part is `POST /api/detect`
 ([`docs/API.md`](docs/API.md#find-objects)); the models are downloads: RT-DETR R18 (81 MB,
-recommended, for 80 kinds of things), OWL-ViT (615 MB, for what the user names) and RetinaFace (2 MB, for faces). The Home tile says "Mark and count the things in a photo.", the
+recommended, for 80 kinds of things), OWL-ViT (615 MB, for what the user names) and RetinaFace (2 MB, for faces). The Home tile says "Mark and count the things in a photo, or hide the faces in a video.", the
 navigation link "Objects". It differs in:
 
 | Element | Shows / sends |
@@ -1496,6 +1495,28 @@ The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
 objects found." ('Nothing found for "zebra".'); after "Hide selected" it is "2 objects were hidden. Check the
 picture before you share it.". No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
+
+### Video mode (`#detect/video`, `#screen-detect-video`)
+
+Covers every face RetinaFace finds in a video. The switch is `#detect-mode-picture` /
+`#detect-mode-video` in `#detect-screen`; the script and the ids are those of Cut Out's
+Video mode with the prefix `detect-video`, without background and see-through video, except:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#detect-video-checkpoint-place` | The checkpoint panel, always about RetinaFace; the model chosen for pictures stays |
+| (above the drop area) | "Covers every face it finds in an MP4 or MOV video. The sound stays, so voices can still be recognised." |
+| `#detect-video-style` | "Cover faces with": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised."; the browser keeps the choice |
+| `#detect-video-time-note` | "A video takes long: each of its 30 frames is searched for faces, so it takes about 30 times as long as Find Objects takes for one picture of 480 × 360." |
+| `#detect-video-submit`, `#detect-video-stop-note` | "Hide faces" / "Stop" with "Stop ends the work; nothing of this video is kept." |
+| `#detect-video-progress-text`, `-bar` | "Finding faces, frame 12 of 30", then "Covering faces, frame 12 of 30": the count restarts, the bar goes on |
+| `#detect-video-error` | "The faces were not hidden." and the server's sentence |
+| `#detect-video-result-note` | A warning box between the player and Save: "Faces were found in 28 of 30 frames. Check the whole video before you share it. Small, turned or covered faces can be missed."; it starts "No faces were found, so nothing was covered." when that is so |
+| `#detect-video-download`, `#detect-video-delete` | "Save video" ("clip-faces-hidden.mp4"), "Delete" ("Delete this video with hidden faces?") |
+| `#detect-video-recent` | "Recent videos with hidden faces" |
+
+Announcements: "Finding faces, frame 1 of 30" and "Covering faces, frame 1 of 30" when each
+starts, then the frame text at most once a minute; "The video is ready." with the warning.
 
 ## Erase (`#screen-erase`)
 

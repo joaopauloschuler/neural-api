@@ -1,6 +1,6 @@
 /*
  * video-mode.js -- the Video mode of a screen with a Picture / Video switch
- * (#enlarge/video, #cutout/video): webui.createVideoMode(config). One MP4 or
+ * (#enlarge/video, #cutout/video, #detect/video): webui.createVideoMode(config). One MP4 or
  * MOV video is sent with POST /api/uploads/video as soon as it is chosen (the
  * server's facts come back: size, length, frames, sound), then config.endpoint
  * runs the screen's model on every frame. Results: GET /api/outputs/<kind>.
@@ -47,10 +47,21 @@
     return (Math.round(value * 100) / 100) + ' frames a second';
   }
 
-  // config: screenName, prefix, task, kind, endpoint, resultSize(upload, limits), hasBackgrounds
-  // (Cut Out's colours and WebM), panelId (moved in from the picture mode) and words (docs/CLIENT.md).
+  // H.264 and VP9 take even sides: the server drops an odd last column or row. null: the size stays.
+  function evenSize(upload) {
+    var width = upload.width - upload.width % 2;
+    var height = upload.height - upload.height % 2;
+    return width !== upload.width || height !== upload.height ? { width: width, height: height } : null;
+  }
+
+  // config: screenName, prefix, task, kind, endpoint, resultSize(upload, limits) (default evenSize),
+  // hasBackgrounds (Cut Out's colours and WebM), extraFields, resultNote(output), namesFramePhase,
+  // panelId (moved in from the picture mode) and words (docs/CLIENT.md).
   function createVideoMode(config) {
     var words = config.words;
+    var resultSizeOf = config.resultSize || evenSize;
+    // The form values of the screen itself: {read(), write(values)}; the request sends them too.
+    var extraFields = config.extraFields || { read: function () { return {}; }, write: function () {} };
     var prefix = config.prefix;
     var outerScreen = byId(config.screenName + '-screen');
     var pictureScreen = byId('screen-' + config.screenName);
@@ -73,7 +84,7 @@
     var seeThroughUnavailableText = '';  // ffmpeg.transparent_video_unavailable_text
     var taskScreen = null;
     var sending = null;             // the AbortController of the video being sent
-    var announced = { jobId: null, ms: 0 };
+    var announced = { jobId: null, phase: '', ms: 0 };
 
     // ------------------------------------------------------------ the mode
 
@@ -159,7 +170,7 @@
       var parts = [sizeText(upload.width, upload.height), webui.taskScreen.clipDuration(upload.duration_seconds),
         framesText(upload.frame_count) + ' at ' + frameRateText(upload.frame_rate_value),
         upload.has_audio ? 'with sound' : 'no sound'];
-      var resultSize = config.resultSize(upload, entryLimits);
+      var resultSize = resultSizeOf(upload, entryLimits);
       if (resultSize) {
         parts.push('becomes ' + sizeText(resultSize.width, resultSize.height));
       }
@@ -212,10 +223,12 @@
       timeNote.hidden = !upload || Boolean(part.reason);
       if (!timeNote.hidden) {
         var isOneFrame = part.frameCount === 1;
+        var picture = 'one picture of ' + sizeText(upload.width, upload.height);
         webui.setTextIfChanged(timeNote, (isOneFrame ? 'The one frame of ' + (partRange.checked ? 'the part' : 'this video')
           : 'A video takes long: each of ' + (partRange.checked ? 'the part\'s ' : 'its ') + framesText(part.frameCount)) +
-          ' is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) + ', so it takes about ' +
-          (isOneFrame ? '' : part.frameCount + ' times ') + 'as long as ' + words.taker + ' takes for one such picture.');
+          ' is ' + (words.frameWork || words.done + ' as ' + picture) + ', so it takes about ' +
+          (isOneFrame ? '' : part.frameCount + ' times ') + 'as long as ' + words.taker + ' takes for ' +
+          (words.frameWork ? picture : 'one such picture') + '.');
       }
     }
 
@@ -428,6 +441,9 @@
         player.poster = output.poster_url || '';
         player.src = output.url;
       }
+      if (config.resultNote) {
+        webui.setTextIfChanged(byId(prefix + '-result-note'), config.resultNote(output));
+      }
       webui.setTextIfChanged(byId(prefix + '-result-name'), resultName(output));
       webui.setTextIfChanged(byId(prefix + '-result-detail'), resultDetailText(output));
     }
@@ -466,8 +482,8 @@
       kind: config.kind,
       endpoint: config.endpoint,
       submitLabel: words.submitLabel,
-      failureTitle: 'The video was not ' + words.done + '.',
-      doneAnnouncement: 'The ' + words.noun + ' is ready.',
+      failureTitle: words.failureTitle || 'The video was not ' + words.done + '.',
+      doneAnnouncement: words.doneAnnouncement || 'The ' + words.noun + ' is ready.',
       deleteTitle: 'Delete this ' + words.noun + '?',
       deleteText: function (output) {
         var source = outputSource(output);
@@ -479,15 +495,20 @@
       keptNoun: words.nouns,
       keptNote: 'The videos you choose are not kept.',
       fileName: fileName,
-      // "Reading the video", "Frame 12 of 72", "Finishing the video"; read out at the
-      // first frame, then at most once a minute (the end has its own announcement).
+      // "Reading the video", "Frame 12 of 72" (with namesFramePhase "Finding faces, frame 12 of 72"),
+      // "Finishing the video"; read out at the first frame seen of each phase, then at most once a minute.
       progressText: function (job) {
         var text = webui.taskScreen.jobDetailText(job);
         var now = Date.now();
-        if (/^Frame /.test(text) && !job.cancel_requested &&
-            (announced.jobId !== job.id || now - announced.ms >= ANNOUNCE_EVERY_MS)) {
-          webui.announce(announced.jobId === job.id ? text : words.doing + ': ' + text + '.');
-          announced = { jobId: job.id, ms: now };
+        var isFrame = /^Frame /.test(text);
+        var phase = isFrame && config.namesFramePhase ? (job.phases || []).slice(-1)[0] || '' : '';
+        if (phase) {
+          text = phase + ', ' + text.charAt(0).toLowerCase() + text.slice(1);
+        }
+        if (isFrame && !job.cancel_requested && (announced.jobId !== job.id || announced.phase !== phase ||
+            now - announced.ms >= ANNOUNCE_EVERY_MS)) {
+          webui.announce(announced.jobId === job.id || phase ? text : words.doing + ': ' + text + '.');
+          announced = { jobId: job.id, phase: phase, ms: now };
         }
         return text;
       },
@@ -514,12 +535,13 @@
       stoppingText: 'Stopping… nothing of this video is kept.',
       readForm: function () {
         var background = backgroundChoice ? backgroundChoice.chosen().name : '';
-        return background ? { background: background } : {};
+        return Object.assign(background ? { background: background } : {}, extraFields.read());
       },
       writeForm: function (settings) {
         if (backgroundChoice && settings && settings.background) {
           backgroundChoice.select(settings.background);
         }
+        extraFields.write(settings || {});
       },
       validate: function () {
         var item = choice.chosen();
@@ -527,7 +549,7 @@
       },
       requestBody: function (settings) {
         // Read before the file is sent again; not part of the saved form, as it belongs to one video.
-        var fields = chosenPart(choice.chosen().upload).fields;
+        var fields = Object.assign(chosenPart(choice.chosen().upload).fields, extraFields.read());
         if (config.hasBackgrounds && settings && settings.background) {
           fields.background = settings.background;
         }
