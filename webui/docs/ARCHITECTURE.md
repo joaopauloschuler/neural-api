@@ -537,10 +537,15 @@ one part. The voices of an entry (`voices` in
 `GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
-rest after `_` the name. `TWebUISpeechFeature.JoinSeries` serves
+rest after `_` the name. After the WAV, `SpeechWords` turns the report of
+`SpeakTextToWav` into words with the times of `KokoroTokenTimes`, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` (`uwebuitranscribe`) make the `srt`
+and `vtt` companions; an exception there ends only the subtitles.
+`TWebUISpeechFeature.JoinSeries` serves
 `POST /api/speech/join` on the HTTP thread under its own lock. `TSpeechSeries`
 opens the WAV of every part before it copies, so the cap can delete a part
 meanwhile, and closes them before `Publish`, whose cap may delete parts too.
+`JoinedCues` reads the `.vtt` of every part before `Publish` for the same reason.
 `ReadWav16Header` and `WriteWav16Header` (`neuralaudio`) handle the headers.
 
 **Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
@@ -789,7 +794,7 @@ too), with `ReportStep` after each part. `PartWords` times the words right after
 (`WhisperWordTimestamps`): it gives each token the attention row that
 predicted it, which is the row of the token before. `NarrowToSound` then takes
 the quiet off both ends of a word, so a pause shows as a gap between words. After the text,
-`GroupSubtitleCues`, `SrtText` and `VttText` make the two subtitle files, and
+`GroupSubtitleCues` and `SaveSubtitleFiles` make the two subtitle files, and
 `Generate` declares the `srt` and `vtt` companions only once both are
 written, because `Publish` fails an output whose declared companion is
 missing. Any exception in the subtitle steps ends only the subtitles. The limits of the details reply
@@ -903,7 +908,7 @@ with the background. The selftest compares the stored depth of the pico fixture 
 the library's own calls.
 
 **Find Objects (`server/uwebuidetect.pas`)**: `TWebUIDetectFeature` serves `POST
-/api/detect` for the entries of task `detect` (families `rt_detr` and `owlvit`) on the
+/api/detect` for the entries of task `detect` (families `rt_detr`, `owlvit` and `retinaface`) on the
 same bases, with the request's `min_confidence` and `words` in `CheckOwnFields`.
 `CheckRequestWords` and `EncodeRequestWords` (`uwebuioutputs`) serve Cut Out and Find
 Objects. `TWebUIDetectJob` loads the entry into a `TWebUIObjectDetector` of its family,
@@ -918,10 +923,17 @@ the CPU, because `OwlViTQueryEmbedding` reads its output in RAM. `FindObjects` r
 vision net once; many of its patches find the same thing, so `NeuralGreedyNMS` keeps
 the surest of the boxes of one name that overlap by more than 0.3. OWLv2 is refused: its
 tensor names differ, and it pads a picture instead of stretching it.
+`TWebUIRetinaFaceDetector` fits a picture, without stretching it, into the top left of a
+fixed square, so no net is rebuilt per picture. The 640 × 640 net sees every picture and
+finds large faces. The 1280 × 1280 net, built when first needed, sees a picture with a
+longer side than 640 and finds small faces. It never enlarges. Of a close-up it can find
+only a part, so a box of it over 256 net pixels is left out when more than half of it lies in
+a face of the 640 × 640 net. Any other box stays, as that net can miss a turned or covered face.
+`ObjectsWithoutOverlaps`, shared with OWL-ViT, merges the faces of both (limit 0.4).
 The selftest compares the served pixels and `detections` of
 `tests/fixtures/tiny_rtdetr.safetensors` with those of a net without shared outputs,
-and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` with the library's own
-calls.
+and the `detections` of `tests/fixtures/tiny_owlvit.safetensors` and
+`tests/fixtures/tiny_retinaface_mobilenet.pth` with the library's own calls.
 `POST /api/detect/hide` runs a `TWebUIDetectHideJob`, also a `TWebUIStoredInputJob`:
 `HideObjects` covers the grown boxes in the stored input, which `LayColorOverWhite` made
 opaque, so no hidden colour is left behind a see-through pixel. `ReadStoredBoxes` checks

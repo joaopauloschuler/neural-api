@@ -5443,6 +5443,8 @@ function BuildVitsFromSafeTensors(const FileName: string;
 // ---------------------------------------------------------------------------
 const
   KokoroSampleRate = 24000;
+  // Audio samples per predicted-duration frame (40 frames per second).
+  KokoroFrameSamples = 600;
   // Phonemes per chunk in kokoro KPipeline (max_position_embeddings 512 minus
   // the two wrapping 0s; the voice packs have 510 rows).
   KokoroMaxChunkPhonemes = 510;
@@ -5512,8 +5514,20 @@ type
     G2PChunk: TNeuralG2PChunk;
     SkippedSymbols: string;
     FirstSample, SampleCount: integer;
+    LeadFrames: integer;                // frames before the first phoneme
+    // Per code point of G2PChunk.Phonemes; 0 for a skipped symbol.
+    PhonemeFrames: TNeuralIntegerArray;
   end;
   TKokoroTextReport = array of TKokoroTextChunk;
+
+  // When one token of a TKokoroTextChunk is spoken, in samples of the joined
+  // output; FirstSample = EndSample for a token without phonemes.
+  TKokoroTokenTime = record
+    FirstSample: integer;
+    EndSample: integer;    // the sample after the token's last one
+    IsBeyondCut: boolean;  // not spoken: after the cut of an IsTruncated chunk
+  end;
+  TKokoroTokenTimeArray = array of TKokoroTokenTime;
 
 // Reads a Kokoro config.json; vocab keys may be raw UTF-8 or \u escapes.
 function ReadKokoroConfigFromJSONFile(const FileName: string): TKokoroConfig;
@@ -5522,6 +5536,15 @@ function ReadKokoroConfigFromJSONFile(const FileName: string): TKokoroConfig;
 // Symbols outside the vocab are skipped and returned in SkippedSymbols.
 function KokoroPhonemesToIds(const Config: TKokoroConfig;
   const Phonemes: string; out SkippedSymbols: string): TNeuralIntegerArray;
+
+// Sets LeadFrames and PhonemeFrames of Chunk from the durations that
+// SynthesizePhonemes returned for its Phonemes and SkippedSymbols.
+procedure SetKokoroPhonemeFrames(var Chunk: TKokoroTextChunk;
+  const PredictedDurations: array of integer);
+
+// One time per token of Chunk.G2PChunk.Tokens. The pause of a space between
+// two tokens belongs to neither.
+function KokoroTokenTimes(const Chunk: TKokoroTextChunk): TKokoroTokenTimeArray;
 
 // Opens kokoro-v1_0.pth (caller owns the reader) and renames each
 // '<component>.module.<name>' tensor to '<component>.<name>'.
@@ -5926,12 +5949,19 @@ type
     // Frees the stage-A nets once stage A's outputs are copied out.
     procedure Synthesize(const TokenIds: array of integer;
       const DecoderStyle, ProsodyStyle: array of TNeuralFloat;
-      Speed: TNeuralFloat; Audio: TNNetVolume);
+      Speed: TNeuralFloat; Audio: TNNetVolume;
+      out PredictedDurations: TNeuralIntegerArray);
     // Synthesize from a phoneme string with Voice's row for its length;
     // symbols outside the vocab are skipped and returned in SkippedSymbols.
     procedure SynthesizePhonemes(const Phonemes: string;
       const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
-      out SkippedSymbols: string);
+      out SkippedSymbols: string); overload;
+    // Also returns the frames (KokoroFrameSamples each) of every token id: the
+    // two wrapping 0s and the symbols not skipped.
+    procedure SynthesizePhonemes(const Phonemes: string;
+      const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
+      out SkippedSymbols: string;
+      out PredictedDurations: TNeuralIntegerArray); overload;
     // SynthesizePhonemes, written to FileName as a 16-bit 24 kHz WAV.
     procedure SynthesizePhonemesToWav(const Phonemes: string;
       const Voice: TKokoroVoicePack; Speed: TNeuralFloat;
@@ -19775,8 +19805,8 @@ var
 begin
   LowerName := LowerCase(FileName);
   Ext := ExtractFileExt(LowerName);
-  // .bin / .pth are both plain torch.save zip archives (same restricted
-  // unpickler + ZIP storage); torchvision checkpoints are conventionally
+  // .bin / .pth are both torch.save files (same restricted unpickler for
+  // the zip and the legacy container); torchvision checkpoints are usually
   // saved as .pth. *.bin.index.json is a sharded-checkpoint weight map.
   if (Ext = '.bin') or (Ext = '.pth') or (Ext = '.pt') or
      (Copy(LowerName, Length(LowerName) - Length(BinIndexSuffix) + 1,
@@ -60230,11 +60260,11 @@ end;
 
 procedure TNNetKokoro.Synthesize(const TokenIds: array of integer;
   const DecoderStyle, ProsodyStyle: array of TNeuralFloat;
-  Speed: TNeuralFloat; Audio: TNNetVolume);
+  Speed: TNeuralFloat; Audio: TNNetVolume;
+  out PredictedDurations: TNeuralIntegerArray);
 var
   DurationFeatures, TextFeatures, F0Curve, NCurve, DecoderFeatures,
     HarmonicSpectrum: TNNetVolume;
-  Durations: TNeuralIntegerArray;
 begin
   DurationFeatures := TNNetVolume.Create();
   TextFeatures := TNNetVolume.Create();
@@ -60244,14 +60274,15 @@ begin
   HarmonicSpectrum := TNNetVolume.Create();
   try
     RunStageA(TokenIds, ProsodyStyle, Speed, DurationFeatures, TextFeatures,
-      Durations);
+      PredictedDurations);
     // Stage A's activations are the largest allocation of a line.
     ReleaseStageA();
     if Assigned(FOnStage) then FOnStage(1, KokoroSynthesisStageCount);
-    RunStageB(DurationFeatures, Durations, ProsodyStyle, F0Curve, NCurve);
+    RunStageB(DurationFeatures, PredictedDurations, ProsodyStyle, F0Curve,
+      NCurve);
     if Assigned(FOnStage) then FOnStage(2, KokoroSynthesisStageCount);
-    RunStageCDecoder(TextFeatures, Durations, F0Curve, NCurve, DecoderStyle,
-      DecoderFeatures);
+    RunStageCDecoder(TextFeatures, PredictedDurations, F0Curve, NCurve,
+      DecoderStyle, DecoderFeatures);
     if Assigned(FOnStage) then FOnStage(3, KokoroSynthesisStageCount);
     ComputeHarmonicSpectrum(F0Curve, HarmonicSpectrum);
     RunStageCGenerator(DecoderFeatures, HarmonicSpectrum, DecoderStyle, Audio);
@@ -60269,6 +60300,16 @@ procedure TNNetKokoro.SynthesizePhonemes(const Phonemes: string;
   const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
   out SkippedSymbols: string);
 var
+  PredictedDurations: TNeuralIntegerArray;
+begin
+  SynthesizePhonemes(Phonemes, Voice, Speed, Audio, SkippedSymbols,
+    PredictedDurations);
+end;
+
+procedure TNNetKokoro.SynthesizePhonemes(const Phonemes: string;
+  const Voice: TKokoroVoicePack; Speed: TNeuralFloat; Audio: TNNetVolume;
+  out SkippedSymbols: string; out PredictedDurations: TNeuralIntegerArray);
+var
   TokenIds: TNeuralIntegerArray;
   DecoderStyle, ProsodyStyle: TNeuralFloatDynArr;
 begin
@@ -60276,7 +60317,8 @@ begin
   // kokoro's pack[len(ps) - 1]: code points, skipped symbols included.
   SelectKokoroVoiceStyle(Voice, CodePointCount(Phonemes), DecoderStyle,
     ProsodyStyle);
-  Synthesize(TokenIds, DecoderStyle, ProsodyStyle, Speed, Audio);
+  Synthesize(TokenIds, DecoderStyle, ProsodyStyle, Speed, Audio,
+    PredictedDurations);
 end;
 
 procedure TNNetKokoro.SynthesizePhonemesToWav(const Phonemes: string;
@@ -60333,6 +60375,7 @@ var
   Chunks: TNeuralG2PChunkArray;
   ChunkAudio: TNNetVolume;
   Samples: TNeuralFloatDynArr;
+  PredictedDurations: TNeuralIntegerArray;
   ChunkPos, SampleCount, ChunkSampleCount: integer;
 begin
   Chunks := EnglishG2PForVoice(Voice).PhonemizeInChunks(Text,
@@ -60350,7 +60393,8 @@ begin
       if Assigned(FOnChunk) then FOnChunk(ChunkPos, Length(Chunks));
       Report[ChunkPos].G2PChunk := Chunks[ChunkPos];
       SynthesizePhonemes(Chunks[ChunkPos].Phonemes, Voice, Speed, ChunkAudio,
-        Report[ChunkPos].SkippedSymbols);
+        Report[ChunkPos].SkippedSymbols, PredictedDurations);
+      SetKokoroPhonemeFrames(Report[ChunkPos], PredictedDurations);
       ChunkSampleCount := ChunkAudio.Size;
       Report[ChunkPos].FirstSample := SampleCount;
       Report[ChunkPos].SampleCount := ChunkSampleCount;
@@ -60394,6 +60438,78 @@ function KokoroVoiceFileName(const SnapshotDir, VoiceName: string): string;
 begin
   Result := IncludeTrailingPathDelimiter(SnapshotDir) + 'voices' +
     DirectorySeparator + VoiceName + '.pt';
+end;
+
+procedure SetKokoroPhonemeFrames(var Chunk: TKokoroTextChunk;
+  const PredictedDurations: array of integer);
+var
+  Phonemes: string;
+  Position, SymbolStart, SymbolLen, SkippedPosition, PhonemePos,
+    DurationPos: integer;
+begin
+  Phonemes := Chunk.G2PChunk.Phonemes;
+  // nil first, so every count starts at 0.
+  Chunk.PhonemeFrames := nil;
+  SetLength(Chunk.PhonemeFrames, CodePointCount(Phonemes));
+  Chunk.LeadFrames := PredictedDurations[0];
+  DurationPos := 1;
+  SkippedPosition := 1;
+  Position := 1;
+  for PhonemePos := 0 to High(Chunk.PhonemeFrames) do
+  begin
+    SymbolStart := Position;
+    NextCodePoint(Phonemes, Position);
+    SymbolLen := Position - SymbolStart;
+    // SkippedSymbols lists the skipped symbols in the order of Phonemes.
+    if Copy(Chunk.SkippedSymbols, SkippedPosition, SymbolLen) =
+      Copy(Phonemes, SymbolStart, SymbolLen) then
+      Inc(SkippedPosition, SymbolLen)
+    else
+    begin
+      Chunk.PhonemeFrames[PhonemePos] := PredictedDurations[DurationPos];
+      Inc(DurationPos);
+    end;
+  end;
+end;
+
+function KokoroTokenTimes(const Chunk: TKokoroTextChunk): TKokoroTokenTimeArray;
+var
+  TokenPos, PhonemePos, PhonemeCount, FrameCount: integer;
+
+  // Follows the join of G2PChunk.Phonemes: white space before the first
+  // phoneme is stripped; what is stripped or cut at the end has no frames.
+  procedure AddPhonemes(const Phonemes: string);
+  var
+    Position: integer;
+  begin
+    Position := 1;
+    while Position <= Length(Phonemes) do
+    begin
+      if IsWhitespaceCP(NextCodePoint(Phonemes, Position)) and
+        (PhonemePos = 0) then Continue;
+      if PhonemePos < PhonemeCount then
+        Inc(FrameCount, Chunk.PhonemeFrames[PhonemePos]);
+      Inc(PhonemePos);
+    end;
+  end;
+
+begin
+  Result := nil;
+  SetLength(Result, Length(Chunk.G2PChunk.Tokens));
+  PhonemeCount := Length(Chunk.PhonemeFrames);
+  PhonemePos := 0;
+  FrameCount := Chunk.LeadFrames;
+  for TokenPos := 0 to High(Result) do
+  begin
+    Result[TokenPos].IsBeyondCut := Chunk.G2PChunk.IsTruncated and
+      (PhonemePos >= PhonemeCount);
+    Result[TokenPos].FirstSample := Chunk.FirstSample +
+      FrameCount * KokoroFrameSamples;
+    AddPhonemes(Chunk.G2PChunk.Tokens[TokenPos].Phonemes);
+    Result[TokenPos].EndSample := Chunk.FirstSample +
+      FrameCount * KokoroFrameSamples;
+    if Chunk.G2PChunk.Tokens[TokenPos].Whitespace <> '' then AddPhonemes(' ');
+  end;
 end;
 
 procedure DescribeKokoroTextReport(const Report: TKokoroTextReport;
@@ -127661,8 +127777,8 @@ var
   // nn.LeakyReLU(Slope); Slope 0 is a plain ReLU.
   function AddAct(Slope: TNeuralFloat): TNNetLayer;
   begin
-    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create() )
-    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope) );
+    if Slope = 0 then Result := NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) )
+    else Result := NN.AddLayer( TNNetLeakyReLU.Create(Slope).SetTrainable(pTrainable) );
   end;
 
   procedure LoadFusedHead(Layer: TNNetLayer; Level: integer);
@@ -127728,8 +127844,11 @@ begin
     ImportError(csRetinaFaceImporter + ': unknown backbone "' + Config.Backbone + '".');
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    if not pTrainable then NN.ShareHostOutputsByLiveness := true;
     // ---------------- Architecture ----------------
-    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight, 3) );
+    NN.AddLayer( TNNetInput.Create(Config.ImageWidth, Config.ImageHeight,
+      3).SetTrainable(pTrainable) );
     if Config.Backbone = 'mobilenet0.25' then
     begin
       // conv_bn / conv_dw: every activation is LeakyReLU(0.1).
@@ -127741,7 +127860,8 @@ begin
       begin
         MobileDw[BlockPos] := NN.AddLayer( TNNetDepthwiseConvLinear.Create(1, 3, 1,
           csRetinaFaceMobileNetStrides[BlockPos]).SetTrainable(pTrainable) );
-        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create() );
+        MobileDwBias[BlockPos] := NN.AddLayer( TNNetChannelBias.Create().
+          SetTrainable(pTrainable) );
         AddAct(0.1);
         MobileConv[BlockPos] := AddConv(Config.MobileNetWidths[BlockPos], 1, 1);
         AddAct(0.1);
@@ -127767,8 +127887,10 @@ begin
     for Level := 1 downto 0 do
     begin
       NN.AddLayerAfter( TNNetResize2D.Create(LateralActs[Level].Output.SizeX,
-        LateralActs[Level].Output.SizeY, {nearest=}0), Pyramid[Level + 1] );
-      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]) );
+        LateralActs[Level].Output.SizeY, {nearest=}0).SetTrainable(pTrainable),
+        Pyramid[Level + 1] );
+      NN.AddLayer( TNNetSum.Create([LateralActs[Level], NN.GetLastLayer()]).
+        SetTrainable(pTrainable) );
       Merges[Level] := AddConv(Config.OutChannels, 3, 1);
       Pyramid[Level] := AddAct(Config.LeakySlope);
     end;
@@ -127785,19 +127907,22 @@ begin
       AddAct(Config.LeakySlope);
       SSH[Level].Conv7B := AddConv(Quarter, 3, 1);
       NN.AddLayer( TNNetDeepConcat.Create([SSH[Level].Conv3, SSH[Level].Conv5B,
-        SSH[Level].Conv7B]) );
-      NN.AddLayer( TNNetReLU.Create() );
+        SSH[Level].Conv7B]).SetTrainable(pTrainable) );
+      NN.AddLayer( TNNetReLU.Create().SetTrainable(pTrainable) );
       Heads[Level] := AddConv(csRetinaFaceAnchorCount * csRetinaFaceRowWidth, 1, 1);
       LevelRows[Level] := NN.AddLayer( TNNetReshape.Create(Heads[Level].Output.SizeX *
-        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth) );
+        Heads[Level].Output.SizeY * csRetinaFaceAnchorCount, 1, csRetinaFaceRowWidth).
+        SetTrainable(pTrainable) );
       PriorCount := PriorCount + LevelRows[Level].Output.SizeX;
     end;
     if PriorCount <> RetinaFacePriorCount(Config) then
       ImportError(csRetinaFaceImporter + ': internal error - ' +
         IntToStr(PriorCount) + ' head rows, expected ' +
         IntToStr(RetinaFacePriorCount(Config)) + ' priors.');
-    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]) );
-    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth) );
+    NN.AddLayer( TNNetConcat.Create([LevelRows[0], LevelRows[1], LevelRows[2]]).
+      SetTrainable(pTrainable) );
+    NN.AddLayer( TNNetReshape.Create(PriorCount, 1, csRetinaFaceRowWidth).
+      SetTrainable(pTrainable) );
 
     // ---------------- Weights ----------------
     if Config.Backbone = 'mobilenet0.25' then

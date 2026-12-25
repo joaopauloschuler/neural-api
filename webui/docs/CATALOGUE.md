@@ -223,6 +223,7 @@ the program at start with a sentence that names the allowed ones:
 | `blur` | `depth_anything_v2` | `server/uwebuiblur.pas` (`TWebUIDepthEstimator`); one source with `config.json`, `preprocessor_config.json` and `model.safetensors` of a Depth Anything V2 repository (`-hf`), read by `BuildDepthAnythingV2FromSafeTensors` |
 | `detect` | `rt_detr` | `server/uwebuidetect.pas` (`TWebUIRtDetrDetector`); one source with `config.json` and `model.safetensors` of an RT-DETR or RT-DETRv2 repository (`PekingU/rtdetr_*`), read by `BuildRtDetrFromSafeTensors` |
 | `detect` | `owlvit` | `server/uwebuidetect.pas` (`TWebUIOwlViTDetector`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of an OWL-ViT repository (`google/owlvit-base-patch32`; not OWLv2), read by `BuildOwlViTFromSafeTensorsWithConfig`. The request names what to find (`takes_words`) |
+| `detect` | `retinaface` | `server/uwebuidetect.pas` (`TWebUIRetinaFaceDetector`); one source with the one file `detection_mobilenet0.25_Final.pth` of facexlib, read by `BuildRetinaFaceFromSafeTensors`. It finds faces |
 | `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
@@ -297,6 +298,12 @@ page states the Apache 2.0 licence. The entry pins the commit
 612,983,940 bytes and the SHA-256
 `4dbe0399f0b7d7c8dddf1535a98769cc30743bebc877aea681998c8d984ce52b`.
 
+`retinaface-mobilenet0.25` (Find Objects) comes from `leonelhs/facexlib`, a copy of
+facexlib's model files whose page states the MIT licence. The entry pins the commit
+`d3ad6bbf8333a8f4286c9cdd71b12dc7cd66fd8a`; its `detection_mobilenet0.25_Final.pth`
+has 1,789,735 bytes and the SHA-256
+`2979b33ffafda5d74b6948cd7a5b9a7a62f62b949cef24e95fd15d2883a65220`.
+
 `big-lama` (Erase) comes from `anyisalin/big-lama`, a copy of LaMa's Big LaMa
 weights whose page states no licence; the original LaMa project is Apache 2.0. The
 entry's `licence` sentence says both (`licence_kind` `other`). The entry pins the
@@ -305,7 +312,7 @@ commit `77454256cf9ba493b3ddda9cc62afdc575872c65`; its `big-lama.safetensors` ha
 `f8fcaae73ca8a96e463bf29c7583ea84a3c99075cb58ff90ceed6816243a1f09`.
 
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
-entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet), `non-commercial` (Qwen Research, CC BY-NC
+entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet and RetinaFace), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
 rules are neither; Big LaMa, whose copy states none). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
@@ -365,6 +372,7 @@ for memory. Where the two image numbers come from:
 | `birefnet-lite` | 6500000000 | Computed, because the server's input size, 512, needs more than the 3 GB cap on experiments: a straight line in the input area through the peak RSS of the load and one picture with `pShareHostOutputs`, as the server builds the net (AVX2, CPU, FP32, a 640 × 480 photo), gives about 5500 MiB at 512, plus 13% margin. The peaks: 1485, 1908, 2103, 2513 and 2912 MiB at input sizes of 224, 256, 288, 320 and 352. They leave the line by up to 5%, as the Swin windows pad some sizes more than others. Without sharing, `examples/BackgroundRemoval` has a measured peak of 7514 MiB at `--size 512`; it takes 45 to 49 s per photo |
 | `clipseg-rd64-refined` | 1800000000 | The server's peak RSS while it cuts out of a 2700 × 1486 photo, the load included: 1.74 GB (AVX2, CPU); 1.6 GB for a 941 × 518 photo. Every picture is resized to the model's 352 × 352 input |
 | `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
+| `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

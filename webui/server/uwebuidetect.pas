@@ -36,7 +36,8 @@ Coded by Claude (AI).
 // it (<id>.input.png, "input_url"); the upload is deleted when the job ends.
 //   "rt_detr"  TWebUIRtDetrDetector: RT-DETR, the classes it was trained on;
 //   "owlvit"   TWebUIOwlViTDetector: OWL-ViT (examples/OpenVocabDetection),
-//              what the request's "words" (this family only) name.
+//              what the request's "words" (this family only) name;
+//   "retinaface"  TWebUIRetinaFaceDetector: RetinaFace, faces.
 // A TWebUIDetectHideJob covers chosen objects of a result in its stored input,
 // into a new result: no model is loaded and the slot stays as it is.
 
@@ -56,16 +57,28 @@ const
   // The files of a rt_detr entry (its one source).
   csWebUIRtDetrConfigFile = 'config.json';
   csWebUIRtDetrWeightsFile = 'model.safetensors';
+  // The file of a retinaface entry (its one source).
+  csWebUIRetinaFaceWeightsFile = 'detection_mobilenet0.25_Final.pth';
+  // The sides of RetinaFace's two squares: the first finds the largest faces,
+  // the second small ones in a picture that is larger than the first.
+  csWebUIRetinaFaceSmallSide = 640;
+  csWebUIRetinaFaceLargeSide = 1280;
+  // The large square can find only a part of a face with a side over this many of
+  // its pixels, so the small square's box of the same face replaces that box.
+  csWebUIRetinaFaceWholeFaceLimit = 256;
+  // Of two face boxes that overlap more (IoU), the surer stays (facexlib's value).
+  csWebUIRetinaFaceOverlapLimit = 0.4;
+  csWebUIFaceLabel = 'face';
   // "min_confidence" of a request, in percent.
   csWebUIDetectMinConfidence = 1;
   csWebUIDetectMaxConfidence = 99;
+  // The default of RT-DETR and RetinaFace; OWL-ViT's scores are much lower.
   csWebUIDetectDefaultConfidence = 50;
-  // OWL-ViT's scores are much lower than RT-DETR's.
   csWebUIOwlViTDefaultConfidence = 10;
   // "min_confidence" of an entry's "limits": the steps of the page's slider.
   csWebUIDetectSliderStep = 5;
   csWebUIDetectSliderMax = 90;
-  csWebUIRtDetrSliderMin = 10;
+  csWebUIDetectSliderMin = 10;
   csWebUIOwlViTSliderMin = 5;
   // The most names in the "words" of a request.
   csWebUIDetectMaxNames = 10;
@@ -132,6 +145,28 @@ type
     // Words: names separated by commas; raises EWebUIOutputError with a sentence
     // when one has more tokens than the model reads.
     procedure SetWords(const Words: string); override;
+    function FindObjects(Color: TNNetVolume;
+      MinScore: TNeuralFloat): TWebUIFoundObjects; override;
+  end;
+
+  // RetinaFace at csWebUIRetinaFaceSmallSide and, from the first picture that
+  // needs it, also at csWebUIRetinaFaceLargeSide. Coded by Claude (AI).
+  TWebUIRetinaFaceDetector = class(TWebUIObjectDetector)
+  private
+    FWeightsFile: string;
+    FSmallNet, FLargeNet: TNNet;   // FLargeNet: nil until it is needed
+    FSmallConfig, FLargeConfig: TRetinaFaceConfig;
+    procedure BuildNet(Side: integer; out Net: TNNet;
+      out Config: TRetinaFaceConfig);
+    // Adds the faces Net finds in Color, fitted into its square, to Faces.
+    // FLargeNet never enlarges Color, nor adds a large box mostly in one of Faces.
+    procedure AddFaces(Color: TNNetVolume; Net: TNNet;
+      const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
+      var Faces: TDetrDetectionArray);
+  public
+    // Loads the RetinaFace file of Folder; raises when it is something else.
+    constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
+    destructor Destroy; override;
     function FindObjects(Color: TNNetVolume;
       MinScore: TNeuralFloat): TWebUIFoundObjects; override;
   end;
@@ -237,7 +272,7 @@ function DetectLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 var
   SliderMin: integer;
 begin
-  SliderMin := csWebUIRtDetrSliderMin;
+  SliderMin := csWebUIDetectSliderMin;
   if Entry.Family = csWebUIOwlViTFamily then SliderMin := csWebUIOwlViTSliderMin;
   Result := UploadedImageLimitsJSON();
   Result.Add('min_confidence', TJSONObject.Create(['min', SliderMin, 'max',
@@ -300,6 +335,55 @@ begin
     FoundObject.Width);
   SpanToPixels(Cy - 0.5 * H, Cy + 0.5 * H, Height, FoundObject.Y,
     FoundObject.Height);
+end;
+
+// Detections without the ones a surer one of the same class overlaps by more than
+// OverlapLimit, best first, named by Labels, in a Width x Height picture.
+function ObjectsWithoutOverlaps(const Detections: TDetrDetectionArray;
+  OverlapLimit: TNeuralFloat; const Labels: TStringArray; Width,
+  Height: integer): TWebUIFoundObjects;
+var
+  Left, Top, Right, Bottom, Scores: array of TNeuralFloat;
+  ClassIds: array of integer;
+  KeptPositions: TNeuralIntegerArray;
+  DetectionPos, MaxDetectionPos, ObjectPos, MaxObjectPos: integer;
+begin
+  Result := nil;
+  Left := nil;
+  Top := nil;
+  Right := nil;
+  Bottom := nil;
+  Scores := nil;
+  ClassIds := nil;
+  SetLength(Left, Length(Detections));
+  SetLength(Top, Length(Detections));
+  SetLength(Right, Length(Detections));
+  SetLength(Bottom, Length(Detections));
+  SetLength(Scores, Length(Detections));
+  SetLength(ClassIds, Length(Detections));
+  MaxDetectionPos := High(Detections);
+  for DetectionPos := 0 to MaxDetectionPos do
+    with Detections[DetectionPos] do
+    begin
+      Left[DetectionPos] := Cx - 0.5 * W;
+      Right[DetectionPos] := Cx + 0.5 * W;
+      Top[DetectionPos] := Cy - 0.5 * H;
+      Bottom[DetectionPos] := Cy + 0.5 * H;
+      Scores[DetectionPos] := Score;
+      ClassIds[DetectionPos] := ClassId;
+    end;
+  KeptPositions := NeuralGreedyNMS(Left, Top, Right, Bottom, Scores,
+    ClassIds, Length(Detections), OverlapLimit);
+  SetLength(Result, Min(Length(KeptPositions), csWebUIDetectMaxObjects));
+  MaxObjectPos := High(Result);
+  for ObjectPos := 0 to MaxObjectPos do
+    with Detections[KeptPositions[ObjectPos]] do
+    begin
+      Result[ObjectPos].ClassId := ClassId;
+      Result[ObjectPos].ClassLabel := Labels[ClassId];
+      Result[ObjectPos].Score := Score;
+      SetPixelBox(Result[ObjectPos], Cx, Cy, W, H, Width, Height);
+    end;
 end;
 
 function TWebUIRtDetrDetector.FindObjects(Color: TNNetVolume;
@@ -413,10 +497,8 @@ function TWebUIOwlViTDetector.FindObjects(Color: TNNetVolume;
 var
   NetInput: TNNetVolume;
   Detections: TOwlViTDetectionArray;
-  Left, Top, Right, Bottom, Scores: array of TNeuralFloat;
-  NamePositions: array of integer;
-  KeptPositions: TNeuralIntegerArray;
-  DetectionPos, MaxDetectionPos, ObjectPos, MaxObjectPos: integer;
+  Boxes: TDetrDetectionArray;
+  DetectionPos, MaxDetectionPos: integer;
 begin
   Result := nil;
   NetInput := TNNetVolume.Create;
@@ -431,41 +513,157 @@ begin
     FVisionNet.ReleaseHostOutputs();
     NetInput.Free;
   end;
-  Left := nil;
-  Top := nil;
-  Right := nil;
-  Bottom := nil;
-  Scores := nil;
-  NamePositions := nil;
-  SetLength(Left, Length(Detections));
-  SetLength(Top, Length(Detections));
-  SetLength(Right, Length(Detections));
-  SetLength(Bottom, Length(Detections));
-  SetLength(Scores, Length(Detections));
-  SetLength(NamePositions, Length(Detections));
+  Boxes := nil;
+  SetLength(Boxes, Length(Detections));
   MaxDetectionPos := High(Detections);
   for DetectionPos := 0 to MaxDetectionPos do
-    with Detections[DetectionPos] do
+  begin
+    Boxes[DetectionPos].ClassId := Detections[DetectionPos].QueryIndex;
+    Boxes[DetectionPos].Score := Detections[DetectionPos].Score;
+    Boxes[DetectionPos].Cx := Detections[DetectionPos].Cx;
+    Boxes[DetectionPos].Cy := Detections[DetectionPos].Cy;
+    Boxes[DetectionPos].W := Detections[DetectionPos].W;
+    Boxes[DetectionPos].H := Detections[DetectionPos].H;
+  end;
+  Result := ObjectsWithoutOverlaps(Boxes, csWebUIOwlViTOverlapLimit, FNames,
+    Color.SizeX, Color.SizeY);
+end;
+
+{ TWebUIRetinaFaceDetector }
+
+constructor TWebUIRetinaFaceDetector.Create(const Folder: string;
+  const OpenCL: TWebUIOpenCLChoice);
+begin
+  inherited Create(OpenCL);
+  FWeightsFile := Folder + csWebUIRetinaFaceWeightsFile;
+  BuildNet(csWebUIRetinaFaceSmallSide, FSmallNet, FSmallConfig);
+  EnableOpenCLOn(FSmallNet);
+end;
+
+destructor TWebUIRetinaFaceDetector.Destroy;
+begin
+  FLargeNet.Free;
+  FSmallNet.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIRetinaFaceDetector.BuildNet(Side: integer; out Net: TNNet;
+  out Config: TRetinaFaceConfig);
+begin
+  Net := nil;
+  Net := BuildRetinaFaceFromSafeTensors(FWeightsFile, Side, Side, Config,
+    {pTrainable=}false);
+  Net.ShareHostOutputsByLiveness := true;
+end;
+
+// True when more than half of Part lies in one of the first Count of Faces.
+function LiesMostlyInFace(const Part: TDetrDetection;
+  const Faces: TDetrDetectionArray; Count: integer): boolean;
+var
+  FacePos, MaxFacePos: integer;
+  SharedWidth, SharedHeight: TNeuralFloat;
+begin
+  Result := false;
+  MaxFacePos := Count - 1;
+  for FacePos := 0 to MaxFacePos do
+    with Faces[FacePos] do
     begin
-      Left[DetectionPos] := Cx - 0.5 * W;
-      Right[DetectionPos] := Cx + 0.5 * W;
-      Top[DetectionPos] := Cy - 0.5 * H;
-      Bottom[DetectionPos] := Cy + 0.5 * H;
-      Scores[DetectionPos] := Score;
-      NamePositions[DetectionPos] := QueryIndex;
+      SharedWidth := Min(Cx + 0.5 * W, Part.Cx + 0.5 * Part.W) -
+        Max(Cx - 0.5 * W, Part.Cx - 0.5 * Part.W);
+      SharedHeight := Min(Cy + 0.5 * H, Part.Cy + 0.5 * Part.H) -
+        Max(Cy - 0.5 * H, Part.Cy - 0.5 * Part.H);
+      if (SharedWidth > 0) and (SharedHeight > 0) and
+        (SharedWidth * SharedHeight > 0.5 * Part.W * Part.H) then Exit(true);
     end;
-  KeptPositions := NeuralGreedyNMS(Left, Top, Right, Bottom, Scores,
-    NamePositions, Length(Detections), csWebUIOwlViTOverlapLimit);
-  SetLength(Result, Min(Length(KeptPositions), csWebUIDetectMaxObjects));
-  MaxObjectPos := High(Result);
-  for ObjectPos := 0 to MaxObjectPos do
-    with Detections[KeptPositions[ObjectPos]] do
+end;
+
+procedure TWebUIRetinaFaceDetector.AddFaces(Color: TNNetVolume; Net: TNNet;
+  const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
+  var Faces: TDetrDetectionArray);
+const
+  // RetinaFacePrepareInput makes this colour 0.
+  csPaddingColour: array[0..2] of TNeuralFloat = (123, 117, 104);
+var
+  Fitted, Square, NetInput: TNNetVolume;
+  Found: TRetinaFaceDetectionArray;
+  Face: TDetrDetection;
+  Scale: TNeuralFloat;
+  FittedWidth, FittedHeight, ValuePos, MaxValuePos, Row, MaxRow, FacePos,
+    MaxFacePos, EarlierFaceCount, FaceCount: integer;
+begin
+  Fitted := TNNetVolume.Create;
+  Square := TNNetVolume.Create;
+  NetInput := TNNetVolume.Create;
+  try
+    Scale := Config.ImageWidth / Max(Color.SizeX, Color.SizeY);
+    if Net = FLargeNet then Scale := Min(1, Scale);
+    FittedWidth := EnsureRange(Round(Color.SizeX * Scale), 1, Config.ImageWidth);
+    FittedHeight := EnsureRange(Round(Color.SizeY * Scale), 1,
+      Config.ImageHeight);
+    ResizeImagePIL(Color, Fitted, FittedWidth, FittedHeight, irfBilinear, true);
+    Square.ReSize(Config.ImageWidth, Config.ImageHeight, 3);
+    MaxValuePos := Square.Size - 1;
+    for ValuePos := 0 to MaxValuePos do
+      Square.FData[ValuePos] := csPaddingColour[ValuePos mod 3];
+    MaxRow := FittedHeight - 1;
+    for Row := 0 to MaxRow do
+      Move(Fitted.FData[Fitted.GetRawPos(0, Row)],
+        Square.FData[Square.GetRawPos(0, Row)],
+        FittedWidth * 3 * SizeOf(TNeuralFloat));
+    RetinaFacePrepareInput(Square, Config, NetInput);
+    Net.Compute(NetInput);
+    CheckFiniteOutput(Net.GetLastLayer().Output);
+    Found := DecodeRetinaFaceDetections(Net.GetLastLayer().Output, Config,
+      MinScore, csWebUIRetinaFaceOverlapLimit, {MaxFaces=}0,
+      FittedWidth / Color.SizeX, FittedHeight / Color.SizeY);
+  finally
+    Net.ReleaseHostOutputs();
+    NetInput.Free;
+    Square.Free;
+    Fitted.Free;
+  end;
+  EarlierFaceCount := Length(Faces);
+  FaceCount := EarlierFaceCount;
+  SetLength(Faces, FaceCount + Length(Found));
+  MaxFacePos := High(Found);
+  Face.ClassId := 0;
+  for FacePos := 0 to MaxFacePos do
+    with Found[FacePos] do
     begin
-      Result[ObjectPos].ClassId := QueryIndex;
-      Result[ObjectPos].ClassLabel := FNames[QueryIndex];
-      Result[ObjectPos].Score := Score;
-      SetPixelBox(Result[ObjectPos], Cx, Cy, W, H, Color.SizeX, Color.SizeY);
+      Face.Score := Score;
+      Face.Cx := 0.5 * (X1 + X2) / Color.SizeX;
+      Face.Cy := 0.5 * (Y1 + Y2) / Color.SizeY;
+      Face.W := (X2 - X1) / Color.SizeX;
+      Face.H := (Y2 - Y1) / Color.SizeY;
+      // A centre in the padding is no face of the picture.
+      if not InRange(Face.Cx, 0, 1) or not InRange(Face.Cy, 0, 1) then continue;
+      if (Net = FLargeNet) and (Max(Face.W * FittedWidth, Face.H *
+        FittedHeight) > csWebUIRetinaFaceWholeFaceLimit) and LiesMostlyInFace(Face,
+        Faces, EarlierFaceCount) then continue;
+      Faces[FaceCount] := Face;
+      Inc(FaceCount);
     end;
+  SetLength(Faces, FaceCount);
+end;
+
+function TWebUIRetinaFaceDetector.FindObjects(Color: TNNetVolume;
+  MinScore: TNeuralFloat): TWebUIFoundObjects;
+var
+  Faces: TDetrDetectionArray;
+begin
+  Faces := nil;
+  AddFaces(Color, FSmallNet, FSmallConfig, MinScore, Faces);
+  if Max(Color.SizeX, Color.SizeY) > csWebUIRetinaFaceSmallSide then
+  begin
+    if FLargeNet = nil then
+    begin
+      BuildNet(csWebUIRetinaFaceLargeSide, FLargeNet, FLargeConfig);
+      EnableOpenCLOn(FLargeNet, FSmallNet);
+    end;
+    AddFaces(Color, FLargeNet, FLargeConfig, MinScore, Faces);
+  end;
+  Result := ObjectsWithoutOverlaps(Faces, csWebUIRetinaFaceOverlapLimit,
+    TStringArray.Create(csWebUIFaceLabel), Color.SizeX, Color.SizeY);
 end;
 
 // ClassLabel as the box shows it: at most csMaxDrawnChars characters.
@@ -628,7 +826,12 @@ begin
   Folder := IncludeTrailingPathDelimiter(Local.SourceDirs[0]);
   if Local.Entry.Family = csWebUIOwlViTFamily then
     Result := TWebUIOwlViTDetector.Create(Folder, OpenCL)
-  else Result := TWebUIRtDetrDetector.Create(Folder, OpenCL);
+  else if Local.Entry.Family = csWebUIRetinaFaceFamily then
+    Result := TWebUIRetinaFaceDetector.Create(Folder, OpenCL)
+  else if Local.Entry.Family = csWebUIRtDetrFamily then
+    Result := TWebUIRtDetrDetector.Create(Folder, OpenCL)
+  else raise Exception.Create('Find Objects does not know the family "' +
+    Local.Entry.Family + '"');
 end;
 
 procedure TWebUIDetectJob.Generate(Loaded: TWebUILoadedCheckpoint;
@@ -650,7 +853,7 @@ begin
   try
     ReadSplitImageSource(Color, Alpha, HasAlpha);
     LayColorOverWhite(Color, Alpha, HasAlpha);
-    // One pass of the net: no parts to count, so no fraction until it ends.
+    // One or two passes of a net: no parts to count, so no fraction until it ends.
     AddPhase('Finding objects');
     RestartGeneratingClock();
     ReportStep(-1, 0, 1, 'Finding objects');
@@ -873,4 +1076,5 @@ end;
 initialization
   RegisterWebUIEntryLimits(csWebUIRtDetrFamily, @DetectLimitsJSON);
   RegisterWebUIEntryLimits(csWebUIOwlViTFamily, @DetectLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUIRetinaFaceFamily, @DetectLimitsJSON);
 end.

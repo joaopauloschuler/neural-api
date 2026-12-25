@@ -34,7 +34,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once; **Make
-  one file** joins them.
+  one file** joins them. **Show times** shows the lines of a clip with their
+  times and marks the line being spoken; pressing a line plays from there.
+  Subtitles can be saved as SRT or VTT.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
   seconds from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
@@ -100,7 +102,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and counts them ("cat × 2, sofa × 1"), with RT-DETR R18. It knows 80 kinds of
   everyday things, for example people, animals, vehicles and furniture, and can
   miss small ones. With OWL-ViT (a 615 MB download) you type what to find, for example "bicycle, traffic
-  light"; it is less certain and can mark things that only look similar. A slider sets how certain the model must be. **Hide selected**
+  light"; it is less certain and can mark things that only look similar. With RetinaFace (a 2 MB download) it finds faces,
+  for example to hide them; it can miss small, turned or covered ones. A slider sets how certain the model must be. **Hide selected**
   covers the objects you tick, in black or coarse pixels, in a new picture without
   boxes; check it before you share it. **Erase…** opens Erase with the ticked objects
   already marked. Up to 20 pictures chosen at once are searched

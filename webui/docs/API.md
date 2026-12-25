@@ -251,7 +251,7 @@ body stays the same.
 {"catalogue_version": "3f0c2a9e5b1d7c44",
  "checkpoints": [{"id": "qwen2.5-3b-instruct", "group": "qwen2.5-instruct",
    "group_name": "Qwen2.5 Instruct", "variant": "3B",
-   "name": "Qwen2.5 3B Instruct", "task": "chat", "maker": "Qwen",
+   "name": "Qwen2.5 3B Instruct", "task": "chat", "family": "chat-engine", "maker": "Qwen",
    "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
    "ram_bytes_is_lower_bound": false,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
@@ -325,7 +325,7 @@ on each request (null when unknown).
 ### `GET /api/checkpoints/<id>`
 
 `{"now_ms", "checkpoint"}`: one entry with every field: those of
-`/api/catalogue`, `family`, those of `/api/checkpoint-states`, `folders`
+`/api/catalogue`, those of `/api/checkpoint-states`, `folders`
 (the snapshot folder of each source), and per task `voices`,
 `default_voice`, `sizes`, `limits` and `defaults` (below). The entry's files
 are read again first. 404 for an unknown id; `GET .../<id>/download` is 405.
@@ -357,7 +357,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr` and `owlvit`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
+Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -1149,6 +1149,15 @@ moves after stages A, B and the C decoder of each part. A text without
 words fails with "The text has no words that can be spoken. Type words in
 English, then press Speak again." (`EKokoroNoWords`).
 
+The item has `srt_url` and `vtt_url`, the text of the clip with its times, in
+the format of "Subtitles" under [Transcribe](#transcribe). The times come from
+the voice model: a word ends with its last sound, before the time of a full
+stop. The model may count up to half a second of the pause to that sound. Words
+the pronunciation step could not read have a place but no length; words cut from
+an overlong part are left out. Both URLs are absent when making the subtitles
+failed (the clip stays; phase `The subtitles could not be made`) and for a clip
+made by a version without subtitles.
+
 Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
 `{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
 (`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
@@ -1172,7 +1181,9 @@ The new clip has the checkpoint, `voice` and `speed` of part 1. Its
 `settings.joined` is `{"series_id", "part_count"}`; it has no
 `settings.series`. In `info`, `duration_seconds` is the whole length,
 `part_count` and `unknown_word_count` are sums, `skipped_symbols` holds those of
-all parts, and `truncated` is true when it is true for one part.
+all parts, and `truncated` is true when it is true for one part. `srt_url` and
+`vtt_url` hold the cues of all parts at their times in the new clip; both are
+absent when one part has no valid subtitles.
 
 | Status, `code` | When |
 | --- | --- |
@@ -2684,7 +2695,7 @@ Finds things in a picture and marks each with a labelled box
 (`server/uwebuidetect.pas`), on the graphics card or the CPU as
 `use_graphics_card` says. A model of the family `rt_detr` finds the classes it was
 trained on; one of the family `owlvit` (`takes_words`) finds what `words` name, in
-English. The body, the answer and the refusals are those of
+English; one of the family `retinaface` finds faces, each with the label "face". The body, the answer and the refusals are those of
 [`POST /api/colorize`](#colorize), with two more fields:
 
 ```jsonc
@@ -2699,7 +2710,7 @@ English. The body, the answer and the refusals are those of
 | --- | --- | --- |
 | 400 | `words_missing` | An `owlvit` model without `words`, or `words` without a name: "Type what to find." |
 | 400 | `words_invalid` | `words` is not a text, or has more than 200 characters or 10 names |
-| 400 | `words_not_supported` | `words` with an `rt_detr` model |
+| 400 | `words_not_supported` | `words` with an `rt_detr` or `retinaface` model |
 | 400 | `min_confidence_invalid` | `min_confidence` is not a whole number from 1 to 99 |
 
 Commas separate the names in `words`; spaces around a name, empty names and repeats
@@ -2707,15 +2718,15 @@ Commas separate the names in `words`; spaces around a name, empty names and repe
 at most 16 tokens; a longer one fails the job: '"<name>" has too many words for this
 model. Use fewer words.'
 
-Without `min_confidence` an `rt_detr` model takes 50 and an `owlvit` model 10,
+Without `min_confidence` an `rt_detr` or `retinaface` model takes 50 and an `owlvit` model 10,
 because its scores are lower. `limits` of `GET /api/checkpoints/<id>` holds the
 picture limits and `min_confidence`, the range of the page's slider: `{"min": 10,
-"max": 90, "step": 5, "default": 50}` for `rt_detr`, `{"min": 5, "max": 90, "step":
+"max": 90, "step": 5, "default": 50}` for `rt_detr` and `retinaface`, `{"min": 5, "max": 90, "step":
 5, "default": 10}` for `owlvit`.
 
 The job has the kind `detect` and the title "Find Objects · <name>". Its phases
 are `Reading the image`, `Finding objects` and `Saving the image`; Stop does not
-interrupt the one pass of the net.
+interrupt the net.
 
 Output: `<id>.png` in `outputs/detect/`, the input's size, always RGB: a picture
 with see-through parts is laid over white first. The input is `<id>.input.png`.

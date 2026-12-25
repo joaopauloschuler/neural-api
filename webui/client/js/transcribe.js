@@ -5,7 +5,7 @@
  * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each,
  * whose texts can be saved as one (transcript-join.js); 2 to 20 files chosen at once go one after another (file-several.js);
  * texts from GET /api/outputs/transcript, corrected in the dialog of transcript-edit.js, their times from
- * the .vtt file beside each. The limits and the languages come from "limits" of the chosen model in GET /api/checkpoints/<id>.
+ * the .vtt file beside each (subtitle-cues.js). The limits and the languages come from "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
 (function () {
   'use strict';
@@ -14,6 +14,7 @@
   var byId = webui.byId;
 
   var soundFile = webui.soundFile;
+  var subtitleCues = webui.subtitleCues;
   var lengthText = soundFile.lengthText;
 
   var screen = byId('screen-transcribe');
@@ -1138,31 +1139,8 @@
     byId('transcribe-subtitles').hidden = !hasSubtitles;
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
     if (hasSubtitles) {
-      ['srt', 'vtt'].forEach(function (format) {
-        var link = byId('transcribe-save-' + format);
-        link.href = output[format + '_url'];
-        link.setAttribute('download', webui.taskScreen.baseName(fileName(output)) + '.' + format);
-      });
+      subtitleCues.setSaveLinks('transcribe', output, webui.taskScreen.baseName(fileName(output)));
     }
-  }
-
-  // The cues {startSeconds, text} of a VTT file as this server writes it (docs/API.md "Subtitles"),
-  // offsetSeconds later than in the file.
-  function parseCues(vtt, offsetSeconds) {
-    var cues = [];
-    vtt.split(/\n{2,}/).forEach(function (block) {
-      var match = /^(\d+):(\d\d):(\d\d\.\d{3}) --> .*\n([^]+)$/.exec(block);
-      if (match) {
-        cues.push({
-          startSeconds: offsetSeconds + Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]),
-          text: match[4].trimEnd().replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-        });
-      }
-    });
-    if (cues.length === 0) {
-      throw new Error('The subtitle file holds no cues.');
-    }
-    return cues;
   }
 
   // A reply for another output is dropped; after a failure the text shows again.
@@ -1171,7 +1149,7 @@
       var request = { url: output.vtt_url, cues: null };
       shownTimes = request;
       fetchText(output.vtt_url).then(function (vtt) {
-        return parseCues(vtt, partStartSeconds(output) || 0);
+        return subtitleCues.parseCues(vtt, partStartSeconds(output) || 0);
       }).then(function (cues) {
         request.cues = cues;
         renderTimes();
@@ -1205,25 +1183,6 @@
     });
   }
 
-  function cueLine(cue, isPlayable) {
-    var line = document.createElement(isPlayable ? 'button' : 'div');
-    var time = document.createElement('span');
-    var text = document.createElement('span');
-    line.className = 'transcript-cue';
-    time.className = 'transcript-cue-time';
-    time.textContent = webui.formatClock(cue.startSeconds * 1000);
-    text.textContent = cue.text;
-    line.append(time, ' ', text);
-    if (isPlayable) {
-      line.type = 'button';
-      line.title = 'Play from ' + time.textContent;
-      line.addEventListener('click', function () {
-        playCue(cue);
-      });
-    }
-    return line;
-  }
-
   // Draws the shown times again only when the lines change or start or stop to be buttons.
   function renderTimes() {
     if (!shownOutput || !areTimesShown() || !shownTimes || shownTimes.url !== shownOutput.vtt_url) {
@@ -1239,7 +1198,7 @@
     textBox.setAttribute('data-empty', String(!cues));
     if (cues) {
       textBox.replaceChildren.apply(textBox, cues.map(function (cue) {
-        return cueLine(cue, isPlayable);
+        return subtitleCues.cueLine(cue, isPlayable ? playCue : null);
       }));
     } else {
       textBox.textContent = 'Reading the times…';

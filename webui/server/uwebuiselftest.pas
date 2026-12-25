@@ -44,7 +44,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  neuralaudio, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
@@ -1808,13 +1808,21 @@ begin
 end;
 
 // A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
-function SamplePng(W, H: integer; WithAlpha: boolean): string;
+// ContrastDivisor > 1 brings every colour nearer to mid gray.
+function SamplePng(W, H: integer; WithAlpha: boolean;
+  ContrastDivisor: integer = 1): string;
 var
   Picture: TFPMemoryImage;
   Writer: TFPWriterPNG;
   Stream: TMemoryStream;
   X, Y: integer;
   Colour: TFPColor;
+
+  function Level(Step: integer): word;
+  begin
+    Result := (128 + (Step mod 256 - 128) div ContrastDivisor) * 257;
+  end;
+
 begin
   Picture := TFPMemoryImage.Create(W, H);
   Writer := TFPWriterPNG.Create;
@@ -1823,9 +1831,9 @@ begin
     for Y := 0 to H - 1 do
       for X := 0 to W - 1 do
       begin
-        Colour.Red := ((X * 37 + Y * 11) mod 256) * 257;
-        Colour.Green := ((X * 5 + Y * 23) mod 256) * 257;
-        Colour.Blue := ((X * Y) mod 256) * 257;
+        Colour.Red := Level(X * 37 + Y * 11);
+        Colour.Green := Level(X * 5 + Y * 23);
+        Colour.Blue := Level(X * Y);
         Colour.Alpha := alphaOpaque;
         if WithAlpha and (X < 4) and (Y < 4) then Colour.Alpha := $8000;
         Picture.Colors[X, Y] := Colour;
@@ -9058,6 +9066,116 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // SpeechWords on made-up reports: 0.1 s per phoneme and space, 1 s per
+  // punctuation phoneme, 0.2 s before the first phoneme of a chunk.
+  procedure SpeechWordsChecks();
+  var
+    Report: TKokoroTextReport;
+
+    // Starts a chunk after those of Report.
+    procedure AddChunk();
+    begin
+      SetLength(Report, Length(Report) + 1);
+      Report[High(Report)] := Default(TKokoroTextChunk);
+      if High(Report) > 0 then
+        Report[High(Report)].FirstSample := Report[High(Report) - 1].FirstSample +
+          Report[High(Report) - 1].SampleCount;
+    end;
+
+    procedure AddToken(const Text, Phonemes, Whitespace: string; IsKnown: boolean = true);
+    var
+      Token: TNeuralG2PToken;
+    begin
+      Token := Default(TNeuralG2PToken);
+      Token.Text := Text;
+      Token.Phonemes := Phonemes;
+      Token.Whitespace := Whitespace;
+      Token.IsKnown := IsKnown;
+      Insert(Token, Report[High(Report)].G2PChunk.Tokens, MaxInt);
+    end;
+
+    // Times the last chunk, its phonemes cut to MaxPhonemes.
+    procedure EndChunk(MaxPhonemes: integer = MaxInt);
+    const
+      csLetterFrames = 4;
+      csPunctuationFrames = 40;
+    var
+      Token: TNeuralG2PToken;
+      Phonemes: string;
+      PhonemePos, FrameCount: integer;
+    begin
+      Phonemes := '';
+      with Report[High(Report)] do
+      begin
+        for Token in G2PChunk.Tokens do
+          Phonemes := Phonemes + Token.Phonemes + IfThen(Token.Whitespace <> '', ' ');
+        Phonemes := Trim(Phonemes);
+        G2PChunk.IsTruncated := Length(Phonemes) > MaxPhonemes;
+        G2PChunk.Phonemes := Copy(Phonemes, 1, MaxPhonemes);
+        LeadFrames := 2 * csLetterFrames;
+        FrameCount := LeadFrames;
+        SetLength(PhonemeFrames, Length(G2PChunk.Phonemes));
+        for PhonemePos := 0 to High(PhonemeFrames) do
+        begin
+          PhonemeFrames[PhonemePos] := csLetterFrames;
+          if G2PChunk.Phonemes[PhonemePos + 1] in ['.', '"'] then
+            PhonemeFrames[PhonemePos] := csPunctuationFrames;
+          Inc(FrameCount, PhonemeFrames[PhonemePos]);
+        end;
+        SampleCount := FrameCount * 600;
+      end;
+    end;
+
+    // The words of Report as "[text]start-end", forgets Report.
+    function WordsText(): string;
+    var
+      Word: TWebUITimedText;
+    begin
+      Result := '';
+      for Word in SpeechWords(Report) do
+        Result := Result + Format('[%s]%.1f-%.1f', [Word.Text, Word.StartSeconds,
+          Word.EndSeconds]);
+      Report := nil;
+    end;
+
+  var
+    Text: string;
+  begin
+    Report := nil;
+    AddChunk();
+    AddToken('"', '"', '');
+    AddToken('Hi', 'hi', '');
+    AddToken('.', '.', '');
+    AddToken('"', '"', ' ');
+    AddToken('-', '', ' ');
+    AddToken('5', 'fiv', '');
+    AddToken('%', 'cent', ' ');
+    AddToken(#$C5#$BC#$C3#$B3, '', ' ', false);
+    AddToken('so', 'so', '');
+    AddToken('.', '.', '');
+    EndChunk();
+    AddChunk();
+    AddToken('Go', 'go', '');
+    AddToken('.', '.', '');
+    EndChunk();
+    Text := WordsText();
+    Check(Text = '["Hi." -]1.2-1.4[ 5%]3.6-4.3[ '#$C5#$BC#$C3#$B3']4.4-4.4' +
+      '[ so.]4.5-4.7[ Go.]5.9-6.1',
+      'speech: words end at their last letter, punctuation joins the word before,' +
+      ' unread words stay, a later chunk starts with a space: ' + Text);
+    AddChunk();
+    AddToken('.', '.', ' ');
+    AddToken('One', 'one', ' ');
+    AddToken('long', 'long', ' ');
+    AddToken('word', 'word', '');
+    EndChunk(7);
+    Text := WordsText();
+    Check(Text = '[. One]1.3-1.6[ long]1.7-1.8',
+      'speech: words after the cut of a chunk are left out; punctuation at the' +
+      ' start joins the word after it: ' + Text);
+    Check(WordsText() = '', 'speech: an empty report has no words');
+  end;
+
   // JoinSeries on a store that keeps 5 clips, over clips of known samples.
   procedure SpeechSeriesChecks();
   var
@@ -9077,13 +9195,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := StringOfChar(Chr(Ord('a') + PartIndex), 2 * FrameCount);
     end;
 
-    // A stored clip of a series; returns its id.
+    // A stored clip of a series, with subtitles when Vtt is not empty; returns its id.
     function PublishPart(const SeriesId: string; PartIndex, PartCount,
-      SampleRate: integer; const Samples: string): string;
+      SampleRate: integer; const Samples: string; const Vtt: string = ''): string;
     var
       Wave: TFileStream;
       Settings, Info: TJSONObject;
+      Companions: TWebUIOutputCompanions;
     begin
+      Companions := nil;
       Result := Store.AllocateId('speech');
       Wave := TFileStream.Create(Store.TempFileName('speech', Result, 'wav'), fmCreate);
       WriteWav16Header(Wave, 1, SampleRate, Length(Samples) div 2);
@@ -9095,7 +9215,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Info := TJSONObject.Create(['part_count', PartIndex, 'voice_name', 'Emma',
         'truncated', PartIndex = 2, 'skipped_symbols', IntToStr(PartIndex),
         'unknown_word_count', PartIndex]);
-      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info).Free;
+      if Vtt <> '' then
+      begin
+        WriteTextFile(Store.TempFileName('speech', Result, 'vtt'), Vtt);
+        SetLength(Companions, 1);
+        Companions[0].Name := 'vtt';
+        Companions[0].Extension := 'vtt';
+      end;
+      Store.Publish('speech', Result, 'wav', 'ck', 'Ck Name', Settings, Info,
+        Companions).Free;
       Settings.Free;
       Info.Free;
     end;
@@ -9110,6 +9238,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := IntToStr(Status) + ' ' + ErrorCode;
     end;
 
+    // The joined clip of a new series of two clips with these subtitles: its .vtt
+    // file, or 'none' when it has no subtitle file at all.
+    function JoinedVtt(const SeriesId, FirstVtt, SecondVtt: string): string;
+    var
+      Base: string;
+    begin
+      PublishPart(SeriesId, 1, 2, 24000, PartSamples(1, 12011), FirstVtt);
+      PublishPart(SeriesId, 2, 2, 24000, PartSamples(2, 12000), SecondVtt);
+      Result := Join(SeriesId);
+      if Joined = nil then exit;
+      Base := SpeechDir + Joined.Get('id', '');
+      if (Joined.Find('vtt_url') <> nil) and (Joined.Find('srt_url') <> nil) then
+        Result := ReadFileBytes(Base + '.vtt') + ReadFileBytes(Base + '.srt')
+      else if (Joined.Find('companions') = nil) and not FileExists(Base + '.srt') and
+        not FileExists(Base + '.vtt') and (FilesIn(SpeechDir, '.tmp') = '') then
+        Result := 'none';
+    end;
+
+  const
+    csPartVtt = 'WEBVTT'#10#10'00:00:00.100 --> 00:00:00.400'#10'A &amp; b'#10#10;
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-series-%d', [GetProcessID()]);
@@ -9213,6 +9361,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Outcomes = '500 join_failed') and (FilesIn(SpeechDir, '.tmp') = '') and
         (Pos('Wav16', ErrorText) = 0),
         'speech series: a damaged clip fails the join with a plain sentence: ' + ErrorText);
+
+      Outcomes := JoinedVtt('series-e', csPartVtt, csPartVtt);
+      Check(Outcomes = csPartVtt + '00:00:00.900 --> 00:00:01.200'#10'A &amp; b'#10#10 +
+        '1'#10'00:00:00,100 --> 00:00:00,400'#10'A & b'#10#10 +
+        '2'#10'00:00:00,900 --> 00:00:01,200'#10'A & b'#10#10,
+        'speech series: the joined clip has the subtitles of its parts, moved by' +
+        ' the sound and the pause before them: ' + Outcomes);
+      Outcomes := JoinedVtt('series-f', csPartVtt, '') + ' ' +
+        JoinedVtt('series-g', 'WEBVTT damaged', csPartVtt);
+      WebUISubtitleFailureForTest := true;
+      try
+        Outcomes := Outcomes + ' ' + JoinedVtt('series-h', csPartVtt, csPartVtt);
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Check(Outcomes = 'none none none', 'speech series: a part without valid' +
+        ' subtitles, or a failure to write them, gives a joined clip without: ' + Outcomes);
     finally
       Joined.Free;
       Feature.Free;
@@ -9246,6 +9411,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     IsFixturePresent, IsDone, AreAnswersRight: boolean;
     HighestRunningStep, RunningStepCount: integer;
     WavBytes: int64;
+    Cues: TWebUITimedTexts;
 
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
@@ -9367,6 +9533,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Output.Objects['info'].Get('duration_seconds', 0.0)) < 0.001),
           Format('speech: GET %s serves the WAV (%d bytes) and its duration' +
           ' matches the samples', [Url, WavBytes]));
+        Body := Server.Call('GET', Output.Get('srt_url', ''), '');
+        AreAnswersRight := (Server.Code = 200) and
+          (Pos('Content-Type: application/x-subrip', Server.Headers) > 0) and
+          (Pos('1'#10'00:00:0', Body) = 1);
+        Body := Server.Call('GET', Output.Get('vtt_url', ''), '');
+        AreAnswersRight := AreAnswersRight and (Server.Code = 200) and
+          (Pos('Content-Type: text/vtt; charset=utf-8', Server.Headers) > 0) and
+          ParseVttText(Body, Cues) and
+          (StringReplace(Cues[0].Text, #10, ' ', []) = 'The quick brown fox.') and
+          (Cues[High(Cues)].EndSeconds <= (WavBytes - 44) / 2 / 24000);
+        Check(AreAnswersRight, 'speech: the clip has an SRT and a VTT file with its' +
+          ' text, the last cue inside the sound: ' + Body);
       end;
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox jumps over the lazy' +
@@ -9461,7 +9639,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Call('DELETE', '/api/outputs/video/' + SecondId, '');
       AreAnswersRight := AreAnswersRight and (Server.Code = 404) and
         FileExists(SpeechDir + SecondId + '.wav');
-      Check(AreAnswersRight, 'speech: DELETE removes the clip (its URL is then 404), a' +
+      AreAnswersRight := AreAnswersRight and
+        (FilesIn(SpeechDir, '.srt') = SecondId + '.srt') and
+        (FilesIn(SpeechDir, '.vtt') = SecondId + '.vtt');
+      Check(AreAnswersRight, 'speech: DELETE removes the clip and its subtitles (its URL is then 404), a' +
         ' second DELETE, an unsafe id and an unknown kind are 404');
 
       JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "series":' +
@@ -9478,9 +9659,26 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Server.Code = 200) and (Server.Reply <> nil) and
         Server.Reply.Get('made', false) and (Server.Reply.Get('now_ms', int64(0)) > 0) and
         (Server.Reply.Objects['output'].Objects['settings'].Get('text', '') =
-        'The quick brown fox.'#10'The lazy dog.'),
+        'The quick brown fox.'#10'The lazy dog.') and
+        (Server.Reply.Objects['output'].Get('vtt_url', '') <> '') and
+        (Server.Reply.Objects['output'].Get('srt_url', '') <> ''),
         'speech: "series" is stored with the clip and POST /api/speech/join joins the clips: ' +
         Body);
+
+      WebUISubtitleFailureForTest := true;
+      try
+        JobId := Server.Submit('/api/speech', '{"text": "The lazy dog."}');
+        IsDone := Server.WaitJob(JobId, 'done', 120000);
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and (Output.Find('companions') = nil) and
+        FileExists(SpeechDir + Output.Get('file', '')) and
+        not FileExists(SpeechDir + Output.Get('id', '') + '.srt') and
+        (FilesIn(SpeechDir, '.tmp') = '') and (Pos('"The subtitles could not be made"',
+        Server.JobObject.Arrays['phases'].AsJSON) > 0),
+        'speech: a subtitle failure keeps the clip and leaves no subtitle file');
       Server.Handler.RequestStop();
       Feature.JoinSeries('s-2', Joined, AreAnswersRight, Status, ErrorCode, ErrorText);
       Check((Joined = nil) and (Status = 503) and (ErrorCode = 'stopping'),
@@ -17819,9 +18017,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // POST /api/detect with the pico RT-DETR and OWL-ViT fixtures: limits,
-  // refusals, boxes and "detections", words, alpha, a high min_confidence, a
-  // marked source, Stop, uploads, hiding objects.
+  // POST /api/detect with the pico RT-DETR, OWL-ViT and RetinaFace fixtures:
+  // limits, refusals, boxes, words, a high min_confidence, Stop, hiding objects.
   procedure DetectChecks(const ClientDir: string);
   const
     csRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -17834,6 +18031,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
       ' ["model.safetensors", "config.json", "vocab.json", "merges.txt",' +
       ' "preprocessor_config.json"]}]}';
+    csRetinaFaceEntry = '{"id": "%0:s", "name": "%1:s", "task": "detect",' +
+      ' "family": "retinaface", "description": "d", "recommended": false,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "files":' +
+      ' ["detection_mobilenet0.25_Final.pth"]}]}';
   var
     Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
     Entry: TWebUICheckpointEntry;
@@ -18190,6 +18391,209 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' fail the load with their sentences: ' + Difference + ' ' + Phases);
     end;
 
+    // Stores a fixture as the RetinaFace file of Repo.
+    procedure PlaceRetinaFace(const Repo, WeightsFixture: string);
+    var
+      FileName: string;
+    begin
+      FileName := HubLocalPath(Repo, csWebUIRetinaFaceWeightsFile);
+      ForceDirectories(ExtractFilePath(FileName));
+      CopyFixture(FixturesDir + WeightsFixture, FileName);
+    end;
+
+    // '' when Item's "detections" are the faces the library's own calls give for
+    // Item's input at each side of Sides, merged; else the first difference.
+    function RetinaFaceDifference(Item: TJSONObject; const Sides: array of
+      integer; MinScore: TNeuralFloat; out FaceCount: integer): string;
+    var
+      Color, Resized, Square: TNNetVolume;
+      NN: TNNet;
+      Config: TRetinaFaceConfig;
+      Wanted, Found: TRetinaFaceDetectionArray;
+      Lefts, Tops, Rights, Bottoms, Scores: array of TNeuralFloat;
+      ClassIds: array of integer;
+      Kept: TNeuralIntegerArray;
+      Got: TJSONArray;
+      SidePos, FacePos, EarlierPos, EarlierCount, FittedWidth, FittedHeight, X,
+        Y, Left, Top: integer;
+      IsLarge, IsPart: boolean;
+      Scale: TNeuralFloat;
+    begin
+      FaceCount := 0;
+      Wanted := nil;
+      Lefts := nil;
+      Tops := nil;
+      Rights := nil;
+      Bottoms := nil;
+      Scores := nil;
+      ClassIds := nil;
+      Color := TNNetVolume.Create;
+      Resized := TNNetVolume.Create;
+      Square := TNNetVolume.Create;
+      try
+        if (Item = nil) or
+          not Server.LoadPicture(Item.Get('input_url', ''), Color) then
+          Exit('no input');
+        if Color.Depth = 4 then LayImageOverWhite(Color);
+        for SidePos := 0 to High(Sides) do
+        begin
+          Scale := Sides[SidePos] / Max(Color.SizeX, Color.SizeY);
+          if SidePos > 0 then Scale := Min(Scale, 1);
+          FittedWidth := Max(1, Round(Color.SizeX * Scale));
+          FittedHeight := Max(1, Round(Color.SizeY * Scale));
+          ResizeImagePIL(Color, Resized, FittedWidth, FittedHeight, irfBilinear,
+            true);
+          Square.ReSize(Sides[SidePos], Sides[SidePos], 3);
+          for Y := 0 to Square.SizeY - 1 do
+            for X := 0 to Square.SizeX - 1 do
+              if (X < FittedWidth) and (Y < FittedHeight) then
+              begin
+                Square[X, Y, 0] := Resized[X, Y, 0];
+                Square[X, Y, 1] := Resized[X, Y, 1];
+                Square[X, Y, 2] := Resized[X, Y, 2];
+              end
+              else
+              begin
+                Square[X, Y, 0] := 123;
+                Square[X, Y, 1] := 117;
+                Square[X, Y, 2] := 104;
+              end;
+          NN := BuildRetinaFaceFromSafeTensors(FixturesDir +
+            'tiny_retinaface_mobilenet.pth', Sides[SidePos], Sides[SidePos],
+            Config, {pTrainable=}false);
+          try
+            NN.ShareHostOutputsByLiveness := true;
+            Found := DetectRetinaFaceFaces(NN, Config, Square, MinScore);
+          finally
+            NN.Free;
+          end;
+          EarlierCount := Length(Wanted);
+          for FacePos := 0 to High(Found) do
+            with Found[FacePos] do
+            begin
+              IsLarge := (SidePos > 0) and (Max(X2 - X1, Y2 - Y1) > 256);
+              X1 := X1 * Color.SizeX / FittedWidth;
+              X2 := X2 * Color.SizeX / FittedWidth;
+              Y1 := Y1 * Color.SizeY / FittedHeight;
+              Y2 := Y2 * Color.SizeY / FittedHeight;
+              // A large box of the larger net, half in a face of the 640 net.
+              IsPart := false;
+              for EarlierPos := 0 to EarlierCount - 1 do
+                IsPart := IsPart or (IsLarge and (2 * Max(0, Min(X2,
+                  Wanted[EarlierPos].X2) - Max(X1, Wanted[EarlierPos].X1)) *
+                  Max(0, Min(Y2, Wanted[EarlierPos].Y2) - Max(Y1,
+                  Wanted[EarlierPos].Y1)) > (X2 - X1) * (Y2 - Y1)));
+              if IsPart then continue;
+              if (X1 + X2 >= 0) and (X1 + X2 <= 2 * Color.SizeX) and
+                (Y1 + Y2 >= 0) and (Y1 + Y2 <= 2 * Color.SizeY) then
+              begin
+                SetLength(Wanted, Length(Wanted) + 1);
+                Wanted[High(Wanted)] := Found[FacePos];
+              end;
+            end;
+        end;
+        SetLength(Lefts, Length(Wanted));
+        SetLength(Tops, Length(Wanted));
+        SetLength(Rights, Length(Wanted));
+        SetLength(Bottoms, Length(Wanted));
+        SetLength(Scores, Length(Wanted));
+        SetLength(ClassIds, Length(Wanted));
+        for FacePos := 0 to High(Wanted) do
+        begin
+          Lefts[FacePos] := Wanted[FacePos].X1;
+          Tops[FacePos] := Wanted[FacePos].Y1;
+          Rights[FacePos] := Wanted[FacePos].X2;
+          Bottoms[FacePos] := Wanted[FacePos].Y2;
+          Scores[FacePos] := Wanted[FacePos].Score;
+        end;
+        Kept := NeuralGreedyNMS(Lefts, Tops, Rights, Bottoms, Scores, ClassIds,
+          Length(Wanted), 0.4);
+        FaceCount := Min(Length(Kept), 100);
+        Got := Item.Objects['info'].Arrays['detections'];
+        if FaceCount <> Got.Count then
+          Exit(Format('%d faces, expected %d', [Got.Count, FaceCount]));
+        for FacePos := 0 to FaceCount - 1 do
+          with Wanted[Kept[FacePos]], Got.Objects[FacePos] do
+          begin
+            Left := EnsureRange(Round(X1), 0, Color.SizeX - 1);
+            Top := EnsureRange(Round(Y1), 0, Color.SizeY - 1);
+            // Two ways to the same edge can round to neighbouring pixels.
+            if (Get('label', '') <> 'face') or
+              (Abs(Get('score', 0.0) - Score) > 1.0e-3) or
+              (Abs(Get('x', -9) - Left) > 1) or (Abs(Get('y', -9) - Top) > 1) or
+              (Abs(Get('x', 0) + Get('width', 0) - Max(Left + 1,
+              Min(Round(X2), Color.SizeX))) > 1) or
+              (Abs(Get('y', 0) + Get('height', 0) - Max(Top + 1,
+              Min(Round(Y2), Color.SizeY))) > 1) then
+              Exit(Format('face %d is %s, expected %g (%g, %g)-(%g, %g)',
+                [FacePos, AsJSON, Score, X1, Y1, X2, Y2]));
+            if (Get('x', -1) < 0) or (Get('y', -1) < 0) or
+              (Get('width', 0) < 1) or (Get('height', 0) < 1) or
+              (Get('x', 0) + Get('width', 0) > Color.SizeX) or
+              (Get('y', 0) + Get('height', 0) > Color.SizeY) then
+              Exit('a box leaves the picture: ' + AsJSON);
+          end;
+        Result := '';
+      finally
+        Square.Free;
+        Resized.Free;
+        Color.Free;
+      end;
+    end;
+
+    // The pico RetinaFace: its limits, one or two sizes of the net by the
+    // picture, hiding a face, the file of another model.
+    procedure RetinaFaceChecks();
+    var
+      Difference, OnePassDifference: string;
+      FaceCount, OtherCount: integer;
+
+      // A picture of low contrast, for which the pico net's scores differ.
+      procedure CheckFaces(W, H: integer; IsTwoPasses: boolean);
+      begin
+        UploadId := Server.PostUpload(SamplePng(W, H, false, 16));
+        IsDone := RunJob(csWebUIDetectPath, Format('{"upload": "%s", "name":' +
+          ' "street.png", "model": "pico-retinaface"}', [UploadId]), 'done');
+        Difference := 'not done';
+        OnePassDifference := '';
+        FaceCount := 0;
+        if IsDone then
+        begin
+          OnePassDifference := RetinaFaceDifference(Output, [640],
+            csWebUIDetectDefaultConfidence / 100, FaceCount);
+          Difference := OnePassDifference;
+          if IsTwoPasses then Difference := RetinaFaceDifference(Output,
+            [640, 1280], csWebUIDetectDefaultConfidence / 100, FaceCount);
+        end;
+        Check(IsDone and (Difference = '') and (FaceCount > 0) and
+          (IsTwoPasses = (OnePassDifference <> '')), Format('detect:' +
+          ' RetinaFace finds the %d faces of the library''s own calls in a %d' +
+          ' x %d picture, two sizes of the net: %s %s: %s', [FaceCount, W, H,
+          BoolToStr(IsTwoPasses, 'yes', 'no'), Difference, Phases]));
+      end;
+
+    begin
+      Body := Server.Call('GET', '/api/checkpoints/pico-retinaface', '');
+      Check((Pos('"min_confidence" : { "min" : 10, "max" : 90, "step" : 5,' +
+        ' "default" : 50 }', Body) > 0) and (Pos('"takes_words" : false', Body)
+        > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
+        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages,' +
+        ' takes no words, and the catalogue reply names its family');
+      CheckFaces(640, 200, false);
+      CheckFaces(900, 300, true);
+      CheckFaces(300, 900, true);
+      IsDone := IsDone and RunJob(csWebUIDetectHidePath, '{"id": "' +
+        Output.Get('id', '') + '", "objects": [0]}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['hidden'].Objects[0].Get(
+        'label', '') = 'face'), 'detect: hide takes a face: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "wrong-retinaface"}', 'failed');
+      Check(IsDone and (Pos('Wrong RetinaFace could not be loaded', Phases) > 0)
+        and UploadGone(UploadId), 'detect: the file of another model fails the' +
+        ' load of RetinaFace with its sentence: ' + Phases);
+    end;
+
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
     // model was deleted, first with its own objects, then with made-up boxes.
     procedure HideChecks(const MarkedId: string);
@@ -18414,6 +18818,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' config.json vocab.json merges.txt preprocessor_config.json'),
         'detect: webui/catalogue lists OWL-ViT, not recommended (family' +
         ' owlvit, the five files the loader reads, a pinned revision)');
+      Entry := DefaultCatalogue.FindById('retinaface-mobilenet0.25');
+      Check((Entry <> nil) and (Entry.Family = csWebUIRetinaFaceFamily) and
+        (Entry.LicenceKind = 'open') and (Entry.SizeBytes = 1789735) and
+        (Entry.RamBytes > 0) and not Entry.IsRecommended and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) =
+        csWebUIRetinaFaceWeightsFile), 'detect: webui/catalogue lists' +
+        ' RetinaFace, not recommended (family retinaface, the file the loader' +
+        ' reads, a pinned revision)');
     finally
       DefaultCatalogue.Free;
     end;
@@ -18431,6 +18844,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     PlaceOwlViT('test/pico-owlvit', 'owlvit', 16);
     PlaceOwlViT('test/pico-owlv2', 'owlv2', 16);
     PlaceOwlViT('test/odd-owlvit', 'owlvit', 24);
+    PlaceRetinaFace('test/pico-retinaface', 'tiny_retinaface_mobilenet.pth');
+    PlaceRetinaFace('test/wrong-retinaface', 'tiny_ddcolor.pth');
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
     CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
@@ -18444,7 +18859,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
       'false']) + ', ' + Format(csOwlViTEntry, ['pico-owlvit']) + ', ' +
       Format(csOwlViTEntry, ['pico-owlv2']) + ', ' + Format(csOwlViTEntry,
-      ['odd-owlvit']), '', ''));
+      ['odd-owlvit']) + ', ' + Format(csRetinaFaceEntry, ['pico-retinaface',
+      'Pico RetinaFace']) + ', ' + Format(csRetinaFaceEntry,
+      ['wrong-retinaface', 'Wrong RetinaFace']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := nil;
@@ -18550,6 +18967,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' upload gone');
 
       OwlViTChecks();
+      RetinaFaceChecks();
       HideChecks(FirstId);
     finally
       Server.Free;
@@ -24866,6 +25284,7 @@ begin
     if IsAsked('kept-outputs') then RecordingKeepChecks();
     if IsAsked('kept-outputs') then NamedOutputChecks();
     if IsAsked('generate') then GenerateJobChecks();
+    if IsAsked('speech') then SpeechWordsChecks();
     if IsAsked('speech') then SpeechSeriesChecks();
     if (ClientDir <> '') and IsAsked('speech') then SpeechChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('music') then MusicChecks(ClientDir);

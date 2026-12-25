@@ -247,6 +247,9 @@ function GroupSubtitleCues(const Words: TWebUITimedTexts): TWebUITimedTexts;
 // Cues as the text of an .srt or a .vtt file, UTF-8 with LF line ends.
 function SrtText(const Cues: TWebUITimedTexts): string;
 function VttText(const Cues: TWebUITimedTexts): string;
+// Writes Cues as an .srt and a .vtt file; a failure deletes both and is raised again.
+procedure SaveSubtitleFiles(const SrtFileName, VttFileName: string;
+  const Cues: TWebUITimedTexts);
 // The cues whose VttText is Text; false when there are none.
 function ParseVttText(const Text: string; out Cues: TWebUITimedTexts): boolean;
 // Gives each cue its piece of the transcript Text as one line, and the white space
@@ -259,7 +262,7 @@ function JoinCueLines(var Cues: TWebUITimedTexts;
   const Separators: TStringArray): string;
 
 var
-  // Set only by the self test: a job then fails between its two subtitle files.
+  // Set only by the self test: SaveSubtitleFiles then fails between the two files.
   WebUISubtitleFailureForTest: boolean = false;
 
 implementation
@@ -628,6 +631,22 @@ begin
     Result := Result + CueTimesText(Cues[CuePos], '.') + #10 +
       StringsReplace(Cues[CuePos].Text, ['&', '<', '>'], ['&amp;', '&lt;',
       '&gt;'], [rfReplaceAll]) + #10#10;
+end;
+
+procedure SaveSubtitleFiles(const SrtFileName, VttFileName: string;
+  const Cues: TWebUITimedTexts);
+begin
+  try
+    SaveTextFile(SrtFileName, SrtText(Cues));
+    if WebUISubtitleFailureForTest then
+      raise EStreamError.Create('a failure asked for by the self test');
+    SaveTextFile(VttFileName, VttText(Cues));
+  except
+    // Publish would leave files that are not companions behind.
+    DeleteFile(SrtFileName);
+    DeleteFile(VttFileName);
+    raise;
+  end;
 end;
 
 function ParseVttText(const Text: string; out Cues: TWebUITimedTexts): boolean;
@@ -1000,14 +1019,9 @@ var
   end;
 
   procedure WriteSubtitles();
-  var
-    Cues: TWebUITimedTexts;
   begin
-    Cues := GroupSubtitleCues(Words);
-    SaveTextFile(CompanionTempName('srt'), SrtText(Cues));
-    if WebUISubtitleFailureForTest then
-      raise EStreamError.Create('a failure asked for by the self test');
-    SaveTextFile(CompanionTempName('vtt'), VttText(Cues));
+    SaveSubtitleFiles(CompanionTempName('srt'), CompanionTempName('vtt'),
+      GroupSubtitleCues(Words));
     AddCompanion('srt', 'srt');
     AddCompanion('vtt', 'vtt');
   end;
@@ -1112,13 +1126,7 @@ begin
     try
       WriteSubtitles();
     except
-      on E: Exception do
-      begin
-        // Publish would leave the undeclared files behind.
-        DeleteFile(CompanionTempName('srt'));
-        DeleteFile(CompanionTempName('vtt'));
-        GiveUpSubtitles(E);
-      end;
+      on E: Exception do GiveUpSubtitles(E);
     end;
   if LanguagePos >= 0 then
   begin

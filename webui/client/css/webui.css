@@ -2912,6 +2912,21 @@ button.transcript-cue .transcript-cue-time {
   color: var(--bs-link-color);
 }
 
+#speak-result-text .transcript-cue {
+  padding-inline-start: 0.625rem;
+}
+
+/* The line being spoken: a bar beside it, so not by colour alone; its text stays in place. */
+#speak-result-text .transcript-cue[aria-current="true"] {
+  padding-inline-start: calc(0.625rem - 3px);
+  border-inline-start: 3px solid var(--bs-primary);
+  background: var(--bs-primary-bg-subtle);
+}
+
+#speak-result-text .transcript-cue[aria-current="true"] .transcript-cue-time {
+  color: var(--bs-primary-text-emphasis);
+}
+
 .transcript-edit-lines {
   margin: 0;
   padding: 0;

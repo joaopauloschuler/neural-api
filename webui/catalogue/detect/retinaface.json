@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "group": "retinaface",
+  "name": "RetinaFace",
+  "maker": "Jiankang Deng, facexlib",
+  "task": "detect",
+  "family": "retinaface",
+  "licence_kind": "open",
+  "licence": "Licence: MIT.",
+  "variants": [
+    {
+      "id": "retinaface-mobilenet0.25",
+      "variant": "MobileNet",
+      "name": "RetinaFace",
+      "description": "Finds faces in a picture, for example to hide them before you share it. It can miss small, turned or covered faces.",
+      "recommended": false,
+      "size_bytes": 1789735,
+      "ram_bytes": 1250000000,
+      "sources": [
+        {"repo": "leonelhs/facexlib", "revision": "d3ad6bbf8333a8f4286c9cdd71b12dc7cd66fd8a", "files": ["detection_mobilenet0.25_Final.pth"]}
+      ]
+    }
+  ]
+}

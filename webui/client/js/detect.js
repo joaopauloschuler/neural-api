@@ -46,9 +46,17 @@
     showConfidence();
   }
 
+  function findsFaces(entry) {
+    return entry.family === 'retinaface';
+  }
+
   function modelNote(entry) {
+    if (findsFaces(entry)) {
+      return 'Finds faces. It can miss small, turned or covered faces, so check the picture.';
+    }
     return entry.takes_words ? 'Finds what you name. It can also mark something that only looks similar.'
       : 'Finds 80 kinds of everyday things, for example people, cats and cars.' +
+        store.pointerTo('detect', 'To find faces', findsFaces) +
         store.pointerTo('detect', 'To find other things', function (candidate) {
           return candidate.takes_words;
         });
