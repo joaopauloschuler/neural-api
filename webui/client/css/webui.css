@@ -1416,13 +1416,28 @@ h4[tabindex="-1"]:focus {
 }
 
 .chat-undo .text-button,
+.chat-context-use .text-button,
+.chat-read-line .text-button,
+.chat-message-actions [data-action="without-oldest"],
 .reuse-undo .text-button {
   color: var(--bs-primary-text-emphasis);
   font-weight: 600;
 }
 
-.chat-undo .text-button:disabled {
+.chat-undo .text-button:disabled,
+.chat-context-use .text-button:disabled,
+.chat-read-line .text-button:disabled {
   opacity: 0.65;
+}
+
+/* Between the messages the model no longer reads and those it does. */
+.chat-read-line {
+  margin: 0;
+  padding-top: 0.5rem;
+  border-top: 2px dashed var(--bs-border-color);
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  text-align: center;
 }
 
 /* Transparent, not hidden: the buttons stay in the tab order and show on focus. */
@@ -2999,6 +3014,37 @@ button.transcript-cue .transcript-cue-time {
 
 .picture-result {
   margin: 0;
+}
+
+/* ---------- Describe Pictures ---------- */
+
+/* Low enough to show the text under it. */
+.describe-picture img {
+  max-height: 45vh;
+}
+
+.describe-label {
+  margin-top: 0.75rem;
+}
+
+/* One height with and without "Saved." and "Restore original", so that a save moves no button under the pointer. */
+.describe-save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.25rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.describe-recent-actions {
+  margin-bottom: 0.75rem;
+}
+
+.describe-gallery .image-card-prompt {
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
 }
 
 /* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */

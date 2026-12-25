@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -170,6 +170,8 @@ type
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
     InspectGate, DownloadGate: TEvent;
+    // Drops the connection there instead.
+    IsCutFileDropped: boolean;
     // Holds the second half of cut.bin, the file with an ETag.
     CutGate: TEvent;
     // 'Range|If-Range' of each GET of cut.bin; read it while none runs.
@@ -594,6 +596,14 @@ const
   csFakeRevision = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
   csFakeOtherRevision = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';
   csFakeForeignLink = 'https://evil.example/x.jpg';
+  // The test entry of the dataset catalogue: a plain file, then cut.bin's bytes.
+  csFakeCorpusFolder = '/__url/huggingface.co/datasets/hubdata/cut/resolve/' +
+    csFakeRevision + '/data/';
+  csFakeCorpusPlainPath = csFakeCorpusFolder + 'train-00000-of-00001.parquet';
+  csFakeCorpusCutPath = csFakeCorpusFolder + 'test-00000-of-00001.parquet';
+  csFakeCorpusEntry: TWebUIDatasetEntry = (Id: 'cut-corpus'; Name: 'Cut corpus';
+    Kind: 'text'; Repo: 'hubdata/cut'; Revision: csFakeRevision; FilePath: 'data/';
+    TrainingShards: 1; HasTestShard: true; DownloadBytes: 5 + csFakeHubCutBytes);
 
 // A W x H JPEG of one colour: red for an even Category, else blue.
 function SampleJpeg(W, H, Category: integer): string;
@@ -1002,6 +1012,11 @@ begin
   AResponse.ContentStream := TStringStream.Create(Copy(Body, 1, csHalfBytes));
   AResponse.ContentLength := csFakeHubCutBytes;
   AResponse.SendContent;
+  if IsCutFileDropped then
+  begin
+    fpShutdown(TStreamableResponse(AResponse).Connection.Socket.Handle, 2);
+    exit;
+  end;
   CutGate.WaitFor(10000);
   try
     TStreamableResponse(AResponse).Connection.Socket.WriteBuffer(Body[csHalfBytes + 1],
@@ -1055,7 +1070,7 @@ begin
   end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
-  if ARequest.URI = csFakeHubCutPath then
+  if (ARequest.URI = csFakeHubCutPath) or (ARequest.URI = csFakeCorpusCutPath) then
   begin
     SendCutFile(ARequest, AResponse);
     exit;
@@ -1789,8 +1804,10 @@ begin
     LE32(SampleRate * Channels * 2) + LE16(Channels * 2) + LE16(16);
 end;
 
-// A WAV file of 16-bit PCM: Frames frames of a 440 Hz tone per channel.
-function SampleWav(SampleRate, Channels, Frames: integer): string;
+// A WAV file of 16-bit PCM: Frames frames of a tone per channel, cut off at
+// full scale when Amplitude is above it.
+function SampleWav(SampleRate, Channels, Frames: integer; Hz: double = 440;
+  Amplitude: double = 8000): string;
 var
   Data: string;
   FramePos, ChannelPos: integer;
@@ -1799,7 +1816,8 @@ begin
   SetLength(Data, Frames * Channels * 2);
   for FramePos := 0 to Frames - 1 do
   begin
-    Sample := Round(8000 * Sin(2 * Pi * 440 * FramePos / SampleRate));
+    Sample := Round(EnsureRange(Amplitude * Sin(2 * Pi * Hz * FramePos /
+      SampleRate), -32767, 32767));
     for ChannelPos := 0 to Channels - 1 do
       Move(Sample, Data[1 + (FramePos * Channels + ChannelPos) * 2], 2);
   end;
@@ -2875,13 +2893,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
         (Catalogue.FindById('qwen3.5-0.8b') <> nil) and
         (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'erase') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'describe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), erase last; Qwen3 has' +
+        ' pictures and sounds), describe last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -6167,7 +6185,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Reply.Objects['attachment_limits'].Get('sound_seconds_max', 0) =
         csWebUIChatMaxSoundSeconds) and
         (Pos('"picture" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0),
+        ' "upload_bytes_max" : 33554432 }, "sound" : { "upload_bytes_max" :' +
+        ' 115343360 }', Body) > 0),
         'chat: GET /api/chat/defaults gives the "attachment_limits" of a model' +
         ' that reads pictures and sounds: ' + Body);
       FreeAndNil(Reply);
@@ -16186,6 +16205,141 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
+  procedure SoundCheckChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-check';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    TempRoot, Texts, Phases, UploadId, Body: string;
+    JobId, Port: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    Picture: TNNetVolume;
+
+    // Checks Wav (Fields: more of the request) until the job ends in State:
+    // Output, Info and Phases.
+    function CheckSound(const Wav, Fields, State: string): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+        '}', State, JobId, Output, Phases);
+      Info := nil;
+      if Output <> nil then Info := Output.Objects['info'];
+    end;
+
+    function IsNear(const Name: string; Expected, Tolerance: double): boolean;
+    begin
+      Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
+        (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-check-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    Picture := TNNetVolume.Create;
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundCheckFeature.Create(Server.Store,
+        Uploads));
+      Server.Start('sound_check');
+      // 997 Hz at -20 dBFS on both sides: -20 LUFS (EBU Tech 3341).
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7),
+        ', "name": "tone.wav"', 'done');
+      Texts := '';
+      if IsDone then Texts := Output.AsJSON;
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1) and IsNear('clipped_runs', 0, 0) and
+        IsNear('voice_share', 1, 0.01) and IsNear('bass_share', 0, 0.01) and
+        (Info.Arrays['loud_voice_ranges'].Count = 0) and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 44100, 0) and
+        IsNear('channels', 2, 0), 'sound check: a stereo tone of 997 Hz at -20' +
+        ' dBFS has -20 LUFS, a true peak of -20 dBTP, no clipping and all its' +
+        ' sound in the voice range: ' + Texts + Phases);
+      Check(IsDone and (Output.Get('kind', '') = 'sound_check') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "level_db" : 0, "source" : {' +
+        ' "kind" : "upload", "name" : "tone.wav" } }') and
+        Server.LoadPicture(Output.Get('url', ''), Picture) and
+        IsNear('width', Picture.SizeX, 0) and IsNear('height', Picture.SizeY, 0) and
+        (Picture.SizeX >= 800) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: the picture is served, at least 800 wide, without a' +
+        ' model or the file''s place, and the upload is deleted: ' + Texts);
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7 / 2),
+        ', "level_db": 6.0206', 'done');
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1), 'sound check: the same tone sent' +
+        ' 6 dB lower with level_db 6.0206 has the same loudness and peak');
+      IsDone := CheckSound(SampleWav(48000, 1, 240000, 440), '', 'done');
+      Check(IsDone and (Info.Arrays['loud_voice_ranges'].AsJSON =
+        '[{ "start_seconds" : 0, "end_seconds" : 5 }]') and
+        IsNear('channels', 1, 0), 'sound check: a mono tone of 440 Hz is loud' +
+        ' in the voice range for its 5 seconds, joined to one range: ' + Phases);
+      IsDone := CheckSound(SampleWav(48000, 1, 48000, 100, 32767), '', 'done') and
+        IsNear('clipped_runs', 0, 0);
+      Check(IsDone and CheckSound(SampleWav(48000, 1, 48000, 100, 40000), '',
+        'done') and IsNear('clipped_runs', 200, 0), 'sound check: a tone of' +
+        ' 100 Hz that just reaches full scale is not clipped, one cut off there' +
+        ' is clipped in 200 places');
+      IsDone := CheckSound(SampleWav(8000, 1, 1600), '', 'done');
+      Check(IsDone and (Info.Find('loudness_lufs') is TJSONNull) and
+        (Info.Find('loud_voice_ranges') is TJSONNull) and
+        (Info.Find('highs_db') is TJSONNull) and IsNear('voice_share', 1, 0.01),
+        'sound check: 0.2 seconds have no loudness, so no loud ranges either;' +
+        ' 8,000 samples a second have no highs');
+      IsDone := CheckSound(SampleWav(48000, 2, 48000, 440, 0), '', 'failed');
+      Check(IsDone and (Pos('This sound is silent, so there is nothing to' +
+        ' measure. Choose another file.', Phases) > 0) and
+        (Uploads.WaitingCount() = 0), 'sound check: a silent sound fails with' +
+        ' a sentence: ' + Phases);
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId + '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Measuring the sound', Body) > 0) or
+        (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Pos('Measuring the sound', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: Stop between two measures ends the job and deletes the upload');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 1600), csWebUIAudioUploadsPath);
+      Texts := Server.Refusal(csPath, '{"upload": "' + UploadId +
+        '", "level_db": 41}') + ', ' + Server.Refusal(csPath, '{"upload": "' +
+        UploadId + '", "level_db": "6"}') + ', ' + Server.Refusal(csPath, '{}');
+      Check((Texts = '400 level_db_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound check:' +
+        ' refuses a level_db of 41 or as text and a request without a sound,' +
+        ' and leaves the upload waiting: ' + Texts);
+      Port := StrToInt(Copy(Server.BaseURL, RPos(':', Server.BaseURL) + 1, 10));
+      Body := RawHttpExchange(Port, 'POST ' + csWebUIAudioUploadsPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: audio/wav'#13#10 + Format('Content-Length: %d'#13#10#13#10,
+        [csWebUIMaxUploadAudioBytes + 1]));
+      Check((RawStatusCode(Body) = 413) and (Pos('larger than 110 MB', Body) > 0) and
+        (csWebUIMaxUploadAudioBytes > 44 + int64(csWebUIMaxUploadAudioSeconds) *
+        csWebUIMaxUploadSampleRate * csWebUIMaxUploadChannels * 2),
+        'sound check: a sound upload above 110 MiB is refused unread; the' +
+        ' longest sound accepted fits');
+    finally
+      Picture.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -16873,7 +17027,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Server.Code = 200, 'transcribe: GET /api/outputs/transcript answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
       Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
-        ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
+        ' 115343360, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
         ' "channels_max" : 2, "can_translate" : false, "languages" :' +
         ' [{ "code" : "en", "name" : "English" }, { "code" : "zh"', Body) > 0) and
         (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
@@ -19681,6 +19835,360 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and not IsWaiting(UploadId) and not IsWaiting(MaskId) and
         (FilesIn(EraseDir, '.tmp') = ''), 'erase: Stop ends the job cancelled,' +
         ' no temporary file, the uploads gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/describe with the pico BLIP fixture: refusals, records and texts,
+  // alpha, an output as source, failures, Stop, then the user's own description.
+  procedure DescribeChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csBlipEntry = ', {"id": "%0:s", "name": "%1:s", "task": "describe",' +
+      ' "family": "blip", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "pytorch_model.bin", "tokenizer.json"]}]}';
+    // Of the published checkpoint, for the pico net's 16 x 16 input.
+    csProcessor = '{"do_normalize": true, "do_resize": true, "image_mean":' +
+      ' [0.48145466, 0.4578275, 0.40821073], "image_processor_type":' +
+      ' "BlipImageProcessor", "image_std": [0.26862954, 0.26130258,' +
+      ' 0.27577711], "size": 16}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    FixturesDir, ConfigText, TempRoot, OldCacheDir, CatDir, DescribeDir, Body,
+      ErrorText, UploadId, FirstId, FirstText, SecondText, Phases,
+      Expected: string;
+    JobId, ExpectedCount: integer;
+    Output: TJSONObject;
+    IsDone: boolean;
+
+    procedure PlaceModel(const Repo, Config, Processor, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipConfigFile, csRevision), Config);
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipProcessorFile, csRevision),
+        Processor);
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIBlipWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_wordpiece_tokenizer.json', HubLocalPath(
+        Repo, csWebUIBlipTokenizerFile, csRevision));
+    end;
+
+    function RunJob(const RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUIDescribePath, RequestBody, State, JobId,
+        Output, Phases);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // The text of the picture at URL laid over white, by the library's calls on
+    // new nets; TokenCount without the end token.
+    function ReferenceText(const URL: string; out TokenCount: integer): string;
+    var
+      VisionNet, TextNet: TNNet;
+      Config: TBlipConfig;
+      Picture, PixelValues: TNNetVolume;
+      Tokenizer: TNeuralHFTokenizer;
+      TokenIds: TNeuralIntegerArray;
+    begin
+      Result := '';
+      TokenCount := 0;
+      VisionNet := nil;
+      TextNet := nil;
+      Picture := TNNetVolume.Create;
+      PixelValues := TNNetVolume.Create;
+      Tokenizer := TNeuralHFTokenizer.Create;
+      try
+        if not Server.LoadPicture(URL, Picture) then exit;
+        if Picture.Depth = 4 then LayImageOverWhite(Picture);
+        ClipPreprocessImage(Picture, PixelValues,
+          ReadClipImageProcessorConfigFromJSONText(csProcessor, 'test'));
+        BuildBlipForCaptioningFromSafeTensors(FixturesDir +
+          'tiny_blip.safetensors', VisionNet, TextNet, Config, {DecSeqLen=}32,
+          {pTrainable=}false, FixturesDir + 'tiny_blip_config.json');
+        TokenIds := DecodeBlipCaptionGreedy(VisionNet, TextNet, PixelValues,
+          Config, csWebUIDescribeMaxTokens);
+        TokenCount := Length(TokenIds);
+        if TokenIds[TokenCount - 1] = Config.EosTokenId then Dec(TokenCount);
+        SetLength(TokenIds, TokenCount);
+        Tokenizer.LoadFromFile(FixturesDir + 'tiny_wordpiece_tokenizer.json');
+        Result := Trim(Tokenizer.Decode(TokenIds));
+      finally
+        Tokenizer.Free;
+        PixelValues.Free;
+        Picture.Free;
+        TextNet.Free;
+        VisionNet.Free;
+      end;
+    end;
+
+    // The picture at URL with its colours kept and every pixel see-through.
+    function SeeThroughPng(const URL: string): string;
+    var
+      Picture: TNNetVolume;
+      PixelPos: integer;
+    begin
+      Picture := TNNetVolume.Create;
+      try
+        Server.LoadPicture(URL, Picture);
+        for PixelPos := 0 to Picture.SizeX * Picture.SizeY - 1 do
+          Picture.FData[PixelPos * 4 + 3] := 0;
+        SaveImageFromVolumeIntoPNGFile(Picture, TempRoot + '/see-through.png');
+      finally
+        Picture.Free;
+      end;
+      Result := FileBytes(TempRoot + '/see-through.png');
+    end;
+
+    // Describes Picture and checks its record against ReferenceText.
+    procedure CheckPicture(const Picture: string; W, H: integer);
+    begin
+      UploadId := Server.PostUpload(Picture);
+      IsDone := RunJob('{"upload": "' + UploadId + '", "name": "park.png"}',
+        'done');
+      Expected := '';
+      if IsDone then Expected := ReferenceText(Output.Get('url', ''),
+        ExpectedCount);
+      Check(IsDone and (Expected <> '') and
+        (Output.Objects['info'].Get('description', '') = Expected) and
+        (Output.Objects['info'].Get('token_count', -1) = ExpectedCount) and
+        (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and UploadGone(UploadId),
+        Format('describe: a %d x %d picture has the text of the library''s own' +
+        ' calls on new nets, %d tokens "%s": %s', [W, H, ExpectedCount,
+        Expected, Phases]));
+    end;
+
+    // "<status> <error.code> <description>|<description_by_user>" of the answer
+    // to a description of Id; '-': no such field.
+    function SetDescription(const Id, ValueJSON: string): string;
+    var
+      Answer: TJSONObject;
+    begin
+      Body := Server.Call('POST', csWebUIDescribePath + '/' + Id +
+        '/description', '{"description": ' + ValueJSON + '}');
+      Result := IntToStr(Server.Code);
+      Answer := TJSONObject(GetJSON(Body));
+      try
+        if Answer.Find('error') <> nil then
+          Result := Result + ' ' + Answer.Objects['error'].Get('code', '')
+        else Result := Result + ' ' + Answer.Objects['output'].Objects['info'].
+          Get('description', '') + '|' + Answer.Objects['output'].Get(
+          'description_by_user', '-');
+      finally
+        Answer.Free;
+      end;
+    end;
+
+    // The user's own description of FirstId.
+    procedure DescriptionChecks();
+    const
+      // UTF-8 bytes of "caf<e acute>", in JSON.
+      csOwnText = 'A \"park\", caf'#$C3#$A9;
+      csOwnTextRead = 'A "park", caf'#$C3#$A9;
+    var
+      Sidecar, Before, PictureBytes, Facts, LongText: string;
+      IsBlocked: boolean;
+    begin
+      Sidecar := DescribeDir + FirstId + '.json';
+      Before := FileBytes(Sidecar);
+      PictureBytes := FileBytes(DescribeDir + FirstId + '.png');
+      Facts := SetDescription(FirstId, '"  ' + csOwnText + ' "');
+      Check((Facts = '200 ' + FirstText + '|' + csOwnTextRead) and
+        (Pos('"now_ms"', Body) > 0) and (Pos(csOwnText, Server.Call('GET',
+        '/api/outputs/describe', '')) > 0) and
+        (FileBytes(DescribeDir + FirstId + '.png') = PictureBytes),
+        'describe: the user''s text is trimmed and stands beside the model''s,' +
+        ' also in the list; the picture stays: ' + Facts);
+      Before := FileBytes(Sidecar);
+      LongText := DupeString(#$C3#$A9, csWebUIMaxDescriptionChars);
+      Facts := SetDescription(FirstId, '"a\nb"') + '|' +
+        SetDescription(FirstId, '"a\u0007b"') + '|' +
+        SetDescription(FirstId, '" "') + '|' + SetDescription(FirstId, '5') +
+        '|' + SetDescription(FirstId, '"' + LongText + 'x"') + '|' +
+        SetDescription('20200101-000000-000', '"a"') + '|' +
+        SetDescription('..', '"a"') + '|' + Server.Refusal(csWebUIDescribePath +
+        '/' + FirstId + '/description', '{}');
+      Check((Facts = '400 description_invalid|400 description_invalid|400' +
+        ' description_invalid|400 description_invalid|400 description_invalid|' +
+        '404 unknown_output|404 unknown_output|400 description_invalid') and
+        (FileBytes(Sidecar) = Before), 'describe: a line break, a control' +
+        ' character, blanks, a number, 501 characters, an unknown output and no' +
+        ' description are refused: ' + Facts);
+      Server.Call('POST', csWebUIDescribePath + '/' + FirstId + '/other', '{}');
+      Check(Server.Code = 404, 'describe: another address below an output is 404');
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(Sidecar + '.tmp');
+      Facts := SetDescription(FirstId, '"other"');
+      RemoveDir(Sidecar + '.tmp');
+      Check(IsBlocked and (Facts = '500 description_not_saved') and
+        (FileBytes(Sidecar) = Before) and (Pos(ExcludeTrailingPathDelimiter(
+        DescribeDir), Body) > 0), 'describe: a failed write names the folder and' +
+        ' leaves the old text: ' + Body);
+      Facts := SetDescription(FirstId, '"' + LongText + '"');
+      Check(Facts = '200 ' + FirstText + '|' + LongText,
+        'describe: 500 characters are taken');
+      Facts := SetDescription(FirstId, 'null');
+      SetDescription(FirstId, '"mine"');
+      Facts := Facts + ' ' + SetDescription(FirstId, '"' + FirstText + ' "');
+      Check((Facts = '200 ' + FirstText + '|- 200 ' + FirstText + '|-') and
+        (Pos('description_by_user', FileBytes(Sidecar)) = 0), 'describe: null' +
+        ' and the model''s own text both restore it: ' + Facts);
+      Before := FileBytes(Sidecar);
+      WriteTextFile(Sidecar, StringReplace(Before, '{',
+        '{"description_by_user": "a\nb", ', []));
+      Facts := Server.Call('GET', '/api/outputs/describe/' + FirstId, '');
+      WriteTextFile(Sidecar, Before);
+      Check((Pos(FirstId, Facts) > 0) and (Pos('description_by_user', Facts) = 0),
+        'describe: a stored text the route would refuse is left out');
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended(csWebUIDescribeTask);
+      Check((Entry <> nil) and (Entry.Id = 'blip-image-captioning-base') and
+        (Entry.Family = csWebUIBlipFamily) and (Entry.LicenceKind = 'open') and
+        (Entry.SizeBytes = 990537095) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = csWebUIBlipConfigFile +
+        ' ' + csWebUIBlipProcessorFile + ' ' + csWebUIBlipWeightsFile + ' ' +
+        csWebUIBlipTokenizerFile), 'describe: webui/catalogue recommends BLIP' +
+        ' Base (the four files the loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-describe-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    ConfigText := FileBytes(FixturesDir + 'tiny_blip_config.json');
+    PlaceModel('test/pico-blip', ConfigText, csProcessor, 'tiny_blip.bin');
+    // Ends at the first token the pico net gives.
+    PlaceModel('test/mute-blip', StringReplace(ConfigText, '"sep_token_id": 2',
+      '"sep_token_id": 37', []), csProcessor, 'tiny_blip.bin');
+    PlaceModel('test/odd-blip', ConfigText, StringReplace(csProcessor,
+      '"size": 16', '"size": 24', []), 'tiny_blip.bin');
+    // The weights of another model.
+    PlaceModel('test/wrong-blip', ConfigText, csProcessor, 'tiny_ddcolor.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    WriteTextFile(CatDir + 'describe-test.json', TestCatalogueText(
+      Format(csBlipEntry, ['pico-blip', 'Pico BLIP', 'true']) +
+      Format(csBlipEntry, ['mute-blip', 'Mute BLIP', 'false']) +
+      Format(csBlipEntry, ['odd-blip', 'Odd BLIP', 'false']) +
+      Format(csBlipEntry, ['wrong-blip', 'Wrong BLIP', 'false']) +
+      Format(csBlipEntry, ['missing-blip', 'Missing BLIP', 'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'describe-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIDescribeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      DescribeDir := Server.Store.KindDir(csWebUIDescribeTask);
+      Server.Start(csWebUIDescribeTask);
+      Check(Server.Code = 200, 'describe: GET /api/outputs/describe answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-blip', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'describe: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIDescribePath, '{}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "describe",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "colorize",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "fake-c"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "missing-blip"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded') and not UploadGone(UploadId),
+        'describe: the refusals (a description is no picture source); the' +
+        ' upload stays: ' + ErrorText);
+
+      CheckPicture(SamplePng(44, 36, true), 44, 36);
+      if IsDone then
+      begin
+        FirstId := Output.Get('id', '');
+        FirstText := Output.Objects['info'].Get('description', '');
+      end;
+      Check(IsDone and (Output.Objects['info'].Find('elapsed_seconds') is
+        TJSONNumber) and (Output.Objects['settings'].AsJSON =
+        '{ "source" : { "kind" : "upload", "name" : "park.png" } }') and
+        (Output.Get('url', '') = '/files/describe/' + FirstId + '.png') and
+        (Output.Find('input_url') = nil) and
+        (Output.Find('description_by_user') = nil) and
+        (Pos('"Loaded Pico BLIP"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Reading the image"', Phases) > 0) and
+        (Pos('"Describing the image"', Phases) > 0) and
+        (Pos('Describe · park.png', Phases) > 0) and
+        (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an upload gives its record, phases and title: ' + Phases);
+      CheckPicture(SamplePng(9, 1, false), 9, 1);
+      Check(Pos('Loading', Phases) = 0, 'describe: the model is kept for the' +
+        ' next picture');
+      CheckPicture(SamplePng(300, 40, false), 300, 40);
+      SecondText := Expected;
+      if IsDone then CheckPicture(SeeThroughPng(Output.Get('url', '')), 300, 40);
+      Check(IsDone and (Expected <> SecondText), 'describe: the colours of' +
+        ' see-through pixels do not count');
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "mute-blip"}',
+        'failed');
+      Check(IsDone and (Pos('The model gave no description for this image.' +
+        ' Choose another image and try again.', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an empty text fails with its sentence, no file stays: ' +
+        Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "wrong-blip"}',
+        'failed');
+      Check(IsDone and (Pos('Wrong BLIP could not be loaded', Phases) > 0) and
+        UploadGone(UploadId), 'describe: the file of another model fails the' +
+        ' load with its sentence: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "odd-blip"}',
+        'failed');
+      Check(IsDone and (Pos('does not stretch a picture to 16 × 16', Phases) > 0),
+        'describe: a preprocessor of another size fails the load: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') =
+        ''), 'describe: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+      if FirstId <> '' then DescriptionChecks();
     finally
       Server.Free;
       Uploads.Free;
@@ -24621,6 +25129,179 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // The test entry with a size 4 GiB above the free disk space.
+    function LargeCorpusEntry(): TWebUIDatasetEntry;
+    begin
+      Result := csFakeCorpusEntry;
+      Result.Id := 'large-corpus';
+      Result.Repo := 'hubdata/missing';
+      Result.DownloadBytes := FreeDiskBytes(TempRoot) + int64(4) shl 30;
+    end;
+
+    // A field of a corpus in the catalogue reply; -1 when absent.
+    function CorpusBytes(AServer: TGenerateTestServer; const Field: string;
+      const CorpusId: string = 'cut-corpus'): int64;
+    var
+      ListReply: TJSONObject;
+      Node: TJSONEnum;
+    begin
+      Result := -1;
+      ListReply := ParseJSONObject(AServer.Call('GET', '/api/dataset-catalogue', ''));
+      if ListReply = nil then exit;
+      for Node in ListReply.Arrays['entries'] do
+        if TJSONObject(Node.Value).Get('id', '') = CorpusId then
+          Result := TJSONObject(Node.Value).Get(Field, int64(-1));
+      ListReply.Free;
+    end;
+
+    // Interrupted downloads of a catalogue corpus: continue, cancel, delete.
+    procedure CorpusResumeChecks();
+    const
+      csDownload = '/api/dataset-catalogue/cut-corpus/download';
+      csHalfBytes = csFakeHubCutBytes div 2;
+    var
+      Root, Installed, Partial, Stale, PartFile, Bytes: string;
+      OtherServer: TGenerateTestServer;
+      IsRight: boolean;
+      BytesDone: int64;
+    begin
+      Root := TempRoot + PathDelim + 'corpora' + PathDelim;
+      Installed := Root + csFakeCorpusEntry.Id;
+      Partial := Installed + '.' + csFakeRevision + '.partial';
+      PartFile := Partial + PathDelim + 'test-00000-of-00001.parquet.part';
+      Check(not DirectoryExists(Installed + '.old.partial') and
+        not DirectoryExists(Installed + '.partial'),
+        'hub datasets: the start removes partial folders of another revision');
+
+      // A cut transfer, then the rest.
+      FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, 'plain');
+      FakeHub.IsCutFileDropped := true;
+      JobId := Server.Submit(csDownload, '{}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        FileExists(PartFile) and (FileByteCount(PartFile) = csHalfBytes) and
+        (CorpusBytes(Server, 'partial_bytes') = 5 + csHalfBytes) and
+        (CorpusBytes(Server, 'stored_bytes') = -1),
+        'hub datasets: a cut corpus download keeps its files');
+      FakeHub.IsCutFileDropped := false;
+      FakeHub.CutRanges.Clear;
+      JobId := Server.Submit(csDownload, '{}');
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 10000);
+      Bytes := '';
+      if IsRight then
+        Bytes := ReadFileBytes(Installed + PathDelim + 'train-00000-of-00001.parquet') +
+          ReadFileBytes(Installed + PathDelim + 'test-00000-of-00001.parquet');
+      Check(IsRight and (Trim(FakeHub.CutRanges.Text) = Format('bytes=%d-|"v1"',
+        [csHalfBytes])) and (FakeHub.ServedCount(csFakeCorpusPlainPath) = 1) and
+        (Bytes = 'plain' + FakeHubCutBody()) and not DirectoryExists(Partial) and
+        (CorpusBytes(Server, 'partial_bytes') = -1) and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: the next corpus download asks for the rest only and' +
+        ' publishes the same bytes: ' + Trim(FakeHub.CutRanges.Text));
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      Check((Server.Code = 200) and not DirectoryExists(Installed),
+        'hub datasets: DELETE removes the installed corpus');
+
+      // A cancel inside the second file, then a new start of the server.
+      FakeHub.CutGate.ResetEvent;
+      JobId := Server.Submit(csDownload, '{}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(10);
+        BytesDone := 0;
+        Server.WaitJob(JobId, 'running', 100);
+        if Server.JobObject <> nil then
+          BytesDone := Server.JobObject.Get('bytes_done', int64(0));
+      until (BytesDone > 5) or (GetTickCount64() - StartTick > 5000);
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      IsRight := Server.Code = 409;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      FakeHub.CutGate.SetEvent;
+      IsRight := IsRight and Server.WaitJob(JobId, 'cancelled', 10000);
+      Stale := Root + 'tiny-stories.old.partial';
+      ForceDirectories(Stale);
+      OtherServer := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      try
+        OtherServer.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(
+          TempRoot, HubURL, [csFakeCorpusEntry]));
+        OtherServer.Start('image');
+        Check(IsRight and (CorpusBytes(OtherServer, 'partial_bytes') > 5) and
+          not DirectoryExists(Stale), 'hub datasets: a cancelled corpus download' +
+          ' is still there after a new start');
+      finally
+        OtherServer.Free;
+      end;
+      Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
+      Check((Server.Code = 200) and not DirectoryExists(Partial) and
+        (CorpusBytes(Server, 'partial_bytes') = -1),
+        'hub datasets: DELETE removes the partial files of a corpus');
+
+      // Finished files with a wrong size: too few bytes, too many, an empty one.
+      IsRight := true;
+      for Bytes in TStringArray.Create('cut', 'plain and more') do
+      begin
+        FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, Bytes);
+        JobId := Server.Submit(csDownload, '{}');
+        IsRight := (JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+          (Pos('did not match the dataset', Server.JobObject.Get('error', '')) > 0)
+          and not DirectoryExists(Partial) and IsRight;
+      end;
+      FakeHub.SetAnswer(csFakeCorpusPlainPath, 200, 'plain');
+      ForceDirectories(Partial);
+      WriteTextFile(Partial + PathDelim + 'train-00000-of-00001.parquet', '');
+      JobId := Server.Submit(csDownload, '{}');
+      Check(IsRight and (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: corpus files of the wrong size are deleted and the next' +
+        ' download works');
+    end;
+
+    {$IFDEF UNIX}
+    // A linked partial folder, and the space that kept files save.
+    procedure CorpusLinkAndSpaceChecks();
+    const
+      csPath = '/api/dataset-catalogue/';
+      csPlainName = '/train-00000-of-00001.parquet';
+    var
+      Outside, Partial, LargePartial: string;
+      Handle: THandle;
+      IsRight: boolean;
+    begin
+      Outside := TempRoot + '/outside';
+      Partial := TempRoot + '/corpora/cut-corpus.' + csFakeRevision + '.partial';
+      Server.Call('DELETE', csPath + 'cut-corpus', '');
+      ForceDirectories(Outside);
+      SaveBytes(Outside + csPlainName, 'plain');
+      IsRight := fpSymlink(PChar(Outside), PChar(Partial)) = 0;
+      IsRight := IsRight and (CorpusBytes(Server, 'partial_bytes') = -1) and
+        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked');
+      Server.Call('DELETE', csPath + 'cut-corpus', '');
+      Check(IsRight and (Server.Code = 409) and IsSymbolicLink(Partial) and
+        (ReadFileBytes(Outside + csPlainName) = 'plain'),
+        'hub datasets: a linked partial folder is refused and its target stays');
+      DeleteFile(Partial);
+
+      LargePartial := TempRoot + '/corpora/large-corpus.' + csFakeRevision + '.partial';
+      ForceDirectories(LargePartial);
+      WriteTextFile(LargePartial + csPlainName + '.part', 'no info file');
+      JobId := Server.Submit(csPath + 'large-corpus/download', '{}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Pos('too little disk space', Server.JobObject.Get('error', '')) > 0) and
+        not DirectoryExists(LargePartial),
+        'hub datasets: too little space, and a part that cannot resume goes');
+      // A file of 8 GiB without data on the disk.
+      ForceDirectories(LargePartial);
+      Handle := FileCreate(LargePartial + csPlainName);
+      IsRight := FileTruncate(Handle, int64(8) shl 30);
+      FileClose(Handle);
+      JobId := Server.Submit(csPath + 'large-corpus/download', '{}');
+      Check(IsRight and (JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Pos('Could not download', Server.JobObject.Get('error', '')) = 1) and
+        (CorpusBytes(Server, 'partial_bytes', 'large-corpus') = int64(8) shl 30),
+        'hub datasets: the space check counts only the bytes still to fetch');
+      Server.Call('DELETE', csPath + 'large-corpus', '');
+    end;
+    {$ENDIF}
+
     // The dataset id the last job named, '' when none.
     function JobDatasetId(): string;
     begin
@@ -24652,8 +25333,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       HubFeature := TWebUIHubDatasetsFeature.Create(Store, HubURL);
       HubFeature.TestPictureWorkers := 4;
       Server.Handler.AddFeature(HubFeature);
-      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
+      // A folder of another revision, and one without a revision in its name.
+      ForceDirectories(TempRoot + '/corpora/cut-corpus.old.partial');
+      ForceDirectories(TempRoot + '/corpora/cut-corpus.partial');
+      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot,
+        HubURL, [csFakeCorpusEntry, LargeCorpusEntry()]));
       Server.Start('image');
+      CorpusResumeChecks();
+      {$IFDEF UNIX}CorpusLinkAndSpaceChecks();{$ENDIF}
 
       LookUp('hubdata/corpora', '', '/api/dataset-hub/look-up');
       Check((Facts <> nil) and (Facts.Get('config', '') = 'talk')
@@ -25728,11 +26415,13 @@ begin
     if IsAsked('whisper-parts') then InventedTextChecks();
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

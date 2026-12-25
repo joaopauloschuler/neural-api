@@ -1,8 +1,9 @@
 /*
  * picture-screen.js -- the shared part of the screens that start from one picture:
  * Image Enlarge (enlarge.js), Cut Out (cutout.js), Colorize (colorize.js), Blur
- * Background (blur.js), Find Objects (detect.js) and Erase (erase.js), which make a picture, and the Classify view (classifiers-classify.js), whose answer is a
- * list of classes: the
+ * Background (blur.js), Find Objects (detect.js) and Erase (erase.js), which make a picture, Describe
+ * Pictures (describe.js), whose answer is a sentence, and the Classify view (classifiers-classify.js),
+ * whose answer is a list of classes: the
  * picture choice, the task screen, the before / after view, the cards, and the actions
  * that send a result of Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects or Erase to one of these screens,
  * to Chat or to Classify.
@@ -272,7 +273,7 @@
     var chooseOtherButton = byId(prefix + '-choose-other');
     var resultImage = byId(prefix + '-result-image');
     var editButton = byId(prefix + '-edit');
-    // The picture action of a screen that makes a picture; null for Classify.
+    // The picture action of a screen that makes a picture; null for Classify and Describe Pictures.
     var ownPictureAction = PICTURE_ACTIONS.filter(function (pictureAction) {
       return pictureAction.kind === config.kind;
     })[0] || null;
@@ -308,8 +309,8 @@
         : taskScreen.isSending() || choice.isUploading() ? 'Wait until the image has been sent.' : '';
     }
 
-    // Several pictures at once, only on a screen that makes a picture and has no config.isSinglePicture.
-    var several = ownPictureAction && !config.isSinglePicture ? webui.createPictureSeveral({
+    // Several pictures at once: on a screen that makes a picture unless config.isSinglePicture, else with config.takesSeveral.
+    var several = config.takesSeveral || (ownPictureAction && !config.isSinglePicture) ? webui.createPictureSeveral({
       prefix: prefix,
       words: words,
       limits: inputLimits,
@@ -502,7 +503,7 @@
 
     var jpegSave = ownPictureAction ? createJpegSave(prefix, fileName, config.background) : null;
 
-    // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
+    // config.renderAnswer(output) draws what a result says besides its picture (the classes, the description).
     function renderResult(output) {
       var name = resultName(output);
       if (compareView) {
@@ -530,7 +531,7 @@
     }
 
     // A tpl-picture-card without this screen's own icon action ("again" does it, if hasAgainAction);
-    // a screen that makes no picture (Classify) keeps only open and delete, with config.cardText(output).
+    // a screen that makes no picture (Classify, Describe Pictures) keeps only open and delete, with config.cardText(output).
     function renderItem(output) {
       var card = webui.cloneTemplate('tpl-picture-card');
       var info = output.info || {};
@@ -599,6 +600,7 @@
       deleteFailureTitle: words.deleteFailureTitle || 'The image was not deleted.',
       keptNoun: words.keptNoun,
       fileName: fileName,
+      saveFile: config.saveFile,
       // The server words each step: "Reading the image", "Enlarging part 12 of 48", "Cutting out".
       progressText: config.progressText || webui.taskScreen.jobDetailText,
       readForm: config.readForm || function () {
@@ -682,6 +684,8 @@
     // Only a screen that makes a picture takes results of the other screens.
     if (ownPictureAction) {
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
+    }
+    if (ownPictureAction || config.isFileTarget) {
       webui.fileTargets[prefix] = { busyText: busyText, choose: choice.takeShown };
     }
     return { choice: choice, taskScreen: taskScreen, compareView: compareView, jpegSave: jpegSave,

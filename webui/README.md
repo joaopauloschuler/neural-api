@@ -15,7 +15,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   to the message (choose, drop or paste it). A message can carry pictures
   (Gemma 4, Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or
   paste them. **Continue the answer** goes on with a stopped or cut-off
-  answer. **Continue in a new chat** under a message copies the conversation up to there. **Search
+  answer. When a conversation is longer than the model can read, **Go on without the
+  oldest messages** answers from the newest ones; the others stay on the page. **Continue in a new chat** under a message copies the conversation up to there. **Search
   conversations** shows the text around the words it found and opens the chat
   at that message. The list groups chats by the day of their last use, and
   **Pin** keeps a chat at the top. **Select** above the list deletes several
@@ -119,6 +120,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
+- **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
+  example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
+  put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the
+  CPU a picture takes about 15 seconds. Up to 20 pictures chosen at once are described one after another,
+  and Crop, Turn and Mirror work here too.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a
@@ -136,7 +142,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   For text and chat, check the download size before starting.
   The server keeps catalogue files in `<data>/corpora/<id>/` and custom
   Text and Chat imports under `<data>/imported-datasets/`. You can cancel
-  downloads or delete saved datasets. WebUI does not train language models.
+  downloads or delete saved datasets. **Continue download** goes on with an
+  interrupted Text or Chat catalogue download. WebUI does not train language models.
 - **Models** lists models by task. Open a model to see its details and
   available actions. **Free up space…** deletes the files of several
   downloaded models at once. **Add a chat model** accepts a folder on the server,

@@ -383,7 +383,7 @@ begin
       'name', csWebUIWhisperLanguages[LanguagePos].Name]));
   Result := TJSONObject.Create([
     'seconds_max', csWebUIMaxUploadAudioSeconds,
-    'upload_bytes_max', csWebUIMaxUploadBytes,
+    'upload_bytes_max', csWebUIMaxUploadAudioBytes,
     'sample_rate_min', csWebUIMinUploadSampleRate,
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,
@@ -1444,21 +1444,6 @@ begin
   Handler.AddRoute('POST', csWebUITranscribePath + '/', @HandleSaveLines);
 end;
 
-// The Id of "<Id>/lines"; false after it sent 404.
-function ParseLinesPath(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string;
-  out Id: string): boolean;
-var
-  Parts: TStringArray;
-begin
-  Id := '';
-  Parts := PathRest.Split(['/']);
-  Result := (Length(Parts) = 2) and (Parts[1] = 'lines');
-  if Result then Id := Parts[0]
-  else SendError(AResponse, 404, Format('No such address: %s %s.',
-    [ARequest.Method, RequestPath(ARequest)]));
-end;
-
 // The lines of a transcript, from its text and its .vtt file; false with the refusal.
 function FindTranscriptLines(const Text, SubtitleText: string;
   out Cues: TWebUITimedTexts; out Separators: TStringArray; out Status: integer;
@@ -1487,7 +1472,7 @@ var
   Status, Revision, CuePos: integer;
   IsCorrected: boolean;
 begin
-  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) then exit;
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'lines', Id) then exit;
   Item := FStore.ItemWithTexts('transcript', Id, 'vtt', Text, SubtitleText);
   if Item = nil then
   begin
@@ -1619,7 +1604,7 @@ var
   Status: integer;
   IsSaved, IsKeepLimitReached: boolean;
 begin
-  if not ParseLinesPath(ARequest, AResponse, PathRest, Id) or
+  if not ParseOutputPartPath(ARequest, AResponse, PathRest, 'lines', Id) or
     not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
     IsSaved := SaveLines(Id, RequestObject, Item, IsKeepLimitReached, Status,

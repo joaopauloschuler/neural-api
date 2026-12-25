@@ -75,7 +75,8 @@
   var FOUND_OUTLINE_MS = 2000;
   var CONTINUE_TEXT = 'Continue your answer from where it stopped. Do not repeat what you already wrote.';
   var MESSAGE_STATES = { streaming: true, done: true, stopped: true, failed: true };
-  var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. Start a new chat, or edit an earlier message: the messages after it are removed.';
+  var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. ';
+  var CUT_OFF_CONTEXT_TEXT = 'Cut off: the conversation is as long as this model can read. ';
   // Tags the rendered Markdown never needs; images would also load from other sites.
   // No id, name or data-* attribute, so a reply cannot pose as a part of the page.
   var PURIFY_OPTIONS = {
@@ -121,7 +122,16 @@
   var ANSWER_CHOICE_FORBIDDEN = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
   // From this share of the model's context on, the line under the message box warns.
   var CONTEXT_WARNING_SHARE = 0.8;
-  var CONTEXT_WARNING_TEXT = 'The next answer may be cut off. Start a new chat, or edit an earlier message.';
+  var CONTEXT_WARNING_TEXT = 'The next answer may be cut off. ';
+  // What helps then, with and without the button that leaves the oldest messages out.
+  var WITHOUT_OLDEST_ADVICE = 'Press "Go on without the oldest messages", or start a new chat.';
+  var NEW_CHAT_ADVICE = 'Start a new chat, or edit an earlier message: the messages after it are removed.';
+  // "Go on without the oldest messages" keeps the newest turns within the first of these shares of the
+  // context; a request refused again tries the next one, then the last question alone.
+  var KEPT_CONTEXT_SHARES = [0.6, 0.3];
+  // Without a counted prompt: about 3 bytes of text per token. A picture or sound counts as this many bytes.
+  var USUAL_TOKENS_PER_BYTE = 1 / 3;
+  var ATTACHMENT_BYTES = 1000;
   // The engine uses one sampler, top-k before top-p before min-p: setting one turns the others off.
   var SAMPLER_KEYS = ['top_k', 'top_p', 'min_p'];
   // Fields whose value means "off" when it equals this.
@@ -321,12 +331,13 @@
     return cleanConversation(parseStored(webui.storage.get(conversationKey(id))), !hasClaim);
   }
 
-  // Takes the pin, the instructions, the answer format and a title the user chose from the stored version: any tab may change them.
+  // Takes the pin, the instructions, the answer format, where reading starts and a title the user chose from the stored version: any tab may change them.
   function takeDetails(conversation, stored) {
     if (unsavedDetailIds.has(conversation.id)) {
       return;
     }
     setPinned(conversation, stored.isPinned === true);
+    setReadFrom(conversation, stored.readFromMessageId);
     conversation.systemPrompt = stored.systemPrompt;
     if (stored.hasDefaultInstructions) {
       conversation.hasDefaultInstructions = true;
@@ -468,6 +479,9 @@
     }
     if (message.state === 'failed') {
       message.error = typeof raw.error === 'string' && raw.error ? raw.error : 'The answer was not finished. Press Regenerate to try again.';
+      if (raw.contextFull === true) {
+        message.contextFull = true;
+      }
     }
     if (message.state === 'done' && hasOwn(CUT_OFF_REASONS, raw.cutOff)) {
       setCutOff(message, raw.cutOff, raw.cutOffLimit);
@@ -477,6 +491,9 @@
     }
     if (isFiniteNumber(raw.promptTokens) && raw.promptTokens > 0) {
       message.promptTokens = raw.promptTokens;
+    }
+    if (Number.isInteger(raw.readFromPos) && raw.readFromPos > 0) {
+      message.readFromPos = raw.readFromPos;
     }
     if (isFiniteNumber(raw.tokensPerSecond) && raw.tokensPerSecond >= 0) {
       message.tokensPerSecond = raw.tokensPerSecond;
@@ -526,6 +543,7 @@
     }
     setAnswerFormat(conversation, raw.answerFormat, raw.answerChoices, raw.answerFields);
     setPinned(conversation, raw.isPinned === true);
+    setReadFrom(conversation, isShortText(raw.readFromMessageId, STORED_TEXT_MAX_CHARS) ? raw.readFromMessageId : '');
     return conversation;
   }
 
@@ -637,6 +655,7 @@
         renderConversationList();
         renderHeader();
         renderBusy();
+        renderAttachControls();
         return;
       }
     }
@@ -991,6 +1010,23 @@
     } else {
       delete conversation.isPinned;
     }
+  }
+
+  // The first question the model still reads; '' for all. An id that is not among the messages also
+  // means all, so the line comes back with Undo after an edit above it.
+  function setReadFrom(conversation, messageId) {
+    if (messageId) {
+      conversation.readFromMessageId = messageId;
+    } else {
+      delete conversation.readFromMessageId;
+    }
+  }
+
+  // The position of the first message the model still reads.
+  function readFromPos(conversation) {
+    return Math.max(0, conversation.messages.findIndex(function (message) {
+      return message.role === 'user' && message.id === conversation.readFromMessageId;
+    }));
   }
 
   // Stored answer fields made safe to show, with the names as typed.
@@ -1857,13 +1893,13 @@
     return message.answerFormat === 'choices' ? text.replace(/[!-/:-@[-`{-~]/g, '\\$&') : text;
   }
 
-  // The notice of an answer that a length limit ended, or ''.
-  function cutOffText(message) {
+  // The notice of an answer that a length limit ended, or ''. hasButton: "Go on without the oldest messages" shows.
+  function cutOffText(message, hasButton) {
     if (message.cutOff === 'answer') {
       return 'Cut off at the longest answer (' + tokensText(message.cutOffLimit) + ').';
     }
     if (message.cutOff === 'context') {
-      return 'Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message.';
+      return CUT_OFF_CONTEXT_TEXT + (hasButton ? WITHOUT_OLDEST_ADVICE : NEW_CHAT_ADVICE);
     }
     return message.cutOff === 'unknown' ? 'Cut off at a length limit.' : '';
   }
@@ -2025,9 +2061,11 @@
     var draft = rawDrafts && hasOwn(rawDrafts, conversation.id) ? rawDrafts[conversation.id] : '';
     draft = typeof draft === 'string' && draft.trim() ? draft : '';
     conversation.title = conversation.title.slice(0, RENAME_MAX_LENGTH);
+    var startPos = readFromPos(conversation);
     conversation.messages.forEach(function (message) {
       message.id = newId('m');
     });
+    setReadFrom(conversation, startPos > 0 ? conversation.messages[startPos].id : '');
     return isWorthKeeping(conversation, draft) ? { conversation: conversation, draft: draft } : null;
   }
 
@@ -2406,19 +2444,43 @@
     return text;
   }
 
-  // {used, limit, isNearlyFull}: the tokens of the chosen model's context that the conversation takes
+  // {used, limit, isNearlyFull, canLeaveOut}: the tokens of the chosen model's context that the conversation takes
   // after its last answer; null when unknown. Reasoning is not sent back, so its share does not count.
   function contextUse(conversation) {
     var limit = (selectedDefaults() || {}).context_tokens;
     var answer = (conversation ? conversation.messages : []).filter(function (message) {
       return message.role === 'assistant';
     }).pop();
-    if (!limit || !answer || !answer.promptTokens || answer.model !== selectedEntry().id) {
+    if (!limit || !answer || !answer.promptTokens || answer.model !== selectedEntry().id ||
+        (answer.readFromPos || 0) !== readFromPos(conversation)) {
       return null;
     }
     var keptShare = answer.cutOff === 'context' || !answer.text ? 1 : answerText(answer).length / answer.text.length;
     var used = Math.min(limit, Math.round(answer.promptTokens + (answer.tokenCount || 0) * keptShare));
-    return { used: used, limit: limit, isNearlyFull: used >= CONTEXT_WARNING_SHARE * limit };
+    var isNearlyFull = used >= CONTEXT_WARNING_SHARE * limit;
+    return { used: used, limit: limit, isNearlyFull: isNearlyFull, canLeaveOut: isNearlyFull && canLeaveOut(conversation, null) };
+  }
+
+  function contextWarningText(use) {
+    return CONTEXT_WARNING_TEXT + (use.canLeaveOut ? WITHOUT_OLDEST_ADVICE : NEW_CHAT_ADVICE);
+  }
+
+  // Whether an earlier answered turn is still sent for the answer until (null: for a next question).
+  function canLeaveOut(conversation, until) {
+    return sentTurns(conversation, until, readFromPos(conversation)).length > 1;
+  }
+
+  // Whether an answer offers "Go on without the oldest messages": the last one, refused or cut off by a full context.
+  function offersWithoutOldest(message) {
+    var conversation = openConversation();
+    var isContextFull = message.state === 'failed' ? message.contextFull === true
+      : message.state === 'done' && message.cutOff === 'context';
+    return isContextFull && Boolean(conversation) && conversation.messages[conversation.messages.length - 1] === message &&
+      canLeaveOut(conversation, message);
+  }
+
+  function failureText(message) {
+    return message.contextFull && offersWithoutOldest(message) ? CONTEXT_FULL_TEXT + WITHOUT_OLDEST_ADVICE : message.error || '';
   }
 
   // The used tokens to two digits: only a full context reads as the limit.
@@ -2431,7 +2493,8 @@
     return Math.floor(use.used / step) * step;
   }
 
-  // The line under the message box; during a reply it keeps what it said before.
+  // The line under the message box; during a reply it keeps what it said before. Its button is left out
+  // while the last answer has its own.
   function renderContextUse() {
     var line = byId('chat-context-use');
     var conversation = openConversation();
@@ -2439,8 +2502,11 @@
       ? activeRequest.contextUse : contextUse(conversation);
     line.hidden = !use;
     if (use) {
-      webui.setTextIfChanged(line, 'About ' + shownContextUse(use).toLocaleString('en-US') + ' of ' +
-        use.limit.toLocaleString('en-US') + ' tokens used' + (use.isNearlyFull ? '. ' + CONTEXT_WARNING_TEXT : ''));
+      webui.setTextIfChanged(byId('chat-context-use-text'), 'About ' + shownContextUse(use).toLocaleString('en-US') + ' of ' +
+        use.limit.toLocaleString('en-US') + ' tokens used' + (use.isNearlyFull ? '. ' + contextWarningText(use) : ''));
+      var button = byId('chat-without-oldest');
+      button.hidden = !use.canLeaveOut || offersWithoutOldest(conversation.messages[conversation.messages.length - 1]);
+      button.disabled = activeRequest !== null;
       line.classList.toggle('is-nearly-full', use.isNearlyFull);
     }
   }
@@ -2466,10 +2532,12 @@
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
       ? activeRequest.waitText : '';
     webui.field(element, 'wait').hidden = !waitText;
-    var cutOffNotice = cutOffText(message);
+    var hasButton = offersWithoutOldest(message);
+    element.querySelector('[data-action="without-oldest"]').hidden = !hasButton;
+    var cutOffNotice = cutOffText(message, hasButton);
     webui.field(element, 'cut-off').hidden = !cutOffNotice;
     webui.fillFields(element, {
-      error: message.state === 'failed' ? message.error || '' : '',
+      error: message.state === 'failed' ? failureText(message) : '',
       'cut-off': cutOffNotice,
       stats: statsText(message),
       wait: waitText
@@ -2606,11 +2674,12 @@
 
   // Save, the actions that change or copy messages and "Continue the answer" wait for the
   // running reply, a question sent again also its edit box; only the last answer offers "Continue the answer",
-  // only a last question without a reply "Send again". Earlier questions left out of requests say so.
+  // only a last question without a reply "Send again". Earlier questions left out of requests say so;
+  // those above the line of renderReadLine do not.
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
-        ' [data-action="branch"], [data-action="continue"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
+        ' [data-action="branch"], [data-action="continue"], [data-action="without-oldest"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
     });
     var sentEditBox = isBusy ? unsentEditBox(activeRequest) : null;
@@ -2624,13 +2693,21 @@
       button.hidden = !lastMessage || button.closest('[data-message-id]') !== messageElements[lastMessage.id] ||
         Boolean(conversation.answerFormat) || !canContinue(lastMessage);
     });
+    // Their words and button depend on what follows them and on where reading starts.
+    (conversation ? conversation.messages : []).forEach(function (message) {
+      if (message.contextFull || message.cutOff === 'context') {
+        updateMessageElement(messageElements[message.id], message);
+      }
+    });
+    renderReadLine(conversation);
+    var startPos = conversation ? readFromPos(conversation) : 0;
     var isBeforeQuestion = false;
     for (var messagePos = conversation ? conversation.messages.length - 1 : -1; messagePos >= 0; messagePos--) {
       var message = conversation.messages[messagePos];
       if (message.role === 'user') {
         var element = messageElements[message.id];
         element.querySelector('[data-action="send-again"]').hidden = isBusy || message !== lastMessage;
-        webui.field(element, 'left-out-note').hidden = !isBeforeQuestion || Boolean(sentAnswer(conversation, messagePos));
+        webui.field(element, 'left-out-note').hidden = !isBeforeQuestion || messagePos < startPos || Boolean(sentAnswer(conversation, messagePos));
         isBeforeQuestion = true;
       }
     }
@@ -2640,6 +2717,25 @@
     renderUndo();
     renderContextUse();
     updateJumpRow();
+  }
+
+  // The line above the first message the model still reads, with the button that ends it.
+  function renderReadLine(conversation) {
+    var line = messageList.querySelector('.chat-read-line');
+    var startPos = conversation ? readFromPos(conversation) : 0;
+    if (startPos === 0) {
+      if (line) {
+        line.remove();
+      }
+      return;
+    }
+    line = line || webui.cloneTemplate('tpl-chat-read-line');
+    line.querySelector('[data-action="read-all"]').disabled = activeRequest !== null;
+    var startElement = messageElements[conversation.messages[startPos].id];
+    if (line.nextElementSibling !== startElement) {
+      messageList.insertBefore(line, startElement);
+      scrollToEndIfStuck();
+    }
   }
 
   // The edit box of a question sent again whose reply has not begun; null when its conversation
@@ -3213,27 +3309,95 @@
     return answer && answer.role === 'assistant' && answer.state !== 'failed' ? splitReasoning(answer).answer : '';
   }
 
-  // The instructions, then the turns before until; an earlier question without an answer
-  // is left out, so user and assistant alternate. The last question names the answer format.
+  // {question, answer} of the turns before until that are sent when reading starts at startPos; an earlier
+  // question without an answer is left out, so user and assistant alternate.
+  function sentTurns(conversation, until, startPos) {
+    var turns = [];
+    var untilPos = conversation.messages.indexOf(until);
+    var maxMessagePos = (untilPos < 0 ? conversation.messages.length : untilPos) - 1;
+    for (var messagePos = startPos; messagePos <= maxMessagePos; messagePos++) {
+      var message = conversation.messages[messagePos];
+      var answer = messagePos < maxMessagePos ? sentAnswer(conversation, messagePos) : '';
+      if (message.role === 'user' && (answer || messagePos === maxMessagePos)) {
+        turns.push({ question: message, answer: answer });
+      }
+    }
+    return turns;
+  }
+
+  // The instructions, then the sent turns before until. The last question names the answer format.
   function requestMessages(conversation, until, answerFormatFields) {
     var messages = [];
     var formatText = answerFormatText(answerFormatFields);
     if (conversation.systemPrompt.trim()) {
       messages.push({ role: 'system', content: conversation.systemPrompt });
     }
-    var untilPos = conversation.messages.indexOf(until);
-    var maxMessagePos = (untilPos < 0 ? conversation.messages.length : untilPos) - 1;
-    for (var messagePos = 0; messagePos <= maxMessagePos; messagePos++) {
-      var message = conversation.messages[messagePos];
-      var answer = messagePos < maxMessagePos ? sentAnswer(conversation, messagePos) : '';
-      if (message.role === 'user' && (answer || messagePos === maxMessagePos)) {
-        messages.push({ role: 'user', content: userContent(message, messagePos === maxMessagePos ? formatText : '') });
-        if (answer) {
-          messages.push({ role: 'assistant', content: answer });
-        }
+    sentTurns(conversation, until, readFromPos(conversation)).forEach(function (turn) {
+      messages.push({ role: 'user', content: userContent(turn.question, turn.answer ? '' : formatText) });
+      if (turn.answer) {
+        messages.push({ role: 'assistant', content: turn.answer });
       }
-    }
+    });
     return messages;
+  }
+
+  function byteCount(text) {
+    return new window.TextEncoder().encode(text).length;
+  }
+
+  function turnBytes(turn) {
+    return byteCount(turn.question.text) + byteCount(turn.answer) + (turn.question.attachments || []).length * ATTACHMENT_BYTES;
+  }
+
+  // The instructions and these turns in bytes.
+  function sentBytes(conversation, turns) {
+    return turns.reduce(function (total, turn) {
+      return total + turnBytes(turn);
+    }, byteCount(conversation.systemPrompt));
+  }
+
+  // From the last answer whose prompt was counted. No text has more tokens than bytes; a short prompt
+  // seems to, because of the marks around its messages.
+  function tokensPerByte(conversation) {
+    var answer = conversation.messages.filter(function (message) {
+      return message.promptTokens;
+    }).pop();
+    var bytes = answer ? sentBytes(conversation, sentTurns(conversation, answer, answer.readFromPos || 0)) : 0;
+    return bytes > 0 ? Math.min(1, answer.promptTokens / bytes) : USUAL_TOKENS_PER_BYTE;
+  }
+
+  // The ids of ever later questions to start at, for KEPT_CONTEXT_SHARES and the last one; each leaves out at
+  // least one turn more than now. contextTokens null: unknown, then the shares are of what is sent now.
+  function laterStartIds(conversation, until, contextTokens) {
+    var turns = sentTurns(conversation, until, readFromPos(conversation));
+    var lastTurnPos = turns.length - 1;
+    if (lastTurnPos < 1) {
+      return [];
+    }
+    var maxBytes = contextTokens ? contextTokens / tokensPerByte(conversation) : sentBytes(conversation, turns);
+    var ids = KEPT_CONTEXT_SHARES.map(function (share) {
+      var startPos = lastTurnPos;
+      var keptBytes = sentBytes(conversation, [turns[lastTurnPos]]);
+      while (startPos > 1 && keptBytes + turnBytes(turns[startPos - 1]) <= share * maxBytes) {
+        startPos--;
+        keptBytes += turnBytes(turns[startPos]);
+      }
+      return turns[startPos].question.id;
+    });
+    return Array.from(new window.Set(ids.concat(turns[lastTurnPos].question.id)));
+  }
+
+  // Moves the start of reading to the next of request.laterStartIds; false when there is none.
+  function goOnFromLaterStart(request) {
+    var startId = request.laterStartIds.shift();
+    if (!startId) {
+      return false;
+    }
+    setReadFrom(request.conversation, startId);
+    saveDetails(request.conversation, ['readFromMessageId']);
+    request.contextUse = null;
+    renderBusy();
+    return true;
   }
 
   // Reads "data:" lines of a text/event-stream body, also when a chunk ends mid-line.
@@ -3424,12 +3588,43 @@
     }
   }
 
-  // The sentence for a refused request: plain words for the known error codes.
+  function isContextRefusal(reply) {
+    var code = reply && reply.error && reply.error.code;
+    return code === 'context_length_exceeded' || code === 'request_too_large';
+  }
+
+  // The last question alone, with the instructions, does not fit: what the user can shorten.
+  function questionTooLongText(conversation, question) {
+    var hasInstructions = Boolean(conversation.systemPrompt.trim());
+    var advice = ['Shorten it'];
+    if (hasInstructions) {
+      advice.push('shorten the instructions');
+    }
+    if (question.attachments) {
+      advice.push('remove a picture or sound');
+    }
+    return (hasInstructions ? 'Your question together with the instructions' : 'Your question') + ' is longer than the model can read' +
+      (conversation.messages[0] === question ? '. ' : ', even without the earlier messages. ') +
+      advice.slice(0, -1).concat((advice.length > 1 ? 'or ' : '') + advice[advice.length - 1]).join(', ') + '.';
+  }
+
+  // The error of an answer refused because the context is full. After "Go on without the oldest
+  // messages" nothing was left to leave out, so reading starts where it did before.
+  function contextRefusalText(request) {
+    var conversation = request.conversation;
+    if (request.isWithoutOldest) {
+      setReadFrom(conversation, request.earlierStartId);
+      saveDetails(conversation, ['readFromMessageId']);
+    } else if (canLeaveOut(conversation, request.message)) {
+      request.message.contextFull = true;
+      return CONTEXT_FULL_TEXT + NEW_CHAT_ADVICE;
+    }
+    return questionTooLongText(conversation, sentTurns(conversation, request.message, readFromPos(conversation)).pop().question);
+  }
+
+  // The sentence for any other refused request.
   function refusalText(response, reply) {
     var error = reply && reply.error;
-    if (error && (error.code === 'context_length_exceeded' || error.code === 'request_too_large')) {
-      return CONTEXT_FULL_TEXT;
-    }
     if (error && error.message) {
       return webui.api.plainMessage(error.message);
     }
@@ -3446,14 +3641,6 @@
     var lastFrameMs = 0;
     var usage = null;
     var finishReason = null;
-    var body = {
-      model: request.entry.id,
-      messages: requestMessages(request.conversation, message, request.answerFormatFields),
-      stream: true,
-      stream_options: { include_usage: true },
-      request_id: request.requestId
-    };
-    Object.assign(body, request.samplingFields, request.answerFormatFields);
     request.isStreaming = true;
     request.lastSaveMs = Date.now();
     webui.setScreenState(screen, 'generating');
@@ -3461,7 +3648,48 @@
     request.unsubscribeJobs = webui.jobs.subscribe(function (store) {
       followReplyJob(request, store);
     });
-    webui.jobs.refresh().catch(function () {});
+
+    // Sends the conversation; one that is too long again from the next later start, each under its own request id.
+    function post() {
+      var startPos = readFromPos(request.conversation);
+      if (startPos > 0) {
+        message.readFromPos = startPos;
+      }
+      var body = {
+        model: request.entry.id,
+        messages: requestMessages(request.conversation, message, request.answerFormatFields),
+        stream: true,
+        stream_options: { include_usage: true },
+        request_id: request.requestId
+      };
+      Object.assign(body, request.samplingFields, request.answerFormatFields);
+      webui.jobs.refresh().catch(function () {});
+      return window.fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify(body),
+        signal: request.controller.signal,
+        cache: 'no-store'
+      }).then(function (response) {
+        return response.ok ? response : response.text().then(function (text) {
+          return onRefused(response, parseStored(text));
+        });
+      });
+    }
+
+    function onRefused(response, reply) {
+      if (isContextRefusal(reply) && !request.isStopped) {
+        if (goOnFromLaterStart(request)) {
+          request.requestId = newId('r');
+          return post();
+        }
+        throw new ReplyError(contextRefusalText(request));
+      }
+      if (reply && reply.error && reply.error.code === 'upload_unknown') {
+        markAttachmentsGone(request.conversation, reply.error);
+      }
+      throw new ReplyError(refusalText(response, reply));
+    }
 
     function onData(payload) {
       if (sawDone || serverError !== null) {
@@ -3524,22 +3752,7 @@
       setCutOff(message, !isKnown ? 'unknown' : tokenCount < request.maxTokens ? 'context' : 'answer', request.maxTokens);
     }
 
-    return window.fetch('/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify(body),
-      signal: request.controller.signal,
-      cache: 'no-store'
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().then(function (text) {
-          var reply = parseStored(text);
-          if (reply && reply.error && reply.error.code === 'upload_unknown') {
-            markAttachmentsGone(request.conversation, reply.error);
-          }
-          throw new ReplyError(refusalText(response, reply));
-        });
-      }
+    return post().then(function (response) {
       return readEventStream(response, onData).then(function () {
         if (serverError !== null) {
           throw new ReplyError(serverError);
@@ -3595,11 +3808,11 @@
     renderHeader();
     renderBusy();
     if (isKept && message.state === 'failed') {
-      webui.announce(message.error);
+      webui.announce(failureText(message));
     }
     var use = isKept && request.conversation.id === data.openId ? contextUse(request.conversation) : null;
     if (use && use.isNearlyFull && !(request.contextUse && request.contextUse.isNearlyFull)) {
-      webui.announce(CONTEXT_WARNING_TEXT);
+      webui.announce(contextWarningText(use));
     }
     if (isKept && message.state === 'done' && request.attachmentKinds.length > 0) {
       noteAttachmentTime(request);
@@ -3732,9 +3945,17 @@
     var conversation = request.conversation;
     var isOpen = data.openId === conversation.id;
     var earlierUndo = undos.get(conversation.id);
+    if (request.isWithoutOldest) {
+      // Before the cut: the replaced answer may have the last counted prompt.
+      var defaults = selectedDefaults();
+      request.laterStartIds = laterStartIds(conversation, request.replaced.message,
+        defaults && defaults.model === request.entry.id ? defaults.context_tokens : null);
+      request.earlierStartId = conversation.readFromMessageId;
+    }
     if (request.replaced) {
       cutMessages(conversation, request.replaced, isOpen);
     }
+    goOnFromLaterStart(request);
     request.attachmentKinds = replyAttachmentKinds(conversation);
     conversation.messages.push(request.message);
     touch(conversation);
@@ -3751,7 +3972,7 @@
   }
 
   // Loads the model, then fills an empty reply; the caller asked hasChatModel and keeps its claim until the
-  // returned promise ends. replaced ({message, text}, see cutMessages) stays until the model is loaded.
+  // returned promise ends. What replaced ({message, text, isWithoutOldest}) changes, addReply does after the load.
   function startReply(conversation, replaced) {
     var entry = selectedEntry();
     webui.checkpoints.noteUsed('chat', entry.id);
@@ -3766,6 +3987,9 @@
       conversation: conversation,
       message: message,
       replaced: replaced || null,
+      isWithoutOldest: Boolean(replaced && replaced.isWithoutOldest),
+      laterStartIds: [],
+      earlierStartId: '',
       entry: entry,
       requestId: newId('r'),
       samplingFields: samplingFields,
@@ -3917,25 +4141,60 @@
     return ended;
   }
 
+  function lastMessageId(conversation) {
+    return conversation.messages.length > 0 ? conversation.messages[conversation.messages.length - 1].id : '';
+  }
+
+  // Moves the start of reading of the open conversation to startIdOf(conversation), '' for the first message;
+  // sends nothing. undefined, or a last message the user has not seen, changes nothing.
+  function changeReadFrom(startIdOf, announcement) {
+    if (isBusy()) {
+      return;
+    }
+    var seenLastId = lastMessageId(openConversation());
+    changeOpenConversation(function (conversation) {
+      var startId = lastMessageId(conversation) === seenLastId ? startIdOf(conversation) : undefined;
+      if (startId === undefined) {
+        return false;
+      }
+      setReadFrom(conversation, startId);
+      saveDetails(conversation, ['readFromMessageId']);
+      renderBusy();
+      renderAttachControls();
+      webui.announce(announcement);
+      input.focus();
+      return true;
+    });
+  }
+
+  function goOnWithoutOldest() {
+    changeReadFrom(function (conversation) {
+      return laterStartIds(conversation, null, (selectedDefaults() || {}).context_tokens || null)[0];
+    }, 'The model no longer reads the oldest messages.');
+  }
+
+  function readAllAgain() {
+    changeReadFrom(function () {
+      return '';
+    }, 'The model reads all messages again.');
+  }
+
   // Asks the memory question, claims the open conversation and awaits ask(conversation, message) for one of its
   // messages, found again by id; refused when another tab removed it or added messages the user has not seen.
   async function askAgain(messageId, ask) {
-    function lastId(conversation) {
-      return conversation.messages[conversation.messages.length - 1].id;
-    }
-    if (isBusy() || refuseResend() || !hasChatModel()) {
+    if (isBusy() || refuseResend(messageId) || !hasChatModel()) {
       return;
     }
-    var seenLastId = lastId(openConversation());
+    var seenLastId = lastMessageId(openConversation());
     if (!await confirmChatMemory()) {
       return;
     }
     changeOpenConversation(function (conversation) {
       var message = findMessage(conversation, messageId);
-      if (!message || lastId(conversation) !== seenLastId) {
+      if (!message || lastMessageId(conversation) !== seenLastId) {
         return false;
       }
-      return refuseResend() || !hasChatModel() ? null : ask(conversation, message);
+      return refuseResend(messageId) || !hasChatModel() ? null : ask(conversation, message);
     });
   }
 
@@ -4069,13 +4328,20 @@
     return attachments;
   }
 
+  // Those of the messages the model still reads; of all when asked again for messageId above their start.
+  function readAttachments(conversation, messageId) {
+    var startPos = conversation ? readFromPos(conversation) : 0;
+    var askedPos = conversation && messageId ? conversation.messages.indexOf(findMessage(conversation, messageId)) : startPos;
+    return allAttachments(conversation && askedPos >= startPos ? { messages: conversation.messages.slice(startPos) } : conversation);
+  }
+
   function attachmentCount() {
-    return allAttachments(openConversation()).length + pendingAttachments.length;
+    return readAttachments(openConversation()).length + pendingAttachments.length;
   }
 
   // Why a message cannot go now; null when it can. Only Send (isSend) waits for the files
-  // being added and the cards; every other way to ask waits for the sent messages' files too.
-  function attachmentsBlockReason(isSend) {
+  // being added and the cards; every other way to ask, for messageId, waits for the sent messages' files too.
+  function attachmentsBlockReason(isSend, messageId) {
     if (isSend && waitingFileCount > 0) {
       return 'Wait until the ' + (waitingFileCount === 1 ? 'file has' : 'files have') + ' been read.';
     }
@@ -4090,8 +4356,8 @@
         (kept.length === 1 ? ' is' : ' are') + ' not added. Close the box above to send without ' +
         (kept.length === 1 ? 'it.' : 'them.');
     }
-    var sent = allAttachments(openConversation());
-    var busy = sent.filter(function (attachment) {
+    var sent = readAttachments(openConversation(), messageId);
+    var busy = allAttachments(openConversation()).filter(function (attachment) {
       return replacingAttachments.has(attachment);
     }).concat(isSend ? pendingAttachments.filter(function (item) {
       return item.state !== 'ready';
@@ -4125,8 +4391,8 @@
 
   // Regenerate, Send again and "Continue the answer" obey the same reasons as Send.
   // Shows the reason, or empties an old one; true when there is one.
-  function refuseResend() {
-    var reason = attachmentsBlockReason(false) || answerFormatBlockReason(openConversation());
+  function refuseResend(messageId) {
+    var reason = attachmentsBlockReason(false, messageId) || answerFormatBlockReason(openConversation());
     showAttachError(reason);
     return Boolean(reason);
   }
@@ -4165,7 +4431,7 @@
     var entry = selectedEntry();
     var kinds = missingFileKinds();
     var conversation = openConversation();
-    var isWanted = kinds.length > 0 && entry.id !== closedOfferId && conversation && allAttachments(conversation).some(function (attachment) {
+    var isWanted = kinds.length > 0 && entry.id !== closedOfferId && conversation && readAttachments(conversation).some(function (attachment) {
       return !attachment.isGone && kinds.indexOf(attachment.kind) >= 0;
     });
     return isWanted ? { modelId: entry.id, kinds: kinds, files: [], isAsked: false, isSending: false } : null;
@@ -4604,13 +4870,13 @@
     ask();
   }
 
-  // The kinds the reply may read anew: those of its question, else of the whole conversation.
+  // The kinds the reply may read anew: those of its question, else of all messages the model reads.
   function replyAttachmentKinds(conversation) {
     var questions = conversation.messages.filter(function (message) {
       return message.role === 'user';
     });
     var question = questions[questions.length - 1];
-    var attachments = question && question.attachments ? question.attachments : allAttachments(conversation);
+    var attachments = question && question.attachments ? question.attachments : readAttachments(conversation);
     var kinds = [];
     attachments.forEach(function (attachment) {
       if (kinds.indexOf(attachment.kind) < 0) {
@@ -5181,6 +5447,10 @@
       }
       return;
     }
+    if (action === 'read-all') {
+      readAllAgain();
+      return;
+    }
     var element = button.closest('[data-message-id]');
     var conversation = openConversation();
     var message = conversation && element ? findMessage(conversation, element.getAttribute('data-message-id')) : null;
@@ -5215,9 +5485,9 @@
       askAgain(message.id, function (current) {
         return askQuestion(current, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
       });
-    } else if (action === 'regenerate') {
+    } else if (action === 'regenerate' || action === 'without-oldest') {
       askAgain(message.id, function (current, answer) {
-        return startReply(current, { message: answer });
+        return startReply(current, { message: answer, isWithoutOldest: action === 'without-oldest' });
       });
     } else if (action === 'send-again') {
       askAgain(message.id, function (current) {
@@ -5702,6 +5972,7 @@
     });
     byId('chat-stop').addEventListener('click', stopReply);
     byId('chat-undo-button').addEventListener('click', swapUndo);
+    byId('chat-without-oldest').addEventListener('click', goOnWithoutOldest);
     saveButton.addEventListener('click', downloadConversation);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
     input.addEventListener('input', onInputChange);

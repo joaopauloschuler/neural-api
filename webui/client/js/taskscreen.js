@@ -1985,6 +1985,12 @@
       renderRecentKeepingFocus();
     }
 
+    // replaceOutputs for a change made outside this file; a list request sent before it would undo it.
+    function takeChangedOutputs(changed) {
+      replaceOutputs(changed);
+      refreshRecent();
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -2295,6 +2301,7 @@
         return '';
       },
       fileName: config.fileName,
+      saveFile: config.saveFile || null,
       deletionQuestion: deletionQuestion,
       requestDeletion: requestDeletion,
       requestKeep: requestKeep,
@@ -2302,10 +2309,7 @@
         forgetOutputs(deleted);
         refreshRecent();
       },
-      replaceOutputs: function (changed) {
-        replaceOutputs(changed);
-        refreshRecent();
-      }
+      replaceOutputs: takeChangedOutputs
     });
 
     return {
@@ -2334,6 +2338,7 @@
       forgetReuse: forgetReuse,
       deleteOutput: deleteOutput,
       refreshRecent: refreshRecent,
+      replaceOutputs: takeChangedOutputs,
       currentOutput: function () {
         return findOutput(currentId);
       },
@@ -2551,7 +2556,7 @@
       return detection.label;
     });
     return [output.name_by_user, settings.text, settings.prompt, settings.title, settings.sound, settings.words, outputSource(output).name,
-      labels.join('\n'), info.preview, (output.checkpoint || {}).name, seedText(output)
+      labels.join('\n'), info.preview, info.description, output.description_by_user, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 

@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "blip",
+  "name": "BLIP",
+  "maker": "Salesforce",
+  "task": "describe",
+  "family": "blip",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "blip-image-captioning-base",
+      "variant": "Base",
+      "name": "BLIP Base",
+      "description": "Describes a picture in one short English sentence. It can be wrong, so read the text before you use it.",
+      "recommended": true,
+      "size_bytes": 990537095,
+      "ram_bytes": 2450000000,
+      "sources": [
+        {"repo": "Salesforce/blip-image-captioning-base", "revision": "82a37760796d32b1411fe092ab5d4e227313294b", "files": ["config.json", "preprocessor_config.json", "pytorch_model.bin", "tokenizer.json"]}
+      ]
+    }
+  ]
+}

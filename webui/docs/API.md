@@ -27,6 +27,7 @@ them too. The request checks every route passes are in
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Describe Pictures](#describe-pictures)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -35,6 +36,7 @@ them too. The request checks every route passes are in
   - [Show where a classifier looked](#post-apiclassify-explanation)
   - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
+- [Sound check](#sound-check)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -205,7 +207,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -357,9 +359,9 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
+Background entries (family `depth_anything_v2`), Erase entries (family `lama`) and Describe Pictures entries (family `blip`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
-33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
+115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
 `POST /api/transcribe`. Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
@@ -367,7 +369,7 @@ Background entries (family `depth_anything_v2`) and Erase entries (family `lama`
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuidescribe` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -672,9 +674,9 @@ model. `"attachments_incomplete"` is true when the model has a picture or sound
 part but its files on disk are not enough to use it (`attachments` is `[]`). `"attachment_limits"` goes with a non-empty `attachments` (null
 otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
 {"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
-"sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
+"sound": {"upload_bytes_max": 115343360}}` (`csWebUIChatMaxAttachments`,
 `csWebUIChatMaxSoundSeconds`, and the upload limits of `POST /api/uploads`
-from `UploadedImageLimitsJSON` and `csWebUIMaxUploadBytes`); the page checks a
+from `UploadedImageLimitsJSON` and `csWebUIMaxUploadAudioBytes`); the page checks a
 file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`.
 Files that cannot be read, such as a damaged `tokenizer_config.json`, are 422
 `model_files_unreadable`: "<model> cannot be used: <reason>. Choose another
@@ -974,9 +976,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`) has no
 `checkpoint`.
 
 ```json
@@ -999,7 +1001,9 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
 Keep has `"kept_by_user": true`; other items lack the field. A result the user
-named has `"name_by_user": "Interview Ana"`; other items lack the field.
+named has `"name_by_user": "Interview Ana"`; other items lack the field. A `describe`
+item whose text the user changed has `description_by_user`
+([Describe Pictures](#describe-pictures)).
 
 The transcripts of one recording (the same `settings.recording.id`) are kept and
 deleted by the cap together: a mark on one section shows on all, and a new section
@@ -1698,12 +1702,12 @@ image may arrive at the same time; two sounds may not (429).
 **One format only:** RIFF WAVE, format tag 1 (PCM), 16 bits per sample, 1 or
 2 channels, 8,000 to 48,000 samples per second, at most
 `csWebUIMaxUploadAudioSeconds` (600 s, 10 minutes; `limits.seconds_max`)
-and 32 MiB, and at least a tenth of a second. The two limits meet: 32 MiB
-holds 600 s only at low rates in mono (16 kHz mono is 32,000 bytes per
-second, about 18.3 MiB for 600 s; 48 kHz stereo is 192,000 bytes per second,
-so 32 MiB is about 175 s). The page decodes every format in the browser (Web
-Audio) and sends 16 kHz mono 16-bit WAV, so `seconds_max` is the limit the
-user meets. Why only this
+and `csWebUIMaxUploadAudioBytes` (110 MiB), and at least a tenth of a second.
+600 s of 48 kHz stereo, the largest sound within the other limits, is 109.9 MiB;
+to arrive within the 120 s of `csWebUIUploadBodyTimeMs` it needs about
+7.7 Mbit/s. For Transcribe and Chat the page decodes every format in the browser
+(Web Audio) and sends 16 kHz mono 16-bit WAV (18.3 MiB for 600 s), so
+`seconds_max` is the limit the user meets. Why only this
 format, and the header rules, are in
 [`SECURITY.md`](SECURITY.md#uploaded-sounds). The checked bytes are stored
 unchanged as `<id>.wav`.
@@ -1716,7 +1720,7 @@ Reply `{"now_ms": ..., "upload": {"id":
 429, 500 as in `POST /api/uploads`, with "sound" for "image": "The sound did
 not arrive completely...", "Another sound is being received...", "The sound
 took longer than 2 minutes to arrive. Choose a shorter recording, or check the
-connection, then send it again.", "This file is larger than 32 MB. Choose a
+connection, then send it again.", "This file is larger than 110 MB. Choose a
 shorter recording.", "The sound could not be saved in <folder>..."):
 
 | Status, `error.code` | When | Sentence |
@@ -2841,6 +2845,57 @@ Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
 `settings.source` is Image Enlarge's. The result is a source for the other picture
 routes and for Erase itself.
 
+## Describe Pictures
+
+### `POST /api/describe`
+
+Writes one short English sentence about a picture (`server/uwebuidescribe.pas`): BLIP,
+on the graphics card or the CPU as `use_graphics_card` says. The sentence can be wrong.
+The body, the answer and the refusals are those of [`POST /api/colorize`](#colorize):
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "blip-image-captioning-base"}                         // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
+```
+
+One request describes one picture. The job has the kind `describe` and the title
+"Describe · <name>"; its phases are `Reading the image` and `Describing the image`.
+Stop does not interrupt the second one.
+
+How it computes (`TWebUIBlipCaptioner.Describe`): the net sees the picture stretched to
+384 × 384, a see-through part laid over white. The decoder then takes the likeliest
+token each time, at most 30 (`csWebUIDescribeMaxTokens`). The text is the model's own,
+usually without a capital letter or a full stop.
+
+Output: the picture itself as `<id>.png` in `outputs/describe/` (the upload moved, or an
+output copied; no `input_url`). `settings.source` is Image Enlarge's. The result is no
+source for the other picture routes. `info`:
+
+```json
+{"width": 941, "height": 518,
+ "description": "people are sitting in the grass in a park",
+ "token_count": 9, "elapsed_seconds": 14.063}
+```
+
+A job without a text fails: "The model gave no description for this image. Choose
+another image and try again." Any other failure: "The image could not be described
+(<reason>). Choose another image and try again."
+
+### `POST /api/describe/<id>/description`
+
+Body `{"description": "Our picnic in the park"}` puts the user's text beside the
+model's: the server trims it and stores it as `description_by_user` of the item.
+`info.description` never changes. `{"description": null}`, or the model's own text,
+removes the field. The answer is `{"now_ms", "output"}` with the item as
+`GET /api/outputs/describe/<id>` gives it.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `description_invalid` | "The description must be one line of 1 to 500 characters, with no control characters or text-direction marks." Also when `description` is missing or not a text |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 500 `description_not_saved` | "The description could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." The old text stays |
+
 ## Datasets
 
 ### Folder imports
@@ -2942,6 +2997,8 @@ image datasets through `GET /api/datasets`, including uploads and subsets.
 
 Text and chat entries also have a pinned Hub `revision`, `download_bytes`,
 `job_id` (zero when idle), and `stored_bytes` only when on the server.
+`partial_bytes` appears only when the dataset is not on the server, no
+download runs, and the next download can reuse that many bytes.
 The server keeps the original ZIP, Parquet or JSONL files under
 `<data>/corpora/<id>/`. The two SmolTalk entries include train and test
 files. SmolTalk uses the all configuration. The server does no extraction
@@ -2951,12 +3008,18 @@ or tokenization.
   `now_ms`. The server reuses a queued or running download for that id.
   The download lane runs a `dataset_download` job. Cancel through
   `POST /api/jobs/<job_id>/cancel`. The server checks the total size before
-  renaming the partial folder. It discards partial downloads on cancellation,
-  failure and restart. Success returns `result.catalogue_id` in the job.
-- `DELETE /api/dataset-catalogue/<id>` removes the folder and returns
+  renaming the partial folder `<data>/corpora/<id>.<revision>.partial/`. That
+  folder stays after a cancellation, a failure or a restart. The next download
+  keeps its finished files and continues the unfinished one when Hugging Face
+  allows it. When the sizes do not match the catalogue, the job fails and
+  deletes the folder. At start the server deletes partial folders of other
+  revisions and of installed datasets. Success returns `result.catalogue_id`
+  in the job.
+- `DELETE /api/dataset-catalogue/<id>` removes the dataset folder and the
+  partial folder and returns
   `deleted: true` and `now_ms`. The server refuses deletion during download
-  and download of an installed entry with HTTP 409. Both routes accept only
-  catalogue text and chat ids.
+  and download of an installed entry with HTTP 409. A linked folder answers
+  409 `dataset_linked`. Both routes accept only catalogue text and chat ids.
 
 ### Image classification datasets
 
@@ -5361,6 +5424,51 @@ what the server removed. In both replies `disk` has the same fields as
 `GET previews` and reflects the files that remain. The server rejects a
 missing plan with 400 `plan_missing` and a changed file list or selection
 with 409 `previews_changed`. Request a fresh preview before confirming again.
+
+## Sound check
+
+`server/uwebuisoundcheck.pas` measures one sound with `SynthCheckRecording`
+(`neural/neuralsynthcheck.pas`). It needs no model and does not change the sound.
+
+### `POST /api/sound-check`
+
+Body `{"upload": "<id>", "name": "song.wav", "level_db": 0}`: `upload` is the
+id `POST /api/uploads/audio` gave; `name` (optional, at most 255 characters) is
+shown only. `level_db` (0 to 40, default 0) is how far the client turned the
+sound down so that it fits 16 bits; the server undoes it before it measures.
+The answer is `{"now_ms", "job"}`: a compute job of kind `sound_check`, title
+`Sound check · <name>`, details `Reading the sound` and `Measuring the sound`.
+Stop ends it between two measures. The upload is deleted when the job ends.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `level_db_out_of_range` | `level_db` is not a number from 0 to 40 |
+| 400 `source_missing` | no `upload` |
+| other | the refusals of a sound source, as in `POST /api/transcribe` |
+
+The output is a PNG with `settings` `{"level_db", "source": {"kind": "upload",
+"name"}}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `loudness_lufs` | Integrated loudness (BS.1770); null for less than 0.4 s or when too quiet |
+| `true_peak_dbtp` | Highest peak between the samples too, at the sound's own rate |
+| `clipped_runs` | Places where the wave is cut off flat at full scale (3 samples or more); both channels at once are one place. A round top that only reaches full scale is not counted |
+| `voice_share`, `bass_share` | Share of the power (20 Hz to 20 kHz) in 300 Hz to 3 kHz and under 150 Hz, 0 to 1; null when there is too little sound |
+| `highs_db` | Level above 5 kHz against the whole, in dB; null under 16,000 samples per second or when nothing is there |
+| `loud_voice_ranges` | `[{"start_seconds", "end_seconds"}]`: where the sound, played at -28 LUFS under a voice, is above -26 dB in the voice range (blocks of 2 s, joined); null when `loudness_lufs` is null |
+| `duration_seconds`, `sample_rate`, `channels` | Of the WAV file as sent; the page may have resampled it |
+| `width`, `height` | Of the picture |
+
+A mono sound is measured as played on both speakers. The powers of two channels
+are averaged, so sides that cancel each other still count. The picture shows the
+spectrogram at -28 LUFS, the figures and, with a loudness, the level in the voice
+range every 2 s against its limit.
+
+Failures: "This sound is silent, so there is nothing to measure. Choose another
+file.", "The server ran out of memory while checking the sound. Choose a shorter
+sound.", "The sound could not be checked (<reason>). Choose another sound file,
+or save this one again."
 
 ## Coder
 

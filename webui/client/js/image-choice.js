@@ -1,6 +1,6 @@
 /*
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
- * Cut Out, Colorize, Blur Background, Find Objects, Erase, Classify and the Image screen's editing: the file choice of file-choice.js for an
+ * Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, made smaller, turned or mirrored when the user asks, cropped with crop-dialog.js, sent with POST /api/uploads); and the before / after view of a
  * result with its original, also at its actual size in a dialog; the picture

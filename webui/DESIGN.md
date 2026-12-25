@@ -25,23 +25,25 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
-| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak and Transcribe; see `docs/CLIENT.md` "Subtitle cues" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
-| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Image edit); see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
 | `client/js/mask-dialog.js` | The marking dialog (`#mask-dialog`) of the Image screen ("Change only a part") and Erase ("Mark what to erase"); see `docs/CLIENT.md` "Marking dialog" |
 | `client/js/picture-marking.js` | The marking of the chosen picture on the Image screen and Erase: its buttons and its upload; see `docs/CLIENT.md` "Picture marking" |
 | `client/js/erase.js` | The Erase screen; see "Erase" |
+| `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -69,7 +71,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-erase`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-erase`, `#screen-describe`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -89,7 +91,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel`, `#describe-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
@@ -108,8 +110,8 @@ The item id goes in the attribute named in the table.
 | `tpl-reuse-undo` | After `#speak-reuse-note`, `#music-reuse-note` and `#image-reuse-note` | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery` | `data-image-id` |
-| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
+| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
@@ -130,7 +132,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -251,7 +253,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image from Find Objects, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, colorized or blurred image, image from Find Objects, description, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -270,7 +272,7 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 
 | File | Tools |
 | --- | --- |
-| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase" and, while a model on the server edits images, "Edit in Image" |
+| Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
 | MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
 | Sound or WebM | "Transcribe" |
 
@@ -282,7 +284,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -294,7 +296,7 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
 Speak, Transcribe, Music; Image, Cut Out, Colorize, Blur Background;
-Find Objects, Erase, Train Image Classifiers, Models; Datasets, System Dependencies). From 1200 px the Home container
+Find Objects, Erase, Describe Pictures, Train Image Classifiers; Models, Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -325,7 +327,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase and Transcribe, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures and Transcribe, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -347,7 +349,7 @@ here on selected results. Synth Music (its Library) and Classify are not listed.
 
 | Part | Shows |
 | --- | --- |
-| `#results-search` | "Search all results". The list keeps the results that contain every word in their name, text (of a transcript the whole text), description, sound, file name, model or seed. "/" focuses it, Esc empties it |
+| `#results-search` | "Search all results". The list keeps the results that contain every word in their name, text (of a transcript the whole text), description (of Describe Pictures the model's and yours), sound, file name, model or seed. "/" focuses it, Esc empties it |
 | `#results-hint` | During a search with "All tools" or Transcribe: "Reading the transcripts…"; "3 transcripts could not be searched completely; only their start was searched." ("1 transcript could … only its start was searched.") for texts too large or not readable; "The transcripts could not be read; only the start of each was searched." when no text is known. After a failed reading the next typed character tries again. Otherwise empty |
 | `#results-tool` | "All tools" or one tool, named as in the rows |
 | `#results-kept` | "Kept only" (`aria-pressed`) |
@@ -366,6 +368,7 @@ the row that was opened. The navigation link opens the list without filters.
 "Select" works as in [Select several results](#select-several-results), across
 the tools, with these differences:
 
+- Save saves the text of a description ("photo.txt"), not its picture.
 - The bar also has "Keep" (`data-action="keep-selected"`). It turns Keep on for
   the ticked results that do not have it, and never off; it is disabled when
   there are none. The ticks stay. Announces "3 kept.", with a section of a recording among them
@@ -379,7 +382,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Find Objects, Erase, Transcribe, Classify) has a search
+Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -517,7 +520,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background and Erase have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Erase and Describe Pictures have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -568,9 +571,11 @@ screen; the latter goes when the task ends.
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
 | `#chat-empty` | Remove `hidden` when the conversation has no message |
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
-| `[data-field="cut-off"]` | The notice above the statistics of an answer that a length limit ended: "Cut off at the longest answer (512 tokens).", "Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message." or, when the limit is not known, "Cut off at a length limit." |
+| `[data-field="cut-off"]` | The notice above the statistics of an answer that a length limit ended: "Cut off at the longest answer (512 tokens).", "Cut off: the conversation is as long as this model can read. Press "Go on without the oldest messages", or start a new chat." (without that button "Start a new chat, or edit an earlier message: the messages after it are removed.") or, when the limit is not known, "Cut off at a length limit." |
 | "Speak" (`data-action="speak"`) | After Copy on a done or stopped answer that has text besides reasoning, also while another reply runs. Puts the answer in Speak ([Speak](#speak-screen-speak)) without its reasoning and Markdown marks |
 | "Continue the answer" (`data-action="continue"`) | Between Speak and "Continue in a new chat" on the last answer when it was stopped or cut off, except when the answer or the conversation has an answer format, the conversation is as long as the model can read, the answer has no text besides reasoning, or its reasoning may not have ended. Disabled while a reply runs. Sends the visible message "Continue your answer from where it stopped. Do not repeat what you already wrote."; the unsent text and the cards stay, and the message box gets the focus |
+| "Go on without the oldest messages" (`data-action="without-oldest"`) | Before Regenerate on the last answer when it was refused because the conversation is longer than the model can read, or was cut off for that reason, while an earlier answered question is still sent. Answers the question again without the oldest messages; `#chat-undo` brings the earlier answer back. When the question does not fit even alone, the error reads "Your question is longer than the model can read, even without the earlier messages. Shorten it." (with instructions "Your question together with the instructions ... Shorten it, or shorten the instructions."; with files also "remove a picture or sound"), without the button, and the model reads from where it did before. Disabled while a reply runs |
+| `tpl-chat-read-line` | A dashed line before the first message the model still reads: "The model no longer reads the messages above this line" and "Read them again" (`data-action="read-all"`), which removes the line. No message is deleted. The line stays after a reload and in copies and backups. Disabled while a reply runs |
 | "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and answer format and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
 | `#chat-undo`, `#chat-undo-text`, `#chat-undo-button` | One line below the messages after Regenerate or Send again: "The earlier answer was replaced. **Bring it back**"; for Send again "The earlier question was replaced. **Bring it back**", "The earlier question and answer were replaced. **Bring them back**" or, with more after the question, "5 messages were removed. **Bring them back**". The button puts back the old question and everything after it, then the line reads "The earlier version is back. **Show the newer one**" and the button exchanges the two again; each exchange is announced and the button keeps the focus. The messages are replaced only when the model has loaded: until then, and when the load fails or is stopped or no model is chosen, they stay, as does an earlier line. Disabled while any reply runs or "Add it again" sends a file. One step per conversation: the next Send or "Continue the answer", a new Regenerate or Send again, a change in another tab, deleting the conversation and leaving the page end it. A copy starts without the line |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: "Asking the server to load the model" when the server takes over 300 ms to answer; while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
@@ -580,7 +585,7 @@ screen; the latter goes when the task ends.
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Pressed before the server has answered the load request, it ends the reply at once. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
 | `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box: "Wait until the list of models has been read." until the page has that list (also with an empty box), also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer), and choices or fields of the answer format that cannot be sent |
 | `#chat-answer-format-note` | Under the message box while the conversation has an answer format: "Answer format: JSON. Change it in Settings." `hidden` for free text |
-| `#chat-context-use` | Under the message box: "About 6,200 of 8,192 tokens used", rounded to two digits (only a full context shows the limit itself), after the last answer. From 80% in the warning colour with ". The next answer may be cut off. Start a new chat, or edit an earlier message.", which is announced when an answer crosses 80%. During a reply it keeps its text. `hidden` when the last answer has no count (stopped or failed), or another model gave it |
+| `#chat-context-use`, `#chat-context-use-text`, `#chat-without-oldest` | Under the message box: "About 6,200 of 8,192 tokens used", rounded to two digits (only a full context shows the limit itself), after the last answer. From 80% in the warning colour with ". The next answer may be cut off. Press "Go on without the oldest messages", or start a new chat." and that button, which only moves the line of `tpl-chat-read-line`, sends nothing and announces "The model no longer reads the oldest messages."; without an earlier answered question "Start a new chat, or edit an earlier message: the messages after it are removed." and no button. The button is hidden while the last answer has its own. The warning is announced when an answer crosses 80%. During a reply the line keeps its text. `hidden` when the last answer has no count (stopped or failed), another model gave it, or the first message the model reads has changed since |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
 `#chat-answer-format` (below),
@@ -857,7 +862,7 @@ User message, `data-state`: `done`, `editing`.
 | Part | Shows / sends |
 | --- | --- |
 | `data-field="text"` | Plain text, not Markdown |
-| `data-field="left-out-note"` | "The model does not see this question, because it has no answer." under an earlier question whose reply is missing, failed or has no answer text; else `hidden` |
+| `data-field="left-out-note"` | "The model does not see this question, because it has no answer." under an earlier question whose reply is missing, failed or has no answer text; `hidden` otherwise and above the line of `tpl-chat-read-line` |
 | `data-action="send-again"` | "Send again", first in the row, only on a last message without a reply (the load failed or was stopped), also after a reload; hidden while a reply runs. Asks the same question under the same conditions as Regenerate; the message box gets the focus and keeps its text |
 | `data-action="copy"` | Copies the text |
 | `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload; while the text of any edit box is changed, the browser asks before the page closes or reloads (as it does during a reply and while a chat or draft is not saved) |
@@ -1492,6 +1497,30 @@ The Home tile says "Remove a person or a thing from a photo.", the navigation li
 
 Of the other screens' results only those of Find Objects lead here, with "Erase…" (above).
 
+## Describe Pictures (`#screen-describe`)
+
+Colorize's screen with the prefix `describe`; the result is a sentence beside the picture, not a new picture.
+The server part is `POST /api/describe` ([`docs/API.md`](docs/API.md#describe-pictures)); the model is a download
+(BLIP Base, 991 MB). The Home tile says "Get one short sentence about a picture.", the
+navigation link "Describe". It differs in:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#describe-note` | "Writes one short English sentence about each image. It can be wrong, so check it." above the drop area |
+| `#describe-submit` | "Describe", "Describe 5 images" |
+| `#describe-progress-text` | "Reading the image", "Describing the image" with the elapsed time and a busy bar; Stop does not interrupt the second step, which can take a quarter of a minute on the CPU |
+| `#describe-error` | "The image was not described." and the server's sentence |
+| `#describe-result-empty` | "Your image and its description appear here." |
+| `#describe-text` | "Description": the sentence, which the user can correct (500 characters, one line). It is saved when the user leaves the box or presses Enter; an emptied box brings the model's sentence back |
+| `#describe-save-status`, `#describe-restore` | Under the box "Saved.", and "Restore original" while the sentence is the user's. The line has one height, so that saving moves no button |
+| `#describe-save-error` | Under the buttons, so that it moves none of them: why the text was not saved; the typed text stays. When another result shows by then: 'The description of "photo.jpg" was not saved. …' in `#describe-recent-error` above the cards |
+| `#describe-copy`, `#describe-use`, `#describe-delete` | "Copy" (takes the focus after a result), "Use in Image" (puts the text in Image's description; asks "Replace the text in Image?" when another text is there; starts nothing), "Delete" |
+| `#describe-save-csv` | "Save all as CSV": `image-descriptions.csv` with the columns File and Description, the newest first; announces "CSV file saved.", or shows "The descriptions could not be read. Try again." |
+| `#describe-gallery` | "Recent descriptions": cards with the picture, its name and up to 6 lines with the description, and only Keep and Delete |
+
+The announcement after a result is "Description: " and the sentence. A result has no Enlarge, Cut out,
+Edit, Ask in Chat or Classify: its picture is the user's own.
+
 ### Actions on a picture result
 
 Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase results carry the actions in one order:
@@ -1569,7 +1598,7 @@ shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
 
-"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Image edit opens
+"Crop" under a chosen picture file on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit opens
 `#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
 the area bright and the rest dark. The user drags the area, its 4 edges or its 4
 corners with the mouse or a finger, or enters Left, Top, Width and Height in
@@ -2241,7 +2270,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-route-status` | The screen checks the catalogue when a link names an unknown model or Classifiers has no entries. This line reports progress, a missing model or a failed lookup. |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |

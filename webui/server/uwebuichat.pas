@@ -1419,7 +1419,7 @@ begin
         'attachments_max', csWebUIChatMaxAttachments,
         'sound_seconds_max', csWebUIChatMaxSoundSeconds,
         'picture', UploadedImageLimitsJSON(),
-        'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadBytes])]))
+        'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadAudioBytes])]))
     else Reply.Add('attachment_limits', TJSONNull.Create());
   except
     on E: Exception do

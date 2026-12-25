@@ -8717,10 +8717,10 @@ procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
 // the standard argmax decode loop from Config.BosTokenId, stopping at the EOS
 // token or after MaxNewTokens (or when DecSeqLen is exhausted). Returns the
 // GENERATED ids (BOS excluded; the emitted EOS is included). PixelValues is the
-// VisionNet input volume.
+// VisionNet input volume. Parallel: both nets compute with their layer threads.
 function DecodeBlipCaptionGreedy(VisionNet, TextNet: TNNet;
   PixelValues: TNNetVolume; const Config: TBlipConfig;
-  MaxNewTokens: integer): TNeuralIntegerArray;
+  MaxNewTokens: integer; Parallel: boolean = false): TNeuralIntegerArray;
 
 // ---------------------------------------------------------------------------
 // TrOCR IMPORT (microsoft/trocr-small-printed / trocr-small-handwritten and the
@@ -70548,40 +70548,44 @@ begin
     'BuildBlipForCaptioningFromSafeTensors decoder?');
 end;
 
-procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
-  PixelValues, DecoderTokens: TNNetVolume; Logits: TNNetVolume);
+// Computes the image patch hidden states of PixelValues into the decoder's
+// image-states input.
+procedure ComputeBlipImageStates(VisionNet, TextNet: TNNet;
+  PixelValues: TNNetVolume; Parallel: boolean);
 var
   EncStates: TNNetLayer;
 begin
   EncStates := BlipEncoderStatesInput(TextNet);
-  VisionNet.Compute(PixelValues);
+  VisionNet.Compute(PixelValues, 0, Parallel);
   if VisionNet.GetLastLayer().Output.Size <> EncStates.Output.Size then
-    ImportError('RunBlipCaptionLogits: vision output size ' +
+    ImportError('BLIP: vision output size ' +
       IntToStr(VisionNet.GetLastLayer().Output.Size) +
       ' does not match the decoder''s image-states input size ' +
       IntToStr(EncStates.Output.Size) + '.');
   EncStates.Output.Copy(VisionNet.GetLastLayer().Output);
+  // A host write: the decoder must not reuse an earlier image's OpenCL copy.
+  EncStates.MarkOutputWrittenOnRAM();
+end;
+
+procedure RunBlipCaptionLogits(VisionNet, TextNet: TNNet;
+  PixelValues, DecoderTokens: TNNetVolume; Logits: TNNetVolume);
+begin
+  ComputeBlipImageStates(VisionNet, TextNet, PixelValues, {Parallel=}false);
   TextNet.Compute(DecoderTokens);
   TextNet.GetOutput(Logits);
 end;
 
 function DecodeBlipCaptionGreedy(VisionNet, TextNet: TNNet;
   PixelValues: TNNetVolume; const Config: TBlipConfig;
-  MaxNewTokens: integer): TNeuralIntegerArray;
+  MaxNewTokens: integer; Parallel: boolean): TNeuralIntegerArray;
 var
-  EncStates: TNNetLayer;
   DecToks, Logits: TNNetVolume;
   DecSeqLen, CurLen, Next, NumOut: integer;
 begin
   SetLength(Result, 0);
   if MaxNewTokens < 1 then exit;
-  EncStates := BlipEncoderStatesInput(TextNet);
   // Encode the image ONCE; the hidden states are constant across decode steps.
-  VisionNet.Compute(PixelValues);
-  if VisionNet.GetLastLayer().Output.Size <> EncStates.Output.Size then
-    ImportError('DecodeBlipCaptionGreedy: vision/decoder image-states size ' +
-      'mismatch.');
-  EncStates.Output.Copy(VisionNet.GetLastLayer().Output);
+  ComputeBlipImageStates(VisionNet, TextNet, PixelValues, Parallel);
   DecSeqLen := TextNet.GetFirstLayer().Output.Size;
   Logits := TextNet.GetLastLayer().Output;
   DecToks := TNNetVolume.Create(DecSeqLen, 1, 1);
@@ -70595,7 +70599,7 @@ begin
     DecToks.Fill(Config.BosTokenId);
     while True do
     begin
-      TextNet.Compute(DecToks);
+      TextNet.Compute(DecToks, 0, Parallel);
       Next := Logits.GetClassOnPixel(CurLen - 1, 0);
       Result[NumOut] := Next;
       Inc(NumOut);

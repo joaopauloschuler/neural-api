@@ -49,7 +49,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  neuralvolume, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
+  neuralvolume, neuralpretrained, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
   uwebuioutputs;
 
 const
@@ -78,8 +78,10 @@ const
   // Encoders write 6 to about 20.
   csWebUIMaxJPEGScans = 100;
   // The WAV files POST /api/uploads/audio takes: 16-bit PCM, at most this
-  // long (10 minutes: 19.2 MB at 16 kHz mono), rate and channels in these ranges.
+  // long, rate and channels in these ranges; the largest such sound (10 minutes
+  // at 48 kHz stereo: 115.2 MB) fits csWebUIMaxUploadAudioBytes.
   csWebUIMaxUploadAudioSeconds = 600;
+  csWebUIMaxUploadAudioBytes = 110 * 1024 * 1024;
   csWebUIMinUploadSampleRate = 8000;
   csWebUIMaxUploadSampleRate = 48000;
   csWebUIMaxUploadChannels = 2;
@@ -409,6 +411,13 @@ procedure ReadSplitImage(const Source: TWebUISourceFile; Color,
 // Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
 // model whose pictures have no transparency.
 procedure LayImageOverWhite(Image: TNNetVolume);
+// Color (W, H, 3) laid over white where Alpha (its scratch afterwards) is
+// see-through; does nothing without HasAlpha.
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+// Raises a sentence part unless Processor stretches a picture to Side x Side,
+// the size the config.json of its model asks for.
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
 // Color (W, H, 3) and, if HasAlpha, Alpha (W, H, 1) of 0..255 into the PNG
 // FileName; adds "width", "height" and "has_alpha" to Info.
 procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;
@@ -532,7 +541,7 @@ const
     'video');
   // The largest file of each kind a route reads.
   csUploadMaxBytes: array[TWebUIUploadKind] of int64 = (csWebUIMaxUploadBytes,
-    csWebUIMaxUploadBytes, csWebUIMaxUploadVideoBytes);
+    csWebUIMaxUploadAudioBytes, csWebUIMaxUploadVideoBytes);
   // Most top-level boxes a video upload may have: a fragmented MP4 has two
   // per fragment (moof, mdat), a few hundred for a long clip.
   csMaxVideoBoxes = 100000;
@@ -2628,6 +2637,25 @@ begin
     Color.Free;
     Alpha.Free;
   end;
+end;
+
+procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
+begin
+  if not HasAlpha then exit;
+  MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+  LayImageOverWhite(Alpha);
+  Color.Copy(Alpha);
+end;
+
+procedure RequireStretchingProcessor(const Processor: TClipImageProcessorConfig;
+  Side: integer);
+begin
+  if Processor.ResizeKeepsAspect or not Processor.DoResize or
+    (Processor.ResizeWidth <> Side) or (Processor.ResizeHeight <> Side) or
+    (Processor.CropWidth <> Side) or (Processor.CropHeight <> Side) then
+    raise Exception.Create(Format('its preprocessor_config.json does not' +
+      ' stretch a picture to %d × %d pixels, the size its config.json asks for',
+      [Side, Side]));
 end;
 
 procedure SaveSplitImage(Color, Alpha: TNNetVolume; HasAlpha: boolean;

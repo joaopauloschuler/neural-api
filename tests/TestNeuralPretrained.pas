@@ -1591,6 +1591,7 @@ type
     procedure TestBlipConfigFromJSONFile;
     procedure TestBlipCaptioningParity;
     procedure TestBlipCaptionGreedy;
+    procedure TestBlipCaptionOfSecondImage;
     procedure TestTrOCRConfigFromJSONFile;
     procedure TestTrOCRParity;
     // A DecSeqLen=1 TrOCR decoder (KV cache) emits the full-prefix ids, and
@@ -55085,6 +55086,74 @@ begin
     RefJson.Free;
     VisionNet.Free;
     TextNet.Free;
+  end;
+end;
+
+// Two images in turn on one kept pair of nets give the logits and the caption of
+// a new pair: nothing of the first image stays in the decoder.
+procedure TTestNeuralPretrained.TestBlipCaptionOfSecondImage;
+const
+  csMaxNewTokens = 11;
+var
+  KeptVision, KeptText, NewVision, NewText: TNNet;
+  Config: TBlipConfig;
+  Images: array[0..1] of TNNetVolume;
+  KeptLogits, NewLogits, FirstLogits: TNNetVolume;
+  KeptIds, NewIds: TNeuralIntegerArray;
+  ImagePos, ValuePos, IdPos: integer;
+
+  procedure BuildNets(out VisionNet, TextNet: TNNet);
+  begin
+    BuildBlipForCaptioningFromSafeTensors(FixturePath('tiny_blip.safetensors'),
+      VisionNet, TextNet, Config, {DecSeqLen=}csMaxNewTokens,
+      {pTrainable=}false, FixturePath('tiny_blip_config.json'));
+  end;
+
+begin
+  KeptVision := nil;
+  KeptText := nil;
+  NewVision := nil;
+  NewText := nil;
+  KeptLogits := TNNetVolume.Create;
+  NewLogits := TNNetVolume.Create;
+  FirstLogits := TNNetVolume.Create;
+  for ImagePos := 0 to 1 do Images[ImagePos] := TNNetVolume.Create;
+  try
+    BuildNets(KeptVision, KeptText);
+    for ImagePos := 0 to 1 do
+    begin
+      Images[ImagePos].ReSize(Config.ImageSize, Config.ImageSize,
+        Config.NumChannels);
+      for ValuePos := 0 to Images[ImagePos].Size - 1 do
+        Images[ImagePos].FData[ValuePos] :=
+          ((ValuePos * (5 + 6 * ImagePos)) mod 17 - 8) / 8;
+      BuildNets(NewVision, NewText);
+      KeptIds := DecodeBlipCaptionGreedy(KeptVision, KeptText,
+        Images[ImagePos], Config, csMaxNewTokens, {Parallel=}true);
+      NewIds := DecodeBlipCaptionGreedy(NewVision, NewText, Images[ImagePos],
+        Config, csMaxNewTokens);
+      AssertEquals('caption length', Length(NewIds), Length(KeptIds));
+      for IdPos := 0 to High(NewIds) do
+        AssertEquals('caption id', NewIds[IdPos], KeptIds[IdPos]);
+      KeptText.GetOutput(KeptLogits);
+      NewText.GetOutput(NewLogits);
+      AssertTrue('the kept nets give the logits of new nets',
+        KeptLogits.SumDiff(NewLogits) = 0);
+      if ImagePos = 0 then FirstLogits.Copy(KeptLogits);
+      FreeAndNil(NewText);
+      FreeAndNil(NewVision);
+    end;
+    AssertTrue('the two images give different logits',
+      FirstLogits.SumDiff(KeptLogits) > 0);
+  finally
+    NewText.Free;
+    NewVision.Free;
+    KeptText.Free;
+    KeptVision.Free;
+    for ImagePos := 0 to 1 do Images[ImagePos].Free;
+    FirstLogits.Free;
+    NewLogits.Free;
+    KeptLogits.Free;
   end;
 end;
 
