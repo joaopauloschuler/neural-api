@@ -224,8 +224,8 @@
 
   // "interview.m4a" -> "interview (German).txt"; typed text "translation-<id>.txt".
   function fileName(output) {
-    // A name the user gave the transcript has no extension, but can hold a point or a slash.
-    var name = (outputSource(output).name || '').replace(/\.\w{2,5}$/, '');
+    // A name the user gave the transcript has no extension, but can hold a slash or a point ("Ana v1.25").
+    var name = (outputSource(output).name || '').replace(/\.(?!\d+$)\w{2,5}$/, '');
     return webui.taskScreen.savedBase(output, webui.taskScreen.savedBase({ name_by_user: name }, 'translation-' + output.id)) +
       (output.settings.source ? ' (' + languageName(output.settings.target_language) + ')' : '') + '.txt';
   }
