@@ -27,6 +27,7 @@
     blur: { name: 'Blur Background', icon: 'blur' },
     detect: { name: 'Find Objects', icon: 'detect' },
     erase: { name: 'Erase', icon: 'erase' },
+    describe: { name: 'Describe Pictures', icon: 'describe' },
     transcript: { name: 'Transcribe', icon: 'microphone' }
   };
 
@@ -630,7 +631,11 @@
     var results = selectedResults();
     webui.announce(webui.taskScreen.savingText(results.length));
     await runSelection('Saving', results, function (result) {
-      webui.taskScreen.saveUrl(result.output.url, result.list.fileName(result.output));
+      if (result.list.saveFile) {
+        result.list.saveFile(result.output);
+      } else {
+        webui.taskScreen.saveUrl(result.output.url, result.list.fileName(result.output));
+      }
       return webui.taskScreen.waitBetweenSaves();
     });
     var isFocusFree = hasFreeFocus();

@@ -11,6 +11,7 @@
   var webui = window.webui;
   var byId = webui.byId;
   var pictures = webui.imageChoice;
+  var csvText = webui.csvFile.quotedText;
 
   var MAX_PICTURES = 50;
   var MAX_MIX_UPS = 3;
@@ -21,16 +22,6 @@
     failed: 'Failed', stopped: 'Stopped' };
   var DATASET_READ_ERROR = 'This picture could not be read from the dataset.';
   var LOST_CONTACT_REASON = 'The program does not answer now. Wait until this page has contact with it again.';
-
-  // Where a spreadsheet may read a formula: at the start of a text and, because one that separates fields
-  // with ";" splits a quoted text too, after a ";" or a line end. Full-width signs count as well.
-  var FORMULA_START = /^(?=[\s"]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|[\t\r\n])/;
-  var FORMULA_INSIDE = /([;\t\r\n])(?=[\s"]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/g;
-
-  // One text field of a CSV file; an apostrophe keeps "=1+1" from running as a formula.
-  function csvText(text) {
-    return '"' + text.replace(FORMULA_INSIDE, "$1'").replace(FORMULA_START, "'").replace(/"/g, '""') + '"';
-  }
 
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
   // onOpen() (it gives way), probabilityText(probability), closeText(categories),
@@ -673,10 +664,7 @@
           csvText(firstModel.name), csvText(row.error)].concat(isSample ? [csvText(row.datasetClass),
           csvText(row.agreement)] : []).join(','));
       });
-      // The byte order mark tells a spreadsheet that the text is UTF-8.
-      webui.taskScreen.saveBlob(new window.Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'],
-        { type: 'text/csv;charset=utf-8' }), 'classified-pictures.csv');
-      webui.announce('CSV file saved.');
+      webui.csvFile.save(lines, 'classified-pictures.csv');
     }
 
     function finish(ownRun) {

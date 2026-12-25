@@ -1333,5 +1333,23 @@
   });
   showMode();
 
+  // Puts a text of another screen in the description box, everything else as it was; starts nothing.
+  async function takeText(text) {
+    var typed = promptBox.value.trim();
+    var isAccepted = typed === '' || typed === text || await webui.confirm({
+      title: 'Replace the text in Image?',
+      text: 'The text you typed there is lost.',
+      acceptLabel: 'Replace',
+      cancelLabel: 'Cancel'
+    });
+    if (isAccepted) {
+      webui.openScreen('image', function () {
+        hideReuseNote();
+        taskScreen.applySettings({ prompt: text });
+      });
+    }
+  }
+
+  webui.imageScreen = { takeText: takeText };
   webui.imageEdit = { editOutput: editOutput, showEditBlock: showEditBlock };
 })();

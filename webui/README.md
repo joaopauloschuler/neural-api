@@ -119,6 +119,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
+- **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
+  example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
+  put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the
+  CPU a picture takes about 15 seconds. Up to 20 pictures chosen at once are described one after another,
+  and Crop, Turn and Mirror work here too.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a

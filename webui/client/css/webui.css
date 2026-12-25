@@ -3001,6 +3001,37 @@ button.transcript-cue .transcript-cue-time {
   margin: 0;
 }
 
+/* ---------- Describe Pictures ---------- */
+
+/* Low enough to show the text under it. */
+.describe-picture img {
+  max-height: 45vh;
+}
+
+.describe-label {
+  margin-top: 0.75rem;
+}
+
+/* One height with and without "Saved." and "Restore original", so that a save moves no button under the pointer. */
+.describe-save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.25rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.describe-recent-actions {
+  margin-bottom: 0.75rem;
+}
+
+.describe-gallery .image-card-prompt {
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+}
+
 /* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */
 
 .screen-modes {

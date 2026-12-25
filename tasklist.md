@@ -1989,6 +1989,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       for the picture, then 1 s per token, and Stop waits for the end.
       `DecodeBlipCaptionGreedy` (`neural/neuralpretrained.pas`) recomputes the whole
       decoder and the image's keys and values per token and has no stop check.
+- [ ] Picture screens: while a job runs, a press on a card of the recent list shows nothing, because the
+      result area is hidden then (`data-show-in` of `#<prefix>-result`, `webui/client/index.html`). A run of
+      20 pictures on Describe Pictures takes about 5 minutes.
 - [ ] `WebUIServer --selftest=image` run next to other selftests can stop with
       "Unable to open file ... .png: Try again" while it opens a stored result
       (`webui/server/uwebuiselftest.pas`). Suspected cause: a file-lock race.
