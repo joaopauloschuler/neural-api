@@ -1719,8 +1719,6 @@ Feature B run), not examined:
       on the local VM. The folder is the repo's `examples/Synth/templates`;
       likely the VM copy lacks it, or the binary ran where neither the
       current folder nor the binary's folder or its parents hold it.
-- [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
-      under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
 Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
 suite had run only on PoCL before). The tests fail there; whether the limit or
@@ -5742,7 +5740,8 @@ the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and
 A terminal program in Free Pascal in the manner of bpsa
 (`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
 calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
-writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+writes files with `<savetofile>`, `<appendtofile>` and `<replaceinfile>`, and
+ends a turn with
 `<final_answer></final_answer>`. A tool is an executable in the file system.
 neuralcoder does not depend on Python in any form (program, tools, tests,
 build): bpsa is a source of ideas only. All of the code lives in the folder

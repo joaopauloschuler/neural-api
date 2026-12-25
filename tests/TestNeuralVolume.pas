@@ -30,6 +30,8 @@ type
     // ReSize after ReleaseData: a new shape of the same element count gets
     // storage; ReSizeWithoutData keeps only the shape.
     procedure TestVolumeResizeAfterReleaseData;
+    // A volume over 2 GB reports its bytes without a 32-bit overflow.
+    procedure TestVolumeMemSizeOver2GB;
     procedure TestVolumeStatistics;
     procedure TestVolumeMinMax;
     procedure TestVolumeMaxAbsNegativeFirst;
@@ -157,6 +159,20 @@ type
   end;
 
 implementation
+
+procedure TTestNeuralVolume.TestVolumeMemSizeOver2GB;
+var
+  V: TNNetVolume;
+begin
+  V := TNNetVolume.Create(1, 1, 1);
+  try
+    // The shape alone: nothing is allocated.
+    V.ReSizeWithoutData(248320, 1, 2560);
+    AssertEquals(int64(248320) * 2560 * csNeuralFloatSize, V.GetMemSize());
+  finally
+    V.Free;
+  end;
+end;
 
 procedure TTestNeuralVolume.TestStdNormalStreamDeterministicAndPrivate;
 const

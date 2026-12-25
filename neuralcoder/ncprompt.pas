@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctools, ncmessages;
+  nctags, nctools, ncmessages;
 
 const
   // Sent when a reply has neither <runcode> nor <final_answer>.
@@ -42,9 +42,17 @@ const
     'commands' + LineEnding +
     '</runcode>' + LineEnding +
     '* When I finish or when I do not know what to do, I will respond with' + LineEnding +
-    '<final_answer>I finished working.</final_answer>' + LineEnding +
+    '<final_answer>my complete answer</final_answer>' + LineEnding +
     '* Only responses inside <final_answer></final_answer> will be seen by the user.' + LineEnding +
     'Everything else is internal dialogue.' + LineEnding;
+
+  // The whole reply that makes the reply before the reminder the final answer.
+  csPreviousAnswerTag = '<previous_reply_is_final_answer/>';
+  // Follows csNoTagReminder when that reply may be the answer.
+  csPreviousAnswerReminder =
+    '* If my previous reply already was my complete final answer, I will respond with' + LineEnding +
+    'only this line, and the user will see that reply:' + LineEnding +
+    csPreviousAnswerTag + LineEnding;
 
   // Sent when the output token limit came before any tag.
   csCutReplyMessage =
@@ -63,15 +71,28 @@ const
     'Write a long file in parts: the first part with <savetofile>, each other' +
     ' part with <appendtofile> in a later step.';
 
+  // The same for <replaceinfile>.
+  csLongReplacementAdvice =
+    'Make a long change in parts, with several <replaceinfile> tags or steps.';
+
+  // The outcome of a <replaceinfile> without its two texts.
+  csReplacedTextsAdvice =
+    'write <old>the old text</old><new>the new text</new> between the tags of' +
+    ' <replaceinfile>, once each and nothing else.';
+
   // Follows the outcomes of the file tags when a write failed.
   csWriteFailedMessage =
     'Because of this error, any <runcode> block or final answer in your' +
-    ' previous response was not processed. Do not repeat an <appendtofile> that' +
-    ' was already appended.';
+    ' previous response was not processed. Do not repeat an <appendtofile> or' +
+    ' <replaceinfile> that was already done.';
 
   csNoOutputMessage =
     '# The commands did not produce any output. Remember that you need to' +
     ' print results to be able to see results.';
+
+  // Follows the exit code of commands with a pipe.
+  csPipeNote =
+    'This is the exit code of the last program: one before a | may have failed.';
 
   // Goes in front of the task that follows a stopped turn.
   csTurnStoppedMessage = 'The user stopped the work on the previous task here.';
@@ -82,6 +103,8 @@ const
   // The files --load-instructions looks for, the first one found wins.
   csInstructionFiles: array[0..1] of string = ('AGENTS.md', 'CLAUDE.md');
 
+// Why nothing of a reply was written or run, and how to write such a file.
+function FileDoubtText(Doubt: TNCFileDoubt): string;
 // The text that shows an instruction file to the model.
 function InstructionNotes(const FileName, Content: string): string;
 // Task behind Instructions, which may be empty.
@@ -99,16 +122,19 @@ function HasDisplay(): boolean;
 // The part of the system prompt on Tools and on known programs found on PATH.
 function ProgramNotes(const Tools: TNCTools): string;
 // The part of the system prompt on messages, '' when they are off.
-function MessageNotes(const Settings: TNCMessageSettings): string;
+// TimeoutSeconds is the time limit of a command block, here and below.
+function MessageNotes(const Settings: TNCMessageSettings;
+  TimeoutSeconds: integer): string;
 // ExtraInstructions, Programs (a result of ProgramNotes) and Messages (one of
 // MessageNotes) may be empty.
 function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
-  const Programs: string = ''; const Messages: string = ''): string;
+  TimeoutSeconds: integer; const Programs: string = '';
+  const Messages: string = ''): string;
 
 implementation
 
 uses
-  SysUtils, nccommand, nctags;
+  SysUtils, Math, nccommand;
 
 const
   // The summary prompt of bpsa without its knowledge store, for shell commands.
@@ -185,7 +211,7 @@ const
     '</runcode>' + LineEnding +
     '</example>' + LineEnding +
     'You then receive:' + LineEnding +
-    'Saved ''hello.sh'' with 13 bytes.' + LineEnding +
+    'Created ''hello.sh'' (1 line).' + LineEnding +
     'Execution logs:' + LineEnding +
     'hello' + LineEnding +
     'Exit code: 0' + LineEnding +
@@ -208,7 +234,18 @@ const
     'header1,header2' + LineEnding +
     'value1,value2' + LineEnding +
     'value3,value4' + LineEnding +
-    'All savetofile tags will be run before the appendtofile tags.' + LineEnding +
+    '' + LineEnding +
+    'To change a part of an existing file, replace its exact text:' + LineEnding +
+    '<example>' + LineEnding +
+    '<replaceinfile filename="hello.sh"><old>echo "hello"' + LineEnding +
+    '</old><new>echo "good morning"' + LineEnding +
+    'echo ''how are you''' + LineEnding +
+    '</new></replaceinfile>' + LineEnding +
+    '</example>' + LineEnding +
+    'The old text has to occur exactly once in the file. If it occurs more often, give' + LineEnding +
+    'more lines of it, or add startline="N" to the tag, the line where it starts. An' + LineEnding +
+    'empty <new></new> deletes. Use savetofile only for new or fully rewritten files.' + LineEnding +
+    'All savetofile tags will be run before the other file tags.' + LineEnding +
     '' + LineEnding +
     'In the case that you intend to say' + LineEnding +
     '- "I have completed the task",' + LineEnding +
@@ -237,7 +274,7 @@ const
     '7. When reading files, try to not read more than 50 lines at once, unless' + LineEnding +
     'necessary. Avoid printing anything that you do not need. This is to avoid' + LineEnding +
     'overloading your context window.' + LineEnding +
-    '8. If you need to modify just a portion of an existing file, update the portion' + LineEnding +
+    '8. If you need to modify just a portion of an existing file, use replaceinfile' + LineEnding +
     'instead of saving a new file in full.' + LineEnding +
     '9. Before creating any function, file or folder: search the existing code for' + LineEnding +
     'something that already does the job and reuse or extend it.' + LineEnding +
@@ -255,7 +292,6 @@ type
   end;
 
 const
-  csEditToolName = 'ncedit';
   csKnownPrograms: array[0..9] of TKnownProgram = (
     (Purpose: 1; NeedsDisplay: false; Name: 'tmux';
      Description: 'long-running or interactive programs in a detached session'),
@@ -309,29 +345,20 @@ function ProgramNotes(const Tools: TNCTools): string;
 var
   Tool: TNCTool;
   Known: TKnownProgram;
-  HasEditTool, HasShowTool: boolean;
+  HasShowTool: boolean;
   NamedPurpose: integer;
   KnownLines, ScreenshotFile: string;
 begin
   Result := '';
-  HasEditTool := false;
   HasShowTool := false;
   for Tool in Tools do
   begin
     Result := Result + '- ' + Tool.Name + ': ' + Tool.Description + LineEnding;
-    if Tool.Name = csEditToolName then HasEditTool := true;
     if Tool.Name = csShowToolName then HasShowTool := true;
   end;
   if Result <> '' then
     Result := 'Your commands can call these programs. PROGRAM --help shows the full' +
       ' usage:' + LineEnding + Result;
-  if HasEditTool then
-    Result := Result + 'Create a file with <savetofile>. To change several lines of a' +
-      ' file, save the old text' + LineEnding + 'and the new text to two temporary files' +
-      ' with <savetofile>, and after these tags write:' + LineEnding + '<runcode>' +
-      csEditToolName + ' FILE --old-file OLDFILE --new-file NEWFILE</runcode>' + LineEnding +
-      'In both files, start the text right after the opening tag and end it with a line' +
-      ' break.' + LineEnding;
   if HasShowTool then
   begin
     Result := Result + 'To see a picture, call ' + csShowToolName + ' in a <runcode>' +
@@ -375,7 +402,10 @@ begin
     'commands ends ncmsg start, ncmsg status shows which agents came up.' + LineEnding;
 end;
 
-function MessageNotes(const Settings: TNCMessageSettings): string;
+function MessageNotes(const Settings: TNCMessageSettings;
+  TimeoutSeconds: integer): string;
+const
+  csMaxWaitSeconds = 60;
 var
   Folder: TNCMessageFolder;
 begin
@@ -386,7 +416,8 @@ begin
     '<runcode>ncmsg send --to AGENT "text"</runcode> sends a message; --to all reaches all' + LineEnding +
     '<runcode>cat FILE | ncmsg send --to AGENT</runcode> sends the text of a file' + LineEnding +
     '<runcode>ncmsg new</runcode> prints the messages you have not read' + LineEnding +
-    '<runcode>ncmsg wait --timeout 60</runcode> the same, but first waits until one' + LineEnding +
+    '<runcode>ncmsg wait --timeout ' + IntToStr(Max(1, Min(csMaxWaitSeconds,
+    TimeoutSeconds div 2))) + '</runcode> the same, but first waits until one' + LineEnding +
     'arrives; exit code 3: none arrived in that time' + LineEnding;
   if Length(Settings.Folders) > 1 then
   begin
@@ -449,6 +480,31 @@ begin
   Result := Trim(Result);
 end;
 
+function FileDoubtText(Doubt: TNCFileDoubt): string;
+const
+  csTooEarly = 'so a file may have ended too early, at a closing tag in its own text. ';
+begin
+  case Doubt of
+    nfdNone: exit('');
+    nfdTexts: Result := csReplacedTextsAdvice + ' ';
+    nfdClosingTag: Result := 'the response holds a closing tag of a file that is left' +
+      ' over or in backticks, ' + csTooEarly + 'In your own words behind a file tag,' +
+      ' name such a tag without its </. ';
+    nfdTextBehindBlock: Result := 'text follows the <runcode> or <final_answer> block, ' +
+      csTooEarly + 'End a response with file tags right behind that block. ';
+    nfdCut: Result := 'the response was cut at the output token limit, ' + csTooEarly +
+      csLongFileAdvice + ' ';
+  end;
+  Result := Result + 'Nothing of the response was written or run. To write a text that' +
+    ' holds </savetofile>, </appendtofile>, </replaceinfile>, </old> or </new>, write' +
+    ' <@/ for the </ of these tags, or another mark when the file has a <@/ of its own,' +
+    ' and put them right with a command' + {$IFDEF UNIX}' such as sed -i ' +
+    // The sed of the BSDs and of macOS takes the suffix of a backup as an argument.
+    {$IFNDEF LINUX}''''' ' + {$ENDIF}'''s|<@/|</|g'' FILE' + {$ENDIF}
+    '. An <old> text cannot hold them: take other lines of the file, or change it with' +
+    ' a command.';
+end;
+
 function InstructionNotes(const FileName, Content: string): string;
 begin
   Result := 'The folder contains a file with notes.' + LineEnding +
@@ -471,7 +527,7 @@ begin
 end;
 
 function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
-  const Programs: string; const Messages: string): string;
+  TimeoutSeconds: integer; const Programs: string; const Messages: string): string;
 begin
   Result := csSystemPromptBody + LineEnding;
   if Programs <> '' then Result := Result + Programs + LineEnding;
@@ -482,6 +538,7 @@ begin
     {$ELSE}
     'The commands run in PowerShell on Windows.' + LineEnding +
     {$ENDIF}
+    'The time limit of each block is ' + IntToStr(TimeoutSeconds) + ' seconds.' + LineEnding +
     'The working directory (current folder) is ' + WorkingDirectory + '.';
   if ExtraInstructions <> '' then
     Result := Result + LineEnding + LineEnding + ExtraInstructions;

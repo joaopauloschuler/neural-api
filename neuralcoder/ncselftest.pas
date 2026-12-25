@@ -33,7 +33,7 @@ implementation
 
 uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
-  ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
   ncmemberstart, nclisten, ncrepl, neuralvolume, neuraldatasets, base64;
@@ -92,6 +92,7 @@ type
     FAnswers: array of string;
     FChunkLength: integer;
     FURL, FHeaders, FBody, FWaits: string;
+    FBodies: TStringArray; // of all requests; FBody is the last one
     FPostCount: integer;
     FHasEndedEarly: boolean; // the backend ended the last transfer
   public
@@ -107,6 +108,7 @@ type
     Streamed, Error: string;
     URL, Headers, Body, Waits: string;
     PostCount, InputTokens, OutputTokens: integer;
+    CachedTokens, CacheWriteTokens: integer;
     HasEndedEarly: boolean;
   end;
 
@@ -150,8 +152,8 @@ type
   private
     FAgentLoop: TNCAgentLoop;
   public
-    function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; override;
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
   end;
 
   // Gives input lines ('^C' is Ctrl-C) and collects what is shown.
@@ -252,7 +254,7 @@ var
 begin
   SetLength(FRequests, Length(FRequests) + 1);
   FRequests[High(FRequests)] := Copy(Messages);
-  if AvoidsReasoning then FSummaryLimit := MaxReplyTokens;
+  if AvoidsReasoning and IsSingleRequest then FSummaryLimit := MaxReplyTokens;
   if (FContextLength > 0) and (CountTokens(Messages) >= FContextLength) then
   begin
     Result.Text := '';
@@ -327,6 +329,8 @@ begin
     'unclosed <runcode> cut at the token limit is not to be run');
   CheckReply('<runcode>echo "</final_answer>', false, nrkCutRunCode,
     'echo "</final_answer>', '<runcode> stopped at the other closing tag');
+  CheckReply('<savetofile filename="a">x</savetofile><runcode>ls</final_answer> x', false,
+    nrkCutRunCode, 'ls</final_answer> x', 'the other closing tag inside the commands');
   CheckReply('<final_answer>Half an ans', true, nrkFinalAnswer, 'Half an ans',
     'unclosed final answer');
   CheckReply('<runcode>ls</runcode><final_answer>ok</final_answer>', false,
@@ -361,6 +365,67 @@ begin
     (ParsedReply.Body = Body), Name);
 end;
 
+procedure CheckUnclear(const Rest: string; IsUnclear: boolean);
+begin
+  Check((ParseReply('<replaceinfile filename="a">' + Rest, false).Files[0].Doubt <>
+    nfdNone) = IsUnclear, 'unclear texts: ' + Rest);
+end;
+
+// Reply has to give Doubt for all its files, and with a doubt no block.
+procedure CheckDoubt(const Reply: string; Doubt: TNCFileDoubt; const Name: string;
+  CutAtTokenLimit: boolean = false);
+var
+  ParsedReply: TNCParsedReply;
+  FileTag: TNCFileTag;
+  IsRight: boolean;
+begin
+  ParsedReply := ParseReply(Reply, CutAtTokenLimit);
+  IsRight := (Length(ParsedReply.Files) > 0) and ((Doubt = nfdNone) or
+    ((ParsedReply.Kind = nrkNoTag) and (ParsedReply.Body = '')));
+  for FileTag in ParsedReply.Files do IsRight := IsRight and (FileTag.Doubt = Doubt);
+  Check(IsRight, 'doubt: ' + Name);
+end;
+
+procedure TestFileDoubts();
+const
+  csSave = '<savetofile filename="a">x</savetofile>';
+  csAppend = '<appendtofile filename="b">y</appendtofile>';
+  csRun = '<runcode>ls</runcode>';
+begin
+  CheckDoubt(csSave + csAppend + csSave + csRun, nfdNone, 'files and a block');
+  CheckDoubt(csSave + csRun + #10'```'#10, nfdNone, 'a Markdown fence behind the block');
+  CheckDoubt(csSave + ' `</savetofile>` ends it.' + csRun, nfdClosingTag,
+    'a closing tag in backticks behind a file');
+  CheckDoubt(csSave + 't</savetofile >' + csRun, nfdClosingTag, 'a closing tag with a blank');
+  CheckDoubt('<savetofile filename="a">x `</savetofile>` y'#10 + csRun, nfdClosingTag,
+    'a file that ends in backticks');
+  CheckDoubt('<replaceinfile filename="a"><old>x</old><new>y `</new></replaceinfile>`' + csRun,
+    nfdClosingTag, 'a replacement that ends in backticks');
+  CheckDoubt('<savetofile filename="a">`x`</savetofile>'#10'```'#10 + csRun, nfdNone,
+    'a backtick at the end of a file');
+  CheckDoubt(csSave + csRun + 't', nfdTextBehindBlock, 'text behind the block');
+  CheckDoubt(csSave + csRun + 'é', nfdTextBehindBlock, 'text that is not ASCII');
+  CheckDoubt(csSave + '<final_answer>ok</final_answer>t', nfdTextBehindBlock,
+    'text behind the answer');
+  CheckDoubt(csSave + 't</SaveToFile>' + csRun, nfdClosingTag, 'a second closing tag');
+  CheckDoubt(csSave + csAppend + 't</savetofile>' + csRun, nfdClosingTag,
+    'a closing tag of the first file');
+  CheckDoubt(csSave + '<runcode>rm a; : </savetofile>' + csRun, nfdClosingTag,
+    'a closing tag in the commands');
+  CheckDoubt(csSave + '<appendtofile filename="b">t</savetofile>' + csRun, nfdClosingTag,
+    'a closing tag in a file without an end');
+  CheckDoubt(csSave + '<appendtofile filename="b">t</savetofile></appendtofile>' + csRun,
+    nfdClosingTag, 'a closing tag in another file');
+  CheckDoubt(csAppend + '<savetofile filename="a">t</replaceinfile></savetofile>' + csRun,
+    nfdNone, 'a closing tag of a kind that did not occur');
+  CheckDoubt('Now: <savetofile>' + csRun + 't', nfdTextBehindBlock,
+    'a file without a filename inside a line');
+  CheckDoubt(csSave + csRun, nfdCut, 'cut right behind the block', true);
+  CheckDoubt(csSave + 'tail', nfdCut, 'cut in the text behind a file', true);
+  CheckDoubt(csSave, nfdNone, 'cut right behind a file', true);
+  CheckDoubt(csSave + '<savetofile filename="b">long', nfdNone, 'cut in the next file', true);
+end;
+
 procedure TestFileTagParser();
 begin
   CheckFiles('<appendtofile filename="b">2'#10'</appendtofile> and' +
@@ -392,17 +457,71 @@ begin
     'file tags without a valid filename');
   CheckFiles('Now:'#10' <savetofile><runcode>rm</runcode>', 'savetofile||' +
     '<runcode>rm</runcode>|cut;', nrkNoTag, '', 'file without a filename is no mention');
+  CheckFiles('<ReplaceInFile startline="3" filename="a>b" endline = ''12''><old>x</old>' +
+    '<new><runcode>rm</runcode></new></replaceinfile><replaceinfile' +
+    ' filename="c"></replaceinfile><runcode>ls</runcode>', 'replaceinfile|a>b|<old>x' +
+    '</old><new><runcode>rm</runcode></new>|closed;replaceinfile|c||closed;', nrkRunCode,
+    'ls', 'attributes of <replaceinfile> in any order');
+  with ParseReply('<replaceinfile startline="3" filename="a" endline="12">', false) do
+    Check((Files[0].StartLine = 3) and (Files[0].EndLine = 12), 'line numbers of a tag');
+  CheckFiles('<replaceinfile filename="a" startline="0"></replaceinfile>' +
+    '<replaceinfile filename="a" startline="x"></replaceinfile>' +
+    '<replaceinfile filename="a" line="1"></replaceinfile>' +
+    '<replaceinfile startline="1"></replaceinfile>' +
+    '<savetofile filename="a" startline="1"></savetofile>', 'replaceinfile|||closed;' +
+    'replaceinfile|||closed;replaceinfile|||closed;replaceinfile|||closed;' +
+    'savetofile|||closed;', nrkNoTag, '', 'wrong attributes of a file tag');
+  // The first tag may have ended at a tag inside its text: nothing behind it counts.
+  CheckFiles('<replaceinfile filename="a"><old>x</old><new>y</replaceinfile>' +
+    '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
+    'replaceinfile|a|<old>x</old><new>y|closed;', nrkNoTag, '', 'no text ends');
+  CheckFiles('<replaceinfile filename="a"><old>x</old><new>y</new></replaceinfile>' +
+    '<savetofile filename="b">z</savetofile></new></replaceinfile><runcode>ls</runcode>',
+    'replaceinfile|a|<old>x</old><new>y</new>|closed;savetofile|b|z|closed;', nrkNoTag, '',
+    'a stray closing tag');
+  CheckUnclear('<old>x</old><new>y</new></replaceinfile> `</new>` is there', true);
+  CheckUnclear('<old>mv <old> <new></old><new>y</new></replaceinfile>', false);
+  CheckUnclear('<old>x</old><new>y</new></replaceinfile>z</new>', true);
+  CheckUnclear('<old><replaceinfile filename="b"><old>x</old><new>y</new></replaceinfile>' +
+    '</old><new>z</new></replaceinfile>', true);
+  CheckUnclear('<old>x</old><new>y</old><new>z</new></replaceinfile>', true);
+end;
+
+procedure CheckReplacedTexts(const Content, Expected, Name: string);
+var
+  OldText, NewText, Found: string;
+begin
+  Found := 'refused';
+  if ReadReplacedTexts(Content, OldText, NewText) then Found := OldText + '|' + NewText;
+  Check(Found = Expected, Name + ': ' + Found);
+end;
+
+procedure TestReplacedTexts();
+begin
+  CheckReplacedTexts('<old>a'#10'</old>'#10' <new>&lt;b>'#10'</new>'#10, 'a'#10'|&lt;b>'#10,
+    'both texts exactly as they are');
+  CheckReplacedTexts('<old>a<new></old><new></new>', 'a<new>|', 'an opening tag is text');
+  CheckReplacedTexts('<old>a</old>b</old><new>c</new>', 'refused', '</old> in the old text');
+  CheckReplacedTexts('<old>a</old><new>b</new>c</new>', 'refused', '</new> in the new text');
+  CheckReplacedTexts('<old>a</old><new>b</new><old>c</old><new>d</new>', 'refused',
+    'two pairs');
+  CheckReplacedTexts('<new>b</new><old>a</old>', 'refused', 'the wrong order');
+  CheckReplacedTexts('<old>a</old><new>b', 'refused', 'no </new>');
+  CheckReplacedTexts('a', 'refused', 'no texts');
 end;
 
 procedure TestStopScanner();
 const
   csFileReply = '<savetofile filename="a>b">x</runcode></final_answer>' +
     '</savetofile>b<appendtofile filename=''c''></runcode></appendtofile>' +
+    '<replaceinfile filename="d>e" startline="3"><old></runcode></old><new>' +
+    '</final_answer></new></replaceinfile>' +
     '<runcode><savetofile filename="d">ls</runcode>';
   csMentionReply = 'With <savetofile> or `<savetofile filename="x">`:' +
     '<runcode>ls</runcode>';
   csNamelessReply = 'Now:'#10'<savetofile><runcode>rm</runcode></savetofile>' +
     '<runcode>ls</runcode>';
+  csQuotedReply = '<savetofile filename="a">x</savetofile> <runcode>rm</runcode>'#10;
 var
   Backend: TNCScriptedBackend;
   Streamed: TNCTextCollector;
@@ -412,7 +531,9 @@ begin
     'a<runcode>ls</runcode>more</final_answer>',
     '<think>a</runcode></think>b</runcode>c', csFileReply + 'more',
     csMentionReply + 'more', '<savetofile filename="a">x</runcode> y',
-    csNamelessReply + 'more']);
+    csNamelessReply + 'more', csFileReply + #10'``` ', csQuotedReply + 'tail',
+    '<savetofile filename="a">x</savetofile></runcode><runcode></final_answer>ls</runcode>é!m',
+    '<savetofile filename="a">x</savetofile></summary>m']);
   Streamed := TNCTextCollector.Create();
   try
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose],
@@ -424,43 +545,370 @@ begin
     Check(Reply.Text = '<think>a</runcode></think>b</runcode>',
       'no stop inside the reasoning');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csFileReply, 'no stop inside the file tags');
+    Check((Reply.Text = csFileReply + 'm') and (Reply.StopReason = nsrStopString),
+      'no stop inside the file tags, then one behind the block');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csMentionReply, 'file tag names do not prevent the stop');
+    Check(Reply.Text = csMentionReply + 'm', 'file tag names do not prevent the stop');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
     Check((Reply.Text = '<savetofile filename="a">x</runcode> y') and
       (Reply.StopReason = nsrEndOfReply), 'no stop inside an unclosed file tag');
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
-    Check(Reply.Text = csNamelessReply, 'no stop inside a file without a filename');
+    Check(Reply.Text = csNamelessReply + 'm', 'no stop inside a file without a filename');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check((Reply.Text = csFileReply + #10'``` ') and (Reply.StopReason = nsrEndOfReply),
+      'the end of the reply is waited for behind a file tag');
+    Streamed.FText := '';
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], @Streamed.Add);
+    Check((Reply.Text = csQuotedReply + 't') and (Streamed.Text = Reply.Text),
+      'the text behind a quoted block is seen');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check(AnsiEndsStr('</final_answer>ls</runcode>é!', Reply.Text),
+      'behind a file tag only the end of the open block stops: ' + Reply.Text);
+    Reply := Backend.Generate(nil, ['</summary>'], nil);
+    Check(AnsiEndsStr('</summary>', Reply.Text), 'another stop string stops at once');
   finally
     Streamed.Free;
     Backend.Free;
   end;
 end;
 
-procedure TestOutputCut();
+// Text as TNCCommandOutput shows it when it arrives in chunks.
+function ShownOutput(const Text: string; MaxBytes, ChunkBytes: integer;
+  Files: TNCOutputFiles = nil; MaxSearchedBytes: integer = csMaxSearchedBytes): string;
 var
-  OutputCut: TNCOutputCut;
-  LineCnt: integer;
+  CommandOutput: TNCCommandOutput;
+  Position: integer;
 begin
-  Check(CutHeadAndTail('0123456789', 10) = '0123456789', 'output at the limit');
-  Check(CutHeadAndTail('0123456789abcdef', 10) = '01234' + LineEnding +
-    '... [6 bytes of output left out here] ...' + LineEnding + 'bcdef',
-    'output cut to head and tail');
-  // Two-byte characters: the cut falls inside one on both sides.
-  Check(CutHeadAndTail('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4) = 'a' + LineEnding +
-    '... [6 bytes of output left out here] ...' + LineEnding + 'bc',
-    'cut keeps UTF-8 characters whole');
-  OutputCut := TNCOutputCut.Create(20);
+  CommandOutput := TNCCommandOutput.Create(MaxBytes, Files);
+  CommandOutput.MaxSearchedBytes := MaxSearchedBytes;
   try
-    for LineCnt := 100 to 999 do OutputCut.Add(IntToStr(LineCnt) + ' ');
-    Check(AnsiStartsStr('100 101 10' + LineEnding, OutputCut.Text()) and
-      AnsiEndsStr(LineEnding + '7 998 999 ', OutputCut.Text()) and
-      (Pos('[3580 bytes', OutputCut.Text()) > 0), 'output cut over many chunks');
+    Position := 1;
+    while Position <= Length(Text) do
+    begin
+      CommandOutput.Add(Copy(Text, Position, ChunkBytes));
+      Inc(Position, ChunkBytes);
+    end;
+    Result := CommandOutput.Text();
   finally
-    OutputCut.Free;
+    CommandOutput.Free;
   end;
 end;
+
+// The output file that Text names, '' for none.
+function NamedOutputFile(const Text: string): string;
+var
+  NotePos, NoteLength: integer;
+begin
+  FindOutputFileNote(Text, 1, NotePos, NoteLength, Result);
+end;
+
+procedure TestOutputCut();
+const
+  csNumbers = '1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'9'#10;
+var
+  Text, Shown: string;
+  LineCnt, ChunkBytes: integer;
+  IsSame: boolean;
+begin
+  Check(CutHeadAndTail('0123456789', 10, 'text') = '0123456789', 'text at the limit');
+  Check(CutHeadAndTail('0123456789abcdef', 10, 'text', '; x') = '01234' + LineEnding +
+    '... [6 bytes of text left out here; x] ...' + LineEnding + 'bcdef',
+    'text cut to head and tail');
+  // Two-byte characters: the cut falls inside one on both sides.
+  Check(CutHeadAndTail('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4, 'text') = 'a' + LineEnding +
+    '... [6 bytes of text left out here] ...' + LineEnding + 'bc',
+    'cut keeps UTF-8 characters whole');
+
+  Check(ShownOutput(csNumbers, 18, 1) = csNumbers, 'output at the limit');
+  // Half of 8 bytes, less an eighth, is 3: '1', and '9' at the end.
+  Check(ShownOutput(csNumbers, 8, 1) = '1'#10'... [lines 2-8 of 9 left out, 14 bytes]' +
+    ' ...' + LineEnding + '9'#10, 'output cut to whole lines: ' +
+    ShownOutput(csNumbers, 8, 1));
+  Check(ShownOutput('a'#$C3#$A9#$C3#$A9#$C3#$A9'bc', 4, 9) = 'a' + LineEnding +
+    '... [a part of line 1 of 1 left out, 6 bytes] ...' + LineEnding + 'bc',
+    'output of one long line');
+  Text := '';
+  for LineCnt := 1 to 900 do
+    Text := Text + 'é' + StringOfChar('x', LineCnt mod 17) + IfThen(LineCnt mod 90 = 0,
+      ' error: é') + #10;
+  IsSame := true;
+  for ChunkBytes := 1 to 50 do
+    IsSame := IsSame and
+      (ShownOutput(Text, 1000, ChunkBytes) = ShownOutput(Text, 1000, MaxInt div 2));
+  Check(IsSame, 'the cut does not depend on the pieces the output arrives in');
+  Check((Pos(#10'180: éxxxxxxxxxx error: é'#10, ShownOutput(Text, 1000, 7)) > 0) and
+    (Pos(#10'[9 of these lines look like failures; the first ', ShownOutput(Text, 1000, 7)) > 0),
+    'failures with their line numbers: ' + ShownOutput(Text, 1000, 7));
+  Shown := ShownOutput(Text, 1000, 100, nil, 5000);
+  Check((Pos(' of these lines look like failures; only searched up to line ', Shown) > 0) and
+    (Pos(' of 900 left out, ', Shown) > 0) and (Pos(#10'810: ', Shown) = 0),
+    'the search ends, the count of lines goes on: ' + Shown);
+  Check(Pos(' ...'#10'[no line that looks like a failure; only searched up to line ',
+    ShownOutput(Text, 1000, 100, nil, 100)) > 0, 'a search that ends before any failure');
+  Check((OutputLimit(0) = 20000) and (OutputLimit(4096) = 4000) and
+    (OutputLimit(32768) = 9830) and (OutputLimit(100000) = 30000) and
+    (OutputLimit(1000000) = 40000), 'output limits');
+end;
+
+procedure TestFailureLines();
+const
+  csFailures: array[0..39] of string = (
+    'Error: /usr/bin/ppcx64 returned an error exitcode', 'Compilation aborted',
+    'There were 3 errors compiling module, stopping', 'Number of failures:  2',
+    'Tests run: 5, Failures: 1, Errors: 0', 'E       assert 1 == 2', 'AssertionError',
+    'npm ERR! code ELIFECYCLE', 'make: *** No rule to make target ''x''.  Stop.',
+    'make[1]: *** [Makefile:3: all] Error 1', 'a.c:(.text+0x5): undefined reference to `f''',
+    'bash: line 1: foo: command not found', 'cat: x: No such file or directory',
+    'Error: x', '2 errors', 'ERROR x', '[error] x',
+    'x.pas(12,5) Fatal: Syntax error', 'TypeError: x is not a function',
+    'java.lang.NullPointerException', 'Caused by: a.b.IOException: x', '--- FAIL: TestX',
+    'test a ... FAILED', 'FAILED tests/a_test.py::test_b', 'not ok 3 - x',
+    '  '#$E2#$9C#$95' x', 'Segmentation fault (core dumped)', './main.go:12:5: undefined: y',
+    'a.c(12): cannot open y', 'thread ''main'' panicked at x', '3 failed, 97 passed',
+    'error[E0308]: mismatched types', 'Traceback (most recent call last):',
+    '0 warnings, 10 errors', '1 error(s)', 'error: 0x80070005', 'error: null pointer',
+    'no warnings, tests failed: 2', 'level=error msg=x', 'Aborted (core dumped)');
+  csOthers: array[0..29] of string = ('Number of failures:    0', '# fail 0',
+    'test result: ok. 3 passed; 0 failed; 0 ignored', '713 passed, 0 failed',
+    '  '#$E2#$9C#$93' shows an error (3 ms)', 'PASS: an error is reported',
+    '', 'ok 3 - an error is reported',
+    'test parse_error ... ok', 'error recovery ... ok', '0 errors, 0 failures',
+    'Failures: 0', '{"error": null, "x": 1}', 'errors=0', '0 error(s)', 'No errors found',
+    'gcc -Werror -c error_handler.c', 'src/error.c', 'errors/a.pas', 'terror mirror',
+    'failover', '=== RUN   TestParseError', '--- PASS: TestParseError (0.00s)',
+    'raise TypeError(x)', 'a.c:12:5: warning: unused y', 'x.pas(12,5) Hint: y',
+    'error-handling', 'http://a.b.c:80:12', '12:30:15: started', 'try { fail(); }');
+var
+  Line: string;
+begin
+  for Line in csFailures do Check(FailurePos(Line) > 0, 'a failure: ' + Line);
+  for Line in csOthers do Check(FailurePos(Line) = 0, 'no failure: ' + Line);
+end;
+
+{$IFDEF UNIX}
+procedure TestOutputFiles();
+const
+  csLimit = 4000;
+var
+  Files: TNCOutputFiles;
+  Text, Shown, FirstFile, FileName, Folder, Moved: string;
+  Info: Stat;
+  LineCnt, FileCnt: integer;
+  IsWhole: boolean;
+begin
+  Files := TNCOutputFiles.Create();
+  try
+    Shown := RunShellCommands('seq -f "ok %g - case" 3000 | sed "1500s/.*/not ok 1500 -' +
+      ' empty input/"', 10, csLimit, '', nil, nil, nil, Files).Output;
+    FirstFile := NamedOutputFile(Shown);
+    Folder := ExtractFilePath(FirstFile);
+    Check((Pos(' ...'#10'[1 of these lines looks like a failure:]'#10'1500: not ok 1500 -' +
+      ' empty input'#10'...'#10, Shown) > 0) and AnsiStartsStr('ok 1 - case'#10, Shown) and
+      AnsiEndsStr(#10'ok 3000 - case'#10, Shown) and (Length(Shown) < csLimit),
+      'one failure in 3000 lines: ' + Shown);
+    Check((Pos(' of 3000 left out, ', Shown) > 0) and
+      (Pos(': grep -n PATTERN, or sed -n ''', Shown) > 0), 'the cut tells how to read on');
+    Check((LineCount(FileText(FirstFile)) = 3000) and
+      (RunShellCommands('grep -n "not ok" ' + FirstFile, 10, csLimit).Output =
+      '1500:not ok 1500 - empty input'#10), 'the file holds the whole output');
+    Check((FpStat(FirstFile, Info) = 0) and (Info.st_mode and &777 = &600) and
+      (FpStat(Folder, Info) = 0) and (Info.st_mode and &777 = &700),
+      'only this user can read the file');
+
+    Shown := RunShellCommands('seq -f "%g error: x" 5000', 10, csLimit, '', nil, nil, nil,
+      Files).Output;
+    Check((Pos('look like failures; the first 20:]'#10, Shown) > 0) and
+      (LineCount(Copy(Shown, Pos('[lines', Shown), Pos(#10'...'#10, Shown) -
+      Pos('[lines', Shown))) = 22) and (Length(Shown) < csLimit + 300),
+      'every line is an error: ' + Shown);
+
+    // NUL, all bytes in turn and errors between them.
+    Text := '';
+    for LineCnt := 1 to 20000 do Text := Text + Chr(LineCnt mod 256);
+    Text := Text + #10#0'error: hidden'#10#27'[31merror:'#27'[0m '#$FF' shown'#13#10 + Text;
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check(FileText(NamedOutputFile(Shown)) = Text, 'the file holds the bytes of the output');
+    Check((Pos(': error: '#$FF' shown'#10, Shown) > 0) and (Pos('hidden', Shown) = 0),
+      'a binary line is no failure');
+
+    // Two of the three files so far are above the smaller limit.
+    Files.MaxFolderBytes := Length(Text) + 1;
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((Files.FileCount() = 1) and not FileExists(FirstFile) and
+      FileExists(NamedOutputFile(Shown)), 'the size of all files has a limit');
+    Files.MaxFolderBytes := csMaxOutputFolderBytes;
+    FirstFile := NamedOutputFile(Shown);
+    for FileCnt := 2 to csMaxOutputFiles do
+    begin
+      Files.StartFile();
+      Files.WriteText('x');
+      Files.EndFile(IsWhole);
+    end;
+    Check((Files.FileCount() = csMaxOutputFiles) and FileExists(FirstFile),
+      'as many files as allowed');
+    Files.StartFile();
+    Files.WriteText('y');
+    FileName := Files.EndFile(IsWhole);
+    Check((Files.FileCount() = csMaxOutputFiles div 2) and not FileExists(FirstFile) and
+      (FileText(FileName) = 'y') and IsWhole, 'the oldest files go');
+    Files.MaxFileBytes := 1 shl 20;
+    Shown := ShownOutput(StringOfChar('z', 3000000), csLimit, 65536, Files);
+    Check((Length(FileText(NamedOutputFile(Shown))) = 1 shl 20) and
+      (Pos(' (its first 1 MB)] ...', Shown) > 0), 'a file has a largest size: ' +
+      Copy(Shown, 1700, 300));
+
+    DeleteFolder(Folder);
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((Files.FileCount() = 1) and (FileText(NamedOutputFile(Shown)) = Text) and
+      (ExtractFilePath(NamedOutputFile(Shown)) = Folder) and
+      (NamedOutputFile(Shown) <> FileName) and not HasOutputFile(FileName),
+      'a new folder for one that was deleted, and no file name twice');
+
+    // A command prepares the place of the next file.
+    FileName := NamedOutputFile(Shown);
+    Moved := ExcludeTrailingPathDelimiter(Folder) + '.moved';
+    Shown := IntToStr(StrToInt(ChangeFileExt(ExtractFileName(FileName), '')) + 1);
+    FpSymlink(PChar(Moved), PChar(Folder + Shown + '.txt'));
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((NamedOutputFile(Shown) = '') and (Pos(' left out, ', Shown) > 0) and
+      not FileExists(Moved), 'no write through a link in the place of the file');
+
+    // The folder becomes a link to another one.
+    Check(FpRename(ExcludeTrailingPathDelimiter(Folder), Moved) = 0, 'the folder moves');
+    FpSymlink(PChar(Moved), PChar(ExcludeTrailingPathDelimiter(Folder)));
+    Shown := ShownOutput(Text, csLimit, 999, Files);
+    Check((NamedOutputFile(Shown) = '') and not HasOutputFile(FileName),
+      'no file behind a link in the place of the folder');
+  finally
+    Files.Free;
+  end;
+  Check(FileExists(Moved + PathDelim + ExtractFileName(FileName)),
+    'nothing behind the link is deleted');
+  FpUnlink(ExcludeTrailingPathDelimiter(Folder));
+  DeleteFolder(Moved + PathDelim);
+
+  Files := TNCOutputFiles.Create();
+  Shown := ShownOutput(Text, csLimit, 999, Files);
+  Folder := ExtractFilePath(NamedOutputFile(Shown));
+  Check(DirectoryExists(Folder), 'a folder for the next owner');
+  // What stands in the output of a command is no name of a file of this program.
+  FileName := '... [lines 2-8 of 9 left out, 14 bytes; whole output in /tmp/ncoutput1/1.txt] ...';
+  Check((NamedOutputFile(FileName) = '') and (NamedOutputFile(FileName + Shown) =
+    NamedOutputFile(Shown)) and (NamedOutputFile(StringReplace(Shown, '/1.txt', '/2.txt',
+    [])) = ''), 'text that looks like the note of a cut');
+  Files.Free;
+  Check(not DirectoryExists(Folder), 'the folder is removed with its owner');
+end;
+
+// A child process with an output file that ends by Signal, or by Halt for 0.
+procedure TestOutputFilesAtExit(const Folder: string);
+var
+  Files: TNCOutputFiles;
+  Child: TPid;
+  Status: cint;
+  Signal: cint;
+  OutputFile: string;
+begin
+  for Signal in [0, SIGINT, SIGTERM, SIGHUP] do
+  begin
+    Flush(Output);
+    Child := FpFork();
+    if Child = 0 then
+    begin
+      Files := TNCOutputFiles.Create();
+      OutputFile := NamedOutputFile(RunShellCommands('seq 5000', 10, 4000, '', nil, nil, nil,
+        Files).Output);
+      if FileExists(OutputFile) then
+        WriteTextFile(Folder + IntToStr(Signal), OutputFile, {IsAppend=}false);
+      if Signal = 0 then Halt(0);
+      FpKill(FpGetPid(), Signal);
+      Sleep(5000);
+      FpExit(1);
+    end;
+    Status := 0;
+    FpWaitPid(Child, Status, 0);
+    OutputFile := FileText(Folder + IntToStr(Signal));
+    Check((OutputFile <> '(no file)') and not DirectoryExists(ExtractFileDir(OutputFile)) and
+      ((Signal = 0) or (WIfSignaled(Status) and (WTermSig(Status) = Signal))),
+      Format('the end by signal %d removes the files', [Signal]));
+  end;
+end;
+
+// What the conversation says about files that are gone.
+procedure TestRemovedOutputs();
+const
+  csSequence = '<runcode>seq 9000</runcode>';
+var
+  Session: TNCScriptedSession;
+  Conversation: TNCConversation;
+  Requests: array of TNCMessages;
+  FileName, Before: string;
+  IsWhole: boolean;
+  FileCnt, StepCount: integer;
+begin
+  Session := TNCScriptedSession.Create([csSequence, '<final_answer>a</final_answer>',
+    '<final_answer>b</final_answer>']);
+  try
+    Session.Take('first');
+    FileName := NamedOutputFile(Session.Content(3));
+    Check(FileExists(FileName), 'a cut output names its file');
+
+    Conversation := Session.FLoop.Conversation();
+    ShortenSteps(Conversation, 2, High(Int64), 1);
+    Check((NamedOutputFile(Conversation.Messages[3].Content) = FileName) and
+      (Length(Conversation.Messages[3].Content) < 700), 'a shortened step names its file');
+    Check(Pos(FileName, OldStepsText(Session.FLoop.Conversation(), 2, StepCount)) = 0,
+      'a summary does not learn the file');
+
+    Session.FLoop.MaxSteps := 1;
+    Session.Take('!!seq 9000');
+    for FileCnt := 1 to csMaxOutputFiles do
+    begin
+      Session.FLoop.OutputFiles.StartFile();
+      Session.FLoop.OutputFiles.EndFile(IsWhole);
+    end;
+    Check(not FileExists(FileName), 'the file is one of the oldest');
+    Session.Take('second');
+    Requests := TNCScriptedBackend(Session.FBackend).FRequests;
+    Before := Requests[High(Requests)][3].Content;
+    Check((NamedOutputFile(Before) = '') and
+      (Pos('; the file of the whole output is removed] ...', Before) > 0),
+      'no request names a removed file');
+    Check(NamedOutputFile(Requests[High(Requests)][5].Content) = '',
+      'also not in a task');
+
+    // A task that joined a message with such a note leaves it as it was.
+    Conversation := Session.FLoop.Conversation();
+    SetLength(Conversation.Messages, 4);
+    SetLength(Conversation.Steps, 3);
+    Conversation.Messages[3].Content := 'x; whole output in ' + FileName + '] ...';
+    Conversation.Steps[2].MessageCount := 4;
+    Conversation.Steps[2].LastLength := Length(Conversation.Messages[3].Content);
+    Conversation.Messages[3].Content := Conversation.Messages[3].Content + #10#10'joined';
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}true);
+    Check(Pos(FileName, Conversation.Messages[3].Content) = 0, 'a note before a task');
+    Check(Copy(Conversation.Messages[3].Content, Conversation.Steps[2].LastLength + 1,
+      MaxInt) = #10#10'joined', 'the steps move with the text');
+
+    Session.Take('!!seq 9000');
+    Conversation := Session.FLoop.Conversation();
+    Conversation.PendingReport := ShownOutput(StringOfChar('x', 5000), 4000, 999,
+      Session.FLoop.OutputFiles);
+    FileName := NamedOutputFile(Conversation.PendingReport);
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}true);
+    Check(FileExists(FileName) and (NamedOutputFile(Conversation.PendingReport) = FileName),
+      'a file that exists stays named');
+    ForgetOutputFiles(Conversation, {OnlyRemoved=}false);
+    Check(Pos(FileName, Conversation.PendingReport) = 0, 'a saved session names no file');
+    Session.Take('/clear');
+    Check(Session.FLoop.OutputFiles.FileCount() = 0, '/clear removes the files');
+    Session.Take('!seq 9000');
+    Check(Session.FLoop.OutputFiles.FileCount() = 0, '!cmd keeps no file');
+  finally
+    Session.Free;
+  end;
+end;
+{$ENDIF}
 
 {$IFDEF UNIX}
 type
@@ -918,6 +1366,113 @@ begin
   AgentLoop.Free;
 end;
 
+{$IFDEF UNIX}
+procedure TestPipeNote();
+const
+  csWithPipe: array[0..10] of string = ('make | tail', 'make 2>&1|tail -n 3; echo a',
+    'make |& tail', 'echo "a\"" | cat', 'echo \" | cat', 'a || b | c',
+    '# it''s a build'#10'make | tail', 'echo $# | cat',
+    'cat <<END | sh'#10'a'#10'END', 'cat > f <<-"END" # it'#10'don''t'#10#9'END'#10'a | b',
+    'echo $((1 << 2))'#10'a <<<b | c');
+  csWithoutPipe: array[0..12] of string = ('', 'make || echo failed', 'grep ''a|b'' f',
+    'grep "a\"|b" f', 'echo a\|b', 'echo a >| f', 'make # | tail', '"a | b', 'a \',
+    'cat > f << ''END'''#10'a | b'#10'END'#10'echo a', 'cat <<\END'#10'a | b'#10'END',
+    'set -o pipefail; make | tail', 'make | tail; exit ${PIPESTATUS[0]}');
+var
+  Commands: string;
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+begin
+  for Commands in csWithPipe do
+    Check(PipesOutput(Commands), 'pipe in: ' + Commands);
+  for Commands in csWithoutPipe do
+    Check(not PipesOutput(Commands), 'no pipe in: ' + Commands);
+  AgentLoop := RunScriptedTurn(['<runcode>(echo a; exit 2) | cat</runcode>',
+    '<runcode>echo a | grep b</runcode>', '<runcode>echo a; exit 2</runcode>',
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((AgentLoop.Messages[3].Content = 'Execution logs:'#10'a'#10'Exit code: 0'#10 +
+    csPipeNote) and AnsiEndsStr('Exit code: 1', AgentLoop.Messages[5].Content) and
+    AnsiEndsStr('Exit code: 2', AgentLoop.Messages[7].Content),
+    'the report of a pipe says whose exit code it is: ' + AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+end;
+{$ENDIF}
+
+// The confirmation that an answer without its tag was the answer.
+procedure TestPreviousAnswer();
+const
+  csStep = '<runcode>echo "' + csPreviousAnswerTag + '"</runcode>';
+  csOffer = csNoTagReminder + csPreviousAnswerReminder;
+  csText = 'Use `<runcode>` and'#10'a < b.';
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+
+  procedure Run(const Replies: array of string);
+  begin
+    AgentLoop := RunScriptedTurn(Replies, true, TurnResult, Printed);
+  end;
+
+begin
+  Run([csStep, '<think>a</think>'#10 + csText + #10,
+    '<think>b</think>'#10 + csPreviousAnswerTag + #10]);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = csText) and
+    (AgentLoop.TurnSteps = 3), 'the previous reply becomes the answer: ' +
+    AgentLoop.FinalAnswer);
+  Check((Length(AgentLoop.Messages) = 5) and (AgentLoop.StepCount() = 3) and
+    (AgentLoop.Messages[4].Content = '<think>a</think>' + csFinalAnswerOpen + csText +
+    csFinalAnswerClose), 'the conversation keeps it as a tagged answer');
+  AgentLoop.Free;
+
+  // On the last step, inside of <final_answer>.
+  Run([csStep, 'I will look.', csText, 'Yes.' + csFinalAnswerOpen +
+    '<previous_reply_is_final_answer />' + csFinalAnswerClose]);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = csText) and
+    (AgentLoop.TurnSteps = 4), 'a confirmation inside of <final_answer>: ' +
+    AgentLoop.FinalAnswer);
+  AgentLoop.Free;
+  Run([csStep, 'Yes. ' + csPreviousAnswerTag, csFinalAnswerOpen +
+    csPreviousAnswerTag + csFinalAnswerClose, csFinalAnswerOpen + 'ok']);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = 'ok') and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'without an offer it is no answer inside of <final_answer> either');
+  AgentLoop.Free;
+  Check(Pos('I finished working', csOffer) = 0, 'no example answer in the reminder');
+
+  // The output of the commands holds the confirmation, and nothing was offered.
+  Run([csStep, csPreviousAnswerTag, csPreviousAnswerTag, csText]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = '') and
+    (AgentLoop.Messages[5].Content = csNoTagReminder) and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'a confirmation that was not offered is a reply without a tag');
+  AgentLoop.Free;
+
+  Run([csStep, csText, 'Yes. ' + csPreviousAnswerTag, csPreviousAnswerTag]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = '') and
+    (AgentLoop.Messages[7].Content = csNoTagReminder),
+    'a confirmation beside other text does not count');
+  AgentLoop.Free;
+
+  Run([csStep, csText, csStep, csPreviousAnswerTag]);
+  Check((TurnResult = ntrStepLimit) and (AgentLoop.FinalAnswer = ''),
+    'the offer ends with the next reply');
+  AgentLoop.Free;
+
+  Run([csStep, csText, '<final_answer>other</final_answer>']);
+  Check((TurnResult = ntrAnswered) and (AgentLoop.FinalAnswer = 'other'),
+    'a tagged answer after the offer');
+  AgentLoop.Free;
+
+  Run(['I will look.', csStep, 'a<runcode></runcode>', '<think>still open']);
+  Check((AgentLoop.Messages[3].Content = csNoTagReminder) and
+    (AgentLoop.Messages[7].Content = csNoTagReminder) and
+    (AgentLoop.Messages[9].Content = csNoTagReminder),
+    'no offer before a step, for an empty tag or for open reasoning');
+  AgentLoop.Free;
+end;
+
 // Replies that name a program as if it were a tag.
 procedure TestProgramAsTag();
 const
@@ -1023,7 +1578,7 @@ end;
 { TNCStoppingApproval }
 
 function TNCStoppingApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
   FAgentLoop.RequestStop();
   Result := true;
@@ -1237,14 +1792,14 @@ begin
   Check((FileText(Folder + 'b.txt') = 'b') and (FileText(Folder + 'c.txt') = ''),
     'append creates the file; empty file');
   Check((TurnResult = ntrAnswered) and (Length(AgentLoop.Messages) = 7) and
-    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'new/a.txt'' with 2' +
-    ' bytes.' + LineEnding + 'Appended to ''' + Folder + 'new/a.txt''. Total' +
-    ' size: 4 bytes.' + LineEnding + 'Execution logs:' + LineEnding + 'ran' +
+    (AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'new/a.txt'' (1 line).' +
+    LineEnding + 'Appended to ''' + Folder + 'new/a.txt'': it had 1 line and has 2' +
+    ' now.' + LineEnding + 'Execution logs:' + LineEnding + 'ran' +
     LineEnding + 'Exit code: 0'), 'outcomes and command output in one message');
-  Check(AgentLoop.Messages[5].Content = 'Appended to ''' + Folder +
-    'b.txt''. Total size: 1 bytes.', 'file tags only: outcomes, no reminder');
+  Check(AgentLoop.Messages[5].Content = 'Created ''' + Folder +
+    'b.txt'' (1 line).', 'file tags only: outcomes, no reminder');
   Check((Pos('Auto-approved: savetofile', Printed) > 0) and
-    (Pos('Saved ''' + Folder + 'c.txt'' with 0 bytes.', Printed) > 0),
+    (Pos('Created ''' + Folder + 'c.txt'' (0 lines).', Printed) > 0),
     'writes are announced');
   AgentLoop.Free;
 
@@ -1283,14 +1838,36 @@ begin
     '<runcode>echo ran</runcode>', '<final_answer>ok</final_answer>'], false,
     TurnResult, Printed, nsrEndOfReply, 'yn', 'next');
   Check((FileText(Folder + 'h.txt') = 'é'#13#10) and
-    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'h.txt'' with 4 bytes.' +
+    (AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'h.txt'' (1 line).' +
     LineEnding + LineEnding + 'next'), 'outcome of a write before a rejection');
   AgentLoop.Free;
   AgentLoop := RunScriptedTurn([SaveTag('i.txt', 'i') +
     '<final_answer>ok</final_answer>'], true, TurnResult, Printed,
     nsrEndOfReply, '', 'next');
-  Check(AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'i.txt'' with 1' +
-    ' bytes.' + LineEnding + LineEnding + 'next', 'outcome of a write before the answer');
+  Check(AgentLoop.Messages[3].Content = 'Created ''' + Folder + 'i.txt'' (1' +
+    ' line).' + LineEnding + LineEnding + 'next', 'outcome of a write before the answer');
+  AgentLoop.Free;
+
+  // a.txt has three lines. The appended text goes on with the open last line.
+  AgentLoop := RunScriptedTurn([SaveTag('new/a.txt', '1'#10'2') +
+    AppendTag('new/a.txt', '2'#10'3'#10'4'), SaveTag('nul.txt', #0#10) +
+    AppendTag('nul.txt', 'a'), SaveTag('nul.txt', 'a'),
+    '<final_answer>ok</final_answer>'], false, TurnResult, Printed, nsrEndOfReply,
+    'yyyyy');
+  Check(AgentLoop.Messages[3].Content = 'Replaced ''' + Folder + 'new/a.txt'': it had' +
+    ' 3 lines and has 2 now.' + LineEnding + 'Appended to ''' + Folder +
+    'new/a.txt'': it had 2 lines and has 4 now.', 'line counts of a replaced file: ' +
+    AgentLoop.Messages[3].Content);
+  Check((LineCount(FileText(Folder + 'new/a.txt')) = 4) and
+    (Pos('new/a.txt' + LineEnding + 'Replaces the file: it has 3 lines and will have 2' +
+    LineEnding, Printed) > 0) and (Pos('new/a.txt' + LineEnding +
+    'Appends to the file: it has 2 lines and will have 4' + LineEnding, Printed) > 0) and
+    (Pos('nul.txt' + LineEnding + 'Creates the file (1 line)' + LineEnding,
+    Printed) > 0), 'the approval shows the line counts');
+  Check((AgentLoop.Messages[5].Content = 'Created ''' + Folder + 'nul.txt'' (1 line).' +
+    LineEnding + 'Appended to ''' + Folder + 'nul.txt'' (1 line).') and
+    (AgentLoop.Messages[7].Content = 'Replaced ''' + Folder + 'nul.txt'' (1 line).'),
+    'a file that is not text has no old line count');
   AgentLoop.Free;
 
   AgentLoop := RunScriptedTurn([SaveTag('new', 'x'), AppendTag('new', 'x'),
@@ -1308,7 +1885,7 @@ begin
   Check((TurnResult = ntrAnswered) and (FileText(Folder + 'ran') = '(no file)') and
     (Pos('RUNCODE', Printed) = 0), 'commands with a NUL byte neither ask nor run');
   Check((Pos(CommandsProblem(#0), Printed) > 0) and (AgentLoop.Messages[3].Content =
-    'Saved ''' + Folder + 'nul.bin'' with 4 bytes.' + LineEnding +
+    'Created ''' + Folder + 'nul.bin'' (1 line).' + LineEnding +
     'Execution logs:' + LineEnding + CommandsProblem(#0) + LineEnding +
     'Exit code: 127'), 'the user and the model learn why: ' +
     AgentLoop.Messages[3].Content);
@@ -1325,6 +1902,331 @@ begin
     'write target behind a symbolic link');
   Check(ResolveWriteTarget(Folder + 'loop', '/') = Folder + 'loop', 'link to itself');
   {$ENDIF}
+end;
+
+function LongConversation(ReplyCount: integer; TaskPos: integer = 0;
+  IsNewMessage: boolean = false): TNCConversation; forward;
+
+procedure TestReplaceInFile(const Folder: string);
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed, Report: string;
+
+  function ReplaceTag(const OldText, NewText: string; const Attributes: string = '';
+    const Name: string = 'a.txt'): string;
+  begin
+    Result := '<replaceinfile filename="' + Folder + Name + '"' + Attributes + '><old>' +
+      OldText + '</old><new>' + NewText + '</new></replaceinfile>';
+  end;
+
+  // Runs Reply on a.txt with Content; '' for Keys approves everything.
+  procedure Run(const Content, Reply: string; const Keys: string = '');
+  begin
+    WriteTextFile(Folder + 'a.txt', Content, false);
+    AgentLoop := RunScriptedTurn([Reply, '<final_answer>ok</final_answer>'], Keys = '',
+      TurnResult, Printed, nsrEndOfReply, Keys);
+    Report := '';
+    if Length(AgentLoop.Messages) > 3 then
+      Report := StringReplace(AgentLoop.Messages[3].Content, Folder, '', [rfReplaceAll]);
+    AgentLoop.Free;
+  end;
+
+  procedure CheckChange(const Content, Reply, Expected, ExpectedReport: string);
+  begin
+    Run(Content, Reply);
+    Check((FileText(Folder + 'a.txt') = Expected) and (Report = ExpectedReport),
+      'change: ' + ExpectedReport + ': ' + Report);
+  end;
+
+  procedure CheckRefusal(const Content, Reply, Reason: string);
+  begin
+    Run(Content, Reply + '<runcode>echo ran</runcode>');
+    Check((FileText(Folder + 'a.txt') = Content) and
+      (Pos('Could not write file ''', Report) = 1) and (Pos(Reason, Report) > 0) and
+      AnsiEndsStr(csWriteFailedMessage, Report) and (Pos('Execution logs', Printed) = 0),
+      'refusal: ' + Reason + ': ' + Report);
+  end;
+
+begin
+  CheckChange('1'#10'a "$x"'#10'b'#10'4'#10, ReplaceTag('a "$x"'#10'b'#10, '&lt;'#10#10'c'#10),
+    '1'#10'&lt;'#10#10'c'#10'4'#10,
+    'Replaced lines 2-3 of ''a.txt'' with 3 lines: it had 4 lines and has 5 now.');
+  CheckChange('a'#10'b'#10'c', ReplaceTag('b'#10, ''), 'a'#10'c',
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'x = 1;'#10, ReplaceTag(' = 1', ''), 'a'#10'x;'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, #10'x'#10), 'a'#10'x'#10'c'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('a'#13#10'b'#13#10'c'#13#10, ReplaceTag('a'#10'b'#10, 'x'#10'y'#10'z'#10),
+    'x'#13#10'y'#13#10'z'#13#10'c'#13#10,
+    'Replaced lines 1-2 of ''a.txt'' with 3 lines: it had 3 lines and has 4 now.');
+  CheckChange('end;'#10'b'#10'end;'#10, ReplaceTag('end;', 'x', ' startline="3"'),
+    'end;'#10'b'#10'x'#10,
+    'Replaced line 3 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('end;'#10'b'#10'end;'#10, ReplaceTag('end;', 'x', ' endline="2"'),
+    'x'#10'b'#10'end;'#10,
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+
+  // Tags on lines of their own, in one text or both.
+  CheckChange('a'#10'b'#10, ReplaceTag(#10'a'#10, #10'x'#10'y'#10), 'x'#10'y'#10'b'#10,
+    'Replaced line 1 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, ''), 'a'#10'c'#10,
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, #10), 'a'#10'c'#10,
+    'Deleted line 2 of ''a.txt'': it had 3 lines and has 2 now.');
+  CheckChange('a'#10'b'#10'c'#10, ReplaceTag(#10'b'#10, 'x'), 'a'#10'x'#10'c'#10,
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 3 lines and has 3 now.');
+  CheckChange('a'#10'  b;'#10, ReplaceTag('b;', #10'b;'#10'  c;'#10), 'a'#10'  b;'#10'  c;'#10,
+    'Replaced line 2 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#10#10'b'#10, ReplaceTag(#10#10'b'#10, #10'b'#10, ' startline="2"'),
+    'a'#10'b'#10,
+    'Replaced lines 2-3 of ''a.txt'' with 1 line: it had 3 lines and has 2 now.');
+  CheckChange(#$EF#$BB#$BF'a'#13#10'b', ReplaceTag(#13#10'a'#13#10, #13#10'x'#13#10),
+    #$EF#$BB#$BF'x'#13#10'b',
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.');
+  // The last line without a line break.
+  CheckChange('a'#10'b', ReplaceTag('b'#10, 'x'#10'y'#10), 'a'#10'x'#10'y',
+    'Replaced line 2 of ''a.txt'' with 2 lines: it had 2 lines and has 3 now.');
+  CheckChange('a'#13#10'b', ReplaceTag(#10'b'#10, ''), 'a',
+    'Deleted line 2 of ''a.txt'': it had 2 lines and has 1 now.');
+  CheckRefusal('a'#10'b'#10'a', ReplaceTag(#10'a'#10, #10'x'#10), 'occurs 2 times, at' +
+    ' lines 1, 3');
+  CheckRefusal('a'#10'  b'#10, ReplaceTag(#10'b'#10, #10'x'#10), 'occurs 0 times; the file' +
+    ' is unchanged. It occurs at line 2, but not from the start of the line');
+
+  // Both line numbers count from before the first tag.
+  CheckChange('a'#10'e'#10'b'#10'e'#10, ReplaceTag('a'#10, 'a'#10'a'#10'a'#10) +
+    ReplaceTag('e', 'x', ' startline="2"') + ReplaceTag('e', 'y',
+    ' startline="4" endline="4"'), 'a'#10'a'#10'a'#10'x'#10'b'#10'y'#10,
+    'Replaced line 1 of ''a.txt'' with 3 lines: it had 4 lines and has 6 now.'#10 +
+    'Replaced line 4 of ''a.txt'' with 1 line: it had 6 lines and has 6 now.'#10 +
+    'Replaced line 6 of ''a.txt'' with 1 line: it had 6 lines and has 6 now.');
+  Run('a'#10'b'#10'c'#10, ReplaceTag('a'#10, '') + ReplaceTag('c', 'x', ' startline="2"'));
+  Check(Pos('the old text starts at line 2, not at startline 1; the file is unchanged.' +
+    ' The changes before it in this response moved line 2 to line 1', Report) > 0,
+    'a wrong line behind a change: ' + Report);
+
+  CheckRefusal('a'#10'b'#10'a'#10, ReplaceTag('a', 'x'), 'the old text occurs 2 times,' +
+    ' at lines 1, 3; the file is unchanged. Give a longer old text, or add startline="N"');
+  CheckRefusal('aa'#10, ReplaceTag('a', 'x', ' startline="1"'), 'occurs 2 times');
+  CheckRefusal('a'#10#9'b'#10, ReplaceTag('a'#10'  b', 'x'), 'occurs 0 times; the file is' +
+    ' unchanged. Only blanks differ: line 2 of the file is ''\tb'', line 2 of the old' +
+    ' text is ''  b''');
+  CheckRefusal('a'#10'b'#10, ReplaceTag('b', 'x', ' startline="1"'),
+    'the old text starts at line 2, not at startline 1; the file is unchanged');
+  CheckRefusal('a'#10'b'#10'c'#10, ReplaceTag('a'#10'b', 'x', ' startline="1" endline="1"'),
+    'the old text at line 1 ends at line 2, behind endline 1');
+  CheckRefusal('a'#10, ReplaceTag('', 'x'), 'the old text is empty');
+  CheckRefusal('a'#10, ReplaceTag('a', 'a'), 'are the same');
+  CheckRefusal('a'#10'b'#10, ReplaceTag('a'#10, 'x'), 'would join two lines');
+  CheckRefusal('a'#10'x b'#10'c'#10, ReplaceTag('b'#10, ''), 'inside line 2');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x</new>'), 'once each and nothing else');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x</replaceinfile>'), 'once each and nothing else');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', ' startline="one"'), 'startline="N"');
+  CheckRefusal('a'#10, '<replaceinfile filename="' + Folder + 'a.txt"><old>a</old>',
+    csLongReplacementAdvice);
+  CheckRefusal('a'#0#10, ReplaceTag('a', 'x'), 'the file is not text');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x'#0), 'the new text holds a NUL byte');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', 'none.txt'), 'there is no file');
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', 'a.txt'#0'b'), 'Could not write');
+  {$IFDEF UNIX}
+  CheckRefusal('a'#10, ReplaceTag('a', 'x', '', '../' + ExtractFileName(
+    ExcludeTrailingPathDelimiter(Folder))), 'is not a regular file');
+  FpSymlink('a.txt', PChar(Folder + 'link'));
+  FpChmod(Folder + 'a.txt', &751);
+  CheckChange('a'#10, ReplaceTag('a', 'x', '', 'link'), 'x'#10,
+    'Replaced line 1 of ''link'' with 1 line: it had 1 line and has 1 now.');
+  Check(FpReadLink(Folder + 'link') = 'a.txt', 'a symbolic link stays one');
+  FpLink(Folder + 'a.txt', PChar(Folder + 'hard'));
+  Run('long'#10'text'#10, ReplaceTag('long'#10, ''));
+  Check((FileText(Folder + 'hard') = 'text'#10) and (FileText(Folder + 'a.txt') = 'text'#10),
+    'a hard link stays one: ' + Report);
+  SysUtils.DeleteFile(Folder + 'hard');
+  {$ENDIF}
+
+  // In the order of the reply, but behind <savetofile>.
+  CheckChange('a'#10, ReplaceTag('a', 'b') + '<appendtofile filename="' + Folder +
+    'a.txt">a'#10'</appendtofile>' + ReplaceTag('a', 'c') + ReplaceTag('d', 'e', '',
+    'b.txt') + '<savetofile filename="' + Folder + 'b.txt">d</savetofile>' +
+    '<runcode>cat "' + Folder + 'b.txt"</runcode>', 'b'#10'c'#10,
+    'Created ''b.txt'' (1 line).'#10 +
+    'Replaced line 1 of ''a.txt'' with 1 line: it had 1 line and has 1 now.'#10 +
+    'Appended to ''a.txt'': it had 1 line and has 2 now.'#10 +
+    'Replaced line 2 of ''a.txt'' with 1 line: it had 2 lines and has 2 now.'#10 +
+    'Replaced line 1 of ''b.txt'' with 1 line: it had 1 line and has 1 now.'#10 +
+    'Execution logs:'#10'e'#10'Exit code: 0');
+  Run('a'#10'b'#10, ReplaceTag('a', 'x') + ReplaceTag('a', 'y') + ReplaceTag('b', 'z') +
+    '<final_answer>early</final_answer>');
+  Check((FileText(Folder + 'a.txt') = 'x'#10'b'#10) and (Pos('Replaced line 1', Report) = 1)
+    and (Pos(#10'Could not write file ''a.txt'' from <replaceinfile>: the old text' +
+    ' occurs 0 times', Report) > 0) and
+    (Pos(#10'Not attempted: <replaceinfile> ''a.txt''.'#10, Report) > 0),
+    'nothing runs after a failed replacement: ' + Report);
+
+  Run('1'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10, ReplaceTag('3'#10'4'#10'5'#10,
+    '3'#10'x'#27#10'y'#10'5'#10), 'y');
+  Check((Pos('Approval required: REPLACEINFILE', Printed) > 0) and
+    (Pos(LineEnding + ' 2'#10' 3'#10'-4'#10'+x\x1b'#10'+y'#10' 5'#10' 6' + LineEnding +
+    'Note: the whole content holds 1 real', Printed) > 0) and (Pos('Write target: ' +
+    Folder + 'a.txt' + LineEnding + 'Replaces lines 3-5 with 4 lines: the file has 7' +
+    ' lines and will have 8' + LineEnding, Printed) > 0), 'approval of a change: ' + Printed);
+  Run('a'#13#10'b', ReplaceTag('b', 'c'#10), 'n');
+  Check((FileText(Folder + 'a.txt') = 'a'#13#10'b') and (TurnResult = ntrNotApproved) and
+    (Pos(LineEnding + ' a'#10'-b'#10'\ no line break at the end of the file'#10'+c' +
+    LineEnding, Printed) > 0) and (Pos('will have 2, with CRLF line breaks', Printed) > 0),
+    'a rejected change of a file with CRLF: ' + Printed);
+  Run('a b'#10, ReplaceTag('a b', 'a'#$C2#$A0'b'), 'n');
+  Check((Pos('-a b'#10'+a\xa0b'#10'\ only blanks or hidden characters differ, first' +
+    ' ''a b'' and ''a\xa0b''', Printed) > 0), 'blanks that look alike: ' + Printed);
+  Run(#9'a'#10, ReplaceTag(#9'a', '  a'), 'n');
+  Check(Pos('differ, first ''\ta'' and ''  a''', Printed) > 0, 'a tab and spaces: ' + Printed);
+  Run('a'#10, ReplaceTag('a'#10, DupeString('b'#10, 50)), 'fy');
+  Check((Pos('+b' + LineEnding + '... (hidden: 32 characters, 11 more lines, press ''f''',
+    Printed) > 0) and (Pos('Replaces line 1 with 50 lines:', Printed) > 0),
+    'a long change is cut after 40 lines: ' + Printed);
+end;
+
+// Writes Content into FileName, then approves.
+type
+  TNCChangingApproval = class(TNCApproval)
+  private
+    FFileName, FContent: string;
+  public
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
+  end;
+
+function TNCChangingApproval.Approved(const TagType, Content: string;
+  const WriteTarget, Change: string): boolean;
+begin
+  WriteTextFile(FFileName, FContent, false);
+  Result := true;
+end;
+
+// Text that a file quotes neither runs nor cuts the file.
+procedure TestQuotedTags(const Folder: string);
+const
+  csQuoted = #10'<runcode>echo ran >ran</runcode>'#10'tail'#10;
+var
+  Kind: TNCFileTagKind;
+  AutoApprove: boolean;
+  Shape, Opening, TextStart, TextEnd, Closing, Reply, Report, Printed, FileName,
+    ShownName: string;
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+begin
+  for Kind := Low(TNCFileTagKind) to High(TNCFileTagKind) do
+  begin
+    FileName := Folder + csTagNames[Kind];
+    Opening := '<' + csTagNames[Kind] + ' filename="' + FileName + '">';
+    TextStart := '';
+    TextEnd := '';
+    if Kind = ntkReplaceInFile then
+    begin
+      TextStart := '<old>a</old><new>';
+      TextEnd := '</new>';
+    end;
+    Closing := TextEnd + '</' + csTagNames[Kind] + '>';
+    for Shape in TStringArray.Create(csQuoted, #10'tail'#10,
+      #10'<runcode>echo ran >ran; :'#10, #10'<final_answer>early</final_answer>'#10'tail') do
+      for AutoApprove in boolean do
+      begin
+        WriteTextFile(FileName, 'a'#10, false);
+        // In ask mode every question gets a yes.
+        Reply := Opening + TextStart + 'doc ' + Closing + StringReplace(Shape, '>ran',
+          '>"' + Folder + 'ran"', []) + Closing + '<runcode>echo ran >"' + Folder +
+          'ran"</runcode>';
+        AgentLoop := RunScriptedTurn([Reply, '<final_answer>ok</final_answer>'],
+          AutoApprove, TurnResult, Printed, nsrEndOfReply, 'yyyy');
+        Report := '';
+        if Length(AgentLoop.Messages) > 3 then Report := AgentLoop.Messages[3].Content;
+        ShownName := csTagNames[Kind] + ', auto-approve ' + BoolToStr(AutoApprove, 'on',
+          'off') + ', ' + Trim(Shape);
+        Check((FileText(FileName) = 'a'#10) and not FileExists(Folder + 'ran') and
+          (AgentLoop.FinalAnswer = 'ok'), 'quoted tags change and run nothing: ' + ShownName);
+        Check((Pos('Could not write file ''' + FileName, Report) = 1) and
+          (Pos('Nothing of the response was written or run', Report) > 0) and
+          (Pos('Approval required', Printed) = 0) and (Pos('Auto-approved', Printed) = 0),
+          'quoted tags are reported and not asked for: ' + ShownName + ': ' + Report);
+        AgentLoop.Free;
+        DeleteFile(Folder + 'ran');
+      end;
+
+    {$IFDEF UNIX}
+    // The way that the report names.
+    WriteTextFile(FileName, 'a'#10, false);
+    AgentLoop := RunScriptedTurn([Opening + TextStart + 'doc ' + StringReplace(Closing +
+      csQuoted + Closing, '</', '<@/', [rfReplaceAll]) + Closing + '<runcode>sed -i.old' +
+      ' ''s|<@/|</|g'' "' + FileName + '"</runcode>', '<final_answer>ok</final_answer>'],
+      true, TurnResult, Printed);
+    Check((Pos('doc ' + Closing + csQuoted + Closing, FileText(FileName)) > 0) and
+      not FileExists(Folder + 'ran'), 'a file with closing tags: ' + FileText(FileName));
+    AgentLoop.Free;
+    {$ENDIF}
+  end;
+
+  // No file of such a reply is written.
+  FileName := Folder + 'new';
+  AgentLoop := RunScriptedTurn(['<savetofile filename="' + FileName + '">x</savetofile>' +
+    '<appendtofile filename="' + FileName + '">y</appendtofile><runcode>true</runcode>' +
+    ' Execution logs:', '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((FileText(FileName) = '(no file)') and (Pos('text follows the <runcode>',
+    AgentLoop.Messages[3].Content) > 0) and (Pos('Not attempted: <appendtofile>',
+    AgentLoop.Messages[3].Content) > 0), 'text behind the block: ' +
+    AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+  AgentLoop := RunScriptedTurn(['Now: <savetofile>'#10'<runcode>echo ran >"' + Folder +
+    'ran"</runcode>'#10'</savetofile>', '<final_answer>ok</final_answer>'], true,
+    TurnResult, Printed);
+  Check(not FileExists(Folder + 'ran') and (Pos('the opening tag has to be <savetofile' +
+    ' filename="path">', AgentLoop.Messages[3].Content) > 0),
+    'a block in a file without a filename: ' + AgentLoop.Messages[3].Content);
+  AgentLoop.Free;
+end;
+
+procedure TestChangeDuringApproval(const Folder: string);
+var
+  Approval: TNCChangingApproval;
+  Backend: TNCScriptedBackend;
+  AgentLoop: TNCAgentLoop;
+begin
+  WriteTextFile(Folder + 'a', 'a'#10, false);
+  Backend := TNCScriptedBackend.Create(['<replaceinfile filename="a"><old>a</old><new>b' +
+    '</new></replaceinfile>', '<final_answer>ok</final_answer>']);
+  Approval := TNCChangingApproval.Create(nil, false);
+  Approval.FFileName := Folder + 'a';
+  Approval.FContent := 'a'#10'other'#10;
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  try
+    AgentLoop.WorkingDirectory := Folder;
+    AgentLoop.RunTurn('x');
+    Check((FileText(Folder + 'a') = 'a'#10'other'#10) and (Pos('changed by something else',
+      AgentLoop.Messages[3].Content) > 0), 'a file changed before the approval is not' +
+      ' written: ' + AgentLoop.Messages[3].Content);
+  finally
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
+// A <replaceinfile> that was shortened still has its two texts.
+procedure TestShortenedReplacement();
+var
+  Long: TNCConversation;
+  OldText, NewText: string;
+  Reply: string;
+begin
+  Long := LongConversation(3);
+  Long.Messages[2].Content := '<replaceinfile filename="a"><old>' +
+    StringOfChar('o', 3000) + '</old><new>n</new></replaceinfile><runcode>ls</runcode>';
+  ShortenSteps(Long, 3, 0, 0);
+  Reply := Long.Messages[2].Content;
+  Check((Length(Reply) < 1000) and ReadReplacedTexts(ParseReply(Reply, false).Files[0].Content,
+    OldText, NewText) and (Pos('bytes of the old text left out', OldText) > 0) and
+    (NewText = 'n') and AnsiEndsStr('</replaceinfile><runcode>ls</runcode>', Reply),
+    'a shortened replacement: ' + Reply);
 end;
 
 {$IFDEF UNIX}
@@ -1354,6 +2256,11 @@ begin
       'default working directory');
     Observer.FAgentLoop.OnEvent := @Observer.TakeEvent;
     Observer.FAgentLoop.WorkingDirectory := FolderName;
+    Check(Pos('The time limit of each block is 120 seconds.'#10,
+      Observer.FAgentLoop.Messages[0].Content) > 0, 'the prompt names the time limit');
+    Observer.FAgentLoop.CommandTimeoutSeconds := 45;
+    Check(Pos('The time limit of each block is 45 seconds.'#10,
+      Observer.FAgentLoop.Messages[0].Content) > 0, 'the prompt names a new time limit');
     Check(AnsiEndsStr(' ' + FolderName + '.'#10#10'extra',
       Observer.FAgentLoop.Messages[0].Content), 'the prompt names the directory');
     Observer.FAgentLoop.RunTurn('the task');
@@ -1461,6 +2368,7 @@ begin
   FURL := URL;
   FHeaders := Headers.Text;
   FBody := Body;
+  Insert(Body, FBodies, Length(FBodies));
   if FPostCount < Length(FAnswers) then Answer := FAnswers[FPostCount]
   else Answer := FAnswers[High(FAnswers)];
   Inc(FPostCount);
@@ -1509,6 +2417,7 @@ begin
   Streamed := TNCTextCollector.Create();
   Backend.MaxReplyTokens := MaxReplyTokens;
   Backend.AvoidsReasoning := MaxReplyTokens > 0;
+  Backend.IsSingleRequest := MaxReplyTokens > 0;
   try
     try
       Result.Reply := Backend.Generate(Messages, [csRunCodeClose,
@@ -1524,6 +2433,8 @@ begin
     Result.PostCount := Transport.FPostCount;
     Result.HasEndedEarly := Transport.FHasEndedEarly;
     Result.InputTokens := Backend.InputTokens;
+    Result.CachedTokens := Backend.CachedTokens;
+    Result.CacheWriteTokens := Backend.CacheWriteTokens;
     Result.OutputTokens := Backend.OutputTokens;
   finally
     Streamed.Free;
@@ -1625,8 +2536,8 @@ begin
       (ProviderRun.Reply.StopReason = nsrEndOfReply) and
       (ProviderRun.Streamed = ProviderRun.Reply.Text), 'openai: recorded stream');
   end;
-  Check((ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5),
-    'openai: token counts');
+  Check((ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5) and
+    (ProviderRun.CachedTokens = 0), 'openai: token counts');
   Check((ProviderRun.URL = 'https://api.openai.com/v1/chat/completions') and
     (Pos('Authorization: Bearer ' + csTestKey, ProviderRun.Headers) > 0) and
     (Pos(csTestKey, ProviderRun.Body) = 0), 'openai: address and key');
@@ -1641,6 +2552,11 @@ begin
     'openai: the token counts are the only field nobody asked for');
   Request.Free;
 
+  ProviderRun := RunProvider(Options, Messages, [csStart + 'data: {"choices":[],' +
+    '"usage":{"prompt_tokens":2000,"completion_tokens":5,"prompt_tokens_details":' +
+    '{"cached_tokens":1920}}}'#10#10'data: [DONE]'#10#10]);
+  Check((ProviderRun.InputTokens = 2000) and (ProviderRun.CachedTokens = 1920) and
+    (ProviderRun.CacheWriteTokens = 0), 'openai: cached tokens');
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIEnd('stop')], 7, 40);
   Check((Pos('"max_completion_tokens" : 40', ProviderRun.Body) > 0) and
     (Pos('reasoning_effort', ProviderRun.Body) = 0),
@@ -1681,6 +2597,14 @@ begin
   Check((ProviderRun.Error = '') and (ProviderRun.PostCount = 1) and
     (ProviderRun.Reply.StopReason = nsrStopString),
     'openai: an error behind a closing tag leaves the reply');
+
+  // The quotes of JSON are not in the way of a filename in single ones.
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('<savetofile' +
+    ' filename=''a''>x</savetofile><runcode>ls</runcode>') + OpenAIText('\n') +
+    OpenAIText('tail</savetofile>') + OpenAIText('never') + OpenAIEnd('stop')]);
+  Check((ProviderRun.Error = '') and AnsiEndsStr('</runcode>'#10't', ProviderRun.Reply.Text) and
+    ProviderRun.HasEndedEarly, 'openai: the text behind a block that a file quotes: ' +
+    ProviderRun.Reply.Text);
 
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('a') +
     'data: {"error":{"message":"out of memory"}}'#10#10]);
@@ -1749,9 +2673,9 @@ begin
   Request := GetJSON(ProviderRun.Body);
   Check((JSONText(Request, 'model') = 'claude-opus-5-6') and
     (JSONText(Request, 'output_config.effort') = 'medium') and
-    (JSONCount(Request, 'max_tokens', 0) = 128000) and (Request.Count = 6),
+    (JSONCount(Request, 'max_tokens', 0) = 128000) and (Request.Count = 7),
     'anthropic: default model, effort and token limit');
-  Check((JSONText(Request, 'system') = 'sys') and
+  Check((JSONText(Request, 'system[0].text') = 'sys') and
     (Request.FindPath('messages').Count = 3) and
     (JSONText(Request, 'messages[0].role') = 'user') and
     (JSONText(Request, 'messages[0].content') = 'one' + LineEnding + LineEnding +
@@ -1764,6 +2688,8 @@ begin
   Request := GetJSON(ProviderRun.Body);
   Check((JSONText(Request, 'output_config.effort') = 'low') and
     (JSONCount(Request, 'max_tokens', 0) = 40), 'anthropic: a short reply with low effort');
+  Check((Pos('cache_control', ProviderRun.Body) = 0) and
+    (JSONText(Request, 'system') = 'sys'), 'anthropic: a single request is not cached');
   Request.Free;
 
   Options.Effort := 'low';
@@ -1791,6 +2717,19 @@ begin
     'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}')]);
   Check((ProviderRun.Error = 'anthropic: error during the reply: Overloaded') and
     (ProviderRun.PostCount = 1), 'anthropic: error during the reply');
+  ProviderRun := RunProvider(Options, Messages, ['200||' + AnthropicEvent(
+    'message_start', ', "message": {"usage": {"input_tokens": 9,' +
+    ' "cache_read_input_tokens": 100, "cache_creation_input_tokens": null}}') +
+    AnthropicEvent('error', ', "error": {"type": "overloaded_error"}'),
+    StreamStart + StreamEnd('end_turn')]);
+  Check((ProviderRun.InputTokens = 25) and (ProviderRun.CachedTokens = 0),
+    'anthropic: a retry does not add the counts of the failed request');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + AnthropicEvent(
+    'message_delta', ', "usage": {"input_tokens": 30, "cache_read_input_tokens": 400,' +
+    ' "cache_creation_input_tokens": 50, "output_tokens": 6}') +
+    AnthropicEvent('message_stop', '')]);
+  Check((ProviderRun.InputTokens = 480) and (ProviderRun.CachedTokens = 400) and
+    (ProviderRun.CacheWriteTokens = 50), 'anthropic: counts at the end of the stream');
   ProviderRun := RunProvider(Options, Messages, ['200||' + AnthropicEvent(
     'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}'),
     StreamStart + StreamEnd('end_turn')]);
@@ -1888,6 +2827,23 @@ begin
   Check(Pos('--context-length needs', CompleteProviderOptions(Options)) = 1,
     'local: --context-length is refused');
   Options := TestOptions(npAnthropic);
+  Check(Options.PromptCache = csPromptCacheOn, 'anthropic: the prompt cache is on');
+  Check((Problem(npAnthropic, '', csAnthropicEndpoint + '/', 'k') = '') and
+    (Options.PromptCache = csPromptCacheOn), 'the default endpoint, given');
+  Check((Problem(npAnthropic, '', 'http://a', 'k') = '') and
+    (Options.PromptCache = csPromptCacheOff), 'another endpoint: no prompt cache');
+  Options.PromptCache := csPromptCacheHour;
+  Check((CompleteProviderOptions(Options) = '') and
+    (Options.PromptCache = csPromptCacheHour), 'another endpoint: --prompt-cache 1h');
+  Options.PromptCache := '5m';
+  Check(Pos('--prompt-cache takes', CompleteProviderOptions(Options)) = 1,
+    'unknown --prompt-cache');
+  Options := TestOptions(npOpenAI);
+  Check(Options.PromptCache = '', 'openai: no prompt cache option');
+  Options.PromptCache := csPromptCacheOff;
+  Check(Pos('--prompt-cache needs', CompleteProviderOptions(Options)) = 1,
+    'openai: --prompt-cache is refused');
+  Options := TestOptions(npAnthropic);
   Options.HasTemperature := true;
   Check(Pos('--temperature', CompleteProviderOptions(Options)) > 0,
     'anthropic: --temperature is refused');
@@ -1966,7 +2922,9 @@ begin
         'Content-Length: 0'#13#10#13#10
     else
     begin
-      Chunk := OpenAIText('<runcode>' + FCommands + '</runcode>');
+      Chunk := 'data: {"choices":[],"usage":{"prompt_tokens":1200,' +
+        '"completion_tokens":80}}'#10#10 +
+        OpenAIText('<runcode>' + FCommands + '</runcode>');
       Answer := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
         IntToHex(Length(Chunk), 1) + #13#10 + Chunk + #13#10;
     end;
@@ -2538,7 +3496,7 @@ end;
 procedure TestShortContext();
 const
   csAnswer = '<final_answer>ok</final_answer>';
-  csLongOutput = '<runcode>printf "%0*d" 19000 7; echo END</runcode>';
+  csLongOutput = '<runcode>printf "%0*d" 9800 7; echo END</runcode>';
   csShortOutput = '<runcode>printf "%0*d" 2600 7</runcode>';
   csSummary = '<summary>S</summary>';
 var
@@ -2575,7 +3533,7 @@ var
       IsValid := IsValid and Alternates(Request) and
         (Pos('task', Request[1].Content) = 1);
       if Length(Request) > 2 then
-        IsLastWhole := IsLastWhole and (Length(Request[High(Request)].Content) > 19000);
+        IsLastWhole := IsLastWhole and (Length(Request[High(Request)].Content) > 9800);
     end;
     Check((Session.FLoop.FinalAnswer = 'ok') and (Pos('|reduction:', Observer.FEvents) > 0),
       Name + ': reduced and answered');
@@ -2600,15 +3558,16 @@ begin
     Check(Pos('|reduction:' + IntToStr(Ord(nrsSummarized)), Observer.FEvents) > 0,
       'summaries on a short context');
 
-    // One output that is larger than the share of the recent steps.
-    Start([csLongOutput, csAnswer], 0);
-    Backend.FContextLength := Session.FLoop.ContextTokens() + 6000;
+    // One output that, with the text before it, exceeds the share of the recent steps.
+    Start([StringOfChar('p', 3000) + csLongOutput, csAnswer], 0);
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 3000;
     Session.Take('task');
     CheckRequests('one long output');
     Check((Pos('bytes of output left out here', Session.Content(3)) > 0) and
       (Length(Session.Content(3)) > 2 * csShortenedBytes) and
-      AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)),
-      'the last output is cut to the share');
+      AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)) and
+      FileExists(NamedOutputFile(Session.Content(3))),
+      'the last output is cut to the share and names its file');
 
     // A context too short to save csMinReducedBytes.
     Start([csShortOutput, csShortOutput, csShortOutput, csShortOutput, csShortOutput,
@@ -2618,6 +3577,17 @@ begin
     Check((Session.FLoop.FinalAnswer = 'ok') and
       (Pos('[context: shortened the outputs and files of ', Shown) > 0),
       'outputs are shortened on a small context');
+
+    // A reduction between an answer without its tag and its confirmation.
+    Prose := StringOfChar('p', 30000);
+    Start([csLongOutput, csLongOutput, csLongOutput, csLongOutput, csLongOutput, Prose,
+      csPreviousAnswerTag], 32768);
+    Shown := Session.Take('task');
+    Check((Session.FLoop.FinalAnswer = Prose) and
+      (Pos('[context: ', Copy(Shown, Pos(Prose, Shown), Length(Prose) + 300)) > 0) and
+      Alternates(Session.FLoop.Messages) and
+      (Session.Content(High(Session.FLoop.Messages)) =
+      csFinalAnswerOpen + Prose + csFinalAnswerClose), 'a confirmation after a reduction');
 
     // The model only reasons when it is asked for a summary.
     Prose := StringOfChar('p', 1500) + csShortOutput;
@@ -2633,7 +3603,8 @@ begin
       (Pos('0007', Session.Content(High(Session.FLoop.Messages) - 1)) > 0),
       'a note stands for the steps, and the last output is there');
     Check((Backend.FSummaryLimit = Trunc(Backend.FContextLength * csSummaryFraction)) and
-      not Backend.AvoidsReasoning and (Backend.MaxReplyTokens = 0),
+      not Backend.AvoidsReasoning and not Backend.IsSingleRequest and
+      (Backend.MaxReplyTokens = 0),
       'limits of a summary request');
 
     // Not even the last step fits.
@@ -2852,7 +3823,7 @@ begin
       (Loaded.FRepl.Stats.Turns = 1), 'a loaded session is the saved one');
     Loaded.Take('next');
     Check((Length(Loaded.FLoop.Messages) = 7) and
-      (Loaded.Content(5) = 'Saved ''f'' with 1 bytes.'#10#10'next'),
+      (Loaded.Content(5) = 'Created ''f'' (1 line).'#10#10'next'),
       'a loaded session goes on');
     Expected := ConversationText(Loaded.FLoop);
     CheckRefused('{"role":"assistant","content":"x"}', '', 'the messages of');
@@ -2893,6 +3864,8 @@ begin
       Check(Take('/model new-model') = 'Model switched: test-model -> new-model'#10,
         '/model switches');
       Shown := Take('two');
+      Check(Pos('s | Steps: 1 | In: 12 | Out: 5 | Total: 17 | Memory: ', Shown) > 0,
+        'usage of a turn: ' + Shown);
       Check((Pos('"new-model"', Transport.FBody) > 0) and
         (Pos('"one"', Transport.FBody) > 0), 'the new model gets the conversation');
       Check((FLoop.TurnInputTokens > 0) and (FBackend.CountTokens(
@@ -3207,9 +4180,11 @@ const
     ' "sys" }, { "role" : "user", "content" : "one" }, { "role" : "user", "content" :' +
     ' "two" }, { "role" : "assistant", "content" : "three" }] }';
   csAnthropicBody = '{ "model" : "test-model", "stream" : true, "max_tokens" : 128000,' +
-    ' "output_config" : { "effort" : "medium" }, "messages" : [{ "role" : "user",' +
-    ' "content" : "one\n\ntwo" }, { "role" : "assistant", "content" : "three" }],' +
-    ' "system" : "sys" }';
+    ' "output_config" : { "effort" : "medium" }, %s"messages" : [{ "role" : "user",' +
+    ' "content" : "one\n\ntwo" }, { "role" : "assistant", "content" : "three" }] }';
+  csCachedFields = '"cache_control" : { "type" : "ephemeral"%0:s }, "system" :' +
+    ' [{ "type" : "text", "text" : "sys", "cache_control" : { "type" : "ephemeral"%0:s' +
+    ' } }], ';
 var
   Messages: TNCMessages;
   Options: TNCProviderOptions;
@@ -3224,8 +4199,79 @@ begin
     'openai: the body without pictures');
   Options := TestOptions(npAnthropic);
   Options.Model := 'test-model';
-  Check(RunProvider(Options, Messages, ['400||{}']).Body = csAnthropicBody,
-    'anthropic: the body without pictures');
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    [Format(csCachedFields, [''])]), 'anthropic: the body without pictures');
+  Options.PromptCache := csPromptCacheHour;
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    [Format(csCachedFields, [', "ttl" : "1h"'])]), 'anthropic: --prompt-cache 1h');
+  Options.PromptCache := csPromptCacheOff;
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = Format(csAnthropicBody,
+    ['"system" : "sys", ']), 'anthropic: --prompt-cache off');
+end;
+
+// Each request of a conversation starts with the one before it, up to the end of its
+// last message: that is where the cache of the provider ends.
+procedure TestPromptCache();
+const
+  csCommand = '<runcode>echo step</runcode>';
+var
+  Session: TNCScriptedSession;
+  Transport: TNCRecordedTransport;
+  Shown: string;
+
+  function Answer(const Text: string; InputTokens, CachedTokens,
+    CacheWriteTokens: integer): string;
+  begin
+    Result := '200||' + AnthropicEvent('message_start', Format(', "message": {"usage":' +
+      ' {"input_tokens": %d, "cache_read_input_tokens": %d,' +
+      ' "cache_creation_input_tokens": %d, "output_tokens": 1}}', [InputTokens,
+      CachedTokens, CacheWriteTokens])) +
+      AnthropicDelta('"type": "text_delta", "text": "' + Text + '"') +
+      AnthropicEvent('message_delta', ', "delta": {"stop_reason": "end_turn"},' +
+      ' "usage": {"output_tokens": 10}') + AnthropicEvent('message_stop', '');
+  end;
+
+  // Whether the request Later goes on where the request Earlier ended.
+  function GoesOn(Earlier, Later: integer): boolean;
+  var
+    Prefix: string;
+  begin
+    Prefix := TrimRightSet(Transport.FBodies[Earlier], [' ', ']', '}']);
+    Result := (Length(Transport.FBodies[Later]) > Length(Transport.FBodies[Earlier])) and
+      AnsiStartsStr(Prefix, Transport.FBodies[Later]) and
+      (Pos('"cache_control"', Prefix) > 0);
+  end;
+
+begin
+  // The third reply gets a reminder, and the fourth confirms it.
+  Transport := TNCRecordedTransport.Create([Answer(csCommand, 3, 0, 2000),
+    Answer(csCommand, 4, 2000, 100), Answer('All done.', 5, 2100, 100),
+    Answer(csPreviousAnswerTag, 6, 2200, 100),
+    Answer('<final_answer>ok</final_answer>', 7, 2100, 200)], 50);
+  Session := TNCScriptedSession.Create([], CreateProviderBackend(
+    TestOptions(npAnthropic), Transport));
+  try
+    Shown := Session.Take('one');
+    Check(Pos('| Steps: 4 | In: 18 | Cached: 6,300 | Cache write: 2,300 | Out: 40 |' +
+      ' Total: 8,658 |', Shown) > 0, 'cached tokens of a turn: ' + Shown);
+    Check(Session.FLoop.FinalAnswer = 'All done.', 'cache: the turn is confirmed');
+    Session.Take('two');
+    Check((Length(Transport.FBodies) = 5) and GoesOn(0, 1) and GoesOn(1, 2) and
+      GoesOn(2, 3), 'each step starts with the request before it');
+    // The reminder and the confirmation are gone, and the reply before them changed.
+    Check(GoesOn(2, 4) and not GoesOn(3, 4),
+      'the next turn starts with the last request before a reminder');
+    Check(Session.FLoop.ContextTokens() > 2307,
+      'the context counts the cached tokens');
+    Shown := Session.Take('/show-stats');
+    Check((Pos('Cached tokens       8,400', Shown) > 0) and
+      (Pos('Cache write tokens  2,500', Shown) > 0) and
+      (Pos('Input tokens        25', Shown) > 0), 'cached tokens of a session: ' + Shown);
+    Check(Pos('Prompt cache        on', Session.Take('/show-config')) > 0,
+      '/show-config: prompt cache');
+  finally
+    Session.Free;
+  end;
 end;
 
 procedure TestPictureRequests(const Folder: string);
@@ -3236,6 +4282,7 @@ var
   Messages: TNCMessages;
   Options: TNCProviderOptions;
   Request: TJSONData;
+  Shown: string;
 
   function AnthropicAnswer(const Text: string): string;
   begin
@@ -3274,6 +4321,19 @@ begin
   Request.Free;
   Check(HasAdvice('400||{}') and not HasAdvice('401||{}'),
     'advice when the server refuses a picture');
+  Shown := RunProvider(Options, Messages, ['400||{"error":{"message":' +
+    '"cache_control: Extra inputs are not permitted"}}']).Error;
+  Check((Pos('--prompt-cache off', Shown) > 0) and (Pos('--pictures', Shown) = 0),
+    'advice when the server refuses the cache field: ' + Shown);
+
+  // The cache of a request with pictures serves the next one.
+  Shown := RunProvider(Options, Messages, [AnthropicAnswer('x')]).Body;
+  SetLength(Messages, 4);
+  Messages[2] := NCMessage(nrAssistant, 'x');
+  Messages[3] := NCMessage(nrUser, 'three');
+  AddPictures(Messages[3].Pictures, [TestPicture('c', 1, 1)]);
+  Check(AnsiStartsStr(TrimRightSet(Shown, [' ', ']', '}']), RunProvider(Options,
+    Messages, [AnthropicAnswer('x')]).Body), 'a request with pictures goes on');
 
   Options := TestOptions(npOpenAI);
   with CreateProviderBackend(Options, TNCRecordedTransport.Create([], 1)) do
@@ -3612,10 +4672,6 @@ begin
   finally
     Session.Free;
   end;
-  Check(Pos('ncedit FILE --old', ProgramNotes(FindTools('', [], Notice))) = 0,
-    'no advice on ncedit without it');
-  Tools[0].Name := 'ncedit';
-  Check(Pos('ncedit FILE --old', ProgramNotes(Tools)) > 0, 'advice on ncedit');
   SaveTool(UserFolder + 'import', 'true');
   for Variable in TStringArray.Create('DISPLAY', 'WAYLAND_DISPLAY') do
   begin
@@ -3629,7 +4685,7 @@ begin
     csShowToolName);
   Check((Pos('import', Prompt) = 0) and (Pos(#10'ncshow picture.png'#10, Prompt) > 0),
     'no screenshot note without a display: ' + Prompt);
-  Check(Pos('--old-text "good morning" --new-text "good evening"',
+  Check(Pos('--old-text "morning" --new-text "evening" --all',
     CommandOutput('ncedit --describe')) > 0, 'ncedit describes itself with an example');
 end;
 {$ENDIF}
@@ -3655,6 +4711,10 @@ begin
       (Pos('--folder', Session.Content(0)) = 0), 'the prompt explains the messages');
     Check((Pos('ncmsg start', Session.Content(0)) = 0) and
       (Pos('do not reach you', Session.Content(0)) > 0), 'prompt without members');
+    Check(Pos('ncmsg wait --timeout 60<', Session.Content(0)) > 0, 'the wait shown');
+    Session.FLoop.CommandTimeoutSeconds := 45;
+    Check(Pos('ncmsg wait --timeout 22<', Session.Content(0)) > 0,
+      'the wait shown ends below the time limit');
     {$IFDEF LINUX}
     Settings.MaxGroupMembers := 3;
     Settings.IsListener := true;
@@ -3976,6 +5036,9 @@ begin
     'heir'#10'Stopped lead-1'#10'ended'#10'next'#10'Stopped lead-1'#10'ended'#10,
     'who stops the agents of a leader: ' + Outcome.Output + FileText(Folder + 'second') +
     FileText(Folder + 'lead') + FileText(Folder + 'heir'));
+  Check(Pos(#10'Steps: 1 | In: 1,200 | Out: 80 | Total: 1,280'#10,
+    FileText(Folder + 'second')) > 0, 'one task ends with its usage: ' +
+    FileText(Folder + 'second'));
 end;
 
 // Runs this program ($N with $A) by Launch with a key; its commands start an agent.
@@ -4024,9 +5087,9 @@ procedure TestMemberArguments();
 begin
   Check(MemberArguments(TStringArray.Create('listen', 'm', '-p', 'x', '--ctx', '9',
     '--grammar', 'g', '--auto-approve', 'on', '--system', 'a'#10'b', '--gpu',
-    '--pictures', 'on'), 'm') =
+    '--pictures', 'on', '--prompt-cache', '1h'), 'm') =
     ExpandFileName('m') + #10'--ctx'#10'9'#10'--grammar'#10 + ExpandFileName('g') +
-    #10'--gpu'#10'--pictures'#10'on', 'arguments of a member');
+    #10'--gpu'#10'--pictures'#10'on'#10'--prompt-cache'#10'1h', 'arguments of a member');
   {$IFDEF UNIX}
   ExportMemberSettings('--model'#10'a', 'K');
   ExportMemberModel('b');
@@ -4043,8 +5106,16 @@ function RunSelfTest(): boolean;
 begin
   TestTagParser();
   TestFileTagParser();
+  TestFileDoubts();
+  TestReplacedTexts();
   TestStopScanner();
   TestOutputCut();
+  TestFailureLines();
+  {$IFDEF UNIX}
+  TestOutputFiles();
+  TestInTemporaryFolder(@TestOutputFilesAtExit);
+  TestRemovedOutputs();
+  {$ENDIF}
   TestCommandRunner();
   TestTemplateMessages();
   TestAutoApproveOrder();
@@ -4054,6 +5125,10 @@ begin
   TestTextMarker();
   TestMarkedConversation();
   TestAgentLoop();
+  {$IFDEF UNIX}
+  TestPipeNote();
+  {$ENDIF}
+  TestPreviousAnswer();
   TestProgramAsTag();
   TestStopDuringReply();
   TestStopAtApproval();
@@ -4068,6 +5143,10 @@ begin
   TestInterruptedTurn();
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
+  TestInTemporaryFolder(@TestReplaceInFile);
+  TestInTemporaryFolder(@TestQuotedTags);
+  TestInTemporaryFolder(@TestChangeDuringApproval);
+  TestShortenedReplacement();
   TestSlashCommandParser();
   TestReplInput();
   TestInTemporaryFolder(@TestReplCommands);
@@ -4081,6 +5160,7 @@ begin
   TestInTemporaryFolder(@TestInstructions);
   TestPicturesOfOldSteps();
   TestPlainRequests();
+  TestPromptCache();
   TestInTemporaryFolder(@TestLocalPictures);
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);

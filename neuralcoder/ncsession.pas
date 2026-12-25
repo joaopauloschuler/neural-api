@@ -36,6 +36,7 @@ type
     Turns: integer;
     Seconds: double;
     InputTokens, OutputTokens: Int64;
+    CachedTokens, CacheWriteTokens: Int64; // parts of InputTokens
   end;
 
 // Writes the conversation, without the system prompt and with the names of its pictures
@@ -74,6 +75,8 @@ var
 begin
   Conversation := AgentLoop.Conversation();
   DropPictures(Conversation, {KeptCount=}0);
+  // The files end with the conversation of this program.
+  ForgetOutputFiles(Conversation, {OnlyRemoved=}false);
   Root := TJSONObject.Create();
   try
     Root.Add('version', csSessionVersion);
@@ -83,7 +86,8 @@ begin
     Root.Add('working_directory', JSONString(AgentLoop.WorkingDirectory));
     Root.Add('stats', TJSONObject.Create(['turns', Stats.Turns, 'seconds',
       Stats.Seconds, 'input_tokens', Stats.InputTokens, 'output_tokens',
-      Stats.OutputTokens]));
+      Stats.OutputTokens, 'cached_tokens', Stats.CachedTokens, 'cache_write_tokens',
+      Stats.CacheWriteTokens]));
     Root.Add('pending_report', SessionString(Conversation.PendingReport));
     MessageArray := TJSONArray.Create();
     Root.Add('messages', MessageArray);
@@ -199,6 +203,8 @@ begin
         Stats.Seconds := Get('seconds', 0.0);
         Stats.InputTokens := Get('input_tokens', Int64(0));
         Stats.OutputTokens := Get('output_tokens', Int64(0));
+        Stats.CachedTokens := Get('cached_tokens', Int64(0));
+        Stats.CacheWriteTokens := Get('cache_write_tokens', Int64(0));
       end;
   finally
     Root.Free;

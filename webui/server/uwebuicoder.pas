@@ -116,8 +116,8 @@ type
     FSession: TWebUICoderSession; // not owned
   public
     constructor Create(ASession: TWebUICoderSession);
-    function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; override;
+    function Approved(const TagType, Content: string; const WriteTarget: string = '';
+      const Change: string = ''): boolean; override;
     // JSON has no place for a byte that is not UTF-8: the card would hide it.
     function WriteProblem(const Content, WriteTarget: string): string; override;
   end;
@@ -167,7 +167,8 @@ type
     procedure AnswerPending(IsApproved, IsStopped: boolean);
     function StateName(): string;
     procedure TakeAgentEvent(const Event: TNCAgentEvent);
-    function WaitForApproval(const TagType, Content, WriteTarget: string): boolean;
+    function WaitForApproval(const TagType, Content, WriteTarget,
+      Change: string): boolean;
     procedure RunTask(const Task: string);
   public
     MaxEvents: integer;           // csWebUICoderMaxEvents; the selftest sets less
@@ -226,7 +227,7 @@ type
 implementation
 
 uses
-  neuralchatengine, neuralpretrained, ncfiles, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, uwebuiuploads, ncfiles, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -251,18 +252,6 @@ function TextOrNull(const Text: string): TJSONData;
 begin
   if Text = '' then Result := TJSONNull.Create()
   else Result := TJSONString.Create(JSONString(Text));
-end;
-
-// Whether the files in ModelDir have a vision tower, by the engine's own test. Not
-// ChatAttachmentKindsOnDisk: that one knows the Gemma 4 family only.
-function HasVisionOnDisk(const ModelDir: string): boolean;
-var
-  Config: TChatAttachmentConfig;
-  Problem: string;
-begin
-  Result := ReadChatAttachmentConfig(ModelDir, ReadModelType(
-    IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config, Problem) and
-    Config.HasVision;
 end;
 
 // The "pictures" of an output event: names and sizes, no pixels.
@@ -377,13 +366,15 @@ var
   ErrorText: string;
 begin
   FJobTitle := WebUIJobTitle('Coder', Task);
+  // The system prompt is written before the first reply loads the model. Read
+  // for every task: a file the model lacked may be there now.
+  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
+    IsStringInList(csWebUIAttachmentKindNames[wukImage],
+    ChatAttachmentKindsOnDisk(Local.SourceDirs[0]));
   if FModelId = ModelId then exit;
   FModelId := ModelId;
   FContextLength := 0;
   FTokensPerByte := 0;
-  // The system prompt is written before the first reply loads the model.
-  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
-    HasVisionOnDisk(Local.SourceDirs[0]);
 end;
 
 function TWebUICoderBackend.TakesPictures(): boolean;
@@ -466,9 +457,9 @@ begin
 end;
 
 function TWebUICoderApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
-  Result := FSession.WaitForApproval(TagType, Content, WriteTarget);
+  Result := FSession.WaitForApproval(TagType, Content, WriteTarget, Change);
 end;
 
 function TWebUICoderApproval.WriteProblem(const Content,
@@ -647,8 +638,8 @@ begin
   FAnswered.SetEvent;
 end;
 
-function TWebUICoderSession.WaitForApproval(const TagType, Content,
-  WriteTarget: string): boolean;
+function TWebUICoderSession.WaitForApproval(const TagType, Content, WriteTarget,
+  Change: string): boolean;
 var
   Fields: TJSONObject;
 begin
@@ -661,6 +652,7 @@ begin
       'tag', TagType]);
     FPendingApproval.Add('content', JSONString(Content));
     FPendingApproval.Add('write_target', TextOrNull(WriteTarget));
+    FPendingApproval.Add('change', TextOrNull(Change));
     Fields := TJSONObject(FPendingApproval.Clone);
     Fields.Delete('id');
     Fields.Add('approval', FLastApprovalId);

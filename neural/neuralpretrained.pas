@@ -9537,6 +9537,7 @@ type
     FMaxThreads: integer;
     FShareHostOutputs: boolean;
     {$IFDEF OpenCL}
+    FReleaseUploadedHostWeights: boolean;
     // Not owned: the armed net whose OpenCL context Net and WeightOwner use.
     FOpenCLContextNet: TNNet;
     FOpenCLHasSharedKernel, FWeightOwnerOnOpenCL: boolean;
@@ -9574,8 +9575,13 @@ type
     procedure EnableOpenCLInContextOf(ContextNet: TNNet;
       pHasSharedKernel: boolean);
     // Back to the CPU forward; frees Net and WeightOwner's OpenCL buffers.
+    // Raises when the weights cannot be read back: the tower is then unusable.
     procedure DisableOpenCL();
     function OpenCLEnabled(): boolean;
+    // TNNet.ReleaseUploadedHostWeights of WeightOwner, true by default; read
+    // when WeightOwner uploads.
+    property ReleaseUploadedHostWeights: boolean
+      read FReleaseUploadedHostWeights write FReleaseUploadedHostWeights;
     {$ENDIF}
     property Config: TQwen3VLVisionConfig read FConfig;
     property Processor: TQwen3VLImageProcessorConfig read FProcessor;
@@ -19503,6 +19509,14 @@ procedure TripoSRExtractMesh(DecoderNet: TNNet; const Refs: TTripoSRDecoderLayer
   Threshold: TNeuralFloat; HasVertexColor: boolean; Density: TNNetVolume;
   Mesh: TNNetTriangleMesh);
 
+{$IFDEF OpenCL}
+type
+  // Arms layers FirstLayerIdx..LastLayerIdx of NN, whose weights are final, for
+  // OpenCL (TNNet.ArmOpenCLLayers).
+  TNeuralImportArmLayersEvent = procedure(NN: TNNet;
+    FirstLayerIdx, LastLayerIdx: integer) of object;
+{$ENDIF}
+
 // NeuralAllowFusedAttention (the global fused-attention A/B toggle) lives in
 // neuralnetwork, next to TNNet.AddGQAAttentionFromSources which reads it, and
 // reaches this unit through the uses clause above.
@@ -19523,10 +19537,20 @@ var
   // Quantized linears of the bnb 4-bit files CreatePretrainedTensorReader
   // opened; it only grows, like NeuralImportInt4LayerCount.
   NeuralPretrainedBnb4bitTensorCount: integer = 0;
+  {$IFDEF OpenCL}
+  // When assigned, the Llama builder loads an inference-only FP32 net without
+  // experts part by part: the token table, the LM head, then each block is
+  // filled and given to this event before the next one gets storage. The first
+  // call begins the arming (TNNet.BeginOpenCLArming); the caller of the build
+  // finishes it. An exception from the event ends the build. Any other build
+  // ignores it, and TNNet.OpenCLArmingUnfinished of the result is false.
+  NeuralImportArmLayers: TNeuralImportArmLayersEvent;
+  {$ENDIF}
 
 implementation
 
 uses
+  {$IFDEF OpenCL} neuralhostmemory, {$ENDIF}
   RegExpr, // diffusers' re.search over the UNet module names (SDUNetPAGLayerIndices)
   neuraldecode; // DecodeSeq2SeqForcedPrefixCached (TrOCR KV-cache decode)
 
@@ -19897,6 +19921,7 @@ var
   NeuronCnt, MaxNeuronPos: integer;
   ScaleRow: TNeuralFloatArrPtr;
 begin
+  Layer.EnsureHostWeights();
   if Layer is TNNetLayerConcatedWeights then
   begin
     QLayer := TNNetLayerConcatedWeights(Layer);
@@ -20470,6 +20495,7 @@ var
   CountLayersM1, NLayersM1: integer;
   BlockPrefix: string;
 begin
+  Net.EnsureHostWeights();
   // Recover the named layers by walking the net in the importer's build order:
   // the only TNNetTokenLayerNorm layers are LN1/LN2 per block then ln_f, and
   // the only TNNetPointwiseConvLinear layers are c_attn, attn.c_proj, mlp.c_fc,
@@ -23994,8 +24020,8 @@ end;
 // folds into the head rows instead. Tmp is the caller's scratch volume.
 //
 // Direct-to-int8 vocab-table streaming: the vocab table is the single largest
-// tensor of the checkpoint, and the FP32 route below briefly holds up to THREE
-// copies of it (Tmp + dequantized embedding + dequantized tied head). When the
+// tensor of the checkpoint, and the FP32 route below holds up to TWO copies of
+// it (dequantized embedding + dequantized tied head). When the
 // embedding (and, when tied, the LM head) already sits in the armed int8
 // container and the tensor is dense F32/F16/BF16, each row chunk is read once
 // and quantized straight into BOTH containers - the codes are identical (a
@@ -24008,13 +24034,13 @@ procedure LoadEmbeddingAndLMHead(Reader: TNNetSafeTensorsReader;
   pQuantizeInt8: boolean; Tmp: TNNetVolume; Consumed: TStringList;
   const ErrPrefix: string);
 var
-  i, j, iHi, Base, VocabSizeM1: integer;
+  i, j, iHi, Base: integer;
   EmbChunkRows, EmbRowsInChunk: integer;
   EmbFold: TNeuralFloat;
   EmbDirect: boolean;
   EmbFan: TQuantRowChunkFan;
   QHeadCW: TNNetLayerConcatedWeights;
-  WV: TNNetVolume;
+  EmbWeights, WV: TNNetVolume;
 begin
   EmbFold := 1.0;
   if (EmbedScale <> 0) and (EmbedScale <> 1.0) then
@@ -24096,13 +24122,48 @@ begin
   end;
   // Vocab table -> embedding (vocab rows of d floats, row-major both in the
   // checkpoint and in TNNetEmbedding).
-  Reader.LoadTensorFlat(EmbName, Tmp);
   EnsureWritableImportWeights(EmbeddingLayer);
-  if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
+  if TieWordEmbeddings then EnsureWritableImportWeights(LMHead);
+  EmbWeights := EmbeddingLayer.FArrNeurons[0].Weights;
+  if (EmbWeights.Size <> Reader.ElementCount(EmbName)) or
+    (EmbWeights.Size <> VocabSize * HiddenSize) then
     ImportError(ErrPrefix + '"' + EmbName + '" element count ' +
-      IntToStr(Tmp.Size) + ' does not match the embedding table size ' +
-      IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
-  EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
+      IntToStr(Reader.ElementCount(EmbName)) +
+      ' does not match the embedding table size ' +
+      IntToStr(EmbWeights.Size) + '.');
+  // Chunks of ~4 MB of FP32 rows where the reader streams, so the table never
+  // has a second FP32 copy; else one chunk with every row.
+  EmbChunkRows := VocabSize;
+  if Reader.CanStreamTensorRows(EmbName) then
+    EmbChunkRows := Max(1, Min(VocabSize,
+      (4 * 1024 * 1024) div (HiddenSize * csNeuralFloatSize)));
+  j := 0;
+  while j < VocabSize do
+  begin
+    EmbRowsInChunk := Min(EmbChunkRows, VocabSize - j);
+    if EmbRowsInChunk < VocabSize then
+      Reader.LoadTensorRowsFlat(EmbName, j, EmbRowsInChunk, HiddenSize, Tmp)
+    else Reader.LoadTensorFlat(EmbName, Tmp);
+    Move(Tmp.FData[0], EmbWeights.FData[j * HiddenSize],
+      Tmp.Size * csNeuralFloatSize);
+    if TieWordEmbeddings then
+    begin
+      // Tied LM head: logits = (h . embed^T) / logits_scaling (rows copied
+      // with the 1/logits_scaling fold, bias-free).
+      iHi := j + EmbRowsInChunk - 1;
+      Base := 0;
+      for i := j to iHi do
+      begin
+        WV := LMHead.FArrNeurons[i].Weights;
+        Move(Tmp.FData[Base], WV.FData[0], HiddenSize * csNeuralFloatSize);
+        if LogitScaleFold <> 1.0 then
+          TNNetVolume.Mul(WV.GetRawPtr(0), LogitScaleFold, HiddenSize);
+        LMHead.FArrNeurons[i].BiasWeight := 0;
+        Inc(Base, HiddenSize);
+      end;
+    end;
+    Inc(j, EmbRowsInChunk);
+  end;
   // Two separate Muls (not one EmbFold multiply): keeps this FP32 path
   // bit-identical to its historical rounding.
   if (EmbedScale <> 0) and (EmbedScale <> 1.0) then
@@ -24113,20 +24174,6 @@ begin
   Consumed.Add(EmbName);
   if TieWordEmbeddings then
   begin
-    // Tied LM head: logits = (h . embed^T) / logits_scaling (rows copied with
-    // the 1/logits_scaling fold, bias-free).
-    EnsureWritableImportWeights(LMHead);
-    VocabSizeM1 := VocabSize - 1;
-    Base := 0;
-    for j := 0 to VocabSizeM1 do
-    begin
-      WV := LMHead.FArrNeurons[j].Weights;
-      Move(Tmp.FData[Base], WV.FData[0], HiddenSize * csNeuralFloatSize);
-      if LogitScaleFold <> 1.0 then
-        TNNetVolume.Mul(WV.GetRawPtr(0), LogitScaleFold, HiddenSize);
-      LMHead.FArrNeurons[j].BiasWeight := 0;
-      Inc(Base, HiddenSize);
-    end;
     LMHead.FlushWeightCache();
     // A redundant serialized lm_head.weight is ignorable when tied.
     if Reader.HasTensor(LMHeadName) then Consumed.Add(LMHeadName);
@@ -24137,6 +24184,33 @@ begin
       HiddenSize, VocabSize, 0, -1, 0, '', LogitScaleFold);
     Consumed.Add(LMHeadName);
   end;
+end;
+
+// Loads an FP32 LM head from HeadName (the token table's name when tied) in
+// slices of rows where the reader streams them, so that the tensor has no second
+// copy in host memory. The weights are those LoadEmbeddingAndLMHead loads.
+procedure LoadLMHeadInSlices(Reader: TNNetSafeTensorsReader; LMHead: TNNetLayer;
+  const HeadName: string; VocabSize, HiddenSize: integer;
+  LogitScaleFold: TNeuralFloat);
+const
+  csSliceBytes = 16 * 1024 * 1024;
+var
+  FirstRow, RowCount, SliceRows: integer;
+begin
+  SliceRows := VocabSize;
+  if Reader.CanStreamTensorRows(HeadName) then
+    SliceRows := Max(1, csSliceBytes div (HiddenSize * csNeuralFloatSize));
+  FirstRow := 0;
+  while FirstRow < VocabSize do
+  begin
+    RowCount := Min(SliceRows, VocabSize - FirstRow);
+    LoadLlamaLinearWeights(Reader, LMHead, HeadName, HiddenSize, RowCount,
+      {NeuronBase=}FirstRow, {ExpectedNeurons=}VocabSize, 0, '',
+      LogitScaleFold, 0, {SrcRowBase=}FirstRow, {SrcRows=}VocabSize,
+      {pFlatSlabRows=}false, {pDeferFlush=}true);
+    Inc(FirstRow, RowCount);
+  end;
+  LMHead.FlushWeightCache();
 end;
 
 // Loads granitemoe's FUSED 3-D expert slab for one block (no Mixtral-style
@@ -24686,8 +24760,10 @@ var
   BlockOutput, DeepStackInput: TNNetLayer;
   QuantizeSweeps: boolean;  // per-block QuantizeWeightsInt8 sweeps run
   OwnerWeightLayers: integer;
+  LoadsInParts: boolean;    // NeuralImportArmLayers takes each part once filled
+  BlockLastLayerIdx: array of integer;
   Blocks: array of TLlamaBlockLayers;
-  EmbeddingLayer, FinalNorm, LMHead: TNNetLayer;
+  EmbeddingLayer, FinalNorm, LMHead, HeadWithTable: TNNetLayer;
   BranchInput, NormedSource: TNNetLayer;
   QSource, KSource: TNNetLayer;
   QSlice, KSlice, VSlice, HeadPack, RotSlice, PassSlice: TNNetLayer;
@@ -24724,6 +24800,15 @@ var
     Consumed.Add(TName);
   end;
 
+  // Every weight of these layers is loaded.
+  procedure PartLoaded(FirstLayerIdx, LastLayerIdx: integer);
+  begin
+    {$IFDEF OpenCL}
+    if LoadsInParts then
+      NeuralImportArmLayers(NN, FirstLayerIdx, LastLayerIdx);
+    {$ENDIF}
+  end;
+
   // The owner's layer at the index the next AddLayer will take; nil when
   // the build does not borrow. A TNNetEmbedding sizes its table in its
   // constructor, before any net sees it, so it takes the owner layer there.
@@ -24743,6 +24828,9 @@ begin
   NN := nil;
   BorrowWeights := Assigned(pWeightOwner);
   QuantizeSweeps := pQuantizeInt8 and (not BorrowWeights);
+  LoadsInParts := {$IFDEF OpenCL}Assigned(NeuralImportArmLayers) and
+    (not pTrainable) and (not pQuantizeInt8) and (not BorrowWeights) and
+    (Config.NumLocalExperts < 1){$ELSE}false{$ENDIF};
   Consumed := TStringList.Create;
   Consumed.Sorted := True;
   Consumed.Duplicates := dupIgnore;
@@ -24908,6 +24996,7 @@ begin
       // the owner's as they are attached (TNNet.BuildWeightOwner).
       NN.BuildQuantInt8 := QuantizeSweeps;
       NN.BuildWeightOwner := pWeightOwner;
+      {$IFDEF OpenCL} NN.BuildWeightsOnDemand := LoadsInParts; {$ENDIF}
       NN.AddLayer( TNNetInput.Create(SeqLen) );
       // EncodeZero=1: token id 0 is a real token (<unk> in the Llama vocab),
       // not padding.
@@ -24928,6 +25017,7 @@ begin
       if not pTrainable then NN.SetTrainable();
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
       SetLength(Blocks, Config.NumLayers);
+      SetLength(BlockLastLayerIdx, Config.NumLayers);
       SetLength(KRotated, Config.NumKVHeads);
       SetLength(VSlices, Config.NumKVHeads);
       SetLength(HeadOutputs, Config.NumHeads);
@@ -25400,6 +25490,7 @@ begin
             TNNetInput.Create(SeqLen, 1, Config.HiddenSize) );
           NN.AddLayer( TNNetSum.Create([BlockOutput, DeepStackInput]) );
         end;
+        BlockLastLayerIdx[BlockCnt] := NN.GetLastLayerIdx();
         if not pTrainable then NN.SetTrainable();
         if QuantizeSweeps then NN.QuantizeWeightsInt8();
       end;
@@ -25426,6 +25517,7 @@ begin
       end;
       if not pTrainable then NN.SetTrainable();
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      {$IFDEF OpenCL} NN.BuildWeightsOnDemand := false; {$ENDIF}
 
       if BorrowWeights then
       begin
@@ -25490,15 +25582,28 @@ begin
         LogitScaleFold := 1.0 / Config.LogitsScaling
       else
         LogitScaleFold := 1.0;
+      EmbName := Config.Prefix + 'embed_tokens.weight';
       Tmp := TNNetVolume.Create;
       try
-        LoadEmbeddingAndLMHead(Reader, EmbeddingLayer, LMHead,
-          Config.Prefix + 'embed_tokens.weight', LMHeadName,
+        // In parts the head waits: a tied one is a second copy of the table.
+        if LoadsInParts then HeadWithTable := nil
+        else HeadWithTable := LMHead;
+        LoadEmbeddingAndLMHead(Reader, EmbeddingLayer, HeadWithTable,
+          EmbName, LMHeadName,
           Config.VocabSize, Config.HiddenSize, Config.TieWordEmbeddings,
           Config.EmbedScale, Config.EmbeddingMultiplier, LogitScaleFold,
           pQuantizeInt8, Tmp, Consumed, 'Llama import: ');
       finally
         Tmp.Free;
+      end;
+      PartLoaded(0, EmbeddingLayer.LayerIdx);
+      if LoadsInParts and Assigned(LMHead) then
+      begin
+        // The whole head at once: an upload strip has weights of every neuron.
+        if Config.TieWordEmbeddings then LMHeadName := EmbName;
+        LoadLMHeadInSlices(Reader, LMHead, LMHeadName, Config.VocabSize,
+          Config.HiddenSize, LogitScaleFold);
+        PartLoaded(LMHead.LayerIdx, LMHead.LayerIdx);
       end;
       // Re-quantize the refilled LM head before streaming the blocks.
       if QuantizeSweeps then NN.QuantizeWeightsInt8();
@@ -26028,6 +26133,9 @@ begin
           i, Config.HiddenSize, 0, -1, 0, '',
           Config.ResidualMultiplier);
         MarkConsumed(TensorNameStr + 'down_proj.weight');
+        if BlockCnt = 0 then i := EmbeddingLayer.LayerIdx
+        else i := BlockLastLayerIdx[BlockCnt - 1];
+        PartLoaded(i + 1, BlockLastLayerIdx[BlockCnt]);
         // Re-quantize the block just refilled with checkpoint weights.
         if QuantizeSweeps then NN.QuantizeWeightsInt8();
       end;
@@ -27112,6 +27220,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   // ---- reject the out-of-scope architecture deltas (mirror SaveLlamaToGGUFEx
   //      so the wired stack is guaranteed to be the plain-Llama layout this
   //      walker understands; the emitter rejects them again, but a clear
@@ -27518,6 +27627,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   // ---- reject the out-of-scope architecture deltas. Qwen3 is the plain
   //      Llama stack PLUS per-head q/k RMSNorm (QKNorm); everything else
   //      (MoE, fused projections, sandwich norms, partial/interleaved rotary,
@@ -27902,6 +28012,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   UsablePositions := Config.MaxPositions - Config.PositionOffset;
@@ -28207,6 +28318,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   if Config.NumHeads < 1 then
@@ -28406,6 +28518,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   IntSize := Config.IntermediateSize;
   if Config.NumHeads < 1 then
@@ -37739,6 +37852,7 @@ begin
   VocabRows := Embedding.VocabSize;
   EmbDimM1B := EmbDim - 1;
   VocabRowsM1 := VocabRows - 1;
+  Embedding.EnsureHostWeights();
   Weights := Embedding.FArrNeurons[0].Weights;
   FS := DefaultFormatSettings;
   FS.DecimalSeparator := '.'; // the format is locale-independent
@@ -39283,6 +39397,8 @@ var
   EncRelHeads0, DecRelHeads0: TT5ExportLayerArray;
   i, EncCountM1, DecCountM1, NumHeadsM1, NumBucketsM1: integer;
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   NumHeadsM1 := Config.NumHeads - 1;
@@ -39510,6 +39626,8 @@ var
   end;
 
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   VocabSizeM1 := Config.VocabSize - 1;
@@ -39777,6 +39895,8 @@ var
   EncEmbLN, DecEmbLN, EncFinalLN, DecFinalLN, EncPos, DecPos,
     EncLMHeadUnused: TNNetLayer;
 begin
+  EncoderNet.EnsureHostWeights();
+  DecoderNet.EnsureHostWeights();
   EncCountM1 := EncoderNet.CountLayers - 1;
   DecCountM1 := DecoderNet.CountLayers - 1;
   VocabSizeM1 := VocabSize - 1;
@@ -40983,6 +41103,7 @@ var
   NumVisualM1, NumTaskM1, NumDecLayersM1: integer;
   dstBase, srcBase: integer;
 begin
+  DecoderNet.EnsureHostWeights();
   D := Config.Bart.DModel;
   EncSeqLen := EncoderNet.GetFirstLayer().Output.SizeX;
   // 1) project the DaViT feature map into visual tokens.
@@ -61446,6 +61567,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   DI := Config.DInner;
   NS := Config.StateSize;
@@ -61679,6 +61801,7 @@ var
   end;
 
 begin
+  Net.EnsureHostWeights();
   d := Config.HiddenSize;
   AH := Config.AttentionHiddenSize;
   IM := Config.IntermediateSize;
@@ -109290,6 +109413,7 @@ var
   SeqLenM1: integer;
   EmbWeights: TNNetVolume;
 begin
+  TextNet.EnsureHostWeights();
   EmbeddingLayer := nil;
   if (TextNet.Layers.Count > 1) and (TextNet.Layers[1] is TNNetEmbedding) then
     EmbeddingLayer := TextNet.Layers[1]
@@ -118236,8 +118360,10 @@ function AddQwen3VLVisionActivation(NN: TNNet;
   HiddenAct: TClipHiddenAct): TNNetLayer;
 begin
   case HiddenAct of
-    chaGeluTanh: Result := NN.AddLayer(TNNetGELU.Create());
-    chaGeluExact: Result := NN.AddLayer(TNNetGELUErf.Create());
+    chaGeluTanh:
+      Result := NN.AddLayer(TNNetGELU.Create().SetTrainable(false));
+    chaGeluExact:
+      Result := NN.AddLayer(TNNetGELUErf.Create().SetTrainable(false));
     else
     begin
       Result := nil;
@@ -118248,7 +118374,8 @@ begin
   end;
 end;
 
-// One pre-LayerNorm block over XInput (N,1,Hidden), bidirectional over all N.
+// One pre-LayerNorm block over XInput (N,1,Hidden), bidirectional over all N;
+// every layer is attached inference-only, so no training buffer is ever sized.
 // CacheOwner <> nil: the attention reuses CacheOwner's K/V cache storage.
 function AddQwen3VLVisionBlock(NN: TNNet; XInput: TNNetLayer;
   const Vision: TQwen3VLVisionConfig; CacheOwner: TNNetFusedSDPA;
@@ -118263,20 +118390,22 @@ begin
   // is (k, k + head_dim/2), h for k < head_dim/4, else w.
   RopePairs := HeadDim div 4;
   Block.Norm1 := NN.AddLayerAfter(
-    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps), XInput);
-  Block.QProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
-  Block.KProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
-  Block.VProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
+    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false),
+    XInput);
+  Block.QProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
+  Block.KProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
+  Block.VProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
   Block.QRope := TNNetAxialRotaryEmbedding.Create(Vision.RopeTheta, 0,
     RopePairs, RopePairs, HeadDim);
-  NN.AddLayerAfter(Block.QRope, Block.QProj);
+  NN.AddLayerAfter(Block.QRope.SetTrainable(false), Block.QProj);
   Block.KRope := TNNetAxialRotaryEmbedding.Create(Vision.RopeTheta, 0,
     RopePairs, RopePairs, HeadDim);
-  NN.AddLayerAfter(Block.KRope, Block.KProj);
-  NN.AddLayer(TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]));
+  NN.AddLayerAfter(Block.KRope.SetTrainable(false), Block.KProj);
+  NN.AddLayer(TNNetDeepConcat.Create([Block.QRope, Block.KRope,
+    Block.VProj]).SetTrainable(false));
   Block.Attn := TNNetFusedSDPA.Create(Vision.NumHeads, Vision.NumHeads,
     HeadDim, {pCausalMask=}false, {pWindow=}0, {pScoreSoftCap=}0,
     {pCachedForwardNonCausal=}true);
@@ -118286,16 +118415,20 @@ begin
   // Blocks run one after another and never read their cache again, so one
   // storage serves them all; sharing right away keeps a single extra cache.
   if Assigned(CacheOwner) then Block.Attn.ShareCacheStorageWith(CacheOwner);
-  NN.AddLayer(Block.Attn);
-  Block.OutProj := NN.AddLayer(TNNetPointwiseConvLinear.Create(Hidden));
-  Residual1 := NN.AddLayer(TNNetSum.Create([Block.OutProj, XInput]));
+  NN.AddLayer(Block.Attn.SetTrainable(false));
+  Block.OutProj := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false));
+  Residual1 := NN.AddLayer(
+    TNNetSum.Create([Block.OutProj, XInput]).SetTrainable(false));
   Block.Norm2 := NN.AddLayer(
-    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps));
-  Block.Fc1 := NN.AddLayer(
-    TNNetPointwiseConvLinear.Create(Vision.IntermediateSize));
+    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false));
+  Block.Fc1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(
+    Vision.IntermediateSize).SetTrainable(false));
   AddQwen3VLVisionActivation(NN, Vision.HiddenAct);
-  Block.Fc2 := NN.AddLayer(TNNetPointwiseConvLinear.Create(Hidden));
-  Block.Output := NN.AddLayer(TNNetSum.Create([Block.Fc2, Residual1]));
+  Block.Fc2 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false));
+  Block.Output := NN.AddLayer(
+    TNNetSum.Create([Block.Fc2, Residual1]).SetTrainable(false));
   Result := Block.Output;
 end;
 
@@ -118312,19 +118445,24 @@ begin
   MergedCount := XInput.Output.SizeX div GroupArea;
   if PostShuffleNorm then
   begin
-    NN.AddLayerAfter(TNNetReshape.Create(MergedCount, 1, MergedDepth), XInput);
+    NN.AddLayerAfter(TNNetReshape.Create(MergedCount, 1,
+      MergedDepth).SetTrainable(false), XInput);
     Merger.Norm := NN.AddLayer(
-      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps));
+      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false));
   end
   else
   begin
     Merger.Norm := NN.AddLayerAfter(
-      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps), XInput);
-    NN.AddLayer(TNNetReshape.Create(MergedCount, 1, MergedDepth));
+      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false),
+      XInput);
+    NN.AddLayer(TNNetReshape.Create(MergedCount, 1,
+      MergedDepth).SetTrainable(false));
   end;
-  Merger.Fc1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(MergedDepth));
-  NN.AddLayer(TNNetGELUErf.Create()); // nn.GELU()
-  Merger.Fc2 := NN.AddLayer(TNNetPointwiseConvLinear.Create(Vision.OutHidden));
+  Merger.Fc1 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(MergedDepth).SetTrainable(false));
+  NN.AddLayer(TNNetGELUErf.Create().SetTrainable(false)); // nn.GELU()
+  Merger.Fc2 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Vision.OutHidden).SetTrainable(false));
   Result := Merger.Fc2;
 end;
 
@@ -118364,8 +118502,10 @@ begin
     Vision.Hidden));
   Tower.PositionInput := PositionInput;
   Tower.PatchEmbed := NN.AddLayerAfter(
-    TNNetPointwiseConvLinear.Create(Vision.Hidden), PatchInput);
-  X := NN.AddLayer(TNNetSum.Create([Tower.PatchEmbed, PositionInput]));
+    TNNetPointwiseConvLinear.Create(Vision.Hidden).SetTrainable(false),
+    PatchInput);
+  X := NN.AddLayer(
+    TNNetSum.Create([Tower.PatchEmbed, PositionInput]).SetTrainable(false));
   SetLength(Tower.Blocks, Vision.Depth);
   SetLength(Tower.DeepStack, Length(Vision.DeepStackIndexes));
   MaxBlockPos := Vision.Depth - 1;
@@ -118531,6 +118671,7 @@ begin
   FParallel := true;
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL} FReleaseUploadedHostWeights := true; {$ENDIF}
   FConfig := Config;
   FProcessor := Processor;
   if Config.Depth < 1 then
@@ -118592,9 +118733,22 @@ begin
   if Assigned(FNet) and (GridH = FNetGridH) and (GridW = FNetGridW) then
     exit;
   ReleaseNet();
+  {$IFDEF OpenCL}
+  // Before Net is built: its build buffers and the host weights, which leave
+  // for OpenCL memory here, are then never held at once.
+  if Assigned(FOpenCLContextNet) and not FWeightOwnerOnOpenCL then
+  begin
+    FWeightOwner.ReleaseUploadedHostWeights := FReleaseUploadedHostWeights;
+    ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
+      FOpenCLHasSharedKernel);
+    FWeightOwnerOnOpenCL := true;
+  end;
+  {$ENDIF}
   BuildQwen3VLVisionPositions(GridH, GridW, FConfig.SpatialMergeSize, PosH,
     PosW);
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no planned activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwen3VLVisionTowerNet(FNet, FConfig, GridH, GridW, FNetLayers);
   FNet.BuildWeightOwner := nil;
@@ -118609,18 +118763,13 @@ begin
   Qwen3VLInterpolatePositionTable(FPositionTable, GridH, GridW,
     FConfig.SpatialMergeSize, FPositionRows);
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
-    if not FWeightOwnerOnOpenCL then
-    begin
-      ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
-        FOpenCLHasSharedKernel);
-      FWeightOwnerOnOpenCL := true;
-    end;
     FNet.ShareOpenCLOutputsByLiveness := DefaultShareOpenCLOutputs();
     FNet.EnableOpenCLInContextOf(FOpenCLContextNet, FOpenCLHasSharedKernel);
+    // Net's build buffers: the OpenCL forward has no use for their memory.
+    ReturnFreedHostMemory();
   end;
   {$ENDIF}
   FNetGridH := GridH;

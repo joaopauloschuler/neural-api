@@ -266,6 +266,8 @@ type
     // The engine settings the checkpoint in the slot is built with.
     FEngineSettings: TWebUIEngineSettingValues;
     FEngineSettingKinds: TWebUIEngineSettingSet;
+    // The checkpoint got files after its load began (NoteNewFiles).
+    FHasNewFiles: boolean;
     procedure SetSnapshot(AState: TWebUICheckpointSlotState;
       const AId, AName: string);
     procedure CheckOwnerThread();
@@ -276,7 +278,8 @@ type
     // Unloads without the thread check: call it after the compute lane stopped.
     destructor Destroy; override;
     // Returns CheckpointId built with the Kinds of Settings. Another one, or
-    // this one built with other values, is unloaded first ("Unloaded <name>").
+    // this one built with other values or before NoteNewFiles, is unloaded
+    // first ("Unloaded <name>").
     function EnsureLoaded(Job: TWebUIJob; const CheckpointId: string;
       Factory: TWebUICheckpointFactory;
       const Settings: TWebUIEngineSettingValues;
@@ -286,7 +289,11 @@ type
     function SnapshotJSON(): TJSONObject;
     // The state name and checkpoint id of SnapshotJSON ('' when empty).
     procedure ReadState(out StateName, CheckpointId: string);
-    // True when CheckpointId is loaded with Settings (its kinds); any thread.
+    // A download gave CheckpointId files it did not have: when the slot holds
+    // or is loading it, the next EnsureLoaded builds it again. Any thread.
+    procedure NoteNewFiles(const CheckpointId: string);
+    // True when CheckpointId is loaded with Settings (its kinds) and with
+    // every file it has now; any thread.
     function IsLoadedWith(const CheckpointId: string;
       const Settings: TWebUIEngineSettingValues): boolean;
     // True when the checkpoint the slot holds or is loading was built with
@@ -1246,9 +1253,8 @@ function TWebUICheckpointSlot.EnsureLoaded(Job: TWebUIJob;
 begin
   CheckOwnerThread();
   FLastUnloadedName := '';
-  if (FCurrent <> nil) and (FCurrent.Id = CheckpointId) and
-    (FEngineSettingKinds = Kinds) and
-    IsSameEngineSettings(FEngineSettings, Settings, Kinds) then Exit(FCurrent);
+  if (FCurrent <> nil) and (FEngineSettingKinds = Kinds) and
+    IsLoadedWith(CheckpointId, Settings) then Exit(FCurrent);
   if FCurrent <> nil then
   begin
     UnloadCurrent();
@@ -1258,6 +1264,7 @@ begin
   try
     FEngineSettings := Settings;
     FEngineSettingKinds := Kinds;
+    FHasNewFiles := false;
   finally
     FLock.Leave;
   end;
@@ -1287,12 +1294,24 @@ begin
   end;
 end;
 
+procedure TWebUICheckpointSlot.NoteNewFiles(const CheckpointId: string);
+begin
+  FLock.Enter;
+  try
+    if (FState <> wcsEmpty) and (FSnapshotId = CheckpointId) then
+      FHasNewFiles := true;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TWebUICheckpointSlot.IsLoadedWith(const CheckpointId: string;
   const Settings: TWebUIEngineSettingValues): boolean;
 begin
   FLock.Enter;
   try
     Result := (FState = wcsLoaded) and (FSnapshotId = CheckpointId) and
+      not FHasNewFiles and
       IsSameEngineSettings(FEngineSettings, Settings, FEngineSettingKinds);
   finally
     FLock.Leave;

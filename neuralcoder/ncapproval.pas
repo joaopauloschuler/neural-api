@@ -34,6 +34,7 @@ const
   csNoTerminalAdvice = 'To run without asking, use --auto-approve on or set ' +
     csAutoApproveVariable + '=on.';
   csPreviewLines = 5;
+  csPreviewDiffLines = 40;   // of <replaceinfile>: the added lines follow the removed ones
   csPreviewCharacters = 4000; // counted as displayed, control characters escaped
   csCtrlC = #3;
 
@@ -64,9 +65,11 @@ type
     // OnText receives the question. UseStyles allows colors and reverse video.
     constructor Create(OnText: TNCTextEvent; UseStyles: boolean);
     // TagType is the tag name without brackets ('runcode'). WriteTarget is the
-    // resolved path of a tag that writes a file; '' shows no target line.
+    // resolved path of a tag that writes a file, '' for none, and Change the line
+    // that says what happens to it. Content is what is approved: the commands, the
+    // text of the file, or for <replaceinfile> a ReplacementDiff.
     function Approved(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean; virtual;
+      const WriteTarget: string = ''; const Change: string = ''): boolean; virtual;
     // Why a write cannot be shown as it is, '' when it can. It then fails with
     // that reason and is not asked for. Here always '': a terminal shows any byte.
     function WriteProblem(const Content, WriteTarget: string): string; virtual;
@@ -109,21 +112,23 @@ function ApprovalKeySource(): TNCKeySource;
 
 // S with control and invisible format characters as hexadecimal escapes, in
 // reverse video when UseStyles; a line break follows each lone CR.
-function MarkControlCharacters(const S: string; UseStyles: boolean): string;
-function ControlCharacterCount(const S: string): integer;
+// MarksUnclear is the one of NextDisplayEscape, here and below.
+function MarkControlCharacters(const S: string; UseStyles: boolean;
+  MarksUnclear: boolean = false): string;
+function ControlCharacterCount(const S: string; MarksUnclear: boolean = false): integer;
 // How many bytes at the end of S need the text after them to be shown: a CR, or
 // a UTF-8 character that is not complete.
 function UnsettledTailLength(const S: string): integer;
 // The marked start of Content. HiddenNotice is empty when nothing is hidden.
 function ApprovalPreview(const Content: string; UseStyles: boolean;
-  out HiddenNotice: string): string;
+  out HiddenNotice: string; MaxLines: integer = csPreviewLines): string;
 
 implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, termio,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, StrUtils, neuralhftokenizer, nctext;
+  SysUtils, StrUtils, neuralhftokenizer, nctext, nctags;
 
 const
   csHeaderStyle = '1;33';
@@ -148,7 +153,8 @@ begin
     ((BytePos = Length(S)) or (S[BytePos + 1] <> #10)));
 end;
 
-function MarkControlCharacters(const S: string; UseStyles: boolean): string;
+function MarkControlCharacters(const S: string; UseStyles: boolean;
+  MarksUnclear: boolean): string;
 var
   Position, CharStart: integer;
   Escaped: string;
@@ -169,7 +175,7 @@ begin
   while Position <= Length(S) do
   begin
     CharStart := Position;
-    Escaped := NextDisplayEscape(S, Position);
+    Escaped := NextDisplayEscape(S, Position, MarksUnclear);
     SetReverse(Escaped <> '');
     if Escaped = '' then
       Result := Result + Copy(S, CharStart, Position - CharStart)
@@ -202,14 +208,14 @@ begin
   end;
 end;
 
-function ControlCharacterCount(const S: string): integer;
+function ControlCharacterCount(const S: string; MarksUnclear: boolean): integer;
 var
   Position: integer;
 begin
   Result := 0;
   Position := 1;
   while Position <= Length(S) do
-    if NextDisplayEscape(S, Position) <> '' then Inc(Result);
+    if NextDisplayEscape(S, Position, MarksUnclear) <> '' then Inc(Result);
 end;
 
 function Plural(Count: integer; const SingularNoun: string): string;
@@ -229,7 +235,7 @@ begin
   Position := 1;
   while Position <= Length(S) do
   begin
-    Escaped := NextDisplayEscape(S, Position);
+    Escaped := NextDisplayEscape(S, Position, {MarksUnclear=}true);
     if Escaped = '' then Inc(DisplayedCharacters)
     else Inc(DisplayedCharacters, Length(Escaped));
     if IsLoneCarriageReturn(S, Result + 1) then Inc(DisplayedCharacters);
@@ -258,7 +264,7 @@ begin
 end;
 
 function ApprovalPreview(const Content: string; UseStyles: boolean;
-  out HiddenNotice: string): string;
+  out HiddenNotice: string; MaxLines: integer): string;
 var
   Shown, Hidden: string;
   BytePos, HiddenLines: integer;
@@ -266,11 +272,11 @@ var
 begin
   HiddenNotice := '';
   Shown := Copy(Content, 1, BytesWithinDisplayedLimit(Content, csPreviewCharacters));
-  SetLength(Shown, BytesWithinLines(Shown, csPreviewLines));
+  SetLength(Shown, BytesWithinLines(Shown, MaxLines));
   Hidden := Copy(Content, Length(Shown) + 1, MaxInt);
   IsCutAtLineEnd := AnsiStartsStr(#10, Hidden) or AnsiEndsStr(#13, Shown);
   if AnsiStartsStr(#10, Hidden) then Delete(Hidden, 1, 1);
-  Result := MarkControlCharacters(Shown, UseStyles);
+  Result := MarkControlCharacters(Shown, UseStyles, {MarksUnclear=}true);
   if Hidden = '' then exit;
   HiddenLines := 0;
   for BytePos := 1 to Length(Hidden) do
@@ -291,7 +297,7 @@ var
   RealCharacters: integer;
 begin
   Result := '';
-  RealCharacters := ControlCharacterCount(Content);
+  RealCharacters := ControlCharacterCount(Content, {MarksUnclear=}true);
   if RealCharacters = 0 then exit;
   Result := 'Note: the whole content holds ' +
     Plural(RealCharacters, 'real control or format character') +
@@ -417,7 +423,7 @@ end;
 procedure RestoreTerminalAndExit(Signal: cint); cdecl;
 begin
   TCSetAttr(RawTerminalHandle, TCSADRAIN, SavedTerminalState);
-  EndBySignal(Signal);
+  KillCommandsAndExit(Signal);
 end;
 
 // One key press without Enter. Raw mode delivers Ctrl-C as csCtrlC.
@@ -554,9 +560,10 @@ begin
 end;
 
 function TNCApproval.Approved(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 var
   Preview, HiddenNotice, ControlNotice, Question, KeyAdvice, Key: string;
+  MaxLines: integer;
 
   procedure PrintControlNotice();
   begin
@@ -565,8 +572,9 @@ var
 
   procedure PrintWriteTarget();
   begin
-    if WriteTarget <> '' then
-      PrintLine(Styled('Write target: ', csQuestionStyle) + OneLinePath(WriteTarget));
+    if WriteTarget = '' then exit;
+    PrintLine(Styled('Write target: ', csQuestionStyle) + OneLinePath(WriteTarget));
+    if Change <> '' then PrintLine(Change);
   end;
 
 begin
@@ -579,7 +587,9 @@ begin
   PrintLine(Styled(DupeString('═', csFrameWidth), csHeaderStyle));
   PrintLine(Styled('  Approval required: ' + UpperCase(TagType), csHeaderStyle));
   PrintLine(Styled(DupeString('═', csFrameWidth), csHeaderStyle));
-  Preview := ApprovalPreview(Content, FUseStyles, HiddenNotice);
+  MaxLines := csPreviewLines;
+  if TagType = csTagNames[ntkReplaceInFile] then MaxLines := csPreviewDiffLines;
+  Preview := ApprovalPreview(Content, FUseStyles, HiddenNotice, MaxLines);
   PrintLine(Preview);
   if HiddenNotice <> '' then PrintLine(Styled(HiddenNotice, csDimStyle));
   ControlNotice := ControlCharacterNotice(Content, FUseStyles);
@@ -612,7 +622,7 @@ begin
     if Key = 'n' then exit(false);
     if (Key = 'f') and (HiddenNotice <> '') then
     begin
-      PrintLine(MarkControlCharacters(Content, FUseStyles));
+      PrintLine(MarkControlCharacters(Content, FUseStyles, {MarksUnclear=}true));
       PrintControlNotice();
       PrintWriteTarget();
     end

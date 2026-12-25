@@ -28,8 +28,35 @@ NeuralCoder --provider openai --endpoint http://localhost:8080/v1 --model NAME
 NeuralCoder --provider anthropic
 ```
 
-`-p "task"`, or a task piped into stdin, runs one task and ends; otherwise an
-interactive session starts. `--help` lists all options.
+`-p "task"`, or a task piped into stdin, runs one task and ends with a line on
+stderr about its steps and its input and output tokens; otherwise an interactive session
+starts. `--help` lists all options.
+
+## Prompt cache and token counts
+
+Each step sends the whole conversation again. For `--provider anthropic`, NeuralCoder asks
+the server to cache it, so that a step pays the full price only for what is new.
+
+- `--prompt-cache on`: the default for the API of Anthropic itself. The cache
+  lasts 5 minutes from the last request. Writing to it costs 1.25 times the input price,
+  reading a tenth or less.
+- `--prompt-cache 1h`: it lasts an hour, and writing costs twice the input price. For
+  sessions with long pauses between the tasks.
+- `--prompt-cache off`: the default with another `--endpoint`, because such a server may
+  refuse the `cache_control` fields. Give `on` or `1h` when it takes them.
+
+A short conversation is not cached: the shortest one is 512 to 4096 tokens, by model. After
+`/cd`, `/model`, a reduction of the context, the removal of old output files or a change
+of the pictures, the next request writes at least a part of the conversation to the cache
+again.
+
+```
+Steps: 4 | In: 2,100 | Cached: 18,300 | Cache write: 1,900 | Out: 810 | Total: 23,110
+```
+
+`In` is the input outside of the cache, `Cached` was read from it and `Cache write` written
+to it. `Total` is the sum of all four: the tokens processed, not their price. A cache
+count of 0 is left out. `Cached` also appears for an OpenAI-style server that reports it.
 
 ## Tags of the model
 
@@ -38,7 +65,55 @@ interactive session starts. `--help` lists all options.
 | `<runcode>` | runs shell commands in the working directory |
 | `<savetofile filename="...">` | writes a file |
 | `<appendtofile filename="...">` | appends to a file |
+| `<replaceinfile filename="..."><old>...</old><new>...</new>` | replaces one text of a file |
 | `<final_answer>` | ends the turn with the answer |
+
+The texts between the tags are taken as they are, line breaks included, up to the first
+closing tag; only `<replaceinfile>` has a rule for line breaks, see below. A reply runs
+its `<savetofile>` tags first, then the other file tags in their order, then the
+commands. After a file tag that fails, nothing else of the reply runs; what was written
+before it stays.
+
+`<replaceinfile>` changes a file only when the old text occurs in it exactly once. The
+match is exact; only in a file with CRLF line breaks, those of both texts count as CRLF.
+Otherwise the model is told how often and at which lines the text occurs, or which line
+comes closest. `startline="N"` says in which line the old text starts, and `endline="N"`
+which line it may not pass: a match elsewhere does not count. The lines are those that
+the file had before the first `<replaceinfile>` of the reply. An empty `<new></new>`
+deletes. The tag refuses a file with a NUL byte or more than 64 MB, and texts that would
+join two lines only because a line break is missing in the new one.
+
+One line break right after `<old>` or `<new>` is not part of the text, so the tags may
+stand on lines of their own; the old text then matches only from the start of a line. When
+only one of the two texts is written this way, the line break before its closing tag makes
+no difference. The last line break of the old text also matches the end of a file that has
+none there, and the file keeps its end.
+
+A file may quote these tags, so its text may end too early and the rest of it look like
+commands. Nothing of a reply with file tags is written or run when:
+
+- text follows its `<runcode>` or `<final_answer>` block. NeuralCoder reads on behind the
+  block to see this;
+- a closing tag of a file tag is left over anywhere behind that file, or the one that ends
+  a file has backticks on both sides;
+- a `<replaceinfile>` holds more than its two texts, or a `<replaceinfile>` tag;
+- the token limit cut the reply behind a file, other than inside the next file tag.
+
+The model is told why, and to write `<@/` for the `</` of such tags and to put them right
+with a command. Two cases look like what the model means and are not refused:
+
+- a quoted closing tag without backticks and, behind it, a quoted opening tag of the same
+  kind. Both files are written, or asked for; quoted commands still do not run;
+- a quoted closing tag without backticks in a reply that lacks the real one. The shortened
+  file is written, and a quoted block at the very end runs, or each is asked for.
+
+The new content goes to a temporary file in the same folder, which then takes the place of
+the old one, so a full disk leaves the old file. A file with several hard links, of another
+user or in a folder that cannot be written is changed in place, as `<savetofile>` does.
+
+When a reply without a tag follows a step, the model may confirm with
+`<previous_reply_is_final_answer/>` that this reply was the answer, instead of writing
+it again. The confirmation counts only as the whole next reply.
 
 A turn also ends after `--max-steps` replies, or when the model writes the same reply
 without a tag three times in a row.
@@ -46,7 +121,11 @@ without a tag three times in a row.
 ## Approval
 
 NeuralCoder shows each command block and each file write and asks before it
-acts. `--auto-approve on` or `/auto-approve on` stops the questions.
+acts. For a file it says whether it is created or replaced, with the line counts. For a
+`<replaceinfile>` it shows the removed (`-`) and added (`+`) lines, up to 40 before `f`
+shows all, and says so when they differ only in blanks. Control characters, invisible ones
+and blanks other than the space, tab and line break are shown as escapes. When the file
+changes before the answer, nothing is written. `--auto-approve on` or `/auto-approve on` stops the questions.
 
 ## Interactive session
 
@@ -71,12 +150,37 @@ old steps. A local model has the length of
 `--ctx`; for a provider give `--context-length N`. Without it nothing is reduced
 unless you type `/compress`, which then keeps the last 40 steps.
 
+## Long outputs
+
+The model gets at most 10% of the context length of one command output, counted with 3
+bytes per token: from 4000 to 40000 bytes, and 20000 when the context length is
+unknown. Of a longer output it gets the head and the tail. Between them stand the range
+of the lines left out and up to 20 lines from it that look like failures, with their
+line numbers and up to an eighth of the limit; only the first 32 MB left out are
+searched for them. A line looks like a failure when it has:
+
+- a word such as error, failed, fatal, exception, panic or traceback, without a count
+  of zero (`0 errors`) and not as a part of a file name or an option;
+- `not ok`, a cross or the `E   ` of pytest at its start;
+- `segmentation fault`, `undefined reference to`, `no such file or directory`,
+  `permission denied`, `command not found`, `npm ERR!` or the `***` of make;
+- a place in a file with a message, `main.go:12:5: ...` or `a.c(12): ...`, that is no
+  warning, note or hint.
+
+The whole output goes to a file that the cut names, so that the model can search it.
+It is in a temporary folder that only your user can enter and has everything the
+command printed, secrets too. Each agent keeps up to 20 such files of up to 32 MB each
+and 128 MB together; above that the oldest go until half is left, and the conversation
+no longer names them; a saved session names none. `/clear`, `/session-load` and the
+end of NeuralCoder, also by Ctrl-C or SIGTERM, remove the files; SIGKILL leaves them.
+
 ## Tools
 
 - `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory
   tree with line counts; `-s` adds the signatures of Pascal files
 - `ncedit FILE --old-text TEXT --new-text TEXT [--all]`: replaces one exact text;
-  `--old-file` and `--new-file` name files that hold the texts
+  `--old-file` and `--new-file` name files that hold the texts. For scripts; the model
+  changes a file with `<replaceinfile>`
 
 To add a tool, put an executable in a directory named in `NEURALCODER_TOOLS`. It
 answers `--describe` with one line (its name and what it does) and `--help` with
@@ -116,7 +220,8 @@ name belongs to one agent per folder.
 
 - `ncmsg send --to AGENT|all [TEXT]`: sends a message; without `TEXT`, from stdin
 - `ncmsg new [--peek]`: prints the messages not read yet
-- `ncmsg wait [--timeout S] [--peek]`: waits for one; exit code 3 on a timeout
+- `ncmsg wait [--timeout S] [--peek]`: waits for one, 90 seconds by default;
+  exit code 3 on a timeout
 - `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh; it
   answers with a message that starts with `Reset done:`
 - `ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...
@@ -173,7 +278,7 @@ folder only.
 | `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
 | `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
 | `NEURALCODER_MESSAGE_POLL_SECONDS` | how often a listener looks for messages, default 60 |
-| `NEURALCODER_MAX_SESSION_TOKENS` | input and output tokens after which a listener ends; unset or 0 for no limit |
+| `NEURALCODER_MAX_SESSION_TOKENS` | input (also cached) and output tokens after which a listener ends; unset or 0 for no limit |
 | `NEURALCODER_MAX_GROUP_MEMBERS` | agents that this one may have running at one time, default 9; 0 for none |
 | `NEURALCODER_MEMBER_ARGUMENTS` | arguments of NeuralCoder for the agents of `ncmsg start`, one per line; NeuralCoder sets it for its commands |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |

@@ -340,29 +340,7 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, neuraldatasets, neuralhftokenizer
-  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
-
-// glibc keeps what the compute thread freed (the read weights, the nets of the
-// last size) in its arena; malloc_trim, looked up so musl libc still links.
-procedure ReturnFreedHostMemory();
-{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
-type
-  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
-var
-  LibC: TLibHandle;
-  MallocTrim: TMallocTrim;
-begin
-  LibC := LoadLibrary('libc.so.6');
-  if LibC = NilHandle then exit;
-  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
-  if Assigned(MallocTrim) then MallocTrim(0);
-  UnloadLibrary(LibC);
-end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
+  Math, neuraldatasets, neuralhftokenizer, neuralhostmemory;
 
 // "prompt" (refused with EmptyText or TooLongFormat) and "negative_prompt" of
 // an image request; false with the refusal.
@@ -1469,8 +1447,10 @@ begin
   // Before the upload is taken: the model on disk can read images.
   if not HasImageEditFiles(Entry, Entry.SnapshotDir(0), Reason) then
     Exit(WebUIRefuse(409, 'model_files_incomplete', Format('The files of %s' +
-      ' are incomplete, so it cannot edit images (%s). Download it again on' +
-      ' the Models screen, then press Edit again.', [Entry.Name, Reason]),
+      ' are incomplete, so it cannot edit images (%s). %s on the Models screen,' +
+      ' then press Edit again.', [Entry.Name, Reason, BoolToStr(
+      Length(Entry.MissingFiles()) > 0, 'Get its missing file',
+      'Delete it and download it again')]),
       Status, ErrorCode, ErrorText));
   FindWebUIImageFamily(Entry.Family, Family);
   if not CheckImagePrompts(RequestObject, 'There is no instruction. Say what' +

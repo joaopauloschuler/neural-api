@@ -198,6 +198,9 @@ type
     procedure Diff(Original: TVolume); overload; {$IFDEF Release} inline; {$ENDIF}
     procedure InterleaveWithDepthFrom(Original: TVolume; NewDepth: integer);{$IFDEF Release} inline; {$ENDIF}
     procedure InterleaveWithXFrom(Original: TVolume; NewX: integer); {$IFDEF Release} inline; {$ENDIF}
+    // The positions FirstX..LastX of InterleaveWithDepthFrom, for a volume that
+    // already has its result shape. Disjoint ranges may run in parallel.
+    procedure InterleaveRangeFrom(Original: TVolume; FirstX, LastX: integer);
     function IncYSize(): integer; inline;
     function IncYSizeBytes(): integer; inline;
     function SameSize(Original: TVolume): boolean;
@@ -462,7 +465,7 @@ type
       FDataPtr: TNeuralFloatArrPtr;
     public
       procedure ReSize(pSizeX, pSizeY, pDepth: integer); override;
-      function GetMemSize(): integer; {$IFDEF Release} inline; {$ENDIF}
+      function GetMemSize(): int64; {$IFDEF Release} inline; {$ENDIF}
       // Makes FData the same dynamic array as Original.FData, so a write through
       // either volume reaches both. Sizes must match unless pAdoptShape is set.
       procedure ShareDataWith(Original: TNNetVolume; pAdoptShape: boolean = false);
@@ -1518,6 +1521,11 @@ type
       procedure FillTag(TagId, TagValue: integer);
       procedure ConcatInto(V: TNNetVolume);
       procedure InterleaveInto(V: TNNetVolume);
+      // Elements FirstElement..LastElement of volumes FirstVolume..LastVolume
+      // (all of one size), as V[(Element - FirstElement) * Count + Volume].
+      // Disjoint ranges of volumes may run in parallel.
+      procedure InterleaveRangeInto(V: TNNetVolume; FirstElement, LastElement,
+        FirstVolume, LastVolume: integer);
       procedure SplitFrom(V: TNNetVolume);
       procedure AddVolumes(pVolNum, pSizeX, pSizeY, pDepth: integer; c: TNeuralFloat = 0); overload;
       procedure AddVolumes(Origin: TNNetVolumeList); overload;
@@ -9570,6 +9578,37 @@ begin
   end;
 end;
 
+procedure TNNetVolumeList.InterleaveRangeInto(V: TNNetVolume; FirstElement,
+  LastElement, FirstVolume, LastVolume: integer);
+const
+  // As TVolume.InterleaveRangeFrom: a band's cache lines fit the L1 cache.
+  csVolumesPerBand = 64;
+var
+  SourcePtrs: array[0..csVolumesPerBand - 1] of TNeuralFloatPtr;
+  DestPtr: TNeuralFloatPtr;
+  BandPos, MaxBandPos, Element, Stride: integer;
+begin
+  if LastElement < FirstElement then exit;
+  Stride := Count;
+  while FirstVolume <= LastVolume do
+  begin
+    MaxBandPos := Min(csVolumesPerBand - 1, LastVolume - FirstVolume);
+    for BandPos := 0 to MaxBandPos do
+      SourcePtrs[BandPos] := Addr(Self[FirstVolume + BandPos].FData[FirstElement]);
+    for Element := 0 to LastElement - FirstElement do
+    begin
+      DestPtr := Addr(V.FData[Element * Stride + FirstVolume]);
+      for BandPos := 0 to MaxBandPos do
+      begin
+        DestPtr^ := SourcePtrs[BandPos]^;
+        Inc(DestPtr);
+        Inc(SourcePtrs[BandPos]);
+      end;
+    end;
+    Inc(FirstVolume, csVolumesPerBand);
+  end;
+end;
+
 procedure TNNetVolumeList.SplitFrom(V: TNNetVolume);
 var
   TotalSize: integer;
@@ -10317,110 +10356,47 @@ begin
 end;
 
 procedure TVolume.InterleaveWithDepthFrom(Original: TVolume; NewDepth: integer);
-var
-  NewX: integer;
-  I: integer;
-  vHigh: integer;
-  posX, posD, maxPosX: integer;
 begin
-  NewX := Original.FSize div NewDepth;
-  Resize(NewX,1,NewDepth);
-
-  vHigh := FSize - 1;
-
-  posX := 0;
-  posD := 0;
-
-  maxPosX := NewX * NewDepth;
-
-  for I := 0 to vHigh do
-  begin
-    //posX := I mod NewX;
-    //posD := I div NewX;
-    //Self.Data[posX, 0, posD] := Original.FData[I];
-
-    FData[posX + posD] := Original.FData[I];
-
-    {$IFDEF FPC}
-    posX += NewDepth;
-    {$ELSE}
-    posX := posX + NewDepth;
-    {$ENDIF}
-
-    if posX >= maxPosX then
-    begin
-      posX := 0;
-      posD := posD + 1;
-    end;
-  end;
+  Resize(Original.FSize div NewDepth, 1, NewDepth);
+  InterleaveRangeFrom(Original, 0, FSizeX - 1);
 end;
-(*
-// this is a new version to be validated.
+
+procedure TVolume.InterleaveRangeFrom(Original: TVolume; FirstX, LastX: integer);
+const
+  // One cache line per source row: a band of these fits the L1 cache, and its
+  // lines serve the next positions of X too.
+  csRowsPerBand = 64;
 var
-  NewX: integer;
-  I: integer;
-  vHigh: integer;
-  posX, posD, maxPosX: integer;
-  NewDepth2, NewDepth3, NewDepth4, vHighM4: integer;
+  FirstRow, LastRow, MaxRow, Row, X, RowSize: integer;
   SourcePtr, DestPtr: TNeuralFloatPtr;
 begin
-  NewX := Original.FSize div NewDepth;
-  Resize(NewX,1,NewDepth);
-  NewDepth2 := NewDepth  + NewDepth;
-  NewDepth3 := NewDepth2 + NewDepth;
-  NewDepth4 := NewDepth3 + NewDepth;
-
-  vHigh := FSize - 1;
-  vHighM4 := vHigh - 4;
-
-  posX := 0;
-  posD := 0;
-
-  maxPosX := NewX * NewDepth;
-
-  SourcePtr := Addr(Original.FData[0]);
-  DestPtr := Addr(FData[posX + posD]);
-
-  //for I := 0 to vHigh do
-  I := 0;
-  while I <= vHigh do
+  if LastX < FirstX then exit;
+  if FDepth = 1 then
   begin
-    //posX := I mod NewX;
-    //posD := I div NewX;
-    //Self.Data[posX, 0, posD] := Original.FData[I];
-    while ( (I<vHighM4) and (posX + NewDepth4 < maxPosX) ) do
+    system.Move(Original.FData[FirstX], FData[FirstX],
+      (LastX - FirstX + 1) * SizeOf(T));
+    exit;
+  end;
+  RowSize := FSizeX;
+  MaxRow := FDepth - 1;
+  FirstRow := 0;
+  while FirstRow <= MaxRow do
+  begin
+    LastRow := Min(FirstRow + csRowsPerBand - 1, MaxRow);
+    for X := FirstX to LastX do
     begin
-      (DestPtr            )^ := (SourcePtr)^;
-      (DestPtr + NewDepth )^ := (SourcePtr+1)^;
-      (DestPtr + NewDepth2)^ := (SourcePtr+2)^;
-      (DestPtr + NewDepth3)^ := (SourcePtr+3)^;
-      Inc(I, 4);
-      Inc(posX, NewDepth4);
-      Inc(SourcePtr,4);
-      Inc(DestPtr, NewDepth4);
-    end;
-
-    (DestPtr)^ := (SourcePtr)^;
-    Inc(SourcePtr, 1);
-    Inc(posX, NewDepth);
-    Inc(I);
-
-    if I <= vHigh then
-    begin
-      if posX >= maxPosX then
+      SourcePtr := Addr(Original.FData[FirstRow * RowSize + X]);
+      DestPtr := Addr(FData[X * FDepth + FirstRow]);
+      for Row := FirstRow to LastRow do
       begin
-        posX := 0;
-        posD := posD + 1;
-        DestPtr := Addr(FData[posX + posD]);
-      end
-      else
-      begin
-        Inc(DestPtr, NewDepth);
+        DestPtr^ := SourcePtr^;
+        Inc(DestPtr);
+        Inc(SourcePtr, RowSize);
       end;
     end;
+    Inc(FirstRow, csRowsPerBand);
   end;
 end;
-*)
 
 procedure TVolume.InterleaveWithXFrom(Original: TVolume; NewX: integer);
 begin
@@ -14562,9 +14538,9 @@ begin
   Result := Length(FData) >= FSize;
 end;
 
-function TNNetVolume.GetMemSize(): integer;
+function TNNetVolume.GetMemSize(): int64;
 begin
-  Result := FSize * csNeuralFloatSize;
+  Result := int64(FSize) * csNeuralFloatSize;
 end;
 
 // inspired on: http://caffe.berkeleyvision.org/tutorial/layers/lrn.html

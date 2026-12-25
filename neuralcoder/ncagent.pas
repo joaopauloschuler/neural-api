@@ -28,13 +28,13 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctags, ncbackend, nccommand, ncapproval, nctools, ncconversation, ncmessages;
+  nctags, ncbackend, nccommand, ncoutput, ncapproval, nctools, ncconversation,
+  ncmessages;
 
 const
   csDefaultMaxSteps = 50;
-  csDefaultCommandTimeoutSeconds = 120;
-  csDefaultMaxOutputChars = 20000;
   csMaxSameReplies = 3; // in a row and without a tag; then the turn ends
+  csMaxEditedBytes = 64 * 1024 * 1024; // of a file that <replaceinfile> changes
 
 type
   TNCTurnResult = (
@@ -101,6 +101,12 @@ type
   TNCArrivedTextSource = function(): string of object;
   TNCReplyRequestEvent = procedure() of object;
 
+  // The lines behind LastLine of a file moved by AddedLines.
+  TNCLineShift = record
+    WriteTarget: string;
+    LastLine, AddedLines: integer;
+  end;
+
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
   TNCAgentLoop = class(TObject)
@@ -120,17 +126,21 @@ type
     FSteps: TNCStepMarks;
     FPendingReport: string; // what goes in front of the next task
     FTurnInputTokens, FTurnOutputTokens: Int64;
+    FTurnCachedTokens, FTurnCacheWriteTokens: Int64;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
-    FMaxOutputChars: integer;
+    FOutputFiles: TNCOutputFiles;
     FFinalAnswer: string;
     FEndedOnSameReply: boolean;
+    FLineShifts: array of TNCLineShift; // by the <replaceinfile> tags of this reply
     FNextReductionStep: integer; // StepCount from which ReduceIfNeeded acts again
     procedure UpdateSystemPrompt();
     procedure SetWorkingDirectory(const Directory: string);
+    procedure SetCommandTimeoutSeconds(Seconds: integer);
     procedure SetTools(const Tools: TNCTools);
     procedure SetMessageSettings(const Settings: TNCMessageSettings);
     procedure MarkStep();
+    procedure ClearTurnTokens();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
     procedure AddMessage(Role: TNCRole; const Content: string;
@@ -170,9 +180,14 @@ type
     // Above csMaxPictures, takes all but the last csKeptPictures out.
     procedure DropOldPictures();
     procedure AddArrivedText();
+    // No request names an output file that is gone.
+    procedure DropRemovedOutputs();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
-      const WriteTarget: string = ''): boolean;
+      const WriteTarget: string = ''; const Change: string = ''): boolean;
+    // Where Line of the file, counted before the first <replaceinfile> of the reply, is
+    // now. 0 stays 0.
+    function LineNow(const WriteTarget: string; Line: integer): integer;
     // Fills the file fields of Event; returns the line about the file for the model.
     function WriteFile(const FileTag: TNCFileTag; var Event: TNCAgentEvent): string;
     // A reminder when Prose names a program as a tag, else ''. OnlyTools leaves the
@@ -182,8 +197,9 @@ type
     // Report is what the model has to know of the stopped step.
     function StopTurn(const Report: string): TNCTurnResult;
   protected
-    // Writes the <savetofile> tags, then the <appendtofile> tags, asking for each,
-    // up to the first failure, rejection or stop. Report holds the outcomes.
+    // Writes the <savetofile> tags, then the other ones, each group in the order of
+    // the reply, asking for each, up to the first failure, rejection or stop. Report
+    // holds the outcomes.
     function WriteFiles(const Files: TNCFileTags; out Report: string): TNCWriteResult;
     // Runs an approved block; returns the user message that reports it, and the
     // pictures that go with it.
@@ -193,6 +209,8 @@ type
     // the streamed replies and the command output as text to show.
     constructor Create(Backend: TNCBackend; Approval: TNCApproval;
       const ExtraInstructions: string; OnText: TNCTextEvent);
+    // Removes the output files.
+    destructor Destroy(); override;
     // Works on Task until the model gives its final answer, a limit is reached
     // or RequestStop is called. Pictures belong to Task.
     function RunTurn(const Task: string;
@@ -210,7 +228,7 @@ type
     function UndoStep(out Removed: TNCMessage): boolean;
     function StepCount(): integer;
     // The system prompt stays the one of this loop. Default(TNCConversation)
-    // starts a new conversation.
+    // starts a new conversation. The output files of the old one are removed.
     procedure RestoreConversation(const Conversation: TNCConversation);
     function Conversation(): TNCConversation;
     // Puts a summary in the place of all but the tasks and the recent steps, also
@@ -249,24 +267,32 @@ type
     // Of the last turn: its replies, and their tokens when the backend reports them.
     // The tokens include those of summaries; after Compress they are only those.
     property TurnSteps: integer read FStep;
+    // TurnInputTokens is the whole input: with the tokens that the provider read from
+    // its prompt cache and those that it wrote there.
     property TurnInputTokens: Int64 read FTurnInputTokens;
+    property TurnCachedTokens: Int64 read FTurnCachedTokens;
+    property TurnCacheWriteTokens: Int64 read FTurnCacheWriteTokens;
     property TurnOutputTokens: Int64 read FTurnOutputTokens;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
+    // The system prompt names it. Set it between turns.
     property CommandTimeoutSeconds: integer read FCommandTimeoutSeconds
-      write FCommandTimeoutSeconds;
-    property MaxOutputChars: integer read FMaxOutputChars write FMaxOutputChars;
+      write SetCommandTimeoutSeconds;
+    // The bytes to which the output of commands is cut; see OutputLimit.
+    function MaxOutputChars(): integer;
+    // Keeps the whole outputs of the commands. Owned.
+    property OutputFiles: TNCOutputFiles read FOutputFiles;
   end;
 
 // The user message that reports a command run to the model.
-function CommandReport(const CommandResult: TNCCommandResult;
+function CommandReport(const Commands: string; const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
 
 implementation
 
 uses
-  SysUtils, StrUtils, Math, ncprompt, ncfiles, ncstartrequest;
+  SysUtils, StrUtils, Math, ncprompt, ncfiles, ncreplace, ncstartrequest;
 
-function CommandReport(const CommandResult: TNCCommandResult;
+function CommandReport(const Commands: string; const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
 begin
   if Trim(CommandResult.Output) = '' then Result := csNoOutputMessage
@@ -277,7 +303,15 @@ begin
   else if CommandResult.TimedOut then
     Result := Result + Format('The commands were stopped at the time limit of' +
       ' %d seconds.', [TimeoutSeconds])
-  else Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
+  else
+  begin
+    Result := Result + 'Exit code: ' + IntToStr(CommandResult.ExitCode);
+    {$IFDEF UNIX}
+    // Only a 0 hides the failure of an earlier program.
+    if (CommandResult.ExitCode = 0) and PipesOutput(Commands) then
+      Result := Result + LineEnding + csPipeNote;
+    {$ENDIF}
+  end;
 end;
 
 { TNCAgentLoop }
@@ -291,21 +325,35 @@ begin
   FOnText := OnText;
   FMaxSteps := csDefaultMaxSteps;
   FCommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
-  FMaxOutputChars := csDefaultMaxOutputChars;
+  FOutputFiles := TNCOutputFiles.Create();
   FExtraInstructions := ExtraInstructions;
   FWorkingDirectory := GetCurrentDir();
-  AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory));
+  AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
+    FCommandTimeoutSeconds));
+end;
+
+destructor TNCAgentLoop.Destroy();
+begin
+  FOutputFiles.Free;
+  inherited Destroy();
 end;
 
 procedure TNCAgentLoop.UpdateSystemPrompt();
 begin
   FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
-    FProgramNotes, MessageNotes(FMessageSettings));
+    FCommandTimeoutSeconds, FProgramNotes,
+    MessageNotes(FMessageSettings, FCommandTimeoutSeconds));
 end;
 
 procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);
 begin
   FWorkingDirectory := ExpandFileName(Directory);
+  UpdateSystemPrompt();
+end;
+
+procedure TNCAgentLoop.SetCommandTimeoutSeconds(Seconds: integer);
+begin
+  FCommandTimeoutSeconds := Seconds;
   UpdateSystemPrompt();
 end;
 
@@ -336,6 +384,14 @@ end;
 function TNCAgentLoop.StopRequested(): boolean;
 begin
   Result := FStopFlag <> 0;
+end;
+
+procedure TNCAgentLoop.ClearTurnTokens();
+begin
+  FTurnInputTokens := 0;
+  FTurnCachedTokens := 0;
+  FTurnCacheWriteTokens := 0;
+  FTurnOutputTokens := 0;
 end;
 
 procedure TNCAgentLoop.MarkStep();
@@ -390,6 +446,7 @@ var
   SystemPrompt: TNCMessage;
 begin
   SystemPrompt := FMessages[0];
+  FOutputFiles.Clear();
   FMessages := Copy(Conversation.Messages);
   FSteps := Copy(Conversation.Steps);
   FPendingReport := Conversation.PendingReport;
@@ -451,6 +508,8 @@ begin
   finally
     FBackend.StopCheck := PreviousStopCheck;
     Inc(FTurnInputTokens, FBackend.InputTokens);
+    Inc(FTurnCachedTokens, FBackend.CachedTokens);
+    Inc(FTurnCacheWriteTokens, FBackend.CacheWriteTokens);
     Inc(FTurnOutputTokens, FBackend.OutputTokens);
   end;
 end;
@@ -468,6 +527,11 @@ end;
 function TNCAgentLoop.ContextLength(): integer;
 begin
   Result := FBackend.ContextLength();
+end;
+
+function TNCAgentLoop.MaxOutputChars(): integer;
+begin
+  Result := OutputLimit(ContextLength());
 end;
 
 function TNCAgentLoop.MinReducedBytes(): integer;
@@ -567,6 +631,7 @@ begin
   Summary := '';
   Failure := 'the reply holds none';
   FBackend.AvoidsReasoning := true;
+  FBackend.IsSingleRequest := true;
   FBackend.MaxReplyTokens := Trunc(ContextLength() * csSummaryFraction);
   try
     try
@@ -582,6 +647,7 @@ begin
     end;
   finally
     FBackend.AvoidsReasoning := false;
+    FBackend.IsSingleRequest := false;
     FBackend.MaxReplyTokens := 0;
   end;
   if StopRequested() then
@@ -686,6 +752,16 @@ begin
     [DroppedCount]) + LineEnding);
 end;
 
+procedure TNCAgentLoop.DropRemovedOutputs();
+var
+  Current: TNCConversation;
+begin
+  Current := Conversation();
+  ForgetOutputFiles(Current, {OnlyRemoved=}true);
+  FMessages := Current.Messages;
+  FSteps := Current.Steps;
+end;
+
 procedure TNCAgentLoop.AddArrivedText();
 var
   ArrivedText: string;
@@ -697,8 +773,7 @@ end;
 
 function TNCAgentLoop.Compress(): boolean;
 begin
-  FTurnInputTokens := 0;
-  FTurnOutputTokens := 0;
+  ClearTurnTokens();
   try
     Result := SummarizeOldSteps(FirstKeptStep(Conversation(),
       KeptBytes(ContextTokens())));
@@ -708,16 +783,55 @@ begin
 end;
 
 function TNCAgentLoop.MayAct(const TagType, Content: string;
-  const WriteTarget: string): boolean;
+  const WriteTarget, Change: string): boolean;
 begin
   Result := not StopRequested() and
-    FApproval.Approved(TagType, Content, WriteTarget) and not StopRequested();
+    FApproval.Approved(TagType, Content, WriteTarget, Change) and not StopRequested();
+end;
+
+// The change of a <replaceinfile>, which is not written yet. Raises an exception with
+// the reason when there is none. StartLine and EndLine take the place of those of FileTag.
+function PlanReplaceTag(const FileTag: TNCFileTag; const WriteTarget: string;
+  StartLine, EndLine: integer): TNCReplacement;
+var
+  Request: TNCReplaceRequest;
+  Content, OldText, NewText: string;
+begin
+  if not ReadReplacedTexts(FileTag.Content, OldText, NewText) then
+    raise EEditError.Create(csReplacedTextsAdvice);
+  Request := TagReplaceRequest(OldText, NewText);
+  if Request.OldText = '' then
+    raise EEditError.Create('the old text is empty. Use <appendtofile> to add to the' +
+      ' end of a file.');
+  if Pos(#0, Request.NewText) > 0 then
+    raise EEditError.Create('the new text holds a NUL byte.');
+  Request.StartLine := StartLine;
+  Request.EndLine := EndLine;
+  if FileTag.StartLine = 0 then Request.Advice := ', or add startline="N" to the tag';
+  Content := ReadEditedFile(WriteTarget, csMaxEditedBytes);
+  if Pos(#0, Content) > 0 then
+    raise EEditError.Create('the file is not text: it holds a NUL byte.');
+  Result := PlanReplacement(Content, Request);
+end;
+
+function TNCAgentLoop.LineNow(const WriteTarget: string; Line: integer): integer;
+var
+  Shift: TNCLineShift;
+begin
+  Result := Line;
+  for Shift in FLineShifts do
+    if (Shift.WriteTarget = WriteTarget) and (Result > Shift.LastLine) then
+      Inc(Result, Shift.AddedLines);
 end;
 
 function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
   var Event: TNCAgentEvent): string;
 var
-  TagName, ShownName, Problem: string;
+  TagName, ShownName, ShownContent, Question, Problem: string;
+  Change: TNCWriteChange;
+  Replacement: TNCReplacement;
+  IsReplacement: boolean;
+  StartLine: integer;
 
   function Failure(const Reason: string): string;
   begin
@@ -729,59 +843,103 @@ var
 
 begin
   TagName := csTagNames[FileTag.Kind];
+  IsReplacement := FileTag.Kind = ntkReplaceInFile;
   ShownName := MarkControlCharacters(FileTag.FileName, false);
   if FileTag.FileName = '' then
     exit(Failure('the opening tag has to be <' + TagName +
-      ' filename="path">, with the path on one line.'));
+      ' filename="path">, with the path on one line' + IfThen(IsReplacement,
+      '; startline="N" and endline="N", line numbers from 1, may follow') + '.' +
+      IfThen(FileTag.Doubt <> nfdNone, ' Also: ' + FileDoubtText(FileTag.Doubt))));
+  // It is the same for all files of the reply, so the first one ends the step.
+  if FileTag.Doubt <> nfdNone then exit(Failure(FileDoubtText(FileTag.Doubt)));
   if not FileTag.HasClosingTag then
     exit(Failure('the response has no ' + ClosingTag(FileTag.Kind) + ' for it.' +
-      ' ' + csLongFileAdvice));
+      ' ' + IfThen(IsReplacement, csLongReplacementAdvice, csLongFileAdvice)));
   if (ExtractFileName(FileTag.FileName) = '') or
     (ExtractFileName(FileTag.FileName) = '.') then
     exit(Failure('the path names a directory.'));
   Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
-  Problem := FApproval.WriteProblem(FileTag.Content, Event.WriteTarget);
+  if IsReplacement then
+  begin
+    StartLine := LineNow(Event.WriteTarget, FileTag.StartLine);
+    try
+      Replacement := PlanReplaceTag(FileTag, Event.WriteTarget, StartLine,
+        LineNow(Event.WriteTarget, FileTag.EndLine));
+    except
+      on E: Exception do exit(Failure(E.Message + IfThen(StartLine <> FileTag.StartLine,
+        Format('. The changes before it in this response moved line %d to line %d',
+        [FileTag.StartLine, StartLine]))));
+    end;
+    ShownContent := ReplacementDiff(Replacement);
+    Question := ReplacementQuestionText(Replacement);
+  end
+  else
+  begin
+    ShownContent := FileTag.Content;
+    Question := WriteQuestionText(ChangeOfWrite(Event.WriteTarget, FileTag.Content,
+      FileTag.Kind = ntkAppendToFile));
+  end;
+  Problem := FApproval.WriteProblem(ShownContent, Event.WriteTarget);
   if Problem <> '' then exit(Failure(Problem));
-  if not MayAct(TagName, FileTag.Content, Event.WriteTarget) then
+  if not MayAct(TagName, ShownContent, Event.WriteTarget, Question) then
   begin
     if StopRequested() then Event.WriteResult := nwrStopped
     else Event.WriteResult := nwrNotApproved;
     exit('');
   end;
   try
+    if IsReplacement then
+    begin
+      if ReadEditedFile(Event.WriteTarget, csMaxEditedBytes) <>
+        Replacement.OldContent then raise EEditError.Create('the file was changed by' +
+        ' something else before this change was approved. Look at it again.');
+      ReplaceFile(Event.WriteTarget, Replacement.NewContent);
+      SetLength(FLineShifts, Length(FLineShifts) + 1);
+      with FLineShifts[High(FLineShifts)] do
+      begin
+        WriteTarget := Event.WriteTarget;
+        LastLine := Replacement.LastLine;
+        AddedLines := LineCount(Replacement.NewContent) -
+          LineCount(Replacement.OldContent);
+      end;
+      Event.FileSize := Length(Replacement.NewContent);
+      Event.WriteResult := nwrDone;
+      exit(ReplacementOutcomeText(Replacement, ShownName));
+    end;
+    // Not the change that was asked for: the file may be another one by now.
+    Change := ChangeOfWrite(Event.WriteTarget, FileTag.Content,
+      FileTag.Kind = ntkAppendToFile);
     Event.FileSize := WriteTextFile(Event.WriteTarget, FileTag.Content,
       FileTag.Kind = ntkAppendToFile);
   except
     on E: Exception do exit(Failure(E.Message));
   end;
-  if FileTag.Kind = ntkSaveToFile then
-    Result := Format('Saved ''%s'' with %d bytes.', [ShownName, Event.FileSize])
-  else Result := Format('Appended to ''%s''. Total size: %d bytes.',
-    [ShownName, Event.FileSize]);
+  Result := WriteOutcomeText(Change, ShownName);
   Event.WriteResult := nwrDone;
 end;
 
 function TNCAgentLoop.WriteFiles(const Files: TNCFileTags;
   out Report: string): TNCWriteResult;
 var
-  Kind: TNCFileTagKind;
+  IsAfterSaving: boolean;
   FilePos: integer;
   Outcome: string;
   Event: TNCAgentEvent;
 begin
   Result := nwrDone;
   Report := '';
-  for Kind := Low(TNCFileTagKind) to High(TNCFileTagKind) do
+  FLineShifts := nil;
+  for IsAfterSaving := false to true do
     for FilePos := 0 to High(Files) do
     begin
-      if Files[FilePos].Kind <> Kind then continue;
+      if (Files[FilePos].Kind <> ntkSaveToFile) <> IsAfterSaving then continue;
       Event := NewEvent(nakFileOutcome);
-      Event.FileTagKind := Kind;
+      Event.FileTagKind := Files[FilePos].Kind;
       Event.FileName := Files[FilePos].FileName;
       if Result = nwrFailed then
       begin
         Event.WriteResult := nwrNotAttempted;
-        Outcome := 'Not attempted: <' + csTagNames[Kind] + '> ''' +
+        Outcome := 'Not attempted: <' + csTagNames[Files[FilePos].Kind] + '> ''' +
           MarkControlCharacters(Files[FilePos].FileName, false) + '''.';
       end
       else
@@ -804,13 +962,13 @@ var
 begin
   Event := NewEvent(nakCommandOutput);
   Event.CommandResult := RunCommandBlock(Commands, FBackend.TakesPictures(),
-    FCommandTimeoutSeconds, FMaxOutputChars, FWorkingDirectory, @StopRequested,
-    Pictures);
+    FCommandTimeoutSeconds, MaxOutputChars(), FWorkingDirectory, @StopRequested,
+    Pictures, nil, FOutputFiles);
   // TakeSteps drops the message of a turn that was stopped after the commands ended.
   if StopRequested() then Pictures := nil;
   Event.Pictures := Copy(Pictures);
   for PicturePos := 0 to High(Event.Pictures) do Event.Pictures[PicturePos].PNG := '';
-  Result := CommandReport(Event.CommandResult, FCommandTimeoutSeconds);
+  Result := CommandReport(Commands, Event.CommandResult, FCommandTimeoutSeconds);
   Print(Result + LineEnding);
   SendEvent(Event);
 end;
@@ -829,8 +987,7 @@ begin
   FFinalAnswer := '';
   FEndedOnSameReply := false;
   FStep := 0;
-  FTurnInputTokens := 0;
-  FTurnOutputTokens := 0;
+  ClearTurnTokens();
   try
     Result := TakeSteps(Task, Pictures);
   finally
@@ -889,7 +1046,65 @@ var
   Reply: TNCReply;
   ParsedReply: TNCParsedReply;
   WriteReport, Reminder, PreviousText: string;
-  HasReturnedAnswer: boolean;
+  OfferedAnswer: string; // what csPreviousAnswerTag in the next reply stands for
+  HasReturnedAnswer, HasActed: boolean;
+
+  // The reply without its reasoning.
+  function ReplyText(): string;
+  begin
+    Result := Trim(Copy(Reply.Text, AnswerStart(Reply.Text), MaxInt));
+  end;
+
+  // The reply when it may be the final answer without its tag, else ''.
+  function UntaggedAnswer(): string;
+  var
+    Tag: TNCOpeningTag;
+  begin
+    if (AnswerStart(Reply.Text) = 0) or (Pos(csPreviousAnswerTag, Reply.Text) > 0) or
+      (NextOpeningTag(Reply.Text, AnswerStart(Reply.Text), {MayContinue=}false,
+      Tag) <> otsNone) then exit('');
+    Result := ReplyText();
+  end;
+
+  // Whether the reply is csPreviousAnswerTag, alone or inside of <final_answer>.
+  function IsConfirmation(): boolean;
+  var
+    Text: string;
+  begin
+    if ParsedReply.Kind = nrkFinalAnswer then Text := ParsedReply.Body
+    else Text := ReplyText();
+    Result := DelSpace(Text) = csPreviousAnswerTag;
+  end;
+
+  // AnswerStep is the step of the reply that holds Answer.
+  function EndWithAnswer(const Answer: string; AnswerStep: integer): TNCTurnResult;
+  var
+    Event: TNCAgentEvent;
+  begin
+    FFinalAnswer := Answer;
+    FPendingReport := WriteReport;
+    Event := NewEvent(nakFinalAnswer, FFinalAnswer);
+    Event.Step := AnswerStep;
+    SendEvent(Event);
+    Result := ntrAnswered;
+  end;
+
+  // The previous reply gets its tag, and the reminder and the confirmation go: the
+  // next turn shows the model an answer as it should be. All stay when something else
+  // came with them, such as a message of another agent.
+  procedure TagPreviousReply();
+  var
+    ReplyPos: integer;
+  begin
+    ReplyPos := High(FMessages) - 2;
+    if (WriteReport <> '') or (FMessages[ReplyPos + 1].Content <>
+      csNoTagReminder + csPreviousAnswerReminder) then exit;
+    with FMessages[ReplyPos] do
+      Content := Copy(Content, 1, AnswerStart(Content) - 1) + csFinalAnswerOpen +
+        OfferedAnswer + csFinalAnswerClose;
+    SetLength(FMessages, ReplyPos + 1);
+    SetLength(FSteps, StepCount() - 1);
+  end;
 
   // Counts the replies in a row that hold no tag and the same text.
   procedure CountSameReply();
@@ -897,7 +1112,7 @@ var
     Text: string;
   begin
     // The reasoning may differ; a reply that is nothing else counts with it.
-    Text := Trim(Copy(Reply.Text, AnswerStart(Reply.Text), MaxInt));
+    Text := ReplyText();
     if (ParsedReply.Kind <> nrkNoTag) or (Length(ParsedReply.Files) > 0) then
       SameReplyCount := 0
     else if (SameReplyCount > 0) and (Text = PreviousText) then Inc(SameReplyCount)
@@ -908,7 +1123,9 @@ var
 begin
   SameReplyCount := 0;
   PreviousText := '';
+  OfferedAnswer := '';
   HasReturnedAnswer := false;
+  HasActed := false;
   MarkStep();
   if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
   AddMessage(nrUser, FPendingReport + Task, Pictures);
@@ -919,6 +1136,7 @@ begin
     FStep := StepCnt;
     AddArrivedText();
     DropOldPictures();
+    DropRemovedOutputs();
     ReduceIfNeeded();
     if StopRequested() then exit(StopTurn(''));
     if Assigned(FOnReplyRequest) then FOnReplyRequest();
@@ -945,6 +1163,18 @@ begin
         continue;
       end;
     end;
+    if IsConfirmation() then
+    begin
+      // It counts only right after the reminder that offers it.
+      if OfferedAnswer <> '' then
+      begin
+        TagPreviousReply();
+        exit(EndWithAnswer(OfferedAnswer, StepCnt - 1));
+      end;
+      ParsedReply.Kind := nrkNoTag; // it is no answer, also inside of <final_answer>
+    end;
+    OfferedAnswer := '';
+    HasActed := HasActed or (Length(ParsedReply.Files) > 0);
     CountSameReply();
     if SameReplyCount = csMaxSameReplies then
     begin
@@ -963,10 +1193,7 @@ begin
           AddMessage(nrUser, WriteReport + Reminder);
           continue;
         end;
-        FFinalAnswer := ParsedReply.Body;
-        FPendingReport := WriteReport;
-        SendEvent(NewEvent(nakFinalAnswer, FFinalAnswer));
-        exit(ntrAnswered);
+        exit(EndWithAnswer(ParsedReply.Body, StepCnt));
       end;
       nrkRunCode:
       begin
@@ -979,6 +1206,7 @@ begin
           FPendingReport := WriteReport;
           exit(ntrNotApproved);
         end;
+        HasActed := true;
         WriteReport := WriteReport + RunCommands(ParsedReply.Body, BlockPictures);
         if StopRequested() then exit(StopTurn(WriteReport + LineEnding));
         if Reminder <> '' then
@@ -991,7 +1219,13 @@ begin
           AddMessage(nrUser, WriteReport + csCutReplyMessage)
         else if Reminder <> '' then AddMessage(nrUser, WriteReport + Reminder)
         else if WriteReport <> '' then AddMessage(nrUser, TrimRight(WriteReport))
-        else AddMessage(nrUser, csNoTagReminder);
+        else
+        begin
+          // Before any step a reply without a tag is rather a plan than the answer.
+          if HasActed then OfferedAnswer := UntaggedAnswer();
+          AddMessage(nrUser, csNoTagReminder +
+            IfThen(OfferedAnswer <> '', csPreviousAnswerReminder));
+        end;
     end;
   end;
   Result := ntrStepLimit;

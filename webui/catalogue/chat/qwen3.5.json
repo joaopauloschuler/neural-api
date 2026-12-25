@@ -6,12 +6,13 @@
   "task": "chat",
   "family": "chat-engine",
   "licence_kind": "open",
+  "attachments": ["image"],
   "variants": [
     {
       "id": "qwen3.5-0.8b",
       "variant": "0.8B",
       "name": "Qwen3.5 0.8B",
-      "description": "A small, newer chat model.",
+      "description": "A small, newer chat model that can also look at pictures.",
       "recommended": false,
       "size_bytes": 1759829243,
       "sources": [
@@ -27,7 +28,7 @@
       "id": "qwen3.5-4b",
       "variant": "4B",
       "name": "Qwen3.5 4B",
-      "description": "A mid-size chat model with better answers; needs a computer with much memory.",
+      "description": "A mid-size chat model with better answers that can also look at pictures; needs a computer with much memory.",
       "recommended": false,
       "size_bytes": 9332740291,
       "sources": [
