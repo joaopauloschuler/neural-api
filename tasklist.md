@@ -2186,6 +2186,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it
       (`uwebuiclassifiers.pas`, `webui/client/js/classifiers-train.js`).
+- [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
+      real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
+- [ ] Find Objects, Video: for a part of a video, only faces found inside the part
+      count, so its first and last frames are covered from one side only.
+- [ ] Results: "Save selected" saves videos with hidden faces without the advice to
+      check them first.
+- [ ] Add subtitles to a video: when another text is opened while the video is being
+      sent again, the old video stays chosen. Read in the code.
 - [ ] Find Objects with RetinaFace lists only the 100 surest faces, so
       "Hide selected" leaves the others of a large crowd visible
       (`csWebUIDetectMaxObjects`, `uwebuidetect.pas`).
