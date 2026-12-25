@@ -116,7 +116,8 @@
   function onSaved(sent, output) {
     if (unsaved[output.id] === sent) {
       delete unsaved[output.id];
-      if (output.id === shownId) {
+      // Not while the box already holds a newer text.
+      if (output.id === shownId && box.value === writtenText) {
         webui.setTextIfChanged(saveStatus, 'Saved.');
       }
     }
@@ -156,7 +157,7 @@
       webui.taskScreen.savedBase(output, name ? webui.taskScreen.baseName(name) : 'description-' + output.id) + '.txt');
   }
 
-  // Every result on the server, newest first, with the texts typed so far.
+  // Every result on the server, newest first, with the texts typed so far, also one the server refused.
   function saveCsv() {
     saveTyped();
     webui.setAlertText(recentError, '');
@@ -165,7 +166,8 @@
       return webui.api.get('/api/outputs/describe?limit=' + READ_LIMIT);
     }).then(function (reply) {
       webui.csvFile.save(['File,Description'].concat(reply.outputs.map(function (output) {
-        return webui.csvFile.quotedText(pictureName(output)) + ',' + webui.csvFile.quotedText(descriptionOf(output));
+        var text = unsaved[output.id] ? unsaved[output.id].text : descriptionOf(output);
+        return webui.csvFile.quotedText(pictureName(output)) + ',' + webui.csvFile.quotedText(text);
       })), 'image-descriptions.csv');
     }).catch(function (error) {
       window.console.warn('Describe Pictures: the CSV file was not made', error);

@@ -1511,7 +1511,7 @@ navigation link "Describe". It differs in:
 | `#describe-result-empty` | "Your image and its description appear here." |
 | `#describe-text` | "Description": the sentence, which the user can correct (500 characters, one line). It is saved when the user leaves the box or presses Enter; an emptied box brings the model's sentence back |
 | `#describe-save-status`, `#describe-restore` | Under the box "Saved.", and "Restore original" while the sentence is the user's. The line has one height, so that saving moves no button |
-| `#describe-save-error` | Why the text was not saved; the typed text stays. When another result shows by then: 'The description of "photo.jpg" was not saved. …' in `#describe-recent-error` above the cards |
+| `#describe-save-error` | Under the buttons, so that it moves none of them: why the text was not saved; the typed text stays. When another result shows by then: 'The description of "photo.jpg" was not saved. …' in `#describe-recent-error` above the cards |
 | `#describe-copy`, `#describe-use`, `#describe-delete` | "Copy" (takes the focus after a result), "Use in Image" (puts the text in Image's description; asks "Replace the text in Image?" when another text is there; starts nothing), "Delete" |
 | `#describe-save-csv` | "Save all as CSV": `image-descriptions.csv` with the columns File and Description, the newest first; announces "CSV file saved.", or shows "The descriptions could not be read. Try again." |
 | `#describe-gallery` | "Recent descriptions": cards with the picture, its name and up to 6 lines with the description, and only Keep and Delete |
