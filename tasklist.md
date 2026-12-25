@@ -5917,6 +5917,11 @@ copies of the layer list in `TNNet.CreateLayer`.
 
 Open points:
 
+- [ ] The selftest `classifiers` fails now and then at "a failed save of a
+      better network": its training sometimes never improves.
+- [ ] With Adam or AdamW the first batch of a training changes only the
+      biases: `TNeuralOptimizerAdam.Optimize` calls `ReSet`, which clears the
+      weights' deltas of that batch (`InitAdam`), before `CalcAdamDelta`.
 - Left as they are by the owner's decision (not authorised): an
   exception out of `FitLoading` skips `FreeMemory` and leaves the CSV
   file open; messages through `FMessageProc` ignore

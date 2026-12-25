@@ -1128,6 +1128,12 @@ after one epoch, after the last and inside the first, rename, remove, and
 starts with a missing, damaged, partly refused and unsavable list, and with
 trainings cut off at each step of saving a network.
 
+**Reusing layers**: `reuse_from` goes through `FindStart` and
+`HasReusableLayers`. At its start the job's `TakeReused` builds the recorded
+layers for the new class count, then copies each layer but the last two (class
+layer and softmax) with `TNNetLayer.CopyWeights`; `TNNet.CopyWeights` would
+copy the class layer too. `ReserveTrained` guards the source for both.
+
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record
 `ReadTrainedClassifierFacts` accepts and whose `classifier.nn` exists) and

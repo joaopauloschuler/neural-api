@@ -454,7 +454,7 @@ The routes are in [`API.md`](API.md#classifier-training).
   While `added-models.json` may name a model that is not listed, it leaves
   every `<time id>` folder, and every `.partial` folder with a network, alone.
   It never touches a folder of any other name or a link.
-- **Continuing a trained model** (C12): `start_from` is an id looked up in
+- **Continuing or reusing a trained model**: `start_from` or `reuse_from` is an id looked up in
   the catalogue (`FindById`), never a path; the entry must be a trained
   classifier of this program (`IsTrainedByUser`, family
   `cai-image-classifier`), so its folder is the one its `added-models.json`

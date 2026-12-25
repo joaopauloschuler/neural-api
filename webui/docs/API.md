@@ -3692,6 +3692,12 @@ combine both query parameters.
   `epochs_done`, `start_epoch` (the best epoch), `more_epochs_max`,
   `dataset_name` and optional `network`. An unknown id returns 404
   `dataset_not_found`. Mixed and unknown dimensions give an empty list.
+  It also adds `reuse_points`, with the same fields: the trained classifiers
+  of the dataset's dimensions whose layers it can reuse, whatever their
+  classes and epoch count.
+- `?reuse_from=<model id>` adds `reuse_from` with the same fields when the
+  model's layers can be reused, with `dataset` also on that dataset. Errors
+  match `POST`.
 - `?start_from=<model id>` adds `start_from` with the same fields and
   `datasets` with `id`, `name`, `is_trained_on`, `input_width` and
   `input_height` per compatible dataset. The original comes first if
@@ -3719,8 +3725,8 @@ training job:
 | `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
 | `dataset` (optional) | `{id, name}` |
 | `best_epoch` (optional) | The epoch of the saved network |
-| `settings`, `network`, `start_from` (optional) | As in the job's result. Check the type of each setting |
-| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and, for a continued one, `start_from` |
+| `settings`, `network`, `start_from`, `reused_from` (optional) | As in the job's result. Check the type of each setting |
+| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and `start_from` or `reused_from` when it had one |
 | `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
 
 The server leaves out an optional field that the record lacks or holds with
@@ -3737,9 +3743,11 @@ and have both accuracies from 0 to 1.
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"grey"?, "colour_shift"?, "input_width"?, "input_height"?, "layers"? or "start_from"?}`.
+"grey"?, "colour_shift"?, "input_width"?, "input_height"?, "layers"?, "start_from"? or
+"reuse_from"?}`.
 Supply both dimensions as whole numbers or omit both to use the dataset
-dimensions. The server requires an exact match, including for `start_from`.
+dimensions. The server requires an exact match, including for `start_from`
+and `reuse_from`.
 Other absent or null settings take their defaults. `name` defaults to the
 dataset's name. For fresh training the server checks `layers`, or the
 ready-made network when `layers` is absent or null, just as
@@ -3779,8 +3787,13 @@ and no model loads while it trains.
 | 400 `start_from_not_classifier` | The id is a model, but not a classifier trained here | "<name> is not a classifier trained here, so training cannot continue from it. Choose one of the trained models." |
 | 409 `start_from_unusable` | Its `categories.json` or `training.json` cannot be used, or `classifier.nn` is missing | "<name> cannot be used: <reason>. Delete this classifier and train it again." |
 | 400 `categories_differ` | Its classes are not the dataset's | "Shapes has 4 classes, but dataset Fruit has 3. A model trains further only on a dataset with the same classes in the same order." or "Class 2 of Shapes is \"square\", but class 2 of dataset Shapes 2 is \"Square\". A model trains further only ..." |
+| 400 `reuse_from_invalid` | `reuse_from` is not a text | "\"reuse_from\" must be the id of a trained model, as a text." |
+| 400 `reuse_from_with_other_start` | `reuse_from` together with `layers` or `start_from` | Send only one of them. |
+| 404 `reuse_from_not_found`, 400 `reuse_from_not_classifier`, 409 `reuse_from_unusable` | As for `start_from`; `reuse_from_unusable` also when the layers in the record cannot be read | |
+| 409 `reuse_from_no_network` | The model was trained before the record kept its network | "<name> has no record of its network, so its layers cannot be reused. Choose another model." |
+| 400 `reuse_from_no_weights` | Its network has no convolution or fully connected layer before the class layer | "<name> has no convolution or fully connected layer before its class layer, so there is nothing to reuse. Choose another model." |
 
-The `start_from` checks come after the dataset and `name` checks and before
+The `start_from` and `reuse_from` checks come after the dataset and `name` checks and before
 the settings.
 
 **Threads and batch.** The job limits workers to the CPU thread count,
@@ -3902,6 +3915,22 @@ epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
 always kept, as the first epoch of any training. The catalogue description
 ends "Continued from <name> after its epoch 6.".
 
+### Reusing a trained model's layers
+
+`reuse_from` names a trained classifier by id. The training starts with a copy
+of all its layers but the class layer, which gets new weights and one output
+per class of the dataset. Classes are not compared; the input dimensions must
+match. All layers are trained. The server checks the model's recorded network
+with the new class count before it queues the job. Epochs, learning rate
+schedule and the limit of 5000 epochs start afresh. The source is reserved
+and only read, as in a continued training; a source deleted while the training
+waited ends the job `failed`.
+
+The result, the record and the training's item of `stretches` hold
+`reused_from` `{"id", "name"}`, and `network` is the source's. When the new
+model is continued, only the first stretch keeps `reused_from`. The catalogue
+description ends "Reused the layers of <name>.".
+
 **The kept network.** The job saves the first epoch of this run and
 replaces it only when a later epoch achieves higher held-out accuracy.
 It keeps the earlier epoch on a tie. The job uses each epoch's own network
@@ -3971,7 +4000,7 @@ how many it deleted. A file it cannot look at counts as present.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `reused_from` (reused layers only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:
@@ -4211,7 +4240,8 @@ from the folder (absent when its files cannot be read); `top_default` is the
 
 `classifier.input_width` and `classifier.input_height` describe the RGB input
 in pixels. For square models `classifier.input_side` also gives that side.
-Older records may lack `network`. Only continued models include `start_from`.
+Older records may lack `network`. Only continued models include `start_from`, and
+only models trained on reused layers `reused_from` `{"id", "name"}`.
 
 Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),

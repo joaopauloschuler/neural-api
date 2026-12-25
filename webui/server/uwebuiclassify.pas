@@ -213,6 +213,8 @@ begin
   if Network <> nil then Result.Add('network', Network);
   Start := TrainedStartFactsJSON(Facts);
   if Start <> nil then Result.Add('start_from', Start);
+  Start := TrainedReuseFactsJSON(Facts);
+  if Start <> nil then Result.Add('reused_from', Start);
 end;
 
 function TrainedClassifierProblem(Entry: TWebUICheckpointEntry): string;

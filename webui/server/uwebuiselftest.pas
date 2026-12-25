@@ -24300,6 +24300,312 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // Trains a 3-class dataset with the layers of a 2-class model: refusals, the
+    // copied weights, the record, continuing the result, a deleted source.
+    procedure ReuseChecks();
+    const
+      csReusedLayers = '[{"kind": "convolution", "filters": 4}, {"kind":' +
+        ' "normalisation", "method": "whole"}, {"kind": "convolution",' +
+        ' "filters": 4}, {"kind": "normalisation", "method": "per_channel"},' +
+        ' {"kind": "max_pool", "size": 4}, {"kind": "fully_connected",' +
+        ' "units": 8}]';
+    var
+      ThreeId, LargerId, SourceId, ReusedId, FasterId, MoreId, PlainId,
+        SourceFolder, SourcePrint, RecordName, SavedText, Refusals, Body,
+        WeightsText: string;
+      RecordObject: TJSONObject;
+      SourceNet, ReusedNet: TNNet;
+      IsRight: boolean;
+      LayerPos, ReuseJobId: integer;
+
+      // The id of the model a training on DatasetId kept; '' when it failed.
+      function TrainOn(const DatasetId, Fields: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '"' + Fields + '}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          Result := Outcome.Objects['classifier'].Get('id', '');
+      end;
+
+      function Reusing(const DatasetId, ReuseFields: string): string;
+      begin
+        Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '", "reuse_from": ' + ReuseFields + '}') + ',';
+      end;
+
+      // The status and error code of GET ?Query; the answer stays in Body.
+      function Asking(const Query: string): string;
+      begin
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '?' + Query, '');
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Body);
+        Result := IntToStr(Server.Code);
+        if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+          Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+        Result := Result + ',';
+      end;
+
+      procedure WriteLayers(const LayersJSON: string);
+      begin
+        RecordObject := TJSONObject(GetJSON(SavedText));
+        try
+          if LayersJSON = '' then RecordObject.Delete('network')
+          else RecordObject.Objects['network'].Arrays['layers'] :=
+            GetJSON(LayersJSON) as TJSONArray;
+          WriteTextFile(RecordName, RecordObject.FormatJSON());
+        finally
+          FreeAndNil(RecordObject);
+        end;
+      end;
+
+      function FolderOf(const ClassifierId: string): string;
+      begin
+        Result := ExcludeTrailingPathDelimiter(Catalogue.FindById(ClassifierId).
+          SnapshotDir(0));
+      end;
+
+      // The largest difference of a weight of layer LayerPos.
+      function WeightDifference(): double;
+      var
+        NeuronPos, WeightPos: integer;
+        Weights, SourceWeights: TNNetVolume;
+      begin
+        Result := 0;
+        for NeuronPos := 0 to SourceNet.Layers[LayerPos].Neurons.Count - 1 do
+        begin
+          Weights := ReusedNet.Layers[LayerPos].Neurons[NeuronPos].Weights;
+          SourceWeights := SourceNet.Layers[LayerPos].Neurons[NeuronPos].Weights;
+          for WeightPos := 0 to SourceWeights.Size - 1 do
+            Result := Max(Result, Abs(Weights.FData[WeightPos] -
+              SourceWeights.FData[WeightPos]));
+        end;
+      end;
+
+    begin
+      ThreeId := SmallDataset('Three others', ['cat', 'dog', 'owl']);
+      LargerId := SmallDataset('Larger', ['cat', 'dog', 'owl'], 40, 20);
+      SourceId := TrainOn(Id, ', "name": "Two colours", "epochs": 2,' +
+        ' "batch_size": 4, "layers": ' + csReusedLayers);
+      PlainId := TrainOn(Id, ', "epochs": 1, "batch_size": 4, "layers": []');
+      if (SourceId = '') or (PlainId = '') then
+      begin
+        Check(false, 'classifiers: no model to reuse the layers of');
+        exit;
+      end;
+      SourceFolder := FolderOf(SourceId);
+      // Both normalisation layers start at 1: other values must be copied.
+      SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+      try
+        SourceNet.Layers[2].Neurons[0].Weights.FData[1] := 5;
+        SourceNet.Layers[4].Neurons[1].Weights.Fill(1.5);
+        SourceNet.SaveToFile(SourceFolder + PathDelim + csWebUIClassifierModelFile);
+      finally
+        SourceNet.Free;
+      end;
+      RecordName := SourceFolder + PathDelim + csWebUIClassifierRecordFile;
+      RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+      SavedText := RecordObject.FormatJSON();
+      FreeAndNil(RecordObject);
+
+      Refusals := Reusing(ThreeId, '5') + Reusing(ThreeId, '"' + SourceId +
+        '", "layers": []') + Reusing(ThreeId, '"' + SourceId + '",' +
+        ' "start_from": "' + SourceId + '"') + Reusing(ThreeId, '"nope"') +
+        Reusing(ThreeId, '"fake-c"') + Reusing(ThreeId, '"' + PlainId + '"') +
+        Reusing(LargerId, '"' + SourceId + '"') +
+        Asking('reuse_from=nope') + Asking('reuse_from=' + SourceId +
+        '&start_from=' + SourceId) + Asking('reuse_from=' + SourceId +
+        '&dataset=' + LargerId);
+      Check(Refusals = '400 reuse_from_invalid,400 reuse_from_with_other_start,' +
+        '400 reuse_from_with_other_start,404 reuse_from_not_found,' +
+        '400 reuse_from_not_classifier,400 reuse_from_no_weights,' +
+        '400 input_size_mismatch,404 reuse_from_not_found,' +
+        '400 reuse_from_with_other_start,400 input_size_mismatch,',
+        'classifiers: refuse to reuse an id that is no text, a second starting' +
+        ' point, an unknown model, one not trained here, one without weights' +
+        ' before its class layer and one of another input size: ' + Refusals);
+      WriteLayers('');
+      Refusals := Reusing(ThreeId, '"' + SourceId + '"') + Asking('reuse_from=' +
+        SourceId);
+      IsRight := Pos('Two colours has no record of its network, so its layers' +
+        ' cannot be reused. Choose another model.', Body) > 0;
+      WriteLayers('[{"kind": "magic"}]');
+      Refusals := Refusals + Reusing(ThreeId, '"' + SourceId + '"');
+      WriteTextFile(RecordName, '{');
+      Refusals := Refusals + Reusing(ThreeId, '"' + SourceId + '"');
+      // A record whose layers are not those of the saved network.
+      WriteLayers('[{"kind": "convolution", "filters": 8}]');
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        ThreeId + '", "batch_size": 3, "reuse_from": "' + SourceId + '"}');
+      Server.WaitJob(JobId, 'failed', 30000);
+      Outcome := JobResult();
+      Check(IsRight and (Refusals = '409 reuse_from_no_network,' +
+        '409 reuse_from_no_network,409 reuse_from_unusable,' +
+        '409 reuse_from_unusable,') and (Outcome <> nil) and
+        (Pos('does not have the layers its record names', Outcome.Get('summary',
+        '')) > 0), 'classifiers: refuse to reuse a model without a record of its' +
+        ' network, with damaged layers or a damaged record, and layers unlike' +
+        ' the saved network: ' + Refusals + ' ' + Body);
+      WriteTextFile(RecordName, SavedText);
+      SourcePrint := FolderFingerprint(SourceFolder);
+
+      Refusals := Asking('dataset=' + ThreeId + '&reuse_from=' + SourceId);
+      Check((Refusals = '200,') and (Reply.Arrays['starting_points'].Count = 0) and
+        (Pos(SourceId, Reply.Arrays['reuse_points'].AsJSON) > 0) and
+        (Pos(PlainId, Reply.Arrays['reuse_points'].AsJSON) = 0) and
+        (Reply.Objects['reuse_from'].Get('id', '') = SourceId) and
+        (Reply.Objects['reuse_from'].Get('input_width', 0) = 64) and
+        (Reply.Objects['reuse_from'].Objects['network'].Get('layer_count', 0) = 6),
+        'classifiers: a dataset of other classes lists the models of its size' +
+        ' whose layers it can reuse: ' + Body);
+
+      ReusedId := TrainOn(ThreeId, ', "name": "Three animals", "epochs": 1,' +
+        ' "batch_size": 1, "learning_rate": 0.000001, "l2_decay": 0,' +
+        ' "reuse_from": "' + SourceId + '"');
+      if ReusedId = '' then
+      begin
+        Check(false, 'classifiers: the training that reuses layers kept no model');
+        exit;
+      end;
+      RecordObject := uwebuioutputs.ReadJSONFile(FolderOf(ReusedId) + PathDelim +
+        csWebUIClassifierRecordFile) as TJSONObject;
+      try
+        Body := '{ "id" : "' + SourceId + '", "name" : "Two colours" }';
+        Check((Outcome.Get('epoch_count', 0) = 1) and
+          (Outcome.Arrays['epochs'].Count = 1) and
+          (Outcome.Find('start_from') = nil) and
+          (Outcome.Objects['reused_from'].AsJSON = Body) and
+          (Outcome.Objects['network'].Get('kind', '') = 'own') and
+          (Outcome.Objects['network'].Arrays['layers'].Count = 6) and
+          (Pos('Trained 1 epoch.', Outcome.Get('summary', '')) = 1) and
+          (Pos('It reused the layers of "Two colours", which is unchanged.',
+          Outcome.Get('summary', '')) > 0) and
+          (RecordObject.Find('start_from') = nil) and
+          (RecordObject.Objects['reused_from'].AsJSON = Body) and
+          (RecordObject.Get('epochs_done', 0) = 1) and
+          (RecordObject.Arrays['stretches'].Count = 1) and
+          (RecordObject.Arrays['stretches'].Objects[0].Objects['reused_from'].
+          AsJSON = Body) and (Pos('Reused the layers of Two colours.',
+          Catalogue.FindById(ReusedId).Description) > 0), 'classifiers: a' +
+          ' training that reuses layers starts at epoch 1, and its result,' +
+          ' record, stretch and description name the source: ' +
+          Outcome.AsJSON + ' ' + RecordObject.AsJSON);
+      finally
+        FreeAndNil(RecordObject);
+      end;
+
+      ReusedNet := nil;
+      SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+      try
+        ReusedNet := LoadTrainedClassifier(FolderOf(ReusedId), CategoryNames);
+        IsRight := (Length(CategoryNames) = 3) and
+          (ReusedNet.Layers.Count = SourceNet.Layers.Count) and
+          (ReusedNet.GetLastLayer().Output.Size = 3);
+        WeightsText := '';
+        if IsRight then
+          for LayerPos := 0 to SourceNet.Layers.Count - 3 do
+          begin
+            WeightsText := WeightsText + Format(' %.3e', [WeightDifference()]);
+            // The whole-picture normalisation follows the pictures at a rate
+            // of its own.
+            if LayerPos = 2 then
+              IsRight := IsRight and (ReusedNet.Layers[2].Neurons[0].
+                Weights.FData[1] > 3)
+            else IsRight := IsRight and (WeightDifference() < 0.0001);
+          end;
+        Check(IsRight and (FolderFingerprint(SourceFolder) = SourcePrint),
+          'classifiers: one epoch at a very small learning rate leaves the copied' +
+          ' layers near the source, whose files are unchanged:' + WeightsText);
+      finally
+        ReusedNet.Free;
+        SourceNet.Free;
+      end;
+
+      MoreId := TrainOn(ThreeId, ', "epochs": 1, "batch_size": 3,' +
+        ' "start_from": "' + ReusedId + '"');
+      IsRight := MoreId <> '';
+      if IsRight then
+      begin
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '/' + MoreId, '');
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Body);
+        RecordObject := Reply.Objects['training'];
+        IsRight := (RecordObject.Get('epoch_count', 0) = 2) and
+          (RecordObject.Find('reused_from') = nil) and
+          (RecordObject.Objects['start_from'].Get('id', '') = ReusedId) and
+          (RecordObject.Arrays['stretches'].Count = 2) and
+          (RecordObject.Arrays['stretches'].Objects[0].Objects['reused_from'].
+          Get('id', '') = SourceId) and (RecordObject.Arrays['stretches'].
+          Objects[1].Find('reused_from') = nil);
+      end;
+      Check(IsRight, 'classifiers: a continued model that reused layers goes on' +
+        ' at epoch 2 and keeps the source in its first training: ' + Body);
+      FreeAndNil(Reply);
+
+      FasterId := TrainOn(ThreeId, ', "epochs": 1, "batch_size": 1,' +
+        ' "learning_rate": 0.01, "reuse_from": "' + SourceId + '"');
+      if FasterId <> '' then
+      begin
+        ReusedNet := nil;
+        SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+        try
+          ReusedNet := LoadTrainedClassifier(FolderOf(FasterId), CategoryNames);
+          LayerPos := 1;
+          WeightsText := Format('%.3e', [WeightDifference()]);
+          Check(WeightDifference() > 0.0001, 'classifiers: the copied layers are' +
+            ' trained further: ' + WeightsText);
+        finally
+          ReusedNet.Free;
+          SourceNet.Free;
+        end;
+      end
+      else Check(false, 'classifiers: the training at a higher rate kept no model');
+
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Restarted.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+        Check((Restarted.FindById(ReusedId) <> nil) and
+          (Restarted.FindById(MoreId) <> nil), 'classifiers: a start lists the' +
+          ' model that reused layers and the one continued from it');
+      finally
+        FreeAndNil(Restarted);
+      end;
+
+      // The source goes while the training waits behind another one.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '", "epochs": 500, "batch_size": 4, "layers": []}');
+      ReuseJobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        ThreeId + '", "batch_size": 3, "reuse_from": "' + SourceId + '"}');
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      try
+        Feature.Handler := Server.Handler;
+        IsRight := Feature.RemoveAddedEntry(SourceId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        Server.WaitJob(ReuseJobId, 'failed', 60000);
+        Outcome := JobResult();
+        Check(IsRight and (Outcome <> nil) and (Pos('Two colours was deleted' +
+          ' before this training started, so its layers cannot be reused.',
+          Outcome.Get('summary', '')) = 1), 'classifiers: a training whose reused' +
+          ' model was deleted while it waited fails and says so: ' + ErrorText);
+        Feature.RemoveAddedEntry(PlainId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(ReusedId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(FasterId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(MoreId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+      finally
+        FreeAndNil(Feature);
+      end;
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + ThreeId, '');
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + LargerId, '');
+    end;
+
     // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
     // check): details, refusals, answers, the slot kept and swapped.
     procedure ClassifyChecks();
@@ -25482,6 +25788,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
+      ReuseChecks();
       if LateId <> '' then
       begin
         Feature := TWebUICheckpointFeature.Create(Catalogue);
