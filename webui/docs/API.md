@@ -5430,7 +5430,7 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `commands` | `step`, `text`: a command block, before its approval |
 | `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
-| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null, `undo_problem`: why a `done` file has no undo, `too_large` (above 4 MB before the save or 16 MB after it) or `unreadable` (the old file could not be read), else null |
+| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null, `undo_problem`: why a `done` file has no undo, `too_large` (above 4 MB before the save or 16 MB after it) or `unreadable` (the old file could not be read), else null. A `failed` file has no undo, also when the server wrote it in place and the write ended halfway |
 | `undone` | `approval` (the id of the save), `write_target`, `deleted` (true: the save had created the file) |
 | `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
@@ -5484,7 +5484,7 @@ save created it; folders created with it stay. Replies `{"now_ms", "approval",
 "deleted"}`, adds an `undone` event and tells the model with the next task. Several
 saves of one file are undone from the newest to the oldest.
 
-A refusal changes nothing, and the save stays in `undo_ids`:
+A refusal leaves the save in `undo_ids`, and all but `undo_failed` change nothing:
 
 | Refusal | When |
 | --- | --- |
@@ -5493,7 +5493,7 @@ A refusal changes nothing, and the save stays in `undo_ids`:
 | 409 `undo_gone` | the id is unknown, undone, of another conversation, or no longer kept: the server keeps the newest `csWebUICoderMaxUndoSaves` (500) saves with at most `csWebUICoderMaxUndoBytes` (32 MB) of old content |
 | 409 `path_changed` | a symbolic link is now in the path |
 | 409 `file_changed` | the file is gone or does not hold exactly what the save left |
-| 500 `undo_failed` | the system refused the write or the deletion; the sentence has the reason |
+| 500 `undo_failed` | the system refused the write or the deletion; the sentence has the reason. The server writes a file with other hard links or of another owner in place, so it can then hold a mix of the old and the new bytes; the same request tries again |
 
 ### `POST /api/coder/stop`
 

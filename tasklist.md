@@ -2156,6 +2156,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
+- [ ] Coder: a save that the server writes in place (a file with other hard links or
+      of another owner) can fail halfway. The card then says "Not saved" and offers
+      no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
+      `neuralcoder/ncagent.pas`). Read in the code.
 - [ ] Transcribe with "Detect": faint noise before the speech picks the language of
       the whole text, even when that part is then left out (`Generate`,
       `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:

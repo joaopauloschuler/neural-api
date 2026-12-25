@@ -923,6 +923,9 @@ begin
       on E: Exception do
       begin
         Reason := E.Message;
+        // A write in place can fail halfway: the next try has to know what is there now.
+        Target := InspectWriteTarget(Save.Target, {ReadsContent=}true);
+        if Target.Digest <> '' then FSaves[SavePos].NewDigest := Target.Digest;
         exit(wurFailed);
       end;
     end;

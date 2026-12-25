@@ -905,7 +905,7 @@ updated from the system's packages.
 - **An undo touches only what the Coder wrote.** `POST /api/coder/undo` names a
   save of this conversation, never a path. The server restores or deletes the file
   only when no symbolic link has come into its path and the MD5 of its whole
-  content is that of the save. Between this check and the change there is the same
+  content is that of the save, or of what a failed undo of it left. Between this check and the change there is the same
   very short time as for a write.
 - **The old content stays in memory.** For the undo the server keeps the bytes of each
   replaced file (up to 4 MB each, 32 MB together) until New task or the end of the
