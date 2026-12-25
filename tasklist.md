@@ -2196,8 +2196,24 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 
+- [ ] A hidden tab or a sleeping laptop during a server restart: `watchJob` (`webui/client/js/webui.js`) asks for its old
+      job id when the tab shows again, and the restarted server numbers jobs from 1, so the page can follow another
+      task. Fix: compare the server's start time. `waitForJob` (`checkpoints.js`) needs the same. Read in the code.
+- [ ] Datasets, "Delete partial files" can delete a dataset that another tab has just finished (`HandleChange`,
+      `uwebuidatasetcatalogue.pas`, removes both folders). Read in the code.
+- [ ] Translate: sections of a long recording that the user gave one name get the same title and file name, without
+      "section 2 of 3" (`uwebuitranslate.pas`).
+- [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.
+- [ ] A chat client that leaves during the last frames (`StreamFinish`, `neural/neuralchathttp.pas`) ends the job
+      `failed` instead of `done`. Read in the code.
+
 ### Features to add in `webui/`
 
+- [ ] Proposal: "Restore Faces" with GFPGAN 1.4. `examples/FaceRestoration` exceeds 3 GB while it loads the real
+      `GFPGANv1.4.pth`, also with `--int8`. First lower the memory of `BuildGFPGANFromSafeTensors`, or the owner agrees
+      to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.
+- [ ] Proposal: random zoom and shift, and a warm-up with cosine schedule, in Train (`MaxCropSize`,
+      `TWarmupCosineLR`). Label smoothing, mixup and CutMix have no effect in `TNeuralImageLoadingFit`.
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
 - [ ] Proposal: search the pictures in Results by what they show, with CLIP.
