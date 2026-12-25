@@ -30,7 +30,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
-| `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak and Transcribe; see `docs/CLIENT.md` "Subtitle cues" |
+| `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
 | `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
@@ -1302,6 +1302,7 @@ says "Text" with a microphone icon.
 | `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. No text for 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " No text for 20:00 to 29:41." when sections are missing |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
 | `#transcribe-speak`, `#transcribe-chat` | "Speak" puts the text in Speak ([Speak](#speak-screen-speak)). "Ask in Chat" opens a new chat with the text and a blank line in the message box and the cursor at the end; nothing is sent, and unsent text of the open chat stays with that chat. When the open chat has files not yet sent, a dialog asks first: "Start a new chat?" "The files not yet sent in the open chat are removed." Start new chat / Cancel. Both buttons are disabled with the reasons of "Copy text", in `#transcribe-copy-reason` |
+| `#transcribe-translate` | "Translate…": opens [Translate](#translate-screen-translate) with this text; nothing starts. `hidden` for a text without subtitles. Disabled, in `#transcribe-translate-reason`: "Translate knows English, German, French and Spanish." While Translate works, a press shows in `#transcribe-translate-error`: "Wait until Translate has finished, or press Stop on its screen." |
 | `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", translated "interview (English).txt"; without a name "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, the language and "Text in"; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
 | `#transcribe-recent-note`, `#transcribe-recent-more` | "The server holds up to 200 texts and deletes the oldest automatically. Texts marked Keep stay (3 of at most 100). Each section of a long recording counts as one text. The sound files are not kept." and Show more |
@@ -1334,7 +1335,7 @@ corrected somewhere else meanwhile, Save stays disabled and the sentence says to
 
 ## Translate (`#screen-translate`)
 
-Type a text, press Translate, read the translation beside the original. The server part is
+Type a text, or open one from Transcribe, press Translate, read the translation beside the original. The server part is
 `POST /api/translate` ([`docs/API.md`](docs/API.md#translate)). Navigation link "Translate" after "Text"; Home tile
 `#home-tile-translate` ("Translate a text between English and German, French or Spanish."). Loading, Rename, Keep
 and the model in memory are as on the other task screens.
@@ -1344,29 +1345,31 @@ and the model in memory are as on the other task screens.
 | `#translate-checkpoint-panel` | The checkpoint panel; missing title "Translate needs a model", link "Choose another translation model" |
 | `#translate-note` | "The translation is made on this computer. It can be wrong, so check it before you use it." |
 | `#translate-models-note` | While no model is on disk: "Each model translates one way, to or from English. “Choose another translation model” lists the others." |
-| `#translate-checkpoint-choice`, `#translate-checkpoint-select` | "Languages": the models on disk as "English to German"; "More languages" opens `#checkpoints/translate` |
+| `#translate-checkpoint-choice`, `#translate-checkpoint-select` | "Languages": the models on disk as "English to German"; "More languages" opens `#checkpoints/translate`. Hidden while the checkpoint panel shows |
 | `#translate-text` | "Text"; the placeholder ends with "(Ctrl+Enter translates it)". Its `lang` is the model's source language |
-| `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it." |
+| `#translate-source` | Instead of the text box, for a text of Transcribe: "Text from Transcribe", its name ("Sound file" without one), its first words, "Open this text", "The translation keeps the times of the subtitles." and "Type a text instead" (`#translate-type-text`), which brings the typed text back. A model that translates from its language is chosen; when none is on disk, the checkpoint panel offers one |
+| `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it."; for a text of Transcribe "This text is in German. Choose a model that translates from German.", "The text has 20,999 characters; the limit is 20,000. Transcribe a shorter part of the sound." |
 | `#translate-progress-text`, `#translate-progress-eta`, `#translate-progress-bar` | "Sentence 3 of 12", the elapsed time and the time left. Not a live region: the first sentence is read out, then one at most once a minute. After Stop "Stopping… nothing of this translation is kept." |
-| `#translate-error` | "The text was not translated." and the server's sentence |
+| `#translate-error` | "The text was not translated." and the server's sentence, or "The text is no longer on the server. Open another text in Transcribe, or type a text." |
 | `#translate-result-empty` | "Your translation appears here." |
 | `#translate-result-original`, `#translate-result-translation` | Two focusable regions with the `lang` of their text, headed "Original · English" and "Translation · German"; side by side, on a phone one above the other. The translation takes the focus after a result |
-| `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s" |
+| `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s"; for a text of Transcribe "interview.m4a · 12 sentences · 24 lines of subtitles · ...". `#translate-result-part-note`: "Times in the saved subtitles count from the start of the part." for a part of a recording |
 | `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else `hidden` |
-| `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name), "Delete" |
-| `#translate-list` | "Recent translations": the start of the original, the start of the translation, "English to German" |
+| `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe "interview (German).txt"), "Delete" |
+| `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
+| `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe, the start of the translation, "English to German" |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
-Puts a text of Transcribe into the video it was made from, without a model. It is opened from Transcribe,
+Puts a text of Transcribe, or its translation, into the video it was made from, without a model. It is opened from Transcribe, Translate,
 Activity and Results, has no navigation link or Home tile, and "Text" stays the current link. Progress, error,
 Rename, Keep and the list are those of the other task screens.
 
 | Element | Shows / sends |
 | --- | --- |
 | `#subtitle-video-text` | The text's name, its first words and "Open this text" |
-| `#subtitle-video-no-text` | Instead of it: "Open a text in Transcribe, then press "Add to a video…"." and "Open Transcribe"; a deleted text adds "The text is no longer on the server." |
-| `#subtitle-video-scope` | Only for a recording sent in sections: "Whole recording" (default) or "This section (0:15 to 0:20)". `#subtitle-video-missing-note`: "No text for 20:00 to 29:41." for missing sections; one without speech is left out |
+| `#subtitle-video-no-text` | Instead of it: "Open a text in Transcribe or Translate, then press "Add to a video…"." and the links "Open Transcribe" and "Open Translate"; a deleted text adds "The text is no longer on the server." |
+| `#subtitle-video-scope` | Only for a text of Transcribe from a recording sent in sections: "Whole recording" (default) or "This section (0:15 to 0:20)". `#subtitle-video-missing-note`: "No text for 20:00 to 29:41." for missing sections; one without speech is left out |
 | `#subtitle-video-note` | "Choose the video this text was made from (MP4 or MOV, up to 512 MB). Picture and sound stay as they are." |
 | `#subtitle-video-drop` | The file choice of the Video modes: "640 × 360 · 0:45 · with sound" |
 | `#subtitle-video-submit`, `-submit-reason` | "Add subtitles"; reasons: "Choose a text first.", "Choose a video first.", "WebM and MKV videos cannot be used here. Save the video as MP4 first.", or the server's sentence |

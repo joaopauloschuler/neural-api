@@ -1,6 +1,6 @@
 /*
  * subtitle-cues.js -- the lines and times of a subtitle file of the server, and the links that
- * save it (webui.subtitleCues), shared by Speak and Transcribe. See docs/CLIENT.md "Subtitle cues".
+ * save it (webui.subtitleCues), shared by Speak, Transcribe and Translate. See docs/CLIENT.md "Subtitle cues".
  */
 (function () {
   'use strict';

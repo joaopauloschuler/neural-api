@@ -1593,7 +1593,8 @@ the length, the model and the time taken, and the note of `renderResultNote`: a 
 `info.cut_part_count`, `info.left_out_part_count` and `info.repeated_part_count` above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
-shown. The focus goes to the text after the job. Reuse
+shown. "Translate…" calls `webui.translateScreen.takeTranscript(output, text)`, which returns why it cannot, and
+`languageReason(output)` disables it. The focus goes to the text after the job. Reuse
 settings writes the language and the task (a text without `settings.task` is in the
 spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
@@ -1684,19 +1685,27 @@ Translate (`client/js/translate.js`, [`DESIGN.md`](../DESIGN.md) "Translate") is
 the output's `settings.text` and `info.translation`, which `outputSearchText` searches too; every text goes in with
 `textContent`. `Intl.DisplayNames` names the languages.
 
+`takeTranscript` puts a text of Transcribe in place of the typed one (`transcript`, also in the saved form) and the
+request names it by its id, so the server takes its current text. `textLanguage` is English for a transcript with
+`settings.task` `translate`, else `info.language`. `fitModel` keeps the chosen model when it translates from that language, else
+selects one on disk. While none is on disk and the screen shows, it pins one with `store.pin`, so that the checkpoint panel
+offers it. The catalogue does not tell a model's languages, so `modelsWithLanguage` reads the details of
+all translation models, only for a transcript. The user can then choose another model; the submit reason says when it does not fit.
+
 ## Subtitles into a video
 
 `client/js/subtitle-video.js` ([`DESIGN.md`](../DESIGN.md) "Add subtitles to a video") is the screen
 `#subtitle-video`, on the shared task screen (`task` null, output `kind` `video_subtitle`,
 [`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
-that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe calls
-`webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared. The dialog
+that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe and Translate calls
+`webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared, but stays between a
+transcript and its translation (`isSameSound`). The dialog
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
-The saved form holds the text's id and the choice "Whole recording" or "This section", so both survive a
-reload. `readText` reads the list of texts when the screen shows, at each `webui:outputs` of Transcribe (a
+The saved form holds the text's kind (absent: `transcript`) and id and the choice "Whole recording" or "This section", so both survive a
+reload. `readText` reads the list of texts when the screen shows, at each `webui:outputs` of the text's kind (a
 section of a running recording is ready, a text is gone) and at Start; the server takes the
-lines with their corrections. `chosenTranscripts` gives the ids: `transcriptJoin.entriesOf` without the
+lines with their corrections. `chosenTexts` gives the texts to send, for a transcript: `transcriptJoin.entriesOf` without the
 missing sections and those with an empty `info.preview`. The upload limit is a constant of the script, as no
 route reports it; WebM and MKV files are refused by their name before they are sent.
 
@@ -2246,7 +2255,7 @@ old text is never found.
 
 ## Subtitle cues (`client/js/subtitle-cues.js`)
 
-Loaded before `speak.js` and `transcribe.js`. `webui.subtitleCues` serves both:
+Loaded before `speak.js`, `translate.js` and `transcribe.js`. `webui.subtitleCues` serves the three:
 
 | Name | Does |
 | --- | --- |

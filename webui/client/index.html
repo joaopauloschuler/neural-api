@@ -2960,6 +2960,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-translate" aria-describedby="transcribe-translate-reason" hidden><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate…</button>
                   <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
                   <div class="dropdown" id="transcribe-subtitles" hidden>
                     <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-subtitles" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save subtitles</button>
@@ -2981,6 +2982,8 @@
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="transcribe-copy-reason"></div>
+                <div class="disabled-reason" id="transcribe-translate-reason"></div>
+                <div class="form-error mp3-error" id="transcribe-translate-error" role="alert"></div>
                 <div class="form-error mp3-error" id="transcribe-times-error" role="alert"></div>
                 <div class="form-error mp3-error" id="transcribe-whole-error" role="alert"></div>
               </div>
@@ -3008,7 +3011,7 @@
           <form class="task-form" id="translate-form">
             <p class="form-text mt-0 mb-2" id="translate-note">The translation is made on this computer. It can be wrong, so check it before you use it.</p>
             <p class="form-text mt-0 mb-2" id="translate-models-note" data-show-in="missing">Each model translates one way, to or from English. “Choose another translation model” lists the others.</p>
-            <div class="mb-3 checkpoint-choice" id="translate-checkpoint-choice" data-state="many" hidden>
+            <div class="mb-3 checkpoint-choice" id="translate-checkpoint-choice" data-state="many" data-show-in="ready failed loading generating" hidden>
               <div class="checkpoint-choice-head">
                 <label class="form-label" for="translate-checkpoint-select" data-show-when="many">Languages</label>
                 <span class="form-label checkpoint-choice-single" data-show-when="one">Languages: <span data-field="name"></span></span>
@@ -3017,7 +3020,15 @@
               <select class="form-select" id="translate-checkpoint-select" data-show-when="many">
               </select>
             </div>
-            <div class="mb-3">
+            <div class="mb-3" id="translate-source" hidden>
+              <h2 class="picture-several-heading">Text from Transcribe</h2>
+              <p class="result-caption mb-0" id="translate-source-name"></p>
+              <p class="result-detail mb-0" id="translate-source-preview"></p>
+              <a id="translate-source-link" href="#transcribe">Open this text</a>
+              <p class="form-text mt-2 mb-1">The translation keeps the times of the subtitles.</p>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="translate-type-text">Type a text instead</button>
+            </div>
+            <div class="mb-3" id="translate-text-field">
               <label class="form-label" for="translate-text">Text</label>
               <textarea class="form-control" id="translate-text" rows="8" placeholder="Type or paste the text to translate&#10;(Ctrl+Enter translates it)"></textarea>
             </div>
@@ -3073,9 +3084,18 @@
                 </div>
                 <p class="result-detail mt-2" id="translate-result-detail"></p>
                 <p class="result-note" id="translate-result-note" hidden></p>
+                <p class="result-note" id="translate-result-part-note" hidden>Times in the saved subtitles count from the start of the part.</p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="translate-copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
                   <a class="btn btn-outline-secondary" id="translate-download" href="#" download="translation.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <div class="dropdown" id="translate-subtitles" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="translate-save-subtitles" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save subtitles</button>
+                    <ul class="dropdown-menu" aria-labelledby="translate-save-subtitles">
+                      <li><a class="dropdown-item" id="translate-save-srt" href="#" download="translation.srt">SRT (most players)</a></li>
+                      <li><a class="dropdown-item" id="translate-save-vtt" href="#" download="translation.vtt">VTT (web pages)</a></li>
+                    </ul>
+                  </div>
+                  <button type="button" class="btn btn-outline-secondary" id="translate-add-to-video" hidden><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Add to a video…</button>
                   <button type="button" class="btn btn-outline-secondary" id="translate-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
               </div>
@@ -3108,7 +3128,8 @@
               </div>
               <div id="subtitle-video-no-text" hidden>
                 <p class="mb-1" id="subtitle-video-no-text-reason"></p>
-                <a href="#transcribe">Open Transcribe</a>
+                <a class="me-3" href="#transcribe">Open Transcribe</a>
+                <a href="#translate">Open Translate</a>
               </div>
             </div>
             <fieldset class="mb-3" id="subtitle-video-scope" aria-describedby="subtitle-video-missing-note" hidden>
@@ -5722,8 +5743,8 @@
 <script src="js/describe.js"></script>
 <script src="js/transcript-join.js"></script>
 <script src="js/transcript-edit.js"></script>
-<script src="js/transcribe.js"></script>
 <script src="js/translate.js"></script>
+<script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-check.js"></script>
 <script src="js/classifiers.js"></script>
