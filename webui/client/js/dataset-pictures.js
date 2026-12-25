@@ -243,6 +243,8 @@
       gridRevision = dataset.revision;
     }
     updateDataset(dataset);
+    // Undo draws a new picture button.
+    renderClassifyReason();
   }
 
   function refreshDataset() {
