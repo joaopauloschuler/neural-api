@@ -133,6 +133,16 @@ type
     procedure Execute(); override;
   end;
 
+  // Gives a connection a small send buffer before Handler answers, so a
+  // short streamed answer fills it.
+  TSmallSendBufferRequests = class(TObject)
+  public
+    Handler: TWebUIHTTPHandler;
+    procedure HandleRequest(Sender: TObject;
+      var ARequest: TFPHTTPConnectionRequest;
+      var AResponse: TFPHTTPConnectionResponse);
+  end;
+
   // One HttpCall on its own thread, for a request that waits on a job.
   THttpCallThread = class(TThread)
   protected
@@ -433,6 +443,21 @@ begin
   except
     on E: Exception do RunError := E.ClassName + ': ' + E.Message;
   end;
+end;
+
+const
+  csSmallSocketBufferBytes = 4096;
+
+procedure TSmallSendBufferRequests.HandleRequest(Sender: TObject;
+  var ARequest: TFPHTTPConnectionRequest;
+  var AResponse: TFPHTTPConnectionResponse);
+var
+  BufferBytes: longint;
+begin
+  BufferBytes := csSmallSocketBufferBytes;
+  fpsetsockopt(ARequest.Connection.Socket.Handle, SOL_SOCKET, SO_SNDBUF,
+    @BufferBytes, SizeOf(BufferBytes));
+  Handler.HandleRequest(Sender, ARequest, AResponse);
 end;
 
 const
@@ -5866,6 +5891,94 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A streaming client that stops reading ends its job after one send
+    // timeout; one that pauses for less gets the whole answer.
+    procedure CheckStalledReaders();
+    const
+      csSendTimeoutMs = 1000;
+    var
+      Server: TWebUIHTTPServer;
+      Requests: TSmallSendBufferRequests;
+      Socket: TInetSocket;
+      RequestText, Text: string;
+      BufferBytes: longint;
+      StalledMs: integer;
+
+      procedure StartStream(const Topic: string);
+      begin
+        RequestText := RawPostText(Port, '/v1/chat/completions', ChatBody(
+          '"model": "tiny-chat", "stream": true, "max_tokens": 150,' +
+          ' "top_k": 1,', Topic));
+        // With a handler given, Create does not connect: the receive buffer
+        // must be small before that.
+        Socket := TInetSocket.Create('127.0.0.1', Port, TSocketHandler.Create);
+        BufferBytes := csSmallSocketBufferBytes;
+        fpsetsockopt(Socket.Handle, SOL_SOCKET, SO_RCVBUF, @BufferBytes,
+          SizeOf(BufferBytes));
+        Socket.Connect;
+        Socket.IOTimeout := 5000;
+        Socket.WriteBuffer(RequestText[1], Length(RequestText));
+      end;
+
+      // Waits until the token count has stood still for MaxMs or the job has
+      // ended (it stays in JobObject); how long the count had stood still.
+      function WaitWhileStalled(const Topic: string; MaxMs: integer): integer;
+      var
+        TokenCount: integer;
+        ChangeTick: QWord;
+      begin
+        if not WaitChatJob(Topic, 'running', '', 1, 10000) then Exit(-1);
+        TokenCount := 0;
+        repeat
+          if DetailTokens(JobObject) <> TokenCount then
+          begin
+            TokenCount := DetailTokens(JobObject);
+            ChangeTick := GetTickCount64();
+          end;
+          Sleep(20);
+          FreeAndNil(JobObject);
+          JobObject := NewestJob('chat');
+          Result := GetTickCount64() - ChangeTick;
+        until (Result >= MaxMs) or (JobObject = nil) or
+          (JobObject.Get('state', '') <> 'running');
+      end;
+
+    begin
+      Server := ServerThread.Server as TWebUIHTTPServer;
+      Socket := nil;
+      Requests := TSmallSendBufferRequests.Create;
+      try
+        Requests.Handler := Handler;
+        Server.OnRequest := @Requests.HandleRequest;
+        Server.StreamSendTimeoutMs := csSendTimeoutMs;
+        StartStream('Not reading');
+        StalledMs := WaitWhileStalled('Not reading', 3 * csSendTimeoutMs);
+        Check((JobObject <> nil) and (JobObject.Get('state', '') = 'done') and
+          (DetailTokens(JobObject) < 150) and
+          (StalledMs > csSendTimeoutMs div 2) and
+          (StalledMs < 2 * csSendTimeoutMs - 100),
+          Format('chat: a streaming client that stops reading ends its job' +
+          ' after one send timeout (%d ms, %d tokens)', [StalledMs,
+          DetailTokens(JobObject)]));
+        FreeAndNil(Socket);
+
+        StartStream('Pausing');
+        StalledMs := WaitWhileStalled('Pausing', csSendTimeoutMs div 2);
+        Text := '';
+        RawReadUntil(Socket, Text, '');
+        Check((StalledMs >= csSendTimeoutMs div 2) and
+          (RawStatusCode(Text) = 200) and (Pos('data: [DONE]', Text) > 0),
+          'chat: a streaming client that pauses for less than the send' +
+          ' timeout gets its whole answer');
+      finally
+        Socket.Free;
+        FreeAndNil(JobObject);
+        Server.OnRequest := @Handler.HandleRequest;
+        Server.StreamSendTimeoutMs := csWebUIStreamSendTimeoutMs;
+        Requests.Free;
+      end;
+    end;
+
     // A load of tiny-chat-2 whose engine raises FailureClass fails with Wanted
     // and empties the slot.
     procedure CheckFailedChatLoad(FailureClass: ExceptClass; const Wanted: string);
@@ -6617,6 +6730,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'chat: a client that disconnects mid-stream ends its job early: ' +
         JobObject.Get('detail', ''));
       FreeAndNil(JobObject);
+      CheckStalledReaders();
 
       // Another chat model: its load unloads the first one.
       ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));

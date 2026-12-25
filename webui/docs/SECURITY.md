@@ -81,15 +81,19 @@ instead of the 413 or 429. The page should check the size and type before it
 sends and send one image at a time.
 
 **Time limits.** Every connection's socket gets a receive timeout
-(`SO_RCVTIMEO`, `csWebUIReceiveTimeoutMs`, 30 s; never a send timeout, so
-streamed replies such as chat's server-sent events and long `/files/`
-downloads have no limit: fcl-web never reads after the request). The
+(`SO_RCVTIMEO`, `csWebUIReceiveTimeoutMs`, 30 s; fcl-web never reads after the
+request, so it does not limit replies). Only a streamed chat or completion
+reply also gets a send timeout (`SO_SNDTIMEO`, `csWebUIStreamSendTimeoutMs`,
+30 s): the compute thread writes it, so a client that takes no data for that
+long ends its answer as if it had left, and the next job starts. The limit is
+on time without progress, not on the whole answer. Other replies have no send
+limit, so a `/files/` download may be paused. The
 request line and headers must arrive within `csWebUIRequestHeadTimeMs`
 (30 s), a body within the rule's `MaxBodyMs`: `TWebUISocketHandler` (the
 server's `GetSocketHandler`) fails a read once that deadline has passed. So a
 stalled or trickling client frees its thread and the upload's slot. 30 s
 without a byte does not happen while a browser is sending. The selftest sets
-shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`,
+shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs` and `StreamSendTimeoutMs`,
 `TWebUIUploadsFeature.BodyTimeMs`).
 
 What else fcl-web 3.2.2 does not do, and what follows from it:
