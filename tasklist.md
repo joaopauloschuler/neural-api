@@ -2016,6 +2016,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Datasets, "Delete partial files": when another client finishes the same
       download while the question is open, the confirmed `DELETE` removes the
       finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
+- [ ] Check a Sound: the loudness in the text and in the picture can differ by
+      0.1, because the text rounds twice (`webui/client/js/sound-check.js`
+      rounds the two decimals that the server sends).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
