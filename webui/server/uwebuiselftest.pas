@@ -1741,7 +1741,7 @@ type
     Replies: TStringArray;
     HasVision: boolean;
     // Of the last request.
-    SystemPrompt: string;
+    SystemPrompt, LastMessage: string;
     RequestPictures: integer;
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -1758,6 +1758,7 @@ function TCoderScriptBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 begin
   SystemPrompt := Messages[0].Content;
+  LastMessage := Messages[High(Messages)].Content;
   RequestPictures := PictureCount(Messages);
   if Length(Replies) = 0 then
     raise ENCBackendError.Create('the script has no reply left');
@@ -7141,6 +7142,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     csStopPath = '/api/coder/stop';
     csNewPath = '/api/coder/new';
     csApprovalPath = '/api/coder/approval';
+    csUndoPath = '/api/coder/undo';
     csAnswerReply = '<final_answer>All done.</final_answer>';
   var
     Server: TGenerateTestServer;
@@ -7466,6 +7468,189 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (FileBytes(WorkFolder + '/other.txt') = 'old'), 'coder: a symbolic link in' +
         ' the place of the file is not followed: ' + Fields);
     end;
+
+    // POST /api/coder/undo restores the bytes before a save, and touches no file that
+    // holds anything else than the save left.
+    procedure UndoChecks();
+    var
+      FileName: string;
+
+      // Writes Content with Tag, approved; the approval id of the save, -1 on failure.
+      function Save(const Tag, Name, Content: string): Int64;
+      begin
+        if not RunScript(['<' + Tag + ' filename="' + Name + '">' + Content + '</' +
+          Tag + '>', csAnswerReply], 'waiting_for_approval') then exit(-1);
+        Result := PendingId();
+        if (Answer(Result, 'true') <> '200') or not WaitForCoder('idle') or
+          (LastEvent('file').Get('result', '') <> 'done') then Result := -1;
+      end;
+
+      function Undo(Id: Int64): string;
+      begin
+        Result := Server.Refusal(csUndoPath, Format('{"approval": %d}', [Id]));
+        Look();
+      end;
+
+      function IsOffered(Id: Int64): boolean;
+      var
+        IdPos: integer;
+      begin
+        Result := false;
+        for IdPos := 0 to Snapshot.Arrays['undo_ids'].Count - 1 do
+          Result := Result or (Snapshot.Arrays['undo_ids'].Int64s[IdPos] = Id);
+      end;
+
+      procedure CheckRestored(const Tag, Content, OldContent, NewContent,
+        Name: string);
+      var
+        Id: Int64;
+        Outcome: string;
+        IsSaved: boolean;
+        Info: stat;
+      begin
+        SaveBytes(FileName, OldContent);
+        fpChmod(FileName, &640);
+        Id := Save(Tag, 'undo.txt', Content);
+        IsSaved := (FileBytes(FileName) = NewContent) and IsOffered(Id) and
+          LastEvent('file').Nulls['undo_problem'];
+        Outcome := Undo(Id);
+        Check(IsSaved and (Outcome = '200') and
+          (FileBytes(FileName) = OldContent) and not IsOffered(Id) and
+          (LastEvent('undone').Get('approval', Int64(0)) = Id) and
+          (LastEvent('undone').Get('write_target', '') = FileName) and
+          not LastEvent('undone').Get('deleted', true) and
+          (fpStat(FileName, Info) = 0) and (Info.st_mode and &777 = &640) and
+          (Undo(Id) = '409 undo_gone'), 'coder: undo restores the bytes and keeps' +
+          ' the mode, once, ' + Name + ': ' + Outcome);
+      end;
+
+      // The refusal of Id, which leaves the file with Content and the undo on offer.
+      procedure CheckRefused(Id: Int64; const Refusal, Content, Name: string);
+      var
+        Outcome: string;
+      begin
+        Outcome := Undo(Id);
+        Check((Outcome = Refusal) and (FileBytes(FileName) = Content) and
+          IsOffered(Id), 'coder: undo leaves ' + Name + ': ' + Outcome);
+      end;
+
+    var
+      Id, SecondId: Int64;
+      Outcome: string;
+    begin
+      FileName := ExpandFileName(WorkFolder + '/undo.txt');
+      CheckRestored('savetofile', 'new', 'a'#0#13#10#$FF, 'new', 'after a save');
+      CheckRestored('savetofile', '', 'old', '', 'after a save of no bytes');
+      CheckRestored('savetofile', 'new', '', 'new', 'of an empty file');
+      CheckRestored('appendtofile', 'new', 'a'#0#$FF, 'a'#0#$FF'new',
+        'after an addition');
+      CheckRestored('replaceinfile', '<old>two</old><new>2</new>', 'one two'#13#10,
+        'one 2'#13#10, 'after a change');
+      RunScript([csAnswerReply], 'idle');
+      Check(Script.LastMessage = 'The user undid your save of ''' + FileName +
+        ''': the file has its earlier content again.'#10#10'Work',
+        'coder: the next task tells the model of the undo: ' + Script.LastMessage);
+
+      DeleteFile(FileName);
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SecondId := Save('appendtofile', 'undo.txt', ' two');
+      CheckRefused(Id, '409 file_changed', 'one two', 'a file that a later save' +
+        ' changed');
+      Outcome := Undo(SecondId) + ' ' + FileBytes(FileName) + ' ' + Undo(Id);
+      Check((Outcome = '200 one 200') and not FileExists(FileName) and
+        LastEvent('undone').Get('deleted', false), 'coder: two saves are undone' +
+        ' the newest first, and a created file is deleted: ' + Outcome);
+      Outcome := '';
+      if RunScript(['<runcode>true</runcode>'], 'waiting_for_approval') then
+        Outcome := Undo(Id);
+      Check((Outcome = '409 coder_busy') and (Pos('''' + FileName +
+        ''': the file has its earlier content again.'#10'The user undid your save' +
+        ' of ''' + FileName + ''': the file you created was deleted.'#10#10'Work',
+        Script.LastMessage) > 0), 'coder: no undo while a turn runs; both undos' +
+        ' are told in their order: ' + Outcome + ' ' + Script.LastMessage);
+      Answer(PendingId(), 'false');
+      WaitForCoder('idle');
+
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SaveBytes(FileName, 'One');
+      CheckRefused(Id, '409 file_changed', 'One', 'an edited file of the same size');
+      DeleteFile(FileName);
+      Outcome := Undo(Id);
+      Check((Outcome = '409 file_changed') and not FileExists(FileName) and
+        IsOffered(Id), 'coder: undo creates no file that is gone: ' + Outcome);
+      // The link leads to the same bytes: only the path tells.
+      SaveBytes(WorkFolder + '/other.txt', 'one');
+      fpSymlink('other.txt', PChar(FileName));
+      CheckRefused(Id, '409 path_changed', 'one', 'a file behind a new link');
+      Check(FileExists(WorkFolder + '/other.txt') and
+        (fpReadLink(FileName) = 'other.txt'), 'coder: the link and its file stay');
+      DeleteFile(FileName);
+      SaveBytes(FileName, 'one');
+      Outcome := Undo(Id);
+      Check((Outcome = '200') and not FileExists(FileName),
+        'coder: a refused undo works once the file holds the save again: ' + Outcome);
+
+      ForceDirectories(WorkFolder + '/folder-a');
+      SaveBytes(WorkFolder + '/folder-a/b.txt', 'old');
+      Id := Save('savetofile', 'folder-a/b.txt', 'new');
+      RenameFile(WorkFolder + '/folder-a', WorkFolder + '/folder-b');
+      fpSymlink('folder-b', PChar(WorkFolder + '/folder-a'));
+      Outcome := Undo(Id);
+      Check((Outcome = '409 path_changed') and
+        (FileBytes(WorkFolder + '/folder-b/b.txt') = 'new'),
+        'coder: undo follows no link in the place of a folder: ' + Outcome);
+
+      SaveBytes(FileName, 'old');
+      Id := Save('savetofile', 'undo.txt', 'new');
+      fpLink(PChar(FileName), PChar(FileName + '.second'));
+      Outcome := Undo(Id);
+      Check((Outcome = '200') and (FileBytes(FileName + '.second') = 'old'),
+        'coder: undo writes a file with two names in place: ' + Outcome);
+      DeleteFile(FileName + '.second');
+
+      // Only a user whose rights the system checks sees the deletion fail.
+      if fpGetEUid() = 0 then
+        Skip('coder: an undo that the system refuses', 'root may delete any file')
+      else
+      begin
+        Id := Save('savetofile', 'locked/new.txt', 'new');
+        fpChmod(WorkFolder + '/locked', &555);
+        Outcome := Undo(Id);
+        IsSeen := (Outcome = '500 undo_failed') and IsOffered(Id) and
+          (FileBytes(WorkFolder + '/locked/new.txt') = 'new');
+        fpChmod(WorkFolder + '/locked', &755);
+        Outcome := Outcome + ' ' + Undo(Id);
+        Check(IsSeen and (Outcome = '500 undo_failed 200'), 'coder: an undo that the' +
+          ' system refuses says so and can be tried again: ' + Outcome);
+      end;
+
+      SaveBytes(FileName, StringOfChar('x', 4 * 1024 * 1024 + 1));
+      Id := Save('savetofile', 'undo.txt', 'new');
+      Check((LastEvent('file').Get('undo_problem', '') = 'too_large') and
+        not IsOffered(Id) and (FileBytes(FileName) = 'new') and
+        (Undo(Id) = '409 undo_gone'), 'coder: a save of a file above 4 MB is' +
+        ' written and says that it cannot be undone');
+
+      Check((Server.Refusal(csUndoPath, '{}') = '400 undo_invalid') and
+        (Server.Refusal(csUndoPath, '{"approval": "1"}') = '400 undo_invalid') and
+        (Server.Refusal(csUndoPath, '{"approval": 1, "path": "/"}') =
+        '400 unknown_field') and (Undo(1) = '409 undo_gone'),
+        'coder: refused is an undo without an id, with another field and of an' +
+        ' unknown save');
+
+      Feature.Session.MaxUndoBytes := 5;
+      SaveBytes(FileName, 'old');
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SecondId := Save('savetofile', 'undo.txt', 'two');
+      Check(not IsOffered(Id) and IsOffered(SecondId) and
+        (Undo(Id) = '409 undo_gone'), 'coder: past the limit the oldest save can' +
+        ' no longer be undone');
+      IsSeen := Server.Refusal(csNewPath, '{}') = '200';
+      Outcome := Undo(SecondId);
+      Check(IsSeen and (Snapshot.Arrays['undo_ids'].Count = 0) and
+        (Outcome = '409 undo_gone') and (FileBytes(FileName) = 'two'),
+        'coder: a new conversation forgets the saves: ' + Outcome);
+    end;
     {$ENDIF}
 
   begin
@@ -7707,6 +7892,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' byte is asked for and written');
 
       TargetChecks();
+      UndoChecks();
 
       IsSeen := RunScript(['<savetofile filename="quoted.txt">a</savetofile>' +
         '<runcode>touch quoted</runcode>b</savetofile><runcode>touch quoted</runcode>',

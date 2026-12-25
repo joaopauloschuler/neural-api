@@ -30,7 +30,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   chats…** adds them back in any browser.
 - **Coder**: give a chat model a coding task in one folder. It proposes
   commands and files, and each waits for your approval; a file that replaces
-  another shows its changes line by line. Off unless the program is started
+  another shows its changes line by line. **Undo this save** puts the old file
+  back while nothing else has changed it. Off unless the program is started
   with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once; **Make

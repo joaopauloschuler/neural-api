@@ -2156,10 +2156,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
-- [ ] Coder: an approved save replaces the user's file without a backup
-      (`TNCAgentLoop.WriteFile`, `neuralcoder/ncagent.pas`). Proposal: "Undo
-      this save", which restores the old bytes only while the file still holds
-      what Coder wrote.
 - [ ] Transcribe with "Detect": faint noise before the speech picks the language of
       the whole text, even when that part is then left out (`Generate`,
       `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:

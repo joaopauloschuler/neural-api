@@ -80,6 +80,8 @@ function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 // opened. The content is read only with ReadsContent.
 function InspectWriteTarget(const WriteTarget: string;
   ReadsContent: boolean): TNCTargetInfo;
+// The Digest that InspectWriteTarget gives for a file that holds Content.
+function ContentDigest(const Content: string): string;
 // Whether a save would now replace something else than what Before describes; with
 // IsAppend only whether the file appeared or went away.
 function TargetHasChanged(const Before, Now: TNCTargetInfo;
@@ -397,6 +399,11 @@ begin
   end;
 end;
 {$ENDIF}
+
+function ContentDigest(const Content: string): string;
+begin
+  Result := MD5Print(MD5String(Content));
+end;
 
 function TargetHasChanged(const Before, Now: TNCTargetInfo;
   IsAppend: boolean): boolean;

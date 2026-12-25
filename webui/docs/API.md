@@ -5393,6 +5393,7 @@ all that are kept).
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
   "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null},
+  "undo_ids": [1797200401002],
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
     "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null}]
@@ -5415,6 +5416,8 @@ all that are kept).
   | `target_size` | bytes of a file that `exists`, else null |
   | `old_text` | the text that a `savetofile` replaces, else null |
   | `old_text_problem` | why a `savetofile` has no `old_text`: `too_large` (above `csMaxOldTextBytes`, 128 KB), `not_text` (not UTF-8, or a NUL byte) or `unreadable`; else null |
+- `undo_ids`: the approval ids of the saves that
+  [`POST /api/coder/undo`](#post-apicoderundo) can still take back.
 - An `after` that is not a number: 400 `after_invalid`.
 
 Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
@@ -5427,7 +5430,8 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `commands` | `step`, `text`: a command block, before its approval |
 | `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
-| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
+| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null, `undo_problem`: why a `done` file has no undo, `too_large` (above 4 MB before the save or 16 MB after it) or `unreadable` (the old file could not be read), else null |
+| `undone` | `approval` (the id of the save), `write_target`, `deleted` (true: the save had created the file) |
 | `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
 | `answer` | `step` (of the reply that holds it: the one before when the model only confirmed it with `<previous_reply_is_final_answer/>`), `text`: the final answer |
@@ -5472,6 +5476,25 @@ Body `{"id": 1797200401003, "approve": true}`, with the `id` of `approval`. Repl
 `approval_stale`; a missing field or another type: 400 `approval_invalid`. A
 rejection ends the turn with `not_approved`.
 
+### `POST /api/coder/undo`
+
+Body `{"approval": 1797200401002}`, an id of `undo_ids`. Puts the file back as it
+was before that save, of any of the three file tags, or deletes the file when the
+save created it; folders created with it stay. Replies `{"now_ms", "approval",
+"deleted"}`, adds an `undone` event and tells the model with the next task. Several
+saves of one file are undone from the newest to the oldest.
+
+A refusal changes nothing, and the save stays in `undo_ids`:
+
+| Refusal | When |
+| --- | --- |
+| 400 `undo_invalid` | no `approval`, or it is not a whole number |
+| 409 `coder_busy` | a turn runs |
+| 409 `undo_gone` | the id is unknown, undone, of another conversation, or no longer kept: the server keeps the newest `csWebUICoderMaxUndoSaves` (500) saves with at most `csWebUICoderMaxUndoBytes` (32 MB) of old content |
+| 409 `path_changed` | a symbolic link is now in the path |
+| 409 `file_changed` | the file is gone or does not hold exactly what the save left |
+| 500 `undo_failed` | the system refused the write or the deletion; the sentence has the reason |
+
 ### `POST /api/coder/stop`
 
 Body `{}` or none. Rejects the pending request, kills the running command and
@@ -5481,7 +5504,7 @@ event follows. Cancelling the job under Activity ends the turn with `error`.
 
 ### `POST /api/coder/new`
 
-Body `{}` or none. Forgets the conversation and its events; replies `{"now_ms",
+Body `{}` or none. Forgets the conversation, its events and its undos; replies `{"now_ms",
 "session"}`. 409 `coder_busy` while a turn runs.
 
 A field that a request does not have is 400 `unknown_field` on every POST route.
