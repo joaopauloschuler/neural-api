@@ -1501,7 +1501,8 @@ so `showCounts` reads the limits of the model that made it (`fetchDetails`), not
 `renderAnswer`
 fills the counts and the list from `info.detections`, whose labels (and those of
 `info.hidden`) `webui.taskScreen.outputSearchText` adds to the words a search finds a
-result by. A saved file is named "photo-objects.png".
+result by. A saved file is named "photo-objects.png". `hasMore(output)` reads
+`info.has_more_detections` for `#detect-most-note`.
 
 A marked result with `input_url` has a checkbox on each line. `renderAnswer` returns
 early for the result already shown, so the ticks and the focus stay; another result

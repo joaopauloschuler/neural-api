@@ -15,7 +15,8 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var OBJECTS_MAX = 100;          // the most objects the server returns
+  var OLD_OBJECTS_MAX = 100;      // the most objects of a result without "has_more_detections"
+  var NOT_COVERED_TEXT = 'The model found more objects than the list could show. Those are not covered.';
   var OUTPUT_NAME = 'Image from Find Objects';
   var store = webui.checkpoints;
   var slider = byId('detect-confidence');
@@ -102,6 +103,12 @@
   // The objects covered in a result of "Hide selected"; null for a marked result.
   function hiddenOf(output) {
     return (output.info && output.info.hidden) || null;
+  }
+
+  // Whether the model found more objects than the result, or the one it was hidden from, lists.
+  function hasMore(output) {
+    var flag = (output.info || {}).has_more_detections;
+    return typeof flag === 'boolean' ? flag : detectionsOf(output).length === OLD_OBJECTS_MAX;
   }
 
   function hiddenOrMarked(hiddenText, markedText) {
@@ -202,7 +209,11 @@
     if (hidden) {
       pictureScreen.compareView.showWholeResult();
     }
-    byId('detect-most-note').hidden = detections.length < OBJECTS_MAX;
+    var mostNote = byId('detect-most-note');
+    mostNote.hidden = !hasMore(output);
+    mostNote.textContent = mostNote.hidden ? '' : hidden ? NOT_COVERED_TEXT
+      : 'Only the ' + detections.length.toLocaleString('en-US') +
+        ' surest objects are shown; the model found more.';
     list.hidden = !detections.length;
     list.replaceChildren.apply(list, detections.map(function (detection, position) {
       return objectLine(detection, position, canChoose);
@@ -364,7 +375,8 @@
         var detections = detectionsOf(job.result.output);
         if (hidden) {
           return (hidden.length === 1 ? '1 object was' : hidden.length + ' objects were') +
-            ' hidden. Check the picture before you share it.';
+            ' hidden. Check the picture before you share it.' +
+            (hasMore(job.result.output) ? ' ' + NOT_COVERED_TEXT : '');
         }
         return detections.length ? 'Objects found: ' + countsText(detections) + '.'
           : nothingFoundText(job.result.output);

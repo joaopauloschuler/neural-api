@@ -87,8 +87,9 @@ const
   csWebUIOwlViTCaptionStart = 'a photo of a ';
   // Of two OWL-ViT boxes of one name that overlap more (IoU), the surer stays.
   csWebUIOwlViTOverlapLimit = 0.3;
-  // The most objects of one picture, the surest first.
+  // The most objects of one picture, the surest first; RetinaFace has its own.
   csWebUIDetectMaxObjects = 100;
+  csWebUIDetectMaxFaces = 1000;
   // How far a hidden object of a picture is covered beyond its box, a side.
   csWebUIHideMarginPercent = 5;
   // The same for a face of a video, whose box can lag behind the face, and the
@@ -119,6 +120,8 @@ type
   // A loaded model that finds objects in pictures of any size.
   TWebUIObjectDetector = class(TWebUIOpenCLSession)
   public
+    // True: the last FindObjects found more objects than it gave.
+    HasMoreObjects: boolean;
     // True: RetinaFace also gives the faces that overlap a surer one or lie partly
     // outside the picture, several boxes for one face, and any number of them.
     IsForHiding: boolean;
@@ -126,7 +129,7 @@ type
     // knows its classes and does nothing); may raise EWebUIOutputError.
     procedure SetWords(const Words: string); virtual;
     // The objects of Color (W, H, 3 of 0..255) with at least the score MinScore,
-    // best first, at most csWebUIDetectMaxObjects unless IsForHiding.
+    // best first, up to the family's limit unless IsForHiding; sets HasMoreObjects.
     function FindObjects(Color: TNNetVolume;
       MinScore: TNeuralFloat): TWebUIFoundObjects; virtual; abstract;
   end;
@@ -226,13 +229,15 @@ type
   TWebUIDetectHideJob = class(TWebUIStoredInputJob)
   private
     FHidden: TJSONArray;     // owned: the chosen items of "detections"
+    FHasMoreDetections: boolean;
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    // Takes ASettings (its "style") and AHidden over.
+    // Takes ASettings (its "style") and AHidden over. AHasMoreDetections: the
+    // model found more objects than Marked lists.
     constructor Create(AStore: TWebUIOutputStore; Marked, ASettings: TJSONObject;
-      AHidden: TJSONArray; AStepDelayMs: integer);
+      AHidden: TJSONArray; AHasMoreDetections: boolean; AStepDelayMs: integer);
     destructor Destroy; override;
   end;
 
@@ -384,11 +389,11 @@ begin
 end;
 
 // Detections without the ones a surer one of the same class overlaps by more than
-// OverlapLimit, best first, at most MaxObjects (0: all), named by Labels, in a
-// Width x Height picture.
+// OverlapLimit, best first, at most MaxObjects (0: all; HasMore: some were left
+// out), named by Labels, in a Width x Height picture.
 function ObjectsWithoutOverlaps(const Detections: TDetrDetectionArray;
   OverlapLimit: TNeuralFloat; const Labels: TStringArray; Width, Height,
-  MaxObjects: integer): TWebUIFoundObjects;
+  MaxObjects: integer; out HasMore: boolean): TWebUIFoundObjects;
 var
   Left, Top, Right, Bottom, Scores: array of TNeuralFloat;
   ClassIds: array of integer;
@@ -422,8 +427,8 @@ begin
   KeptPositions := NeuralGreedyNMS(Left, Top, Right, Bottom, Scores,
     ClassIds, Length(Detections), OverlapLimit);
   SetLength(Result, Length(KeptPositions));
-  if (MaxObjects > 0) and (Length(Result) > MaxObjects) then
-    SetLength(Result, MaxObjects);
+  HasMore := (MaxObjects > 0) and (Length(Result) > MaxObjects);
+  if HasMore then SetLength(Result, MaxObjects);
   MaxObjectPos := High(Result);
   for ObjectPos := 0 to MaxObjectPos do
     with Detections[KeptPositions[ObjectPos]] do
@@ -451,12 +456,13 @@ begin
     FNet.Compute(NetInput);
     CheckFiniteOutput(FNet.GetLastLayer().Output);
     Detections := DecodeRtDetrDetections(FNet.GetLastLayer().Output,
-      FConfig.NumLabels, MinScore,
-      csWebUIDetectMaxObjects);
+      FConfig.NumLabels, MinScore, csWebUIDetectMaxObjects + 1);
   finally
     FNet.ReleaseHostOutputs();
     NetInput.Free;
   end;
+  HasMoreObjects := Length(Detections) > csWebUIDetectMaxObjects;
+  if HasMoreObjects then SetLength(Detections, csWebUIDetectMaxObjects);
   SetLength(Result, Length(Detections));
   MaxObjectPos := High(Detections);
   for ObjectPos := 0 to MaxObjectPos do
@@ -568,7 +574,7 @@ begin
     Boxes[DetectionPos].H := Detections[DetectionPos].H;
   end;
   Result := ObjectsWithoutOverlaps(Boxes, csWebUIOwlViTOverlapLimit, FNames,
-    Color.SizeX, Color.SizeY, csWebUIDetectMaxObjects);
+    Color.SizeX, Color.SizeY, csWebUIDetectMaxObjects, HasMoreObjects);
 end;
 
 { TWebUIRetinaFaceDetector }
@@ -722,10 +728,11 @@ begin
     end;
     AddFaces(Color, FLargeNet, FLargeConfig, MinScore, Faces);
   end;
-  MaxObjects := csWebUIDetectMaxObjects;
+  MaxObjects := csWebUIDetectMaxFaces;
   if IsForHiding then MaxObjects := 0;
   Result := ObjectsWithoutOverlaps(Faces, OverlapLimit(),
-    TStringArray.Create(csWebUIFaceLabel), Color.SizeX, Color.SizeY, MaxObjects);
+    TStringArray.Create(csWebUIFaceLabel), Color.SizeX, Color.SizeY, MaxObjects,
+    HasMoreObjects);
 end;
 
 // ClassLabel as the box shows it: at most csMaxDrawnChars characters.
@@ -1078,6 +1085,7 @@ begin
     DrawFoundObjects(Color, FoundObjects);
     SaveSplitImage(Color, nil, {HasAlpha=}false, FileName, Info);
     Info.Add('detections', FoundObjectsJSON(FoundObjects));
+    Info.Add('has_more_detections', Detector.HasMoreObjects);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
     Alpha.Free;
@@ -1143,9 +1151,11 @@ end;
 { TWebUIDetectHideJob }
 
 constructor TWebUIDetectHideJob.Create(AStore: TWebUIOutputStore; Marked,
-  ASettings: TJSONObject; AHidden: TJSONArray; AStepDelayMs: integer);
+  ASettings: TJSONObject; AHidden: TJSONArray; AHasMoreDetections: boolean;
+  AStepDelayMs: integer);
 begin
   FHidden := AHidden;
+  FHasMoreDetections := AHasMoreDetections;
   inherited Create('detect', csDetectTitlePrefix, AStore, Marked, ASettings,
     AStepDelayMs);
   FDoingText := 'hiding the objects';
@@ -1187,6 +1197,7 @@ begin
     ReportProgress(1, 1, 1, 'Saving the image');
     SaveSplitImage(Color, nil, {HasAlpha=}false, FileName, Info);
     Info.Add('hidden', FHidden.Clone());
+    Info.Add('has_more_detections', FHasMoreDetections);
     Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
   finally
     Alpha.Free;
@@ -1228,7 +1239,7 @@ begin
 end;
 
 // Copies of the items of Detections at the positions of Node (whole numbers,
-// 1 to csWebUIDetectMaxObjects of them, no repeats); nil when Node is not that.
+// at least one, no repeats); nil when Node is not that.
 function ChosenDetections(Node: TJSONData; Detections: TJSONArray): TJSONArray;
 var
   Positions: TJSONArray;
@@ -1238,8 +1249,7 @@ begin
   Result := nil;
   if not (Node is TJSONArray) then exit;
   Positions := TJSONArray(Node);
-  if (Positions.Count < 1) or (Positions.Count > csWebUIDetectMaxObjects) then
-    exit;
+  if (Positions.Count < 1) or (Positions.Count > Detections.Count) then exit;
   IsChosen := nil;
   SetLength(IsChosen, Detections.Count);
   Result := TJSONArray.Create;
@@ -1257,6 +1267,14 @@ begin
     IsChosen[DetectionPos] := true;
     Result.Add(Detections[DetectionPos].Clone());
   end;
+end;
+
+// Whether the model found more than Detections of Info. A record without the
+// field was made when every model stopped at csWebUIDetectMaxObjects.
+function HasMoreDetections(Info: TJSONObject; Detections: TJSONArray): boolean;
+begin
+  Result := Info.Get('has_more_detections', Detections.Count =
+    csWebUIDetectMaxObjects);
 end;
 
 function TWebUIDetectHideFeature.AcceptRequest(RequestObject: TJSONObject;
@@ -1294,10 +1312,10 @@ begin
     if Hidden = nil then
       Exit(WebUIRefuse(400, 'objects_invalid', Format('"objects" must hold 1' +
         ' to %d different positions in "detections" of this result.',
-        [csWebUIDetectMaxObjects]), Status, ErrorCode, ErrorText));
+        [Detections.Count]), Status, ErrorCode, ErrorText));
     Job := TWebUIDetectHideJob.Create(FStore, Marked,
       TJSONObject.Create(['style', Style]), Hidden,
-      Handler.Options.TestStepDelayMs);
+      HasMoreDetections(Info, Detections), Handler.Options.TestStepDelayMs);
     Result := true;
   finally
     Marked.Free;

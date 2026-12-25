@@ -18881,6 +18881,25 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Output, Info: TJSONObject;
     IsDone: boolean;
 
+    // Whether the info of Output says that the model found more than it lists.
+    function SaysMore(IsMore: boolean): boolean;
+    begin
+      Result := (Output.Objects['info'].Find('has_more_detections') is
+        TJSONBoolean) and (Output.Objects['info'].Booleans[
+        'has_more_detections'] = IsMore);
+    end;
+
+    // '[0, 1, ...]', Count positions.
+    function FirstPositions(Count: integer): string;
+    var
+      Position: integer;
+    begin
+      Result := '[0';
+      for Position := 1 to Count - 1 do
+        Result := Result + ', ' + IntToStr(Position);
+      Result := Result + ']';
+    end;
+
     // Stores a fixture and the pico config.json as the snapshot of Repo.
     procedure PlaceModel(const Repo, WeightsFixture: string);
     begin
@@ -19343,7 +19362,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         end;
         Kept := NeuralGreedyNMS(Lefts, Tops, Rights, Bottoms, Scores, ClassIds,
           Length(Wanted), 0.4);
-        FaceCount := Min(Length(Kept), 100);
+        FaceCount := Min(Length(Kept), csWebUIDetectMaxFaces);
         Got := Item.Objects['info'].Arrays['detections'];
         if FaceCount <> Got.Count then
           Exit(Format('%d faces, expected %d', [Got.Count, FaceCount]));
@@ -19419,10 +19438,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckFaces(640, 200, false);
       CheckFaces(900, 300, true);
       CheckFaces(300, 900, true);
+      Check(IsDone and (FaceCount = csWebUIDetectMaxFaces) and SaysMore(true),
+        'detect: RetinaFace gives at most 1000 faces and says that it found more');
       IsDone := IsDone and RunJob(csWebUIDetectHidePath, '{"id": "' +
-        Output.Get('id', '') + '", "objects": [0]}', 'done');
-      Check(IsDone and (Output.Objects['info'].Arrays['hidden'].Objects[0].Get(
-        'label', '') = 'face'), 'detect: hide takes a face: ' + Phases);
+        Output.Get('id', '') + '", "objects": ' + FirstPositions(
+        csWebUIDetectMaxFaces) + '}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['hidden'].Count =
+        csWebUIDetectMaxFaces) and SaysMore(true) and (Output.Objects['info'
+        ].Arrays['hidden'].Objects[0].Get('label', '') = 'face'), 'detect: hide' +
+        ' takes all 1000 faces and says that the model found more: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(64, 64, false, 16));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "pico-retinaface", "min_confidence": 99}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count <
+        csWebUIDetectMaxFaces) and SaysMore(false), 'detect: the loaded' +
+        ' RetinaFace says "more" only for the picture that has more: ' + Phases);
       UploadId := Server.PostUpload(SamplePng(8, 8, false));
       IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
         '", "model": "wrong-retinaface"}', 'failed');
@@ -19625,9 +19655,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
         '", "model": "pico-retinaface", "min_confidence": 1}', 'done');
       Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count =
-        csWebUIDetectMaxObjects) and (Pos('Loading', Phases) = 0), 'detect: a' +
-        ' picture after a video, with the same loaded model, still gives at' +
-        ' most 100 faces: ' + Phases);
+        csWebUIDetectMaxFaces) and SaysMore(true) and (Pos('Loading', Phases) =
+        0), 'detect: a picture after a video, with the same loaded model, still' +
+        ' gives at most 1000 faces: ' + Phases);
     end;
 
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
@@ -19652,6 +19682,29 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Stored.Objects['info'].Arrays['detections'] :=
           TJSONArray(GetJSON('[' + Boxes + ']'));
         WriteTextFile(RecordFile, Stored.AsJSON);
+      end;
+
+      // Hides all of Count stored objects; FlagText: has_more_detections of the
+      // record ('': none). True when the result says IsMore.
+      function KeepsMore(Count: integer; const FlagText: string;
+        IsMore: boolean): boolean;
+      var
+        BoxPos: integer;
+        Boxes: string;
+        StoredInfo: TJSONObject;
+      begin
+        Boxes := csWholeBox;
+        for BoxPos := 2 to Count do Boxes := Boxes + ', ' + csWholeBox;
+        StoredInfo := Stored.Objects['info'];
+        if StoredInfo.Find('has_more_detections') <> nil then
+          StoredInfo.Delete('has_more_detections');
+        if FlagText <> '' then
+          StoredInfo.Add('has_more_detections', GetJSON(FlagText));
+        StoreBoxes(Boxes);
+        Result := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
+          '", "objects": ' + FirstPositions(Count) + '}', 'done') and
+          (Output.Objects['info'].Arrays['hidden'].Count = Count) and
+          SaysMore(IsMore);
       end;
 
       // '' when Output covers the grown Positions of the stored detections and
@@ -19790,6 +19843,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           'detect: hide, pixels: at most 36 colours in each area, the rest' +
           ' unchanged: ' + Difference + ' ' + Phases);
 
+        Check(KeepsMore(100, '', true) and KeepsMore(99, '', false) and
+          KeepsMore(100, 'false', false) and KeepsMore(101, 'true', true),
+          'detect: hide keeps has_more_detections; a record without it had more' +
+          ' when it lists exactly 100: ' + Phases);
+
         StoreBoxes(csWholeBox + ', ' + csOutsideBox);
         IsDone := RunJob(csWebUIDetectHidePath, '{"id": "' + MarkedId +
           '", "objects": [0]}', 'done');
@@ -19875,6 +19933,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     OldCacheDir := HubGetCacheDir;
     UseTestCacheDir(TempRoot);
     PlaceModel('test/pico-rtdetr', 'tiny_rtdetr.safetensors');
+    // More than 100 candidates: 50 queries of 5 classes.
+    PlaceModel('test/many-rtdetr', 'tiny_rtdetr.safetensors');
+    WriteTextFile(HubLocalPath('test/many-rtdetr', csWebUIRtDetrConfigFile,
+      csRevision), StringReplace(FileBytes(FixturesDir +
+      'tiny_rtdetr_config.json'), '"num_queries": 10', '"num_queries": 50', []));
     // The weights of another model.
     PlaceModel('test/wrong-rtdetr', 'tiny_detr.safetensors');
     PlaceOwlViT('test/pico-owlvit', 'owlvit', 16);
@@ -19891,6 +19954,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' "recommended": true, "size_bytes": %d, "sources": [{"bundled_file":' +
       ' "%s"}]}', [FileByteCount(BundledFile), csCAISuperResolutionFileName]) +
       ', ' + Format(csRtDetrEntry, ['pico-rtdetr', 'Pico RT-DETR', 'true']) +
+      ', ' + Format(csRtDetrEntry, ['many-rtdetr', 'Many RT-DETR', 'false']) +
       ', ' + Format(csRtDetrEntry, ['wrong-rtdetr', 'Wrong RT-DETR', 'false']) +
       ', ' + Format(csRtDetrEntry, ['missing-rtdetr', 'Missing RT-DETR',
       'false']) + ', ' + Format(csOwlViTEntry, ['pico-owlvit']) + ', ' +
@@ -19977,10 +20041,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       IsDone := RunJob(csWebUIDetectPath, '{"output": {"kind": "detect",' +
         ' "id": "' + FirstId + '"}, "min_confidence": 99}', 'done');
       Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count = 0) and
-        (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
+        SaysMore(false) and (Output.Objects['settings'].Get('min_confidence', 0) = 99) and
         (Pos('Find Objects · image from Find Objects', Phases) > 0),
         'detect: a picture without an object the model is 99% sure of is a' +
         ' result with no detections: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(300, 260, false));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "many-rtdetr", "min_confidence": 1}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count =
+        csWebUIDetectMaxObjects) and SaysMore(true), 'detect: RT-DETR gives at' +
+        ' most 100 objects and says that it found more: ' + Phases);
 
       IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "detect",' +
         ' "id": "' + FirstId + '"}}', 'done');

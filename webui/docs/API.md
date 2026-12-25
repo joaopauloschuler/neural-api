@@ -2763,7 +2763,8 @@ interrupt the net.
 
 Output: `<id>.png` in `outputs/detect/`, the input's size, always RGB: a picture
 with see-through parts is laid over white first. The input is `<id>.input.png`.
-`info` is `{"detections", "width", "height", "has_alpha", "elapsed_seconds"}`:
+`info` is `{"detections", "has_more_detections", "width", "height", "has_alpha",
+"elapsed_seconds"}`:
 
 ```jsonc
 "detections": [{"label": "cat",                    // the model's name of the class, or the typed name
@@ -2771,8 +2772,9 @@ with see-through parts is laid over white first. The input is `<id>.input.png`.
                 "x": 10, "y": 56, "width": 307, "height": 417}]
 ```
 
-The surest object comes first, at most 100 (`csWebUIDetectMaxObjects`), each
-surer than `min_confidence`. The numbers are whole pixels of the result, inside
+The surest object comes first, at most 1000 faces of a `retinaface` model
+(`csWebUIDetectMaxFaces`) or 100 objects of another (`csWebUIDetectMaxObjects`), each
+surer than `min_confidence`. `has_more_detections` is true when the model found more. The numbers are whole pixels of the result, inside
 it. A class without a name in the model's `config.json` is "class N". The picture
 shows at most 24 characters of a label, a letter outside ASCII as "?"; `label` holds
 the whole text. An empty list is a successful result: nothing was sure enough. `settings` holds
@@ -2786,7 +2788,7 @@ without a model: the model may be deleted, and the one in memory stays.
 
 ```jsonc
 {"id": "<id of a detect output>",
- "objects": [0, 3],                      // positions in info.detections, 1 to 100, no repeats
+ "objects": [0, 3],                      // positions in info.detections, at least one, no repeats
  "style": "solid"}                       // optional: "solid" (black, the default) or "pixels"
 ```
 
@@ -2800,8 +2802,9 @@ allows it.
 The job makes a new result in `outputs/detect/`, always RGB (see-through parts are
 laid over white first), with its own copy of the input, and keeps the first one's
 `checkpoint` and `settings.source`. `settings` is `{"style", "source"}`. `info` is
-`{"width", "height", "has_alpha", "hidden", "elapsed_seconds"}`: `hidden` holds the
-chosen items of `detections`, unchanged. Such a result has no `detections`, which
+`{"width", "height", "has_alpha", "hidden", "has_more_detections", "elapsed_seconds"}`:
+`hidden` holds the chosen items of `detections`, unchanged, and `has_more_detections` is
+that of the marked result (without the field: true for exactly 100 `detections`). Such a result has no `detections`, which
 tells it from a marked one. A stored box outside the picture fails the job.
 
 | Status | `error.code` | When |
@@ -2809,7 +2812,7 @@ tells it from a marked one. A stored box outside the picture fails the job.
 | 400 | `style_invalid` | `style` is not `"solid"` or `"pixels"` |
 | 404 | `unknown_output` | No detect output has this `id` |
 | 409 | `input_missing` | The result has no input or no objects: "This result has no original image with objects to hide. Find the objects in the original image again." |
-| 400 | `objects_invalid` | `objects` is not a list of 1 to 100 different positions in `info.detections` |
+| 400 | `objects_invalid` | `objects` is not a list of different positions in `info.detections`, at least one |
 
 ### `POST /api/detect/video`
 
@@ -2831,7 +2834,7 @@ place of `background_not_supported`; `wrong_model` for a model that takes pictur
 only names the one to choose.
 
 The job reads the video twice. `Finding faces` (0 to 90% of the progress) looks for
-faces in every frame of the part, at a certainty of 30%, without the limit of 100 faces
+faces in every frame of the part, at a certainty of 30%, without the limit of 1000 faces
 of a picture, and also takes a face partly behind another one or outside the picture. `Covering faces` reads the same frames again and covers in each one every
 face found in it or up to 0.5 seconds before or after it, so a face the model misses
 for a moment stays covered. Both have `detail` "Frame 12 of 72". A box is grown by

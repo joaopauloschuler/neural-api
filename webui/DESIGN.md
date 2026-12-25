@@ -1532,13 +1532,13 @@ navigation link "Objects". It differs in:
 | `#detect-erase-selected` | "Erase…", with the same reason: opens Erase with the picture without boxes and the ticked objects marked, each a little over its edges. Nothing runs until Erase, which takes the focus ("Change marking" does while Erase cannot be pressed). "The chosen objects are marked. Press Erase, or change the marking." is announced; without the model the second sentence is "Download the model first, then press Erase." ("Press Erase when the download finishes.") |
 | `#detect-hide-error` | Why "Hide selected" or "Erase…" did nothing, until the next press, another choice of objects or another screen: "Wait until the image has been sent.", "Wait until Erase has finished, or press Stop on its screen.", "The original image could not be read. Try again." |
 | `#detect-check-note` | For a result of "Hide selected", in place of the list: "Check the picture before you share it: the model can miss things, and a cover can leave an edge visible. The original stays on this server with this result and with the one it was made from, until you delete both." |
-| `#detect-most-note` | "Only the 100 surest objects are shown.", when the result has 100 |
+| `#detect-most-note` | Only when the model found more objects than the result lists (at most 1,000 faces, or 100 other objects): "Only the 1,000 surest objects are shown; the model found more." For a result of "Hide selected": "The model found more objects than the list could show. Those are not covered." |
 | `#detect-download` and the other actions | As on Colorize; the file is "<name>-objects.png", else "objects-<id>.png"; "hidden" in place of "objects" after "Hide selected" |
 | `#detect-gallery` | "Recent images from Find Objects": cards as on Colorize. The search also finds the names of the objects and the typed words |
 
 The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
 objects found." ('Nothing found for "zebra".'); after "Hide selected" it is "2 objects were hidden. Check the
-picture before you share it.". No result has a Find Objects button, its own included: its boxes
+picture before you share it.", followed by the text of `#detect-most-note` when that shows. No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
 
 ### Video mode (`#detect/video`, `#screen-detect-video`)
