@@ -2996,8 +2996,8 @@ image datasets through `GET /api/datasets`, including uploads and subsets.
 
 Text and chat entries also have a pinned Hub `revision`, `download_bytes`,
 `job_id` (zero when idle), and `stored_bytes` only when on the server.
-`partial_bytes` appears only when the dataset is not on the server and the
-next download can reuse that many bytes.
+`partial_bytes` appears only when the dataset is not on the server, no
+download runs, and the next download can reuse that many bytes.
 The server keeps the original ZIP, Parquet or JSONL files under
 `<data>/corpora/<id>/`. The two SmolTalk entries include train and test
 files. SmolTalk uses the all configuration. The server does no extraction

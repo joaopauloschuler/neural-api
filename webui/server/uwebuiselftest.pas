@@ -24990,8 +24990,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
-    // A field of the test corpus in the catalogue reply; -1 when absent.
-    function CorpusBytes(AServer: TGenerateTestServer; const Field: string): int64;
+    // The test entry with a size 4 GiB above the free disk space.
+    function LargeCorpusEntry(): TWebUIDatasetEntry;
+    begin
+      Result := csFakeCorpusEntry;
+      Result.Id := 'large-corpus';
+      Result.Repo := 'hubdata/missing';
+      Result.DownloadBytes := FreeDiskBytes(TempRoot) + int64(4) shl 30;
+    end;
+
+    // A field of a corpus in the catalogue reply; -1 when absent.
+    function CorpusBytes(AServer: TGenerateTestServer; const Field: string;
+      const CorpusId: string = 'cut-corpus'): int64;
     var
       ListReply: TJSONObject;
       Node: TJSONEnum;
@@ -25000,7 +25010,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ListReply := ParseJSONObject(AServer.Call('GET', '/api/dataset-catalogue', ''));
       if ListReply = nil then exit;
       for Node in ListReply.Arrays['entries'] do
-        if TJSONObject(Node.Value).Get('id', '') = csFakeCorpusEntry.Id then
+        if TJSONObject(Node.Value).Get('id', '') = CorpusId then
           Result := TJSONObject(Node.Value).Get(Field, int64(-1));
       ListReply.Free;
     end;
@@ -25106,6 +25116,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' download works');
     end;
 
+    {$IFDEF UNIX}
+    // A linked partial folder, and the space that kept files save.
+    procedure CorpusLinkAndSpaceChecks();
+    const
+      csPath = '/api/dataset-catalogue/';
+      csPlainName = '/train-00000-of-00001.parquet';
+    var
+      Outside, Partial, LargePartial: string;
+      Handle: THandle;
+      IsRight: boolean;
+    begin
+      Outside := TempRoot + '/outside';
+      Partial := TempRoot + '/corpora/cut-corpus.' + csFakeRevision + '.partial';
+      Server.Call('DELETE', csPath + 'cut-corpus', '');
+      ForceDirectories(Outside);
+      SaveBytes(Outside + csPlainName, 'plain');
+      IsRight := fpSymlink(PChar(Outside), PChar(Partial)) = 0;
+      IsRight := IsRight and (CorpusBytes(Server, 'partial_bytes') = -1) and
+        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked');
+      Server.Call('DELETE', csPath + 'cut-corpus', '');
+      Check(IsRight and (Server.Code = 409) and IsSymbolicLink(Partial) and
+        (ReadFileBytes(Outside + csPlainName) = 'plain'),
+        'hub datasets: a linked partial folder is refused and its target stays');
+      DeleteFile(Partial);
+
+      LargePartial := TempRoot + '/corpora/large-corpus.' + csFakeRevision + '.partial';
+      ForceDirectories(LargePartial);
+      WriteTextFile(LargePartial + csPlainName + '.part', 'no info file');
+      JobId := Server.Submit(csPath + 'large-corpus/download', '{}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Pos('too little disk space', Server.JobObject.Get('error', '')) > 0) and
+        not DirectoryExists(LargePartial),
+        'hub datasets: too little space, and a part that cannot resume goes');
+      // A file of 8 GiB without data on the disk.
+      ForceDirectories(LargePartial);
+      Handle := FileCreate(LargePartial + csPlainName);
+      IsRight := FileTruncate(Handle, int64(8) shl 30);
+      FileClose(Handle);
+      JobId := Server.Submit(csPath + 'large-corpus/download', '{}');
+      Check(IsRight and (JobId > 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Pos('Could not download', Server.JobObject.Get('error', '')) = 1) and
+        (CorpusBytes(Server, 'partial_bytes', 'large-corpus') = int64(8) shl 30),
+        'hub datasets: the space check counts only the bytes still to fetch');
+      Server.Call('DELETE', csPath + 'large-corpus', '');
+    end;
+    {$ENDIF}
+
     // The dataset id the last job named, '' when none.
     function JobDatasetId(): string;
     begin
@@ -25141,9 +25198,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ForceDirectories(TempRoot + '/corpora/cut-corpus.old.partial');
       ForceDirectories(TempRoot + '/corpora/cut-corpus.partial');
       Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot,
-        HubURL, [csFakeCorpusEntry]));
+        HubURL, [csFakeCorpusEntry, LargeCorpusEntry()]));
       Server.Start('image');
       CorpusResumeChecks();
+      {$IFDEF UNIX}CorpusLinkAndSpaceChecks();{$ENDIF}
 
       LookUp('hubdata/corpora', '', '/api/dataset-hub/look-up');
       Check((Facts <> nil) and (Facts.Get('config', '') = 'talk')

@@ -260,6 +260,8 @@ begin
     raise Exception.Create('Cannot prepare the dataset folder.');
   KeptBytes := 0;
   if FFiles = nil then KeptBytes := PartialBytes(FEntry, FStage);
+  // A part that cannot resume must not take the space this download needs.
+  if KeptBytes = 0 then RemoveFolderTree(FStage);
   if KeptBytes > FEntry.DownloadBytes then
   begin
     RemoveFolderTree(FStage);
@@ -432,7 +434,8 @@ begin
       if IsSymbolicLink(FRoot) or IsSymbolicLink(Folder) then continue;
       Stage := PartialFolder(FRoot, Entry);
       if DirectoryExists(Folder) then Item.Add('stored_bytes', FolderByteCount(Folder))
-      else if DirectoryExists(Stage) and not IsSymbolicLink(Stage) then
+      // A running job owns its files: on Windows, reading them could block it.
+      else if (Job = nil) and DirectoryExists(Stage) and not IsSymbolicLink(Stage) then
       begin
         KeptBytes := PartialBytes(Entry, Stage);
         if KeptBytes > 0 then Item.Add('partial_bytes', KeptBytes);
