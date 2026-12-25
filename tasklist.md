@@ -1980,6 +1980,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       Classify fetches them later: after a change in between, a row can hold another picture of the same class.
 - [ ] Datasets, "Move or remove…" (`webui/client/js/dataset-picture-change.js`): a refusal that arrives after the class
       or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
+- [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
+      to the same class at that moment can be counted as the missing one, so one picture is skipped.
+- [ ] Memory question before a load (`needsMoreMemory`, `webui/client/js/checkpoints.js`): an entry without `ram_bytes`
+      (Music) never asks, and the fp32 precision setting is ignored, so the system can end the program without a warning.
+- [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
+      the server to about 940 MB before the refusal.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
@@ -2441,31 +2447,6 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       alone would let in models the page cannot chat with; a check for a chat
       template (`chat_template` in `tokenizer_config.json` or
       `chat_template.jinja`) belongs with it. No catalogue entry was added.
-- [ ] Qwen-Image 2.1 reads its three parts again for every image, as designed
-      (README: one-shot, each part freed after its stage). Measured on the L4,
-      1024 x 1024, 8 steps, one server: the first image 206.6 s, of which
-      134.5 s before the first step; the second, other prompt and seed, 220.7 s
-      with 132.9 s of reading ("Reading the text encoder", "Reading the image
-      network", "Reading the image decoder"). Peak RSS 22.8 GB with MusicGen's
-      kept memory in the process.
-      Task (owner, 2026-12-14; nothing changed yet): keep the Qwen-Image
-      model loaded in the web UI, as the REPL and `--repeat N` modes of
-      `examples/QwenImage/QwenImage.lpr` do (commit d5798d7d): set the
-      formats and OpenCL, call `Pipeline.LoadComponents()` once in
-      `TWebUIQwenImagePipeline.Load` (`webui/server/uwebuiimage.pas`), and
-      every image then borrows the kept parts (a new size or a longer prompt
-      reads no file; only the VAE decoder's OpenCL weights are uploaded per
-      image). Open before coding: the memory with the parts kept is not
-      documented anywhere (the example's README gives 12.7 GB peak RSS for
-      one-shot only), and on a 24 GB L4 the kept int4 transformer shares the
-      GPU with the VAE decode (about 10.7 GB of layer buffers at tile 256,
-      about 3.4 GB at tile 128, `examples/QwenImage/README.md` about 1015);
-      that README also says an OpenCL allocation failure "is printed but not
-      detected", so a model that does not fit may give a wrong picture and no
-      error. Measure RSS and GPU memory first. With it: the selftest checks
-      that pin the per-image reads (`uwebuiselftest.pas`, the Pico Qwen
-      checks), an unload of the slot after `EOutOfMemory` as the example ends
-      its session there, and the `ram_bytes` of the entry.
 - [ ] Stable Diffusion sampler "Euler a" (`euler-a`, `smEulerAncestral`)
       gives a broken picture with the real Stable Diffusion 1.5: repeated
       horizontal bands and coloured streaks across the image, with only a
