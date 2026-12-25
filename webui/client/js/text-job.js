@@ -17,7 +17,7 @@
   }
 
   // The rows of fields in list, made from a template with [data-part="name"] and [data-action="remove"]. options: list;
-  // templateId; addButton; min() and max(); mostText(max); label(row, number); onChange() after a row came or went.
+  // templateId; noun ('columns'); addButton; min() and max(); mostText(max); label(row, number); onChange() after a row came or went.
   function createEntries(options) {
     function rows() {
       return Array.from(options.list.children);
@@ -57,12 +57,36 @@
       render();
       row.querySelector('[data-part="name"]').focus();
     });
-    return { add: add, rows: rows, render: render };
+
+    // Fills the form with items, the values of the rows of another table. current: those of the rows now, empty ones
+    // left out; the user is asked before they go. write(row, item) sets the fields. opener: the pressed button.
+    function reuse(items, current, write, opener) {
+      var isOther = current.length > 0 && JSON.stringify(current) !== JSON.stringify(items);
+      return (isOther ? webui.confirm({ title: 'Replace the ' + options.noun + ' in the form?',
+        text: 'The form has other ' + options.noun + ' now.', acceptLabel: 'Replace', cancelLabel: 'Cancel' })
+        : Promise.resolve(true)).then(function (isAccepted) {
+        if (!isAccepted) {
+          opener.focus();
+          return false;
+        }
+        options.list.replaceChildren();
+        items.forEach(function (item) {
+          write(add(), item);
+        });
+        render();
+        rows()[0].querySelector('[data-part="name"]').focus();
+        webui.announce('The form has the ' + options.noun + ' of this table now.');
+        return true;
+      });
+    }
+
+    return { add: add, rows: rows, render: render, reuse: reuse };
   }
 
   // The screen #screen-<prefix>, whose elements have ids that start with prefix. options: jobKind; path of the routes;
   // words (the sentences that differ); settings() to send beside the model and the texts; settingsProblem(limits), a
-  // sentence or ''; onLimits(limits); draw(table), which returns the detail line; csvLines(table); csvName. Optional:
+  // sentence or ''; onLimits(limits); csvLines(table); csvName; draw, drawRow, cell, hasColumns and reuse of
+  // webui.keptTable. Optional:
   // onRender(job, isRunning, isWaiting for the job's table), which returns whether it hides the saved tables;
   // onLostRun(isSaved), which returns whether it kept rows of the run that a restart ended.
   function create(prefix, options) {
@@ -91,6 +115,10 @@
       isBusy: isActive,
       automaticName: function (info) { return countText(info.row_count, info.text_count); },
       draw: options.draw,
+      drawRow: options.drawRow,
+      cell: options.cell,
+      hasColumns: options.hasColumns,
+      reuse: options.reuse,
       heading: function (isNewest) {
         // An older table also stays when a newer job made no row.
         return isNewest && !(shownJob && !isActive() && !(shownJob.result || {}).row_count) ? words.heading : words.headingBefore;
@@ -325,6 +353,7 @@
       keptTable: {
         drawnTable: keptTable.drawnTable,
         hasTableOfJob: keptTable.hasTableOfJob,
+        updateTabStop: keptTable.updateTabStop,
         // Keeps and shows rows that only this page has.
         addOnlyHere: function (table) { keptTable.add(table, ONLY_HERE_NOTE); }
       },

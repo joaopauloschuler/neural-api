@@ -45,6 +45,10 @@
       columns.render();
     },
     draw: drawTable,
+    drawRow: drawRow,
+    cell: columnCell,
+    hasColumns: true,
+    reuse: reuseColumns,
     csvLines: csvLines,
     csvName: 'table-from-texts',
     onRender: renderLive,
@@ -53,6 +57,7 @@
   var columns = webui.textJob.createEntries({
     list: columnList,
     templateId: 'tpl-table-column',
+    noun: 'columns',
     addButton: byId('text-table-add-column'),
     min: function () { return 1; },
     max: function () { return columnLimits.max_columns; },
@@ -92,6 +97,16 @@
       part(row, 'number-hint').hidden = part(row, 'type').value !== 'number';
       part(row, 'choices').hidden = part(row, 'type').value !== 'choice';
     });
+  }
+
+  function reuseColumns(table, opener) {
+    columns.reuse(table.columns, readColumns().filter(function (column) {
+      return column.name || (column.choices || []).length > 0;
+    }), function (row, column) {
+      part(row, 'name').value = column.name;
+      part(row, 'type').value = column.type;
+      part(row, 'choices').value = (column.choices || []).join('\n');
+    }, opener).then(renderColumnTypes);
   }
 
   function isTooLong(name, limits) {
@@ -137,20 +152,25 @@
 
   // ---------------------------------------------------------------- the rows
 
-  // A number as people write it: 0.0000001 and not 1e-7.
-  function numberText(value) {
-    var text = String(value);
-    return text.indexOf('e') < 0 ? text : value.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 });
-  }
-
   // The text of a cell, '' for an empty one.
   function valueText(value) {
-    return value === null ? '' : typeof value === 'number' ? numberText(value)
+    return value === null ? '' : typeof value === 'number' ? webui.cellEdit.numberText(value)
       : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
   }
 
-  function problemText(row) {
-    return row.problem ? PROBLEM_TEXTS[row.problem] || OTHER_PROBLEM_TEXT : '';
+  function isCorrected(row, columnPos) {
+    return row.corrected !== undefined && row.corrected[columnPos] !== undefined;
+  }
+
+  // What the cell shows: the user's value, else the model's; null for an empty cell.
+  function cellValue(row, columnPos) {
+    return isCorrected(row, columnPos) ? row.corrected[columnPos] : row.problem ? null : row.values[columnPos];
+  }
+
+  // Gone once the user filled in every column.
+  function problemText(row, tableColumns) {
+    return row.problem && Object.keys(row.corrected || {}).length < tableColumns.length
+      ? PROBLEM_TEXTS[row.problem] || OTHER_PROBLEM_TEXT : '';
   }
 
   function addCell(row, tagName, text, isNumber) {
@@ -161,19 +181,44 @@
     return cell;
   }
 
-  function tableRow(row, tableColumns) {
+  function tableRow(row, rowPos, tableColumns, canCorrect) {
     var element = document.createElement('tr');
-    addCell(element, 'td', row.text);
-    if (row.problem) {
-      var cell = addCell(element, 'td', problemText(row));
-      cell.colSpan = tableColumns.length;
-      cell.className = 'is-problem';
-    } else {
-      row.values.forEach(function (value, columnPos) {
-        addCell(element, 'td', valueText(value) || EMPTY_CELL, tableColumns[columnPos].type === 'number');
-      });
+    var textCell = addCell(element, 'td', row.text);
+    var problem = problemText(row, tableColumns);
+    element.dataset.row = rowPos;
+    if (problem) {
+      var line = document.createElement('div');
+      line.className = 'is-problem';
+      line.textContent = problem;
+      textCell.appendChild(line);
     }
+    tableColumns.forEach(function (column, columnPos) {
+      var text = valueText(cellValue(row, columnPos)) || EMPTY_CELL;
+      var cell = addCell(element, 'td', canCorrect ? '' : text, column.type === 'number');
+      if (canCorrect) {
+        cell.appendChild(webui.cellEdit.createButton(text, columnPos, isCorrected(row, columnPos)));
+      }
+    });
     return element;
+  }
+
+  function columnCell(table, rowPos, columnPos) {
+    var row = table.rows[rowPos];
+    var column = table.columns[columnPos];
+    var isUsers = isCorrected(row, columnPos);
+    var values = column.type === 'yes_no' ? [true, false] : column.choices || [];
+    return {
+      name: column.name,
+      type: column.type === 'yes_no' ? 'choice' : column.type,
+      choices: [{ text: EMPTY_CELL + ' (empty)', value: null }].concat(values.map(function (value) {
+        return { text: valueText(value), value: value };
+      })),
+      value: cellValue(row, columnPos),
+      isCorrected: isUsers,
+      modelText: row.problem ? PROBLEM_TEXTS[row.problem] || OTHER_PROBLEM_TEXT : valueText(row.values[columnPos]) || EMPTY_CELL,
+      // The user can leave a cell of a text without an answer empty.
+      canConfirm: Boolean(row.problem) && !isUsers
+    };
   }
 
   // An empty table with the head of these columns.
@@ -186,17 +231,30 @@
     table.tHead.appendChild(head);
   }
 
-  function addRows(table, rows, tableColumns) {
-    table.tBodies[0].append.apply(table.tBodies[0], rows.map(function (row) {
-      return tableRow(row, tableColumns);
+  function addRows(table, rows, tableColumns, canCorrect) {
+    table.tBodies[0].append.apply(table.tBodies[0], rows.map(function (row, rowPos) {
+      return tableRow(row, rowPos, tableColumns, canCorrect);
     }));
   }
 
-  function drawTable(table) {
-    var problemCount = table.rows.filter(problemText).length;
+  function drawTable(table, canCorrect, isReread) {
+    var top = isReread ? resultBox.scrollTop : 0;
+    var left = isReread ? resultBox.scrollLeft : 0;
     startTable(resultTable, table.columns);
-    addRows(resultTable, table.rows, table.columns);
-    resultBox.scrollTo(0, 0);
+    addRows(resultTable, table.rows, table.columns, canCorrect);
+    resultBox.scrollTo(left, top);
+    return detailText(table);
+  }
+
+  function drawRow(table, rowPos) {
+    resultTable.tBodies[0].rows[rowPos].replaceWith(tableRow(table.rows[rowPos], rowPos, table.columns, true));
+    return detailText(table);
+  }
+
+  function detailText(table) {
+    var problemCount = table.rows.filter(function (row) {
+      return problemText(row, table.columns);
+    }).length;
     return [
       webui.textJob.countText(table.rows.length, table.text_count),
       table.model.name, problemCount ? count(problemCount, 'text') + ' without an answer' : ''
@@ -204,12 +262,13 @@
   }
 
   function csvLines(table) {
-    var head = ['Text'].concat(table.columns.map(function (column) { return column.name; }), 'Problem');
+    var head = ['Text'].concat(table.columns.map(function (column) { return column.name; }), 'Problem', 'Corrected');
     return [head.map(csvText).join(',')].concat(table.rows.map(function (row) {
-      var values = row.problem ? table.columns.map(function () { return ''; }) : row.values.map(function (value) {
+      var values = table.columns.map(function (column, columnPos) {
+        var value = cellValue(row, columnPos);
         return typeof value === 'string' ? csvText(value) : valueText(value);
       });
-      return [csvText(row.text)].concat(values, problemText(row)).join(',');
+      return [csvText(row.text)].concat(values, problemText(row, table.columns), row.corrected ? 'Yes' : 'No').join(',');
     }));
   }
 
@@ -232,7 +291,7 @@
         startTable(liveTable, reply.columns);
         liveBox.scrollTo(0, 0);
       }
-      addRows(liveTable, reply.rows, reply.columns);
+      addRows(liveTable, reply.rows, reply.columns, false);
       job.render();
     }, function (error) {
       reading.isReading = false;

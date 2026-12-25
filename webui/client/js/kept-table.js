@@ -1,6 +1,7 @@
 /*
  * kept-table.js -- the saved tables of one output kind (webui.keptTable), for a screen that shows one of them: the list
- * "Saved tables", Save CSV, Rename, Keep and Delete, its result addresses and its entry for Home and Results.
+ * "Saved tables", Save CSV, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result addresses
+ * and its entry for Home and Results.
  * A table the server could not save is listed too, from the rows this page holds. See docs/CLIENT.md "Kept tables".
  */
 (function () {
@@ -12,15 +13,20 @@
 
   var READ_LIMIT = 200; // GET /api/outputs/<kind> limit
   var GONE_TEXT = 'This table is no longer on the server.';
+  // The server's 409 table_changed.
+  var CHANGED_TEXT = 'This table was changed somewhere else. It was read again; make your correction once more.';
 
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
-  // hides the tables; automaticName(info) of a table without a user's name; draw(table), which returns the detail line;
+  // hides the tables; automaticName(info) of a table without a user's name; draw(table, canCorrect, isReread), which
+  // returns the detail line; drawRow(table, rowPos) draws a corrected row and returns it too; cell(table, rowPos,
+  // columnPos) of webui.cellEdit; hasColumns, a correction names its column; reuse(table) fills the form;
   // heading(isNewest); csvLines(table); csvName without extension; deleteText; readUnsaved(jobId), which promises the
   // table of a job with result.save_error; onChange() after a change made here; onListRead(outputs) after each reading.
   function create(prefix, options) {
     var select = byId(prefix + '-saved');
     var saveButton = byId(prefix + '-save');
     var removeButton = byId(prefix + '-delete');
+    var reuseButton = byId(prefix + '-reuse');
     var keepButton = webui.cloneTemplate('tpl-result-keep');
     var actionError = taskScreen.alertLine(prefix + '-action-error');
     var linkNotice = taskScreen.alertLine(prefix + '-link-notice');
@@ -36,6 +42,7 @@
     var linkedId = '';        // the output the address names
     var isLinkedMissing = false;
     var maxKept = READ_LIMIT;
+    var maxKeptByUser = 0;
     var problem = '';
     var listRequest = null;
     var hasList = false;
@@ -44,6 +51,13 @@
     var pageItemCount = 0;
     var shownOptions = '';
     var nameForm = null;
+    var cells = webui.cellEdit.create(byId(prefix + '-rows'), {
+      cell: function (rowPos, columnPos) {
+        // Not while another table is on its way.
+        return isCurrentDrawn() ? options.cell(drawn.table, rowPos, columnPos) : null;
+      },
+      send: correctCell
+    });
 
     // ------------------------------------------------------------ the items
 
@@ -94,9 +108,13 @@
       return item.output ? resultName(item.output) : options.automaticName(item.info);
     }
 
+    function revisionOf(output) {
+      return (output.correction || {}).revision || 0;
+    }
+
     // Changes when the server has another content for the table.
     function versionOf(item) {
-      return item.output ? item.output.url + '|' + ((item.output.correction || {}).revision || 0) : '';
+      return item.output ? item.output.url + '|' + revisionOf(item.output) : '';
     }
 
     function isCurrentDrawn() {
@@ -134,10 +152,18 @@
     }
 
     function draw(item, version, table) {
+      var isReread = drawn !== null && drawn.item === item;
+      if (isReread && cells.isEditing()) {
+        webui.setAlertText(actionError, CHANGED_TEXT);
+      }
+      var place = cells.leave();
       drawn = { item: item, version: version, table: table };
       problem = '';
-      var detail = options.draw(table);
+      var detail = options.draw(table, item.output !== null, isReread);
       byId(prefix + '-result-detail').textContent = detail;
+      if (isReread && place) {
+        cells.focusCell(place);
+      }
       if (isAskedByUser) {
         isAskedByUser = false;
         webui.announce(nameOf(item) + ': ' + detail + '.');
@@ -179,7 +205,7 @@
         return;
       }
       var request = reading = { item: item, version: version };
-      webui.api.get(item.output.url).then(function (table) {
+      request.ended = webui.api.get(item.output.url).then(function (table) {
         if (request === reading && item === current) {
           draw(item, version, table);
         }
@@ -207,6 +233,7 @@
     function takeList(reply) {
       var before = current;
       maxKept = reply.max_kept || READ_LIMIT;
+      maxKeptByUser = reply.kept_by_user_max || 0;
       items = reply.outputs.map(function (output) {
         var item = findItem(output.id) || newItem(output);
         item.output = output;
@@ -387,6 +414,80 @@
       isLinkedMissing = false;
     }
 
+    // ------------------------------------------------------------ correcting a cell
+
+    // Reads the list and then the shown table, if it changed.
+    function reread() {
+      return refresh().then(function () {
+        return reading ? reading.ended : null;
+      });
+    }
+
+    function hasChange(row, place, change) {
+      var corrected = options.hasColumns ? (row.corrected || {})[place.column] : row.corrected;
+      return corrected === (change.restore ? undefined : change.value);
+    }
+
+    function takeCorrection(item, rowPos, reply) {
+      item.output = reply.output;
+      if (drawn && drawn.item === item) {
+        drawn.table.rows[rowPos] = reply.row;
+        drawn.version = versionOf(item);
+        byId(prefix + '-result-detail').textContent = options.drawRow(drawn.table, rowPos);
+      }
+      replaceOutputs([reply.output]);
+    }
+
+    function correctCell(place, change) {
+      var item = drawn.item;
+      var before = item.output;
+      var doneText = change.restore ? "The model's answer is back." : 'The correction was saved.';
+      var body = Object.assign({ revision: revisionOf(before), row: place.row }, change);
+      if (options.hasColumns) {
+        body.column = place.column;
+      }
+      webui.setAlertText(actionError, '');
+      return webui.api.post('/api/saved-tables/' + options.kind + '/' + encodeURIComponent(before.id) + '/cell', body)
+        .then(function (reply) {
+          takeCorrection(item, place.row, reply);
+          if (reply.keep_limit_reached) {
+            webui.setAlertText(actionError, 'The correction was saved, but this table is not protected: all ' + maxKeptByUser +
+              ' places for kept tables are taken. Turn off Keep on others, then press Keep here.');
+          }
+          return doneText + (!before.kept_by_user && reply.output.kept_by_user ? ' This table is now marked Keep.' : '');
+        }, function (error) {
+          if (error.status === 404) {
+            return reread().then(function () {
+              showGone();
+              return '';
+            });
+          }
+          if (error.code !== 'table_changed') {
+            throw error;
+          }
+          return reread().then(function () {
+            if (cells.isEditing()) {
+              // The table could not be read again.
+              throw error;
+            }
+            // An earlier try whose answer was lost had arrived.
+            if (drawn && drawn.item === item && hasChange(drawn.table.rows[place.row], place, change)) {
+              webui.setAlertText(actionError, '');
+              return doneText;
+            }
+            return '';
+          });
+        });
+    }
+
+    // The table is gone, with its open field; another one shows, if there is one.
+    function showGone() {
+      webui.setAlertText(actionError, GONE_TEXT);
+      if (document.activeElement === document.body && options.isShown()) {
+        (items.length > 0 ? select : byId(prefix + '-heading')).focus();
+      }
+    }
+
     // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
 
     function saveCsv(table, output, isQuiet) {
@@ -508,9 +609,12 @@
           button.hidden = !item.output;
         });
         // The buttons act on the chosen table, which is still on its way.
-        [saveButton, nameForm.button, keepButton, removeButton].forEach(function (button) {
+        [saveButton, reuseButton, nameForm.button, keepButton, removeButton].forEach(function (button) {
           button.disabled = item !== current;
         });
+        byId(prefix + '-correct-note').hidden = !item.output;
+        // The table may have been hidden when it was drawn.
+        cells.updateTabStop();
       }
     }
 
@@ -537,6 +641,9 @@
         saveCsv(drawn.table, drawn.item.output);
         drawn.item.isSavedAsFile = true;
         options.onChange();
+      });
+      reuseButton.addEventListener('click', function () {
+        options.reuse(drawn.table, reuseButton);
       });
       select.addEventListener('change', function () {
         leaveLink();
@@ -603,6 +710,7 @@
     return {
       start: start,
       render: render,
+      updateTabStop: cells.updateTabStop,
       refresh: refresh,
       add: add,
       showJob: showJob,

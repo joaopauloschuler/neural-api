@@ -3234,6 +3234,7 @@
                 <h2 class="picture-several-heading mb-1" id="sort-texts-result-heading">Sorted texts</h2>
                 <p class="result-detail" id="sort-texts-result-detail"></p>
                 <p class="form-text" id="sort-texts-guess-note">These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right.</p>
+                <p class="form-text" id="sort-texts-correct-note" hidden>Press a category to correct it. The arrow keys go to the others.</p>
                 <div class="sort-texts-filter">
                   <div class="form-check mb-0">
                     <input class="form-check-input" type="checkbox" id="sort-texts-unsure" aria-describedby="sort-texts-unsure-count" autocomplete="off">
@@ -3250,6 +3251,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-save" aria-describedby="sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Use these categories</button>
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <p class="result-note" id="sort-texts-keep-note"></p>
@@ -3355,11 +3357,13 @@
                 <h2 class="picture-several-heading mb-1" id="text-table-result-heading">Table from texts</h2>
                 <p class="result-detail" id="text-table-result-detail"></p>
                 <p class="form-text" id="text-table-guess-note">These are guesses by the model. Check them. “–” means that the model found nothing for this column.</p>
+                <p class="form-text" id="text-table-correct-note" hidden>Press a cell to correct it. The arrow keys go to the others.</p>
                 <div class="classifiers-table-box text-job-table-box" id="text-table-box" tabindex="0" role="region" aria-labelledby="text-table-result-heading">
                   <table class="table table-sm classifiers-table text-job-table text-table" id="text-table-rows" aria-labelledby="text-table-result-heading"></table>
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="text-table-save" aria-describedby="text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="text-table-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Use these columns</button>
                   <button type="button" class="btn btn-outline-secondary" id="text-table-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <p class="result-note" id="text-table-keep-note"></p>
@@ -6101,6 +6105,18 @@ end.</code></pre>
   <label class="btn btn-outline-secondary" for=""><span class="size-shape" aria-hidden="true"></span><span data-field="name"></span><small data-field="pixels"></small></label>
 </template>
 
+<template id="tpl-cell-edit">
+  <form class="cell-edit" novalidate>
+    <div class="form-text" data-part="model-answer" hidden></div>
+    <div class="form-error" data-part="error" role="alert"></div>
+    <div class="cell-edit-actions">
+      <button type="submit" class="btn btn-sm btn-primary">Save</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-part="cancel">Cancel</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-part="restore" hidden>Restore the model's answer</button>
+    </div>
+  </form>
+</template>
+
 <template id="tpl-sort-category">
   <li class="text-job-entry">
     <div class="text-job-entry-fields">
@@ -6176,6 +6192,7 @@ end.</code></pre>
 <script src="js/transcript-texts.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/csv-file.js"></script>
+<script src="js/cell-edit.js"></script>
 <script src="js/kept-table.js"></script>
 <script src="js/text-list.js"></script>
 <script src="js/text-job.js"></script>

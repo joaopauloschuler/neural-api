@@ -2923,8 +2923,54 @@ h4[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
-.sort-texts-table .is-unsure-only tr:not(.is-unsure) {
+.sort-texts-table .is-unsure-only tr:not(.is-unsure, .is-just-corrected) {
   display: none;
+}
+
+/* A cell the user can correct (cell-edit.js); it covers the padding of the cell. */
+.cell-button {
+  display: block;
+  width: calc(100% + 0.5rem);
+  min-height: 1.5rem;
+  margin: -0.125rem -0.25rem;
+  padding: 0.125rem 0.25rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.cell-button:hover {
+  background: var(--bs-secondary-bg);
+  text-decoration: underline;
+}
+
+.cell-button[hidden] {
+  display: none;
+}
+
+.cell-corrected {
+  display: block;
+  color: var(--bs-success-text-emphasis);
+  font-size: 0.75rem;
+}
+
+.cell-edit {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 9rem;
+  text-align: start;
+  white-space: normal;
+}
+
+.cell-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
 }
 
 .text-table-column-head {

@@ -1710,6 +1710,7 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 [`API.md`](API.md#sort-texts).
 
 - `categoriesProblem` gives the submit reason, with the lengths counted as the server counts them.
+- `is-just-corrected` keeps a row that is no longer unsure in the filtered table until the filter changes.
 - `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
 
 ### Text list
@@ -1735,7 +1736,8 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 - `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
-least and the most.
+least and the most. `reuse(items, current, write, opener)` fills them from another table and asks first when they hold other
+entries.
 
 ### Kept tables
 
@@ -1751,6 +1753,12 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
   and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
 - **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
+- **Correction**: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
+  fields; the option `cell(table, row, column)` describes one. `correctCell` posts it
+  ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
+  and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
+  correction, an earlier try whose answer was lost had arrived, and it counts as saved. A table drawn again keeps its scroll
+  position and the focused cell. Tables not on the server's disk have no buttons.
 - **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
   `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
   `webui.askBeforeUnload` asks until such a table is saved as a CSV file.
@@ -1766,7 +1774,8 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   stay.
 - **Without a saved table** (a killed program, or a table the server no longer has) the live rows become a table that only the
   page has (`addOnlyHere`), so they can still be saved as a CSV file.
-- `numberText` writes a number without an exponent.
+- `cellValue` gives the user's value, else the model's; the table and the CSV file both use it. `webui.cellEdit.numberText` writes a
+  number without an exponent.
 
 ## Subtitles into a video
 

@@ -48,6 +48,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `text-job.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts and Make a Table from Texts, and read in the page, for the last two; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -119,6 +120,7 @@ The item id goes in the attribute named in the table.
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
 | `tpl-sort-category` | `#sort-texts-categories` | none |
+| `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
@@ -1382,11 +1384,13 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
 | `#sort-texts-submit`, `#sort-texts-submit-reason` | "Sort texts"; reasons: the model ("Download a chat model first."), then the texts ("Up to 500 texts can be sorted at once. This list has 812."), then the categories ("Two categories have the name …"). Nothing is cut to fit |
 | `#sort-texts-progress-text`, `#sort-texts-stop` | "Loading <name>", "Text 12 of 340"; Stop keeps the finished rows: "Stopped after 40 of 340 texts." |
-| `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–" |
+| `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–". A press on a category opens a list of the categories in its place, with "Save", "Cancel" and, once corrected, "The model's answer: Complaint" and "Restore the model's answer". Enter saves, Escape cancels, and the focus goes back to the cell; Tab reaches one cell, the arrow keys the others. A corrected category has the word "Corrected" below it and "–" as its confidence |
+| `#sort-texts-action-error` | Also: "This table was changed somewhere else. It was read again; make your correction once more.", and when the first correction could not mark the table Keep |
 | `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
-| `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure |
+| `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure, corrected ones do not. A row corrected under this filter stays until the filter changes |
 | `#sort-texts-saved` | "Saved tables": the user's name or "340 texts" ("40 of 340 texts" after Stop), and the date, newest first. A finished run shows its table; `#sort-texts/<id>` opens one, and `#sort-texts-link-notice` says "This table is no longer on the server." or "Wait until the running task ends, then open this table again." |
-| `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No); the file has the user's name, else `sorted-texts.csv` |
+| `#sort-texts-save` | "Save CSV": always every row, with the columns Text, Category, Confidence (%), Unsure and Corrected (Yes or No); a corrected row has the user's category and no confidence; the file has the user's name, else `sorted-texts.csv` |
+| `#sort-texts-reuse` | "Use these categories": puts the categories, their descriptions and "More careful" of the table into the form; the texts and the model stay. When the form has other categories: "Replace the categories in the form?" |
 | `#sort-texts-rename`, `#sort-texts-keep`, `#sort-texts-delete` | As on the task screens. "Delete this table?" "The table and its texts are deleted from the server." A failure shows in `#sort-texts-action-error` |
 | `#sort-texts-keep-note` | "Saved on the server. The newest 200 tables are kept; Keep protects a table." When the server could not save the table: the reason and "Save the CSV file before you close the page." The list then says "Not saved", only Save CSV shows, and the browser asks before the page closes until the CSV file is saved |
 | `#sort-texts-result-heading` | The user's name, else "Sorted texts"; "Sorted texts from before" for a table that is not the newest, and when the newest run made no row |
@@ -1404,10 +1408,11 @@ with the prefix `text-table`.
 | `#text-table-columns` | Rows of a name and a type: "Text", "Number", "Yes or no", "Choice". Number adds "For amounts and counts. Use Text for ids and phone numbers.", Choice a box "Choices, one per line". "Remove" (a cross) shows from two rows on; "Add column" stops at the most the server takes |
 | `#text-table-submit`, `#text-table-submit-reason` | "Make table"; reasons: the model, the texts, then the first problem of the columns ("Column 2 has no name. Type one, or remove the column.") |
 | `#text-table-live` | "Rows so far": the finished rows while the job runs |
-| `#text-table-rows` | Text, then the columns; numbers at the right. An empty cell is "–". A text without values has one wide cell in the warning colour: "Too long for this model", "The answer was cut off" or "No usable answer". Many columns scroll sideways inside the table |
+| `#text-table-rows` | Text, then the columns; numbers at the right. An empty cell is "–". A text without values has a line in the warning colour below it, until the user corrected every column: "Too long for this model", "The answer was cut off" or "No usable answer". Each cell can be corrected as in Sort Texts, in a text box or a list with "– (empty)"; a number takes a decimal point or comma: "Type a number such as 1234.5, without spaces or units." Many columns scroll sideways inside the table |
 | `#text-table-result-detail` | "340 texts · Qwen2.5 0.5B Instruct · 3 texts without an answer" |
 | `#text-table-guess-note` | "These are guesses by the model. Check them. “–” means that the model found nothing for this column." |
-| `#text-table-save` | "Save CSV": Text, the columns and Problem; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name |
+| `#text-table-save` | "Save CSV": Text, the columns with the user's corrections, Problem and Corrected; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name |
+| `#text-table-reuse` | "Use these columns", as in Sort Texts |
 | `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the screen shows the table the program saved, else the rows read so far as a table that only the page has |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)

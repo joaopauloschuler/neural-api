@@ -37,12 +37,16 @@
       categories.render();
     },
     draw: drawTable,
+    drawRow: drawRow,
+    cell: categoryCell,
+    reuse: reuseCategories,
     csvLines: csvLines,
     csvName: 'sorted-texts'
   });
   var categories = webui.textJob.createEntries({
     list: categoryList,
     templateId: 'tpl-sort-category',
+    noun: 'categories',
     addButton: byId('sort-texts-add-category'),
     min: function () { return categoryLimits.min_categories; },
     max: function () { return categoryLimits.max_categories; },
@@ -103,10 +107,35 @@
     }) };
   }
 
+  function reuseCategories(table, opener) {
+    var items = table.categories.map(function (name, categoryPos) {
+      return { name: name, description: table.descriptions[categoryPos] || '' };
+    });
+    categories.reuse(items, readCategories().filter(function (category) {
+      return category.name || category.description;
+    }), function (row, category) {
+      row.querySelector('[data-part="name"]').value = category.name;
+      row.querySelector('[data-part="description"]').value = category.description;
+    }, opener).then(function (isDone) {
+      if (isDone) {
+        carefulBox.checked = Boolean(table.careful);
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- the table
 
+  function isCorrected(row) {
+    return row.corrected !== undefined;
+  }
+
   function isUnsure(row) {
-    return row.confidence === null || row.confidence < UNSURE_BELOW;
+    return !isCorrected(row) && (row.confidence === null || row.confidence < UNSURE_BELOW);
+  }
+
+  // The model's confidence says nothing about the user's category.
+  function hasConfidence(row) {
+    return !isCorrected(row) && row.confidence !== null;
   }
 
   // Rounded down, so that a row below 50% never reads 50%. The server sends four decimals.
@@ -115,14 +144,20 @@
   }
 
   function categoryText(row, table) {
-    return row.category === null ? TOO_LONG_TEXT : table.categories[row.category];
+    var category = isCorrected(row) ? row.corrected : row.category;
+    return category === null ? TOO_LONG_TEXT : table.categories[category];
   }
 
-  function tableRow(row, table) {
+  function tableRow(row, rowPos, table, canCorrect) {
     var element = document.createElement('tr');
-    [row.text, categoryText(row, table), row.confidence === null ? '–' : percentOf(row) + '%'].forEach(function (text) {
+    element.dataset.row = rowPos;
+    [row.text, categoryText(row, table), hasConfidence(row) ? percentOf(row) + '%' : '–'].forEach(function (text, columnPos) {
       var cell = document.createElement('td');
-      cell.textContent = text;
+      if (columnPos === 1 && canCorrect) {
+        cell.appendChild(webui.cellEdit.createButton(text, 0, isCorrected(row)));
+      } else {
+        cell.textContent = text;
+      }
       element.appendChild(cell);
     });
     element.lastChild.className = 'text-end';
@@ -130,38 +165,79 @@
     return element;
   }
 
-  function drawTable(table) {
-    var body = byId('sort-texts-rows');
+  function categoryCell(table, rowPos) {
+    var row = table.rows[rowPos];
+    var value = isCorrected(row) ? row.corrected : row.category;
+    var choices = table.categories.map(function (name, categoryPos) {
+      return { text: name, value: categoryPos };
+    });
+    return {
+      name: 'Category',
+      type: 'choice',
+      choices: value === null ? [{ text: 'Choose a category' }].concat(choices) : choices,
+      value: value,
+      isCorrected: isCorrected(row),
+      modelText: row.category === null ? TOO_LONG_TEXT : table.categories[row.category],
+      // The user can say that an unsure answer is right.
+      canConfirm: !isCorrected(row)
+    };
+  }
+
+  function detailText(table) {
     var unsureCount = table.rows.filter(isUnsure).length;
     byId('sort-texts-unsure-count').textContent = unsureCount.toLocaleString('en-US') + ' of ' +
       table.rows.length.toLocaleString('en-US');
-    body.replaceChildren.apply(body, table.rows.map(function (row) {
-      return tableRow(row, table);
-    }));
-    body.closest('.classifiers-table-box').scrollTop = 0;
-    unsureBox.checked = false;
-    filterRows();
+    filterRows(table);
     return [
       webui.textJob.countText(table.rows.length, table.text_count),
       table.model.name, table.careful ? 'more careful' : ''
     ].filter(Boolean).join(' · ');
   }
 
-  function filterRows() {
-    var hasUnsure = job.keptTable.drawnTable().rows.some(isUnsure);
-    byId('sort-texts-rows').classList.toggle('is-unsure-only', unsureBox.checked);
-    byId('sort-texts-no-unsure').hidden = !unsureBox.checked || hasUnsure;
+  function drawTable(table, canCorrect, isReread) {
+    var body = byId('sort-texts-rows');
+    body.replaceChildren.apply(body, table.rows.map(function (row, rowPos) {
+      return tableRow(row, rowPos, table, canCorrect);
+    }));
+    if (!isReread) {
+      body.closest('.classifiers-table-box').scrollTop = 0;
+      unsureBox.checked = false;
+    }
+    return detailText(table);
+  }
+
+  // A row corrected while only the unsure ones show stays until the filter changes.
+  function drawRow(table, rowPos) {
+    var element = tableRow(table.rows[rowPos], rowPos, table, true);
+    element.classList.add('is-just-corrected');
+    byId('sort-texts-rows').children[rowPos].replaceWith(element);
+    return detailText(table);
+  }
+
+  function filterRows(table) {
+    var body = byId('sort-texts-rows');
+    body.classList.toggle('is-unsure-only', unsureBox.checked);
+    byId('sort-texts-no-unsure').hidden = !unsureBox.checked || table.rows.some(isUnsure) ||
+      body.querySelector('.is-just-corrected') !== null;
+  }
+
+  function onFilterChange() {
+    byId('sort-texts-rows').querySelectorAll('.is-just-corrected').forEach(function (row) {
+      row.classList.remove('is-just-corrected');
+    });
+    filterRows(job.keptTable.drawnTable());
+    job.keptTable.updateTabStop();
   }
 
   function csvLines(table) {
-    return ['Text,Category,Confidence (%),Unsure'].concat(table.rows.map(function (row) {
-      return [csvText(row.text), csvText(categoryText(row, table)), row.confidence === null ? '' : percentOf(row),
-        isUnsure(row) ? 'Yes' : 'No'].join(',');
+    return ['Text,Category,Confidence (%),Unsure,Corrected'].concat(table.rows.map(function (row) {
+      return [csvText(row.text), csvText(categoryText(row, table)), hasConfidence(row) ? percentOf(row) : '',
+        isUnsure(row) ? 'Yes' : 'No', isCorrected(row) ? 'Yes' : 'No'].join(',');
     }));
   }
 
   categoryList.addEventListener('input', job.renderForm);
-  unsureBox.addEventListener('change', filterRows);
+  unsureBox.addEventListener('change', onFilterChange);
 
   categories.add();
   categories.add();
