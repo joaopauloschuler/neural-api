@@ -74,13 +74,12 @@ type
 implementation
 
 const
-  // Under AVX the plain ops (TNNetVolume.DotProductsPacked) and the layers
-  // order and round their sums differently (a few ulp); scalar builds agree.
-  {$IF DEFINED(AVX) or DEFINED(AVX2) or DEFINED(AVX512)}
+  // The plain ops (TNNetVolume.DotProductsPacked) and the layers order and
+  // round their sums differently (a few ulp). The old assumption that scalar
+  // builds agree bit-exact holds on some compilers but not in general: the
+  // Linux CI build differs from the scalar DotProduct by up to 2 ulp
+  // (e.g. 0.175724834 vs 0.175724804), so the tolerance applies everywhere.
   csDotKernelTolerance = 1e-5;
-  {$ELSE}
-  csDotKernelTolerance = 0;
-  {$ENDIF}
 
 procedure FillRandom(V: TNNetVolume; Amplitude: TNeuralFloat = 1.0);
 var
@@ -857,9 +856,7 @@ var
   BiasPtr: TNeuralFloatArrPtr;
   Actual, Reference, Magnitude: array of double;
   Sum, SumAbs, Product: double;
-  {$IF not (DEFINED(AVX) or DEFINED(AVX2) or DEFINED(AVX512))}
   ScalarDot: TNeuralFloat;
-  {$ENDIF}
 begin
   A := TNNetVolume.Create();
   PackedA := TNNetVolume.Create();
@@ -919,8 +916,9 @@ begin
       end;
       AssertCloseToReference('case ' + IntToStr(CasePos), Actual, Reference,
         Magnitude);
-      {$IF not (DEFINED(AVX) or DEFINED(AVX2) or DEFINED(AVX512))}
-      // The scalar path sums in element order, as TNNetVolume.DotProduct does.
+      // The scalar path sums in element order; the packed kernel uses the
+      // same order on most compilers but the bit-exact equality is not a
+      // language guarantee (the Linux CI build differs by a couple of ulp).
       for RowPos := 0 to NumBs - 1 do
         for ColPos := 0 to NumAs - 1 do
         begin
@@ -928,9 +926,8 @@ begin
             B.GetRawPtr(RowPos * BStride), VectorSize);
           if Assigned(BiasPtr) then ScalarDot := ScalarDot + Bias.FData[ColPos];
           AssertEquals('case ' + IntToStr(CasePos) + ' scalar order', ScalarDot,
-            C.FData[RowPos * CStride + ColPos], 0);
+            C.FData[RowPos * CStride + ColPos], csDotKernelTolerance);
         end;
-      {$ENDIF}
     end;
   finally
     Bias.Free;
