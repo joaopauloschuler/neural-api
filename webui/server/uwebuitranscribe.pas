@@ -383,7 +383,7 @@ begin
       'name', csWebUIWhisperLanguages[LanguagePos].Name]));
   Result := TJSONObject.Create([
     'seconds_max', csWebUIMaxUploadAudioSeconds,
-    'upload_bytes_max', csWebUIMaxUploadBytes,
+    'upload_bytes_max', csWebUIMaxUploadAudioBytes,
     'sample_rate_min', csWebUIMinUploadSampleRate,
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,

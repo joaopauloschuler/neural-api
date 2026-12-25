@@ -26,7 +26,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 // chord's fit, whether a lift lifts and a build builds, per-track shares, and the
 // advice that names the score's keys (as JSON) with the edits that do it, and the mix's
 // spectrogram as numbers (neuralsynthpicture draws it). An audio file is checked as the original
-// checks one (SynthCheckAudio). Limits and words are the original's; its narration demo is not
+// checks one (SynthCheckAudio); a user's own recording gets its own figures only
+// (SynthCheckRecording, not in the original). Limits and words are the original's; its narration demo is not
 // ported (no voice recording).
 // Ported from the MIT-licensed schu-video-generator by the same authors.
 // Coded by Claude (AI).
@@ -141,6 +142,8 @@ type
     // per bar, or per 2 s block of an audio file (check.py MusicCheck.bar).
     IsAudio: boolean;
     Bar: Int64;
+    // SynthCheckRecording's: no findings, only the facts it names.
+    IsRecording: boolean;
   end;
 
 const
@@ -167,6 +170,10 @@ function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOp
 { check.py check_music_audio: an audio file's Samples (1 or 2 channels at 48 kHz, any level) measured at -28 LUFS as
   a loop, named Name; Hop 0: SynthCheckFrameHop of its length; ThreadCount measures at once; OnProgress may be nil. }
 function SynthCheckAudio(const Samples: TSynthChannels; const Name: string; Hop, ThreadCount: integer;
+  const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
+{ The figures of a recording itself (1 or 2 channels; SampleStep: its quantization step; Samples becomes 48 kHz): Facts.FileLufs,
+  TruePeak, ClippedRuns, the shares (NaN: nothing there), BarVoiceDb at -28 LUFS (nil without FileLufs). Silent: TruePeak -inf. }
+function SynthCheckRecording(var Samples: TSynthChannels; SampleRate: integer; SampleStep: Double;
   const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
 // Samples between frames for a piece of Seconds: 20 a second up to 80 s, then at most 1600 (check.py frame_hop).
 function SynthCheckFrameHop(Seconds: Double): integer;
@@ -2674,6 +2681,183 @@ begin
     SetExceptionMask(SavedMask);
   end;
   Result.TotalSeconds := (GetTickCount64 - StartTick) / 1000;
+end;
+
+{ Places cut off flat at full scale (in both channels at once: one place): 3 samples or more within SampleStep of the first, where
+  the wave came or left steeply (the round top of an uncut wave: at most 22 steps in the 2 samples beside them). }
+function FlatTopCount(const Channels: TSynthChannels; SampleStep: Double): integer;
+const
+  csLeastSamples = 3;
+  csEdgeSteps = 24;
+var
+  ChannelPos, FirstPos, EndPos, SamplePos: integer;
+  X: TSynthSignal;
+  Top: Double;
+  IsFlat: array of boolean;
+  IsKnownPlace: boolean;
+begin
+  Result := 0;
+  IsFlat := nil;
+  SetLength(IsFlat, Length(Channels[0]));
+  for ChannelPos := 0 to High(Channels) do
+  begin
+    X := Channels[ChannelPos];
+    FirstPos := 0;
+    while FirstPos < Length(X) do
+    begin
+      Top := X[FirstPos];
+      EndPos := FirstPos + 1;
+      if Abs(Top) >= 0.999 - SampleStep then
+      begin
+        // 1.01: the difference of two neighbouring steps, rounded.
+        while (EndPos < Length(X)) and (Abs(X[EndPos] - Top) <= 1.01 * SampleStep) do Inc(EndPos);
+        if (EndPos - FirstPos >= csLeastSamples) and
+          (((FirstPos > 1) and (Abs(X[FirstPos - 2] - Top) > csEdgeSteps * SampleStep)) or
+          ((EndPos < High(X)) and (Abs(X[EndPos + 1] - Top) > csEdgeSteps * SampleStep))) then
+        begin
+          IsKnownPlace := False;
+          for SamplePos := FirstPos to EndPos - 1 do
+          begin
+            IsKnownPlace := IsKnownPlace or IsFlat[SamplePos];
+            IsFlat[SamplePos] := True;
+          end;
+          if not IsKnownPlace then Inc(Result);
+        end;
+      end;
+      FirstPos := EndPos;
+    end;
+  end;
+end;
+
+// MeasureFrames of each channel, their powers averaged (a mix to mono would lose what differs between them).
+function MeasureChannelFrames(var Fft: TSynthFFT; const Channels: TSynthChannels; Hop: integer;
+  WithImage: boolean): TCheckFrames;
+var
+  ChannelPos, FramePos, CellPos: integer;
+  Band: TCheckBand;
+  Other: TCheckFrames;
+  Cells: TSynthSignal;
+begin
+  Result := MeasureFrames(Fft, Channels[0], False, Hop, nil, WithImage);
+  if Length(Channels) = 1 then Exit;
+  SetLength(Cells, Length(Result.Image));
+  for CellPos := 0 to High(Cells) do Cells[CellPos] := Power(10, Result.Image[CellPos] / 10);
+  for ChannelPos := 1 to High(Channels) do
+  begin
+    Other := MeasureFrames(Fft, Channels[ChannelPos], False, Hop, nil, WithImage);
+    for Band := Low(TCheckBand) to High(TCheckBand) do
+      for FramePos := 0 to High(Result.Centres) do
+        Result.Bands[Band][FramePos] := Result.Bands[Band][FramePos] + Other.Bands[Band][FramePos];
+    for CellPos := 0 to High(Cells) do Cells[CellPos] := Cells[CellPos] + Power(10, Other.Image[CellPos] / 10);
+  end;
+  for Band := Low(TCheckBand) to High(TCheckBand) do
+    for FramePos := 0 to High(Result.Centres) do
+      Result.Bands[Band][FramePos] := Result.Bands[Band][FramePos] / Length(Channels);
+  for CellPos := 0 to High(Cells) do Result.Image[CellPos] := DbOf(Cells[CellPos] / Length(Channels));
+end;
+
+function SynthCheckRecording(var Samples: TSynthChannels; SampleRate: integer; SampleStep: Double;
+  const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
+const
+  // Every sample counts equally: frames a quarter of their length apart.
+  csMeasureHop = csFrameSize div 4;
+  // A short recording's picture has at least this many columns.
+  csLeastColumns = 800;
+  // Under this mean power there is no sound to share out; under this level no highs (16-bit noise).
+  csNoPower = 1e-14;
+  csNoHighsDb = -90.0;
+  // The resampling of a lower rate leaves traces above 5 kHz.
+  csHighsLeastRate = 16000;
+var
+  X: TSynthChannels;
+  Fft: TSynthFFT;
+  Frames: TCheckFrames;
+  Options: TSynthRenderOptions;
+  StartTick: QWord;
+  ChannelPos, SampleCount, CellPos, BarPos, StepPos, StepCount: integer;
+  Peak, Total, GainDb: Double;
+  SavedMask: TFPUExceptionMask;
+
+  procedure StepDone;
+  begin
+    Inc(StepPos);
+    CheckingProgress(Options, 0, StepPos / StepCount);
+  end;
+
+begin
+  Result := Default(TSynthCheckReport);
+  StartTick := GetTickCount64;
+  Result.IsAudio := True;
+  Result.IsRecording := True;
+  Result.Bar := Round(csSynthCheckBlockSeconds * csSynthRate);
+  Options := SynthDefaultRenderOptions;
+  Options.OnProgress := OnProgress;
+  StepPos := 0;
+  StepCount := 2 * Length(Samples) + 3;
+  Fft := Default(TSynthFFT);
+  SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  try
+    Peak := 0;
+    for ChannelPos := 0 to High(Samples) do Peak := Max(Peak, SynthPeak(Samples[ChannelPos]));
+    Result.Facts.TruePeak := NegInfinity;
+    Result.Facts.FileLufs := NegInfinity;
+    if Peak = 0 then Exit;
+    // At the recording's own rate: resampling changes peaks and flat tops.
+    Result.Facts.HasClippedRuns := True;
+    Result.Facts.ClippedRuns := FlatTopCount(Samples, SampleStep);
+    SetLength(X, 1);
+    for ChannelPos := 0 to High(Samples) do
+    begin
+      X[0] := Samples[ChannelPos];
+      Peak := Max(Peak, SynthTruePeak(X));
+      StepDone;
+      if SampleRate <> csSynthRate then Samples[ChannelPos] := SynthResample(X[0], SampleRate, csSynthRate);
+      StepDone;
+    end;
+    Result.Facts.TruePeak := 20 * Log10(Peak);
+    SampleCount := Length(Samples[0]);
+    Result.Seconds := SampleCount / csSynthRate;
+    // A mono recording plays on both sides.
+    SetLength(X, 2);
+    X[0] := Samples[0];
+    X[1] := Samples[High(Samples)];
+    Result.Facts.FileLufs := SynthRecordingLoudness(X);
+    X := nil;
+    StepDone;
+    Frames := MeasureChannelFrames(Fft, Samples, csMeasureHop, False);
+    StepDone;
+    Total := BandSum(Frames, cbAll);
+    if IsInfinite(Result.Facts.FileLufs) then
+      GainDb := csSynthMusicLufs - DbOf(Total / Length(Frames.Centres))
+    else
+    begin
+      GainDb := csSynthMusicLufs - Result.Facts.FileLufs;
+      SetLength(Result.Facts.BarVoiceDb, Max(1, Ceil(SampleCount / Result.Bar)));
+      for BarPos := 0 to High(Result.Facts.BarVoiceDb) do
+        Result.Facts.BarVoiceDb[BarPos] := GainDb + BandLevel(Frames, cbVoice, BarPos * Result.Bar, (BarPos + 1) * Result.Bar);
+    end;
+    Result.Facts.VoiceShare := NaN;
+    Result.Facts.BassShare := NaN;
+    Result.Facts.HighsDb := NaN;
+    if Total / Length(Frames.Centres) > csNoPower then
+    begin
+      Result.Facts.VoiceShare := BandSum(Frames, cbVoice) / Total;
+      Result.Facts.BassShare := BandSum(Frames, cbBass) / Total;
+      if SampleRate >= csHighsLeastRate then Result.Facts.HighsDb := DbOf(BandSum(Frames, cbHighs) / Total);
+      if Result.Facts.HighsDb < csNoHighsDb then Result.Facts.HighsDb := NaN;
+    end;
+    Result.Spectrogram.Rows := csSynthSpectrogramRows;
+    Result.Spectrogram.Hop := Min(FrameHop(Result.Seconds), Max(1, SampleCount div csLeastColumns));
+    Frames := MeasureChannelFrames(Fft, Samples, Result.Spectrogram.Hop, True);
+    Result.Spectrogram.Columns := Length(Frames.Centres);
+    Result.Spectrogram.Db := Frames.Image;
+    for CellPos := 0 to High(Frames.Image) do Result.Spectrogram.Db[CellPos] := Frames.Image[CellPos] + GainDb;
+    StepDone;
+  finally
+    SetExceptionMask(SavedMask);
+    SynthFFTRelease(Fft);
+    Result.TotalSeconds := (GetTickCount64 - StartTick) / 1000;
+  end;
 end;
 
 // ----- words ----------------------------------------------------------------------------------------

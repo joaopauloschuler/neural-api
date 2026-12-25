@@ -395,6 +395,16 @@ CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
 the tests read.
 
+**Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` (a
+`TWebUIOutputFeature`) serves `POST /api/sound-check`; `AcceptRequest` takes the
+upload with `CheckUploadSourceRequest`. `TWebUISoundCheckJob` (a `TWebUIOutputJob`,
+no model) reads the WAV with `SynthReadWav`, whose `Int16Scale` undoes `level_db`,
+measures it with `SynthCheckRecording` and writes `SynthCheckPicture`.
+`SynthCheckRecording` counts flat tops and finds the true peak at the sound's own
+rate, resamples each channel in place to 48 kHz, then measures loudness
+(`SynthRecordingLoudness`) and bands. It gives figures only: the verdict of
+`SynthCheckAudio` is about music under narration.
+
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
 `app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working

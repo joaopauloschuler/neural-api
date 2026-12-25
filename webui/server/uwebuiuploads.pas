@@ -78,8 +78,10 @@ const
   // Encoders write 6 to about 20.
   csWebUIMaxJPEGScans = 100;
   // The WAV files POST /api/uploads/audio takes: 16-bit PCM, at most this
-  // long (10 minutes: 19.2 MB at 16 kHz mono), rate and channels in these ranges.
+  // long, rate and channels in these ranges; the largest such sound (10 minutes
+  // at 48 kHz stereo: 115.2 MB) fits csWebUIMaxUploadAudioBytes.
   csWebUIMaxUploadAudioSeconds = 600;
+  csWebUIMaxUploadAudioBytes = 110 * 1024 * 1024;
   csWebUIMinUploadSampleRate = 8000;
   csWebUIMaxUploadSampleRate = 48000;
   csWebUIMaxUploadChannels = 2;
@@ -539,7 +541,7 @@ const
     'video');
   // The largest file of each kind a route reads.
   csUploadMaxBytes: array[TWebUIUploadKind] of int64 = (csWebUIMaxUploadBytes,
-    csWebUIMaxUploadBytes, csWebUIMaxUploadVideoBytes);
+    csWebUIMaxUploadAudioBytes, csWebUIMaxUploadVideoBytes);
   // Most top-level boxes a video upload may have: a fragmented MP4 has two
   // per fragment (moof, mdat), a few hundred for a long clip.
   csMaxVideoBoxes = 100000;

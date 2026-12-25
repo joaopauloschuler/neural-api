@@ -58,6 +58,8 @@ type
     { check-compare.json: the check of loop_check.wav as rendered here (the same SHA-1) equals the original's
       check_music_audio (numbers, findings, text, JSON facts' names); its picture's size and spectrogram colours. }
     procedure TestAudioCheckMatchesPython;
+    // SynthCheckRecording: tones of known level, sides that cancel, flat and round tops, a loud part, silence.
+    procedure TestRecordingFigures;
     // A file that is not a WAV is refused by the reader with its reason.
     procedure TestWavReaderRefuses;
     // Hand-made WAV files: a rate of 1 Hz, 3 channels where 2 are read, a NaN float sample.
@@ -1131,6 +1133,76 @@ begin
   WriteLn(Format('loop_check.wav spectrogram: %d of %d colour values differ, by at most %d', [Differing,
     3 * Report.Spectrogram.Rows * Report.Spectrogram.Columns, Largest]));
   AssertTrue(Format('colours within 1 (largest %d)', [Largest]), Largest <= 1);
+end;
+
+procedure TTestNeuralSynthCheck.TestRecordingFigures;
+const
+  csStep = 1 / 32768;
+  csTopHz: array[0..3] of integer = (30, 100, 440, 600);
+
+  // 16-bit samples of a tone, cut off at full scale.
+  function Tone(SampleRate: integer; Seconds, Hz, Amplitude: Double): TSynthSignal;
+  var
+    SamplePos: integer;
+  begin
+    Result := nil;
+    SetLength(Result, Round(SampleRate * Seconds));
+    for SamplePos := 0 to High(Result) do
+      Result[SamplePos] := Round(32767 * EnsureRange(Amplitude * Sin(2 * Pi * Hz * SamplePos / SampleRate), -1, 1)) * csStep;
+  end;
+
+  function Checked(const Channels: array of TSynthSignal; SampleRate: integer): TSynthCheckReport;
+  var
+    Samples: TSynthChannels;
+    ChannelPos: integer;
+  begin
+    SetLength(Samples, Length(Channels));
+    for ChannelPos := 0 to High(Channels) do Samples[ChannelPos] := Channels[ChannelPos];
+    Result := SynthCheckRecording(Samples, SampleRate, csStep, nil);
+  end;
+
+var
+  Report: TSynthCheckReport;
+  Fft: TSynthFFT;
+  Samples: TSynthChannels;
+  Quiet: TSynthSignal;
+  Noise: TSynthRandom;
+  SamplePos, HzPos: integer;
+begin
+  // 997 Hz at -20 dBFS on both sides is -20 LUFS (EBU Tech 3341); with one side turned over, a mono mix is silent.
+  Report := Checked([Tone(44100, 5, 997, 0.1), Tone(44100, 5, 997, -0.1)], 44100);
+  AssertEquals('LUFS', -20, Report.Facts.FileLufs, 0.05);
+  AssertEquals('dBTP', -20, Report.Facts.TruePeak, 0.05);
+  AssertEquals('voice share', 1, Report.Facts.VoiceShare, 0.001);
+  AssertEquals('blocks', 3, Length(Report.Facts.BarVoiceDb));
+  AssertEquals('voice level at -28 LUFS', -26.2, Report.Facts.BarVoiceDb[0], 0.1);
+  AssertEquals('findings', 0, Length(Report.Findings));
+  // Round tops at full scale are not clipped, flat ones are, at any pitch.
+  for HzPos in csTopHz do
+  begin
+    AssertEquals('round tops', 0, Checked([Tone(48000, 1, HzPos, 1)], 48000).Facts.ClippedRuns);
+    AssertEquals('flat tops', 2 * HzPos, Checked([Tone(48000, 1, HzPos, 1.05)], 48000).Facts.ClippedRuns);
+  end;
+  AssertEquals('both sides cut at once', 200, Checked([Tone(48000, 1, 100, 1.05), Tone(48000, 1, 100, 1.2)], 48000).Facts.ClippedRuns);
+  // 10 s of 30 are 20 dB louder.
+  Quiet := Tone(48000, 30, 440, 0.02);
+  for SamplePos := 480000 to 959999 do Quiet[SamplePos] := 10 * Quiet[SamplePos];
+  Report := Checked([Quiet], 48000);
+  for SamplePos := 0 to High(Report.Facts.BarVoiceDb) do
+    AssertEquals('loud block ' + IntToStr(SamplePos), (SamplePos >= 5) and (SamplePos < 10),
+      Report.Facts.BarVoiceDb[SamplePos] > csSynthCheckVoiceBarLimitDb);
+  Report := Checked([Tone(8000, 0.2, 997, 0.1)], 8000);
+  AssertTrue('no loudness', IsInfinite(Report.Facts.FileLufs) and (Report.Facts.BarVoiceDb = nil));
+  AssertTrue('no highs at 8 kHz', IsNan(Report.Facts.HighsDb));
+  Report := Checked([Tone(48000, 1, 997, 0)], 48000);
+  AssertTrue('silent', IsInfinite(Report.Facts.TruePeak) and (Report.Spectrogram.Columns = 0));
+  // The recursive filters against the original's filter by FFT, on noise.
+  SynthRandomInit(Noise, 'recording');
+  SetLength(Samples, 2);
+  for HzPos := 0 to 1 do Samples[HzPos] := SynthRandomUniforms(Noise, 20 * csSynthRate, -0.3, 0.3);
+  Fft := Default(TSynthFFT);
+  AssertEquals('both loudness filters', SynthIntegratedLoudness(Fft, Samples), SynthRecordingLoudness(Samples), 0.01);
+  SynthFFTRelease(Fft);
 end;
 
 procedure TTestNeuralSynthCheck.TestWavReaderRefuses;

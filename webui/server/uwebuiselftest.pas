@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -1804,8 +1804,10 @@ begin
     LE32(SampleRate * Channels * 2) + LE16(Channels * 2) + LE16(16);
 end;
 
-// A WAV file of 16-bit PCM: Frames frames of a 440 Hz tone per channel.
-function SampleWav(SampleRate, Channels, Frames: integer): string;
+// A WAV file of 16-bit PCM: Frames frames of a tone per channel, cut off at
+// full scale when Amplitude is above it.
+function SampleWav(SampleRate, Channels, Frames: integer; Hz: double = 440;
+  Amplitude: double = 8000): string;
 var
   Data: string;
   FramePos, ChannelPos: integer;
@@ -1814,7 +1816,8 @@ begin
   SetLength(Data, Frames * Channels * 2);
   for FramePos := 0 to Frames - 1 do
   begin
-    Sample := Round(8000 * Sin(2 * Pi * 440 * FramePos / SampleRate));
+    Sample := Round(EnsureRange(Amplitude * Sin(2 * Pi * Hz * FramePos /
+      SampleRate), -32767, 32767));
     for ChannelPos := 0 to Channels - 1 do
       Move(Sample, Data[1 + (FramePos * Channels + ChannelPos) * 2], 2);
   end;
@@ -6182,7 +6185,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Reply.Objects['attachment_limits'].Get('sound_seconds_max', 0) =
         csWebUIChatMaxSoundSeconds) and
         (Pos('"picture" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0),
+        ' "upload_bytes_max" : 33554432 }, "sound" : { "upload_bytes_max" :' +
+        ' 115343360 }', Body) > 0),
         'chat: GET /api/chat/defaults gives the "attachment_limits" of a model' +
         ' that reads pictures and sounds: ' + Body);
       FreeAndNil(Reply);
@@ -16201,6 +16205,141 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
+  procedure SoundCheckChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-check';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    TempRoot, Texts, Phases, UploadId, Body: string;
+    JobId, Port: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    Picture: TNNetVolume;
+
+    // Checks Wav (Fields: more of the request) until the job ends in State:
+    // Output, Info and Phases.
+    function CheckSound(const Wav, Fields, State: string): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+        '}', State, JobId, Output, Phases);
+      Info := nil;
+      if Output <> nil then Info := Output.Objects['info'];
+    end;
+
+    function IsNear(const Name: string; Expected, Tolerance: double): boolean;
+    begin
+      Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
+        (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-check-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    Picture := TNNetVolume.Create;
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundCheckFeature.Create(Server.Store,
+        Uploads));
+      Server.Start('sound_check');
+      // 997 Hz at -20 dBFS on both sides: -20 LUFS (EBU Tech 3341).
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7),
+        ', "name": "tone.wav"', 'done');
+      Texts := '';
+      if IsDone then Texts := Output.AsJSON;
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1) and IsNear('clipped_runs', 0, 0) and
+        IsNear('voice_share', 1, 0.01) and IsNear('bass_share', 0, 0.01) and
+        (Info.Arrays['loud_voice_ranges'].Count = 0) and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 44100, 0) and
+        IsNear('channels', 2, 0), 'sound check: a stereo tone of 997 Hz at -20' +
+        ' dBFS has -20 LUFS, a true peak of -20 dBTP, no clipping and all its' +
+        ' sound in the voice range: ' + Texts + Phases);
+      Check(IsDone and (Output.Get('kind', '') = 'sound_check') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "level_db" : 0, "source" : {' +
+        ' "kind" : "upload", "name" : "tone.wav" } }') and
+        Server.LoadPicture(Output.Get('url', ''), Picture) and
+        IsNear('width', Picture.SizeX, 0) and IsNear('height', Picture.SizeY, 0) and
+        (Picture.SizeX >= 800) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: the picture is served, at least 800 wide, without a' +
+        ' model or the file''s place, and the upload is deleted: ' + Texts);
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7 / 2),
+        ', "level_db": 6.0206', 'done');
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1), 'sound check: the same tone sent' +
+        ' 6 dB lower with level_db 6.0206 has the same loudness and peak');
+      IsDone := CheckSound(SampleWav(48000, 1, 240000, 440), '', 'done');
+      Check(IsDone and (Info.Arrays['loud_voice_ranges'].AsJSON =
+        '[{ "start_seconds" : 0, "end_seconds" : 5 }]') and
+        IsNear('channels', 1, 0), 'sound check: a mono tone of 440 Hz is loud' +
+        ' in the voice range for its 5 seconds, joined to one range: ' + Phases);
+      IsDone := CheckSound(SampleWav(48000, 1, 48000, 100, 32767), '', 'done') and
+        IsNear('clipped_runs', 0, 0);
+      Check(IsDone and CheckSound(SampleWav(48000, 1, 48000, 100, 40000), '',
+        'done') and IsNear('clipped_runs', 200, 0), 'sound check: a tone of' +
+        ' 100 Hz that just reaches full scale is not clipped, one cut off there' +
+        ' is clipped in 200 places');
+      IsDone := CheckSound(SampleWav(8000, 1, 1600), '', 'done');
+      Check(IsDone and (Info.Find('loudness_lufs') is TJSONNull) and
+        (Info.Find('loud_voice_ranges') is TJSONNull) and
+        (Info.Find('highs_db') is TJSONNull) and IsNear('voice_share', 1, 0.01),
+        'sound check: 0.2 seconds have no loudness, so no loud ranges either;' +
+        ' 8,000 samples a second have no highs');
+      IsDone := CheckSound(SampleWav(48000, 2, 48000, 440, 0), '', 'failed');
+      Check(IsDone and (Pos('This sound is silent, so there is nothing to' +
+        ' measure. Choose another file.', Phases) > 0) and
+        (Uploads.WaitingCount() = 0), 'sound check: a silent sound fails with' +
+        ' a sentence: ' + Phases);
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId + '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Measuring the sound', Body) > 0) or
+        (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Pos('Measuring the sound', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: Stop between two measures ends the job and deletes the upload');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 1600), csWebUIAudioUploadsPath);
+      Texts := Server.Refusal(csPath, '{"upload": "' + UploadId +
+        '", "level_db": 41}') + ', ' + Server.Refusal(csPath, '{"upload": "' +
+        UploadId + '", "level_db": "6"}') + ', ' + Server.Refusal(csPath, '{}');
+      Check((Texts = '400 level_db_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound check:' +
+        ' refuses a level_db of 41 or as text and a request without a sound,' +
+        ' and leaves the upload waiting: ' + Texts);
+      Port := StrToInt(Copy(Server.BaseURL, RPos(':', Server.BaseURL) + 1, 10));
+      Body := RawHttpExchange(Port, 'POST ' + csWebUIAudioUploadsPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: audio/wav'#13#10 + Format('Content-Length: %d'#13#10#13#10,
+        [csWebUIMaxUploadAudioBytes + 1]));
+      Check((RawStatusCode(Body) = 413) and (Pos('larger than 110 MB', Body) > 0) and
+        (csWebUIMaxUploadAudioBytes > 44 + int64(csWebUIMaxUploadAudioSeconds) *
+        csWebUIMaxUploadSampleRate * csWebUIMaxUploadChannels * 2),
+        'sound check: a sound upload above 110 MiB is refused unread; the' +
+        ' longest sound accepted fits');
+    finally
+      Picture.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -16888,7 +17027,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Server.Code = 200, 'transcribe: GET /api/outputs/transcript answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
       Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
-        ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
+        ' 115343360, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
         ' "channels_max" : 2, "can_translate" : false, "languages" :' +
         ' [{ "code" : "en", "name" : "English" }, { "code" : "zh"', Body) > 0) and
         (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
@@ -26276,6 +26415,7 @@ begin
     if IsAsked('whisper-parts') then InventedTextChecks();
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
