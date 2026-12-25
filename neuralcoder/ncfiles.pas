@@ -693,16 +693,16 @@ var
     if IsOverwriting then OverwrittenBytes := FileSeek(Handle, Int64(0), fsFromCurrent);
     if IsShortened or (OverwrittenBytes < 0) or
       ((OverwrittenBytes > 0) and not HasOldBytes) then exit(false);
+    // The added bytes go first: on a full disk that can free the space needed here.
+    Result := (FileSeek(Handle, Int64(0), fsFromEnd) = OldSize) or
+      FileTruncate(Handle, OldSize);
     try
       if OverwrittenBytes > 0 then
       begin
         if FileSeek(Handle, Int64(0), fsFromBeginning) <> 0 then exit(false);
         WriteBytes(Handle, OldBytes, 1, Min(OverwrittenBytes, ReplacedBytes));
       end;
-      if (FileSeek(Handle, Int64(0), fsFromEnd) <> OldSize) and
-        not FileTruncate(Handle, OldSize) then exit(false);
       FlushToDisk(Handle);
-      Result := true;
     except
       on E: EInOutError do Result := false;
     end;
