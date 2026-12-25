@@ -2556,7 +2556,7 @@
       return detection.label;
     });
     return [output.name_by_user, settings.text, settings.prompt, settings.title, settings.sound, settings.words, outputSource(output).name,
-      labels.join('\n'), info.preview, info.description, output.description_by_user, (output.checkpoint || {}).name, seedText(output)
+      labels.join('\n'), info.preview, info.description, info.translation, output.description_by_user, (output.checkpoint || {}).name, seedText(output)
     ].filter(Boolean).join('\n').toLowerCase() + '\n' + webui.transcriptTexts.lowerText(output);
   }
 

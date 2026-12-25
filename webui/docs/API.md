@@ -27,6 +27,7 @@ them too. The request checks every route passes are in
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Translate](#translate)
 - [Describe Pictures](#describe-pictures)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
@@ -207,7 +208,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -363,13 +364,14 @@ Background entries (family `depth_anything_v2`), Erase entries (family `lama`) a
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
-`POST /api/transcribe`. Trained classifiers (family
+`POST /api/transcribe`. Translate entries (family `marian`) carry `limits`: `{"max_text_chars": 5000}`.
+Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuidescribe` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuitranslate`, `uwebuidescribe` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -978,7 +980,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -2897,6 +2899,52 @@ Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
 `settings.source` is Image Enlarge's. The result is a source for the other picture
 routes and for Erase itself.
 
+## Translate
+
+### `POST /api/translate`
+
+Translates a text with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+model translates from one language into another: `defaults.source_language` and
+`defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
+translation can be wrong.
+
+```jsonc
+{"text": "The cat sleeps.\nIt is late.",  // 1 to 5000 characters (limits.max_text_chars)
+ "model": "opus-mt-en-de"}                // optional: the recommended model
+```
+
+The job has the kind `translation` and the title "Translate · <text>". Its `detail` is
+"Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
+
+How it computes: the server keeps the line breaks, the spaces and list or heading marks at
+the start of a line, and lines without a letter or digit. It translates each line sentence by
+sentence (`SplitIntoSentences`); a sentence of more than 256 tokens is split at the space
+nearest to its middle, or at its middle when it has no space. The decoder takes the likeliest token each time, at most three
+times the tokens of the source plus 20, and never more than 511.
+
+Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
+`{"text", "source_language", "target_language"}`. `info`:
+
+```json
+{"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
+ "cut_sentence_count": 0, "token_count": 9, "elapsed_seconds": 1.2}
+```
+
+`cut_sentence_count` counts the sentences whose translation reached that token limit and
+ends too early.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
+| 400 `text_too_long` | More than 5000 characters |
+| 400 `invalid_model`, `wrong_model` | `model` is not a text, or is a model of another task |
+| 404 `unknown_model` | No such model, or the catalogue has no translation model |
+| 409 `model_not_downloaded` | The model is not on disk |
+
+A job without a translation fails: "The model gave no translation of this text. Change the
+text and try again." Any other failure: "The text could not be translated (<reason>).
+Change the text, then press Translate again."
+
 ## Describe Pictures
 
 ### `POST /api/describe`
@@ -3335,6 +3383,8 @@ size. `<class>` is the index in `categories`, `<part>` is `training` or
 `held-out`, and `<position>` is the place in the sorted files of that class
 and part. Both numbers are decimal and start at 0; the counts in `categories`
 give the range. File numbers can have gaps, so a position is not a file number.
+The optional query field `file` names the file expected there, such as the
+`file` of a [check's](#post-apiclassifier-check) wrong picture.
 Another address shape is 404. The request does not reserve the dataset.
 
 | Status, `error.code` | When |
@@ -3343,7 +3393,7 @@ Another address shape is 404. The request does not reserve the dataset.
 | 404 `picture_not_found` | The class or position is beyond the counts, or the file cannot be opened |
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder |
-| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link |
+| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link, or the file at the position is not `file` |
 
 ### `POST /api/datasets/<id>/transform`
 
@@ -3621,8 +3671,10 @@ height. Rectangles are valid. Use [Transform](#post-apidatasetsidtransform)
 to make a copy when sizes differ. `TWebUIDatasetStore.ListPictures` checks
 both splits at job start. `TNeuralImageLoadingFit.StrictImageLoading` makes
 an unreadable or wrong-sized picture fail the job. The fit encodes RGB as
-`(v − 128) / 64` without cropping or resizing. Training randomly converts
-about one picture in four to grey and can flip pictures left to right.
+`(v − 128) / 64` without cropping or resizing. Training can
+flip pictures left to right (`flip`), convert about one in four to grey
+(`grey`) and scale each colour channel around mid-grey by a random factor
+from 1 − `colour_shift` to 1 + `colour_shift`.
 The held-out pass uses each whole picture and, with `flip`, averages its
 prediction with the mirrored picture's prediction.
 
@@ -3646,12 +3698,13 @@ For square inputs the server also includes `input_side` for older clients.
 ```json
 {"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
-   "momentum": 0.9, "flip": true},
+   "momentum": 0.9, "flip": true, "grey": false, "colour_shift": 0},
  "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
    "epochs_min": 1, "epochs_max": 500, "chain_epochs_max": 5000, "batch_size_min": 1,
    "batch_size_max": 1024, "learning_rate_decay_min": 0,
    "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
-   "momentum_min": 0, "momentum_max": 0.99},
+   "momentum_min": 0, "momentum_max": 0.99, "colour_shift_min": 0,
+   "colour_shift_max": 0.3},
  "optimizers": [{"id": "sgd", "name": "SGD", "learning_rate": 0.001, "uses_momentum": true},
    {"id": "adam", "name": "Adam", "learning_rate": 0.001, "uses_momentum": false},
    {"id": "adamw", "name": "AdamW", "learning_rate": 0.001, "uses_momentum": false},
@@ -3687,6 +3740,12 @@ combine both query parameters.
   `epochs_done`, `start_epoch` (the best epoch), `more_epochs_max`,
   `dataset_name` and optional `network`. An unknown id returns 404
   `dataset_not_found`. Mixed and unknown dimensions give an empty list.
+  It also adds `reuse_points`, with the same fields: the trained classifiers
+  of the dataset's dimensions whose layers it can reuse, whatever their
+  classes and epoch count.
+- `?reuse_from=<model id>` adds `reuse_from` with the same fields when the
+  model's layers can be reused, with `dataset` also on that dataset. Errors
+  match `POST`.
 - `?start_from=<model id>` adds `start_from` with the same fields and
   `datasets` with `id`, `name`, `is_trained_on`, `input_width` and
   `input_height` per compatible dataset. The original comes first if
@@ -3714,8 +3773,8 @@ training job:
 | `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
 | `dataset` (optional) | `{id, name}` |
 | `best_epoch` (optional) | The epoch of the saved network |
-| `settings`, `network`, `start_from` (optional) | As in the job's result. Check the type of each setting |
-| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and, for a continued one, `start_from` |
+| `settings`, `network`, `start_from`, `reused_from` (optional) | As in the job's result. Check the type of each setting |
+| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and `start_from` or `reused_from` when it had one |
 | `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
 
 The server leaves out an optional field that the record lacks or holds with
@@ -3732,9 +3791,11 @@ and have both accuracies from 0 to 1.
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"input_width"?, "input_height"?, "layers"? or "start_from"?}`.
+"grey"?, "colour_shift"?, "input_width"?, "input_height"?, "layers"?, "start_from"? or
+"reuse_from"?}`.
 Supply both dimensions as whole numbers or omit both to use the dataset
-dimensions. The server requires an exact match, including for `start_from`.
+dimensions. The server requires an exact match, including for `start_from`
+and `reuse_from`.
 Other absent or null settings take their defaults. `name` defaults to the
 dataset's name. For fresh training the server checks `layers`, or the
 ready-made network when `layers` is absent or null, just as
@@ -3763,6 +3824,7 @@ and no model loads while it trains.
 | 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
 | 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
+| 400 `grey_invalid` | `grey` is not true or false | "Grey copies must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
 | 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `network_too_large`, `build_failed` | The network fails the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
 | 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
@@ -3773,8 +3835,13 @@ and no model loads while it trains.
 | 400 `start_from_not_classifier` | The id is a model, but not a classifier trained here | "<name> is not a classifier trained here, so training cannot continue from it. Choose one of the trained models." |
 | 409 `start_from_unusable` | Its `categories.json` or `training.json` cannot be used, or `classifier.nn` is missing | "<name> cannot be used: <reason>. Delete this classifier and train it again." |
 | 400 `categories_differ` | Its classes are not the dataset's | "Shapes has 4 classes, but dataset Fruit has 3. A model trains further only on a dataset with the same classes in the same order." or "Class 2 of Shapes is \"square\", but class 2 of dataset Shapes 2 is \"Square\". A model trains further only ..." |
+| 400 `reuse_from_invalid` | `reuse_from` is not a text | "\"reuse_from\" must be the id of a trained model, as a text." |
+| 400 `reuse_from_with_other_start` | `reuse_from` together with `layers` or `start_from` | Send only one of them. |
+| 404 `reuse_from_not_found`, 400 `reuse_from_not_classifier`, 409 `reuse_from_unusable` | As for `start_from`; `reuse_from_unusable` also when the layers in the record cannot be read | |
+| 409 `reuse_from_no_network` | The model was trained before the record kept its network | "<name> has no record of its network, so its layers cannot be reused. Choose another model." |
+| 400 `reuse_from_no_weights` | Its network has no convolution or fully connected layer before the class layer | "<name> has no convolution or fully connected layer before its class layer, so there is nothing to reuse. Choose another model." |
 
-The `start_from` checks come after the dataset and `name` checks and before
+The `start_from` and `reuse_from` checks come after the dataset and `name` checks and before
 the settings.
 
 **Threads and batch.** The job limits workers to the CPU thread count,
@@ -3808,7 +3875,8 @@ This example abbreviates the layer list.
  "held_out_pictures": 32,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
-   "momentum": null, "flip": true, "staircase_epochs": 10},
+   "momentum": null, "flip": true, "grey": false, "colour_shift": 0,
+   "staircase_epochs": 10},
  "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
@@ -3827,7 +3895,8 @@ recorded input size and no `start_from`. At submission the job reports
 `training_accuracy` is the share of the epoch's training
 pictures the network answered right while it trained on them: the hits of each
 batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
-summed over the epoch. Training can turn pictures grey or flip them.
+summed over the epoch. Training can flip pictures, turn them grey or change
+their colours.
 Dropout layers are active only during training. These changes can lower
 training accuracy relative to held-out accuracy. The job skips the
 library's `TrainingAccuracy`, a running average
@@ -3893,6 +3962,22 @@ unchanged." (a Stop: "... (6 epochs) and stopped after 1 of 2 more
 epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
 always kept, as the first epoch of any training. The catalogue description
 ends "Continued from <name> after its epoch 6.".
+
+### Reusing a trained model's layers
+
+`reuse_from` names a trained classifier by id. The training starts with a copy
+of all its layers but the class layer, which gets new weights and one output
+per class of the dataset. Classes are not compared; the input dimensions must
+match. All layers are trained. The server checks the model's recorded network
+with the new class count before it queues the job. Epochs, learning rate
+schedule and the limit of 5000 epochs start afresh. The source is reserved
+and only read, as in a continued training; a source deleted while the training
+waited ends the job `failed`.
+
+The result, the record and the training's item of `stretches` hold
+`reused_from` `{"id", "name"}`, and `network` is the source's. When the new
+model is continued, only the first stretch keeps `reused_from`. The catalogue
+description ends "Reused the layers of <name>.".
 
 **The kept network.** The job saves the first epoch of this run and
 replaces it only when a later epoch achieves higher held-out accuracy.
@@ -3963,7 +4048,7 @@ how many it deleted. A file it cannot look at counts as present.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
+| `training.json` | `name` (as given to the training), `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `reused_from` (reused layers only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `ended_early` (the reason, only after a failure or a crash), `trained_ms` |
 
 The record is self-contained, so a model whose starting model was deleted
 later still lists, classifies and trains more. For a continued training:
@@ -3977,7 +4062,10 @@ then the new ones; `stretches` is one item per training in the chain,
 continued one: the starting record's stretches cut at that epoch (or one made
 from its `dataset` and `settings` when they are missing or not of those
 types), then this training's. A training from nothing
-writes one stretch.
+writes one stretch. `settings` of an older record can lack `grey` and
+`colour_shift`: that training used grey copies and no colour change. The
+server passes such settings on unchanged, also into the stretches of a
+continued training.
 
 New records, including continued training, store
 `input: {"width":64,"height":48,"depth":3,"encoding":"csEncodeRGB","resizing":"none"}`
@@ -4200,7 +4288,8 @@ from the folder (absent when its files cannot be read); `top_default` is the
 
 `classifier.input_width` and `classifier.input_height` describe the RGB input
 in pixels. For square models `classifier.input_side` also gives that side.
-Older records may lack `network`. Only continued models include `start_from`.
+Older records may lack `network`. Only continued models include `start_from`, and
+only models trained on reused layers `reused_from` `{"id", "name"}`.
 
 Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
@@ -4340,6 +4429,8 @@ and `step_count`. The job writes no file. Its `result`:
 | `class_counts`, `class_correct` | The same two counts per class, in dataset order |
 | `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |
 | `confusion` | Only with 20 classes or fewer: one row per dataset class, one column per answer |
+| `wrong_count` | Held-out pictures answered as another class |
+| `wrong_pictures` | At most 60 `{class, position, answer, probability, file}`, the most probable answers first, equal ones in dataset order. `class` and `answer` are class indexes from 0, `position` fits the [picture address](#get-apidatasetsidpicturesclasspartposition) with the part `held-out`, `probability` is that of the answer with 4 decimals, `file` is the file name without its folder |
 
 The counts appear only when the job ends `done`. A stopped or failed check
 has none. An unreadable picture fails the job with a sentence naming its file.

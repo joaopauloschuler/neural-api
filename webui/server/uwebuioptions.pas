@@ -54,14 +54,14 @@ const
   // of activations per layer).
   csWebUIMaxPrefillWindow = 256;
   // The parts of --selftest, in the order they run (RunWebUISelfTest).
-  csWebUISelfTestSections: array[0..41] of string = (
+  csWebUISelfTestSections: array[0..42] of string = (
     'options', 'paths', 'content-types', 'jobs', 'slot', 'server',
     'catalogue', 'catalogue-folder', 'models', 'added-models', 'settings',
     'chat', 'missing-files', 'coder', 'outputs', 'kept-outputs', 'generate',
     'speech', 'music',
     'synth', 'studio', 'ffmpeg', 'video', 'image', 'image-styles', 'uploads',
     'upscale', 'image-edit', 'whisper-parts', 'subtitles', 'transcribe', 'sound-check', 'cutout',
-    'colorize', 'blur', 'detect', 'erase', 'describe', 'datasets',
+    'colorize', 'blur', 'detect', 'erase', 'translate', 'describe', 'datasets',
     'folder-uploads', 'classifiers', 'hub-datasets');
 
 type

@@ -1963,6 +1963,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
+      200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
+      `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
+      layers that see the same encoder states at each token.
 - [ ] A `.gguf` model with a `rope_freqs.weight` tensor (Llama 3.1 and later)
       runs one rotary and one attention layer per head: `LlamaAttnHoistPlan`
       never hoists `rsmLongRoPE`, because
@@ -2182,10 +2186,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of another owner) can fail halfway. The card then says "Not saved" and offers
       no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
       `neuralcoder/ncagent.pas`). Read in the code.
-- [ ] Train: about a quarter of the training pictures always turn grey
-      (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
-      differ by colour. The form has no switch for it
-      (`uwebuiclassifiers.pas`, `webui/client/js/classifiers-train.js`).
 - [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
       real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
 - [ ] Find Objects, Video: for a part of a video, only faces found inside the part
@@ -2202,9 +2202,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Features to add in `webui/`
 
-- [ ] Proposal: "Check all held-out pictures" shows the pictures that the
-      classifier got wrong (`TWebUIClassifierCheckJob.CountAnswers`,
-      `webui/client/js/dataset-check.js`).
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
 - [ ] Proposal: search the pictures in Results by what they show, with CLIP.
@@ -5924,6 +5921,14 @@ copies of the layer list in `TNNet.CreateLayer`.
 
 Open points:
 
+- [ ] The selftest `classifiers` can fail at "a failed save of a better
+      network" (`EarlyEndChecks`): the check needs an epoch with a higher
+      held-out accuracy than the first saved one, and the random start weights
+      decide when it comes. It is mostly epoch 2 to 8, but can be after epoch
+      200, so 300 epochs or the 60 s wait can end first.
+- [ ] With Adam or AdamW the first batch of a training changes only the
+      biases: `TNeuralOptimizerAdam.Optimize` calls `ReSet`, which clears the
+      weights' deltas of that batch (`InitAdam`), before `CalcAdamDelta`.
 - Left as they are by the owner's decision (not authorised): an
   exception out of `FitLoading` skips `FreeMemory` and leaves the CSV
   file open; messages through `FMessageProc` ignore

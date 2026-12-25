@@ -101,6 +101,10 @@ Coded by Claude (AI).
 // tokenizer behavior) and their ids are exposed (BosId/EosId/UnkId), but
 // they are never auto-injected: Encode('hello') returns only content ids.
 //
+// TNeuralMarianTokenizer (below TNeuralHFTokenizer) is the exception: it
+// reads the source.spm + vocab.json pair of the Marian / OPUS-MT translation
+// checkpoints and appends the end-of-sentence id.
+//
 // BPE-dropout (Provilkov et al. 2020) is available on the byte-level / BPE
 // merge loop via the DropoutProb property (default 0.0 = OFF = bit-identical
 // eval; set during TRAINING only to subword-regularize).
@@ -361,6 +365,8 @@ type
       // Fills FVocab / FIdToToken from a BPE vocab object (token -> id).
       procedure LoadBPEVocabObject(VocabObj: TJSONObject;
         ShieldedKeys: TStringList);
+      // ClearState, then LoadBPEVocabObject from a vocab.json file.
+      procedure LoadBPEVocabFile(const VocabFile: string);
       procedure SplitCl100kPieces(const Segment: string;
         Pieces: TStringList);
       procedure SplitDeepSeekPieces(const Segment: string;
@@ -392,6 +398,10 @@ type
       // The tokenizer.ggml.pre value that ApplyGGUFPreTokenizerName maps back
       // onto this byte-level tokenizer's fields, or '' when there is none.
       function GGUFPreTokenizerName(): string;
+    protected
+      // The id UnigramWord emits for one fused run of characters no piece
+      // covers; SurfaceText is that run.
+      function UnknownSpanId(const SurfaceText: string): integer; virtual;
     public
       constructor Create();
       destructor Destroy(); override;
@@ -565,6 +575,35 @@ type
       // (BPEWordHeap); shorter words take the rescan loop. Same ids either way.
       property BPEHeapMinSymbols: integer read FBPEHeapMinSymbols
         write FBPEHeapMinSymbols;
+  end;
+
+  { TNeuralMarianTokenizer }
+  // Tokenizer of a Marian / OPUS-MT translation checkpoint: source.spm splits
+  // the text and vocab.json, shared by both languages, holds the model's ids.
+  // Coded by Claude (AI).
+  TNeuralMarianTokenizer = class(TObject)
+    private
+      FSourcePieces: TNeuralHFTokenizer; // source.spm
+      FVocabulary: TNeuralHFTokenizer;   // vocab.json, token <-> id only
+      FVocabIdOfPiece: array of integer; // source.spm id -> vocab.json id
+      FUnkId, FEosId, FPadId: integer;
+      // Text as SentencePiece's nmt_nfkc rule leaves it: NFKC, single spaces.
+      class function NormalizeText(const Text: string): string;
+    public
+      constructor Create();
+      destructor Destroy(); override;
+      // Raises EHFTokenizerError unless SourceSpm is a unigram model and
+      // VocabJson holds </s>, <unk> and <pad>.
+      procedure LoadFromFiles(const SourceSpm, VocabJson: string);
+      // The ids of Text with EosId appended; special tokens typed in Text are
+      // plain text.
+      function Encode(const Text: string): TNeuralIntegerArray;
+      // The text of Ids in either language, without </s>, <pad> and <unk>.
+      function Decode(const Ids: array of integer): string;
+      function GetVocabSize(): integer;
+      property UnkId: integer read FUnkId;
+      property EosId: integer read FEosId;
+      property PadId: integer read FPadId;
   end;
 
 // fpjson portability helpers, exported for the other HF-JSON readers
@@ -2524,30 +2563,42 @@ begin
   HFEndBulkFill(FVocab);
 end;
 
-procedure TNeuralHFTokenizer.LoadCLIPVocabAndMerges(const VocabFile,
-  MergesFile: string);
-const
-  csSpecialTokens: array[0..1] of string = ('<|startoftext|>',
-    '<|endoftext|>');
+procedure TNeuralHFTokenizer.LoadBPEVocabFile(const VocabFile: string);
 var
   Root: TJSONData;
-  ShieldedKeys, MergeLines: TStringList;
-  MergeLine: string;
-  LinePos, MaxLinePos, SpacePos, Rank, SpecialPos, TokenId: integer;
+  ShieldedKeys: TStringList;
 begin
   RaiseIfGitLfsPointer(VocabFile, EHFTokenizerError);
-  RaiseIfGitLfsPointer(MergesFile, EHFTokenizerError);
   ClearState();
   DetectKeyMangling();
-  ShieldedKeys := TStringList.Create();
-  MergeLines := TStringList.Create();
   Root := nil;
+  ShieldedKeys := TStringList.Create();
   try
     Root := ParseJSONRaw(HFShieldLongJSONKeys(
       DecodeUnicodeEscapes(HFReadFileBytes(VocabFile)), ShieldedKeys), VocabFile);
     if not (Root is TJSONObject) then
       raise EHFTokenizerError.Create(VocabFile + ': root is not an object');
     LoadBPEVocabObject(TJSONObject(Root), ShieldedKeys);
+  finally
+    Root.Free;
+    ShieldedKeys.Free;
+  end;
+end;
+
+procedure TNeuralHFTokenizer.LoadCLIPVocabAndMerges(const VocabFile,
+  MergesFile: string);
+const
+  csSpecialTokens: array[0..1] of string = ('<|startoftext|>',
+    '<|endoftext|>');
+var
+  MergeLines: TStringList;
+  MergeLine: string;
+  LinePos, MaxLinePos, SpacePos, Rank, SpecialPos, TokenId: integer;
+begin
+  RaiseIfGitLfsPointer(MergesFile, EHFTokenizerError);
+  LoadBPEVocabFile(VocabFile);
+  MergeLines := TStringList.Create();
+  try
     // merges.txt: an optional '#version' header, then one 'left right' per
     // line; the rank is the line's position among the merges.
     MergeLines.LoadFromFile(MergesFile);
@@ -2571,9 +2622,7 @@ begin
     HFEndBulkFill(FMerges);
     FMergeHashBuilt := false;   // merge pair hash must be rebuilt
   finally
-    Root.Free;
     MergeLines.Free;
-    ShieldedKeys.Free;
   end;
   // transformers CLIPTokenizer: NFC + lowercase normalizer (whitespace only
   // separates pieces), the CLIP Split regex, ByteLevel, BPE with '</w>'.
@@ -4740,7 +4789,18 @@ var
   BackId: array of integer;   // vocab id of that piece, or -1 for unk
   CandScore, UnkScore: double;
   Sub: string;
-  LastWasUnk: boolean;
+  // The current run of unknown characters: its first char (-1 = none) and the
+  // position in Ids of its one id.
+  UnkRunStart, UnkIdPos: integer;
+
+  // Sets the id of the run of unknown characters that ends before CharEnd.
+  procedure CloseUnknownRun(CharEnd: integer);
+  begin
+    if (UnkRunStart >= 0) and (UnkIdPos >= 0) then
+      Ids[UnkIdPos] := UnknownSpanId(Copy(PieceText, CPStart[UnkRunStart],
+        CPStart[CharEnd] - CPStart[UnkRunStart]));
+    UnkRunStart := -1;
+  end;
 
   // Emits the SentencePiece <0xNN> BYTE pieces for the raw bytes of the
   // single-char unk span [CharStart, CharEnd) (char indices). Returns True
@@ -4856,25 +4916,32 @@ begin
     Inc(SegCnt);
     J := BestPrev;
   end;
-  LastWasUnk := false;
+  UnkRunStart := -1;
+  UnkIdPos := -1;
   for I := SegCnt - 1 downto 0 do
     if SegId[I] < 0 then
     begin
       // Unknown char: with byte_fallback, decompose it into its <0xNN> BYTE
       // pieces (SentencePiece behavior) instead of emitting one fused <unk>.
       if EmitByteFallback(SegStart[I], SegStart[I] + 1) then
-        LastWasUnk := false
-      else
+        CloseUnknownRun(SegStart[I])
+      else if UnkRunStart < 0 then
       begin
-        if (FUnkId >= 0) and (not LastWasUnk) then Ids.Add(FUnkId);
-        LastWasUnk := true;
+        UnkRunStart := SegStart[I];
+        if FUnkId >= 0 then UnkIdPos := Ids.Add(FUnkId);
       end;
     end
     else
     begin
+      CloseUnknownRun(SegStart[I]);
       Ids.Add(SegId[I]);
-      LastWasUnk := false;
     end;
+  CloseUnknownRun(Total);
+end;
+
+function TNeuralHFTokenizer.UnknownSpanId(const SurfaceText: string): integer;
+begin
+  Result := FUnkId;
 end;
 
 // BertNormalizer: clean_text -> handle_chinese_chars -> strip_accents ->
@@ -5969,6 +6036,176 @@ begin
   FAddedTokens[AddedHi + 1].Special := true;
   FAddedTokens[AddedHi + 1].Normalized := false;
   FAddedIdIndexBuilt := false;
+end;
+
+{ ---------------------------------------------------------------- }
+{ TNeuralMarianTokenizer                                            }
+{ ---------------------------------------------------------------- }
+
+type
+  // source.spm: an unknown run that vocab.json holds as a token gives
+  // -1 - (its vocab.json id).
+  TMarianSourcePieces = class(TNeuralHFTokenizer)
+    private
+      FVocabulary: TNeuralHFTokenizer;
+    protected
+      function UnknownSpanId(const SurfaceText: string): integer; override;
+  end;
+
+function TMarianSourcePieces.UnknownSpanId(const SurfaceText: string): integer;
+var
+  VocabId: integer;
+begin
+  VocabId := FVocabulary.TokenToId(SurfaceText);
+  if VocabId >= 0
+    then Result := -1 - VocabId
+    else Result := inherited UnknownSpanId(SurfaceText);
+end;
+
+constructor TNeuralMarianTokenizer.Create();
+begin
+  inherited Create();
+  FVocabulary := TNeuralHFTokenizer.Create();
+  FSourcePieces := TMarianSourcePieces.Create();
+  TMarianSourcePieces(FSourcePieces).FVocabulary := FVocabulary;
+  FUnkId := -1;
+  FEosId := -1;
+  FPadId := -1;
+end;
+
+destructor TNeuralMarianTokenizer.Destroy();
+begin
+  FSourcePieces.Free;
+  FVocabulary.Free;
+  inherited Destroy();
+end;
+
+procedure TNeuralMarianTokenizer.LoadFromFiles(const SourceSpm,
+  VocabJson: string);
+
+  function RequiredId(const Token: string): integer;
+  begin
+    Result := FVocabulary.TokenToId(Token);
+    if Result < 0 then
+      raise EHFTokenizerError.Create(VocabJson + ' has no ' + Token +
+        ' token.');
+  end;
+
+var
+  PieceId, MaxPieceId, VocabId: integer;
+begin
+  FVocabIdOfPiece := nil;
+  FSourcePieces.LoadSentencePieceModel(SourceSpm);
+  if not FSourcePieces.IsUnigram then
+    raise EHFTokenizerError.Create(SourceSpm +
+      ': only a unigram SentencePiece model is supported.');
+  FVocabulary.LoadBPEVocabFile(VocabJson);
+  FUnkId := RequiredId('<unk>');
+  FEosId := RequiredId('</s>');
+  FPadId := RequiredId('<pad>');
+  MaxPieceId := High(FSourcePieces.FIdToToken);
+  SetLength(FVocabIdOfPiece, MaxPieceId + 1);
+  for PieceId := 0 to MaxPieceId do
+  begin
+    VocabId := FVocabulary.TokenToId(FSourcePieces.FIdToToken[PieceId]);
+    if VocabId < 0 then VocabId := FUnkId;
+    FVocabIdOfPiece[PieceId] := VocabId;
+  end;
+end;
+
+class function TNeuralMarianTokenizer.NormalizeText(const Text: string): string;
+var
+  Spaced: string;
+  TextLen, ReadPos, CharStart, WritePos, CharLen: integer;
+  CodePoint: cardinal;
+begin
+  // A space replaces a character of one or more bytes, so Spaced never
+  // outgrows Text.
+  TextLen := Length(Text);
+  SetLength(Spaced, TextLen);
+  ReadPos := 1;
+  WritePos := 1;
+  while ReadPos <= TextLen do
+  begin
+    CharStart := ReadPos;
+    CodePoint := NextCodePoint(Text, ReadPos);
+    case CodePoint of
+      $09, $0A, $0C, $0D, $1680, $200B, $200E, $200F, $2028, $2029, $2581,
+      $FEFF, $FFFD:
+        begin
+          Spaced[WritePos] := ' ';
+          Inc(WritePos);
+        end;
+    else
+      CharLen := ReadPos - CharStart;
+      Move(Text[CharStart], Spaced[WritePos], CharLen);
+      Inc(WritePos, CharLen);
+    end;
+  end;
+  SetLength(Spaced, WritePos - 1);
+  // NFKC first: it turns the no-break and ideographic spaces into spaces.
+  Result := TNeuralHFTokenizer.NormalizeUnicodeText(Spaced, true, true);
+  TextLen := Length(Result);
+  WritePos := 1;
+  for ReadPos := 1 to TextLen do
+    if (Result[ReadPos] <> ' ') or
+      ((WritePos > 1) and (Result[WritePos - 1] <> ' ')) then
+    begin
+      Result[WritePos] := Result[ReadPos];
+      Inc(WritePos);
+    end;
+  if (WritePos > 1) and (Result[WritePos - 1] = ' ') then Dec(WritePos);
+  SetLength(Result, WritePos - 1);
+end;
+
+function TNeuralMarianTokenizer.Encode(const Text: string): TNeuralIntegerArray;
+var
+  Normalized: string;
+  WholeText: TNeuralTextSpanArray;
+  TokenPos, PieceCount, PieceId, VocabId: integer;
+begin
+  if FVocabIdOfPiece = nil then
+    raise EHFTokenizerError.Create('Encode called before LoadFromFiles.');
+  Normalized := NormalizeText(Text);
+  SetLength(WholeText, 1);
+  WholeText[0].Start := 1;
+  WholeText[0].Len := Length(Normalized);
+  Result := FSourcePieces.EncodeWithPlainSpans(Normalized, WholeText, []);
+  PieceCount := Length(Result);
+  SetLength(Result, PieceCount + 1);
+  for TokenPos := 0 to PieceCount - 1 do
+  begin
+    PieceId := Result[TokenPos];
+    if PieceId < 0
+      then VocabId := -1 - PieceId
+      else VocabId := FVocabIdOfPiece[PieceId];
+    // Text never gives a special token.
+    if (VocabId = FEosId) or (VocabId = FPadId) then VocabId := FUnkId;
+    Result[TokenPos] := VocabId;
+  end;
+  Result[PieceCount] := FEosId;
+end;
+
+function TNeuralMarianTokenizer.Decode(const Ids: array of integer): string;
+var
+  TokenPos, MaxTokenPos, TokenId, VocabSize: integer;
+begin
+  Result := '';
+  VocabSize := GetVocabSize();
+  MaxTokenPos := High(Ids);
+  for TokenPos := 0 to MaxTokenPos do
+  begin
+    TokenId := Ids[TokenPos];
+    if (TokenId < 0) or (TokenId >= VocabSize) or (TokenId = FEosId) or
+      (TokenId = FPadId) or (TokenId = FUnkId) then continue;
+    Result := Result + FVocabulary.FIdToToken[TokenId];
+  end;
+  Result := Trim(StringReplace(Result, csMetaspace, ' ', [rfReplaceAll]));
+end;
+
+function TNeuralMarianTokenizer.GetVocabSize(): integer;
+begin
+  Result := Length(FVocabulary.FIdToToken);
 end;
 
 end.

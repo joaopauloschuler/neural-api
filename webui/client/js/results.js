@@ -30,6 +30,7 @@
     erase: { name: 'Erase', icon: 'erase' },
     describe: { name: 'Describe Pictures', icon: 'describe' },
     transcript: { name: 'Transcribe', icon: 'microphone' },
+    translation: { name: 'Translate', icon: 'translate' },
     video_subtitle: { name: 'Add subtitles', icon: 'video' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' }
   };

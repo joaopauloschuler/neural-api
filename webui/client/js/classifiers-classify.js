@@ -162,7 +162,8 @@
   // "your own network of 3 layers · continued from "Shapes" after its epoch 6"; '' when the record says neither.
   function originText(facts) {
     return [facts.network ? webui.classifierNetwork.networkWords(facts.network) : '', facts.start_from
-      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '']
+      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '',
+    facts.reused_from ? 'reused the layers of ' + parts().quoted(facts.reused_from.name) : '']
       .filter(Boolean).join(' · ');
   }
 

@@ -3173,11 +3173,10 @@ procedure RunT5(EncoderNet, DecoderNet: TNNet;
 // (DecSeqLen,1,vocab) logits). T5EncoderStatesInput and RunT5 are GENERIC
 // over this two-net convention - use them to run a Marian pair as well.
 // BuildFromPretrained does NOT dispatch "marian" (it returns ONE net); it
-// raises an error pointing here instead. TOKENIZER NOTE: opus-mt pairs ship
-// source.spm/target.spm SentencePiece UNIGRAM files without tokenizer.json,
-// which neuralhftokenizer.pas does not cover yet - end-to-end text
-// translation needs the Unigram tokenizer task; the importer itself is
-// tokenizer-independent (token ids in, logits out).
+// raises an error pointing here instead. TEXT: TNeuralMarianTokenizer
+// (neuralhftokenizer) reads the pair's source.spm and vocab.json; for a fast
+// decode build at DecSeqLen = 1 with pFullPositionTables and run
+// DecodeSeq2SeqForcedPrefixCached (neuraldecode).
 
 type
   TMarianConfig = record
@@ -3215,21 +3214,31 @@ function MarianConfigToString(const Config: TMarianConfig): string;
 // every weight from the safetensors checkpoint at FileName (see the MARIAN
 // IMPORT section above for shapes and the two-input decoder convention).
 // EncSeqLen/DecSeqLen fix the two sequence lengths at build time and must
-// not exceed max_position_embeddings (the static sinusoidal tables are
-// generated for exactly these lengths). Both nets are owned by the caller.
+// not exceed max_position_embeddings. Both nets are owned by the caller.
 // pTrainable = False frees training volumes during construction
 // (Compute()-only afterwards). Run the pair with RunT5.
+// pFullPositionTables: the static sinusoidal tables get
+// max_position_embeddings rows instead of EncSeqLen / DecSeqLen, which cached
+// decoding at DecSeqLen = 1 and weight owners need.
+// pEncoderWeightOwner / pDecoderWeightOwner (give both or none): a pair of
+// this builder and config with full position tables, at any lengths, its
+// weights final. The new pair is inference-only and borrows those weights:
+// nothing is read from FileName. Free it before the owners.
 procedure BuildMarianFromSafeTensorsWithConfig(const FileName: string;
   var Config: TMarianConfig; out EncoderNet, DecoderNet: TNNet;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false);
+  pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 
 // Same, reading the config from ConfigFileName ('' = "config.json" in the
 // directory of FileName) and returning it in Config.
 procedure BuildMarianFromSafeTensors(const FileName: string;
   out EncoderNet, DecoderNet: TNNet; out Config: TMarianConfig;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false);
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 
 // Exports a T5 ENCODER+DECODER pair (built by BuildT5FromSafeTensors) back to
 // a single HF-name safetensors file - the exact inverse of the importer.
@@ -19965,6 +19974,19 @@ procedure LoadLayerNormWeights(Reader: TNNetSafeTensorsReader;
 begin
   LoadAffineNormWeights(Reader, Layer, WName, BName, d_model, 0,
     {HasBeta=}True, {BetaFromTensor=}True, {ValidateBeta=}True, 'GPT-2');
+end;
+
+// Ends NN's borrowing build (NN.BuildWeightOwner set before its first layer);
+// raises when an owner layer with weights found no counterpart.
+procedure EndBorrowingBuild(NN: TNNet; const ImportName: string);
+var
+  UnlinkedCount: integer;
+begin
+  UnlinkedCount := NN.UnlinkedBuildWeightOwnerLayerCount();
+  NN.BuildWeightOwner := nil;
+  if UnlinkedCount > 0 then
+    ImportError(ImportName + ': ' + IntToStr(UnlinkedCount) + ' weight ' +
+      'layers of the weight owner have no counterpart (graph mismatch).');
 end;
 
 // Loads a HF Conv1D weight [in, out] (+ bias [out]) pair into a
@@ -39114,7 +39136,9 @@ end;
 procedure BuildMarianFromSafeTensorsWithConfig(const FileName: string;
   var Config: TMarianConfig; out EncoderNet, DecoderNet: TNNet;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false);
+  pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 var
   LpMax: integer;
   ReaderMax: integer;
@@ -39128,6 +39152,27 @@ var
   i, j, VocabSizeM1, DModelM1: integer;
   EmbedScale: TNeuralFloat;
   TensorNameStr: string;
+  BorrowWeights: boolean; // weight owners given: graph only, no loads
+  EncTableRows, DecTableRows: integer;
+  EncEmbedOwner, DecEmbedOwner: TNNetLayer;
+
+  // The embedding layer of an owner net; the position table that follows it
+  // must have a row for every position the borrowing net may ask for.
+  function OwnerEmbedding(OwnerNet: TNNet; EmbeddingPos: integer): TNNetLayer;
+  begin
+    if (OwnerNet.CountLayers() < EmbeddingPos + 2) or
+       not (OwnerNet.Layers[EmbeddingPos] is TNNetEmbedding) or
+       not (OwnerNet.Layers[EmbeddingPos + 1] is
+         TNNetLearnedPositionalEmbedding) then
+      ImportError('Marian import: a weight owner is not a net of this ' +
+        'builder.');
+    if OwnerNet.Layers[EmbeddingPos + 1].FArrNeurons[0].Weights.Size <>
+       Config.MaxPositionEmbeddings * Config.DModel then
+      ImportError('Marian import: a weight owner must be built with ' +
+        'pFullPositionTables = true from the same config.');
+    Result := OwnerNet.Layers[EmbeddingPos];
+  end;
+
 begin
   EncoderNet := nil;
   DecoderNet := nil;
@@ -39156,7 +39201,32 @@ begin
     ImportError('Marian import: decoder_attention_heads must divide ' +
       'd_model, got ' + IntToStr(Config.DecoderHeads) + ' heads for ' +
       'd_model ' + IntToStr(Config.DModel) + '.');
-  Reader := CreatePretrainedTensorReader(FileName);
+  BorrowWeights := Assigned(pEncoderWeightOwner);
+  if BorrowWeights <> Assigned(pDecoderWeightOwner) then
+    ImportError('Marian import: give both weight owners or none.');
+  EncEmbedOwner := nil;
+  DecEmbedOwner := nil;
+  if BorrowWeights then
+  begin
+    EncEmbedOwner := OwnerEmbedding(pEncoderWeightOwner, 1);
+    DecEmbedOwner := OwnerEmbedding(pDecoderWeightOwner, 2);
+    // Borrowed weights, int8 or not, are read-only and in their final state.
+    pTrainable := false;
+    pQuantizeInt8 := false;
+  end;
+  if pFullPositionTables or BorrowWeights then
+  begin
+    EncTableRows := Config.MaxPositionEmbeddings;
+    DecTableRows := Config.MaxPositionEmbeddings;
+  end
+  else
+  begin
+    EncTableRows := EncSeqLen;
+    DecTableRows := DecSeqLen;
+  end;
+  if BorrowWeights
+    then Reader := nil
+    else Reader := CreatePretrainedTensorReader(FileName);
   Enc := nil;
   Dec := nil;
   Consumed := TStringList.Create;
@@ -39164,35 +39234,41 @@ begin
   Consumed.Duplicates := dupIgnore;
   try
     try
-      if not Reader.HasTensor('model.shared.weight') then
-        ImportError('Marian import: "model.shared.weight" not found in ' +
-          Reader.FileName + ' - not a Marian checkpoint?');
-      if (Reader.DimCount('model.shared.weight') <> 2) or
-         (Reader.DimSize('model.shared.weight', 0) <> Config.VocabSize) or
-         (Reader.DimSize('model.shared.weight', 1) <> Config.DModel) then
-        ImportError('Marian import: model.shared.weight must have shape [' +
-          IntToStr(Config.VocabSize) + ', ' + IntToStr(Config.DModel) +
-          '], got ' + Reader.ShapeAsString('model.shared.weight'));
-      if not Reader.HasTensor('final_logits_bias') then
-        ImportError('Marian import: "final_logits_bias" not found in ' +
-          Reader.FileName + ' - not a MarianMTModel checkpoint?');
-      if (Reader.DimCount('final_logits_bias') <> 2) or
-         (Reader.DimSize('final_logits_bias', 0) <> 1) or
-         (Reader.DimSize('final_logits_bias', 1) <> Config.VocabSize) then
-        ImportError('Marian import: final_logits_bias must have shape ' +
-          '[1, ' + IntToStr(Config.VocabSize) + '], got ' +
-          Reader.ShapeAsString('final_logits_bias'));
+      if not BorrowWeights then
+      begin
+        if not Reader.HasTensor('model.shared.weight') then
+          ImportError('Marian import: "model.shared.weight" not found in ' +
+            Reader.FileName + ' - not a Marian checkpoint?');
+        if (Reader.DimCount('model.shared.weight') <> 2) or
+           (Reader.DimSize('model.shared.weight', 0) <> Config.VocabSize) or
+           (Reader.DimSize('model.shared.weight', 1) <> Config.DModel) then
+          ImportError('Marian import: model.shared.weight must have shape [' +
+            IntToStr(Config.VocabSize) + ', ' + IntToStr(Config.DModel) +
+            '], got ' + Reader.ShapeAsString('model.shared.weight'));
+        if not Reader.HasTensor('final_logits_bias') then
+          ImportError('Marian import: "final_logits_bias" not found in ' +
+            Reader.FileName + ' - not a MarianMTModel checkpoint?');
+        if (Reader.DimCount('final_logits_bias') <> 2) or
+           (Reader.DimSize('final_logits_bias', 0) <> 1) or
+           (Reader.DimSize('final_logits_bias', 1) <> Config.VocabSize) then
+          ImportError('Marian import: final_logits_bias must have shape ' +
+            '[1, ' + IntToStr(Config.VocabSize) + '], got ' +
+            Reader.ShapeAsString('final_logits_bias'));
+      end;
 
       // ---------------- Encoder architecture ----------------
       Enc := TNNet.Create();
+      Enc.BuildWeightOwner := pEncoderWeightOwner;
       Enc.AddLayer( TNNetInput.Create(EncSeqLen) );
       // EncodeZero=1: token id 0 (eos in opus-mt) is a real embedding row.
       EncEmbed := Enc.AddLayer( TNNetEmbedding.Create(
-        Config.VocabSize, Config.DModel, {EncodeZero=}1).SetTrainable(pTrainable) );
+        Config.VocabSize, Config.DModel, {EncodeZero=}1,
+        {ScaleEmbedding=}0.02, pTrainable, {pQuantizeInt8=}false,
+        EncEmbedOwner).SetTrainable(pTrainable) );
       // Static sinusoidal positions, added AFTER the (scaled) token
       // embedding; the table is filled below (Marian half-split layout).
       EncPos := Enc.AddLayer(
-        TNNetLearnedPositionalEmbedding.Create(EncSeqLen).SetTrainable(pTrainable) );
+        TNNetLearnedPositionalEmbedding.Create(EncTableRows).SetTrainable(pTrainable) );
       if not pTrainable then Enc.SetTrainable();
       if pQuantizeInt8 then Enc.QuantizeWeightsInt8();
       BuildMarianStackBlocks(Enc, Config, Config.EncoderLayers,
@@ -39206,13 +39282,16 @@ begin
       // filled MANUALLY before Compute (RunT5 does it - the convention is
       // shared with the T5 importer).
       Dec := TNNet.Create();
+      Dec.BuildWeightOwner := pDecoderWeightOwner;
       DecTokenInput := Dec.AddLayer( TNNetInput.Create(DecSeqLen) );
       EncStates := Dec.AddLayerAfter(
         TNNetInput.Create(EncSeqLen, 1, Config.DModel, 1), 0);
       DecEmbed := Dec.AddLayerAfter( TNNetEmbedding.Create(
-        Config.VocabSize, Config.DModel, {EncodeZero=}1).SetTrainable(pTrainable), DecTokenInput);
+        Config.VocabSize, Config.DModel, {EncodeZero=}1,
+        {ScaleEmbedding=}0.02, pTrainable, {pQuantizeInt8=}false,
+        DecEmbedOwner).SetTrainable(pTrainable), DecTokenInput);
       DecPos := Dec.AddLayer(
-        TNNetLearnedPositionalEmbedding.Create(DecSeqLen).SetTrainable(pTrainable) );
+        TNNetLearnedPositionalEmbedding.Create(DecTableRows).SetTrainable(pTrainable) );
       if not pTrainable then Dec.SetTrainable();
       if pQuantizeInt8 then Dec.QuantizeWeightsInt8();
       BuildMarianStackBlocks(Dec, Config, Config.DecoderLayers,
@@ -39222,6 +39301,17 @@ begin
         TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable) );
       if not pTrainable then Dec.SetTrainable();
       if pQuantizeInt8 then Dec.QuantizeWeightsInt8();
+
+      if BorrowWeights then
+      begin
+        EndBorrowingBuild(Enc, 'Marian import');
+        EndBorrowingBuild(Dec, 'Marian import');
+        EncoderNet := Enc;
+        DecoderNet := Dec;
+        Enc := nil; // ownership transferred to the caller
+        Dec := nil;
+        exit;
+      end;
 
       // ---------------- Weights ----------------
       Tmp := TNNetVolume.Create;
@@ -39276,8 +39366,8 @@ begin
       finally
         Tmp.Free;
       end;
-      FillMarianSinusoidalPositions(EncPos, EncSeqLen, Config.DModel);
-      FillMarianSinusoidalPositions(DecPos, DecSeqLen, Config.DModel);
+      FillMarianSinusoidalPositions(EncPos, EncTableRows, Config.DModel);
+      FillMarianSinusoidalPositions(DecPos, DecTableRows, Config.DModel);
       LoadMarianStack(Reader, EncBlocks, 'model.encoder.layers.', Config,
         Config.EncoderFFNDim, {IsDecoder=}false, Consumed);
       // Re-quantize the stack just refilled with checkpoint weights.
@@ -39319,7 +39409,9 @@ end;
 procedure BuildMarianFromSafeTensors(const FileName: string;
   out EncoderNet, DecoderNet: TNNet; out Config: TMarianConfig;
   EncSeqLen, DecSeqLen: integer; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false);
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullPositionTables: boolean = false;
+  pEncoderWeightOwner: TNNet = nil; pDecoderWeightOwner: TNNet = nil);
 var
   ConfigPath: string;
 begin
@@ -39327,7 +39419,8 @@ begin
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadMarianConfigFromJSONFile(ConfigPath);
   BuildMarianFromSafeTensorsWithConfig(FileName, Config, EncoderNet,
-    DecoderNet, EncSeqLen, DecSeqLen, pTrainable, pQuantizeInt8);
+    DecoderNet, EncSeqLen, DecSeqLen, pTrainable, pQuantizeInt8,
+    pFullPositionTables, pEncoderWeightOwner, pDecoderWeightOwner);
 end;
 
 // ===========================================================================
@@ -80384,19 +80477,6 @@ function CreateGroupNorm(Groups: integer; Epsilon: TNeuralFloat): TNNetGroupNorm
 begin
   Result := TNNetGroupNorm.Create(Groups);
   Result.GroupNormEpsilon := Epsilon;
-end;
-
-// Ends NN's borrowing build (NN.BuildWeightOwner set before its first layer);
-// raises when an owner layer with weights found no counterpart.
-procedure EndBorrowingBuild(NN: TNNet; const ImportName: string);
-var
-  UnlinkedCount: integer;
-begin
-  UnlinkedCount := NN.UnlinkedBuildWeightOwnerLayerCount();
-  NN.BuildWeightOwner := nil;
-  if UnlinkedCount > 0 then
-    ImportError(ImportName + ': ' + IntToStr(UnlinkedCount) + ' weight ' +
-      'layers of the weight owner have no counterpart (graph mismatch).');
 end;
 
 // One pre-norm ResnetBlock2D on the last layer: Norm1 -> SiLU -> conv1(3x3) ->

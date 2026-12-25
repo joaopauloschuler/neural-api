@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
@@ -72,7 +72,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-subtitle-video`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -92,7 +92,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel`, `#describe-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#translate-checkpoint-panel`, `#cutout-checkpoint-panel`, `#colorize-checkpoint-panel`, `#blur-checkpoint-panel`, `#detect-checkpoint-panel`, `#erase-checkpoint-panel`, `#describe-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
@@ -113,7 +113,7 @@ The item id goes in the attribute named in the table.
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
-| `tpl-transcript-row` | `#transcribe-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
+| `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -133,7 +133,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -284,7 +284,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -296,8 +296,8 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
-Speak, Transcribe, Music; Image, Cut Out, Colorize, Blur Background;
-Find Objects, Erase, Describe Pictures, Check a Sound; Train Image Classifiers, Models, Datasets, System Dependencies). From 1200 px the Home container
+Speak, Transcribe, Translate; Music, Image, Cut Out, Colorize; Blur Background,
+Find Objects, Erase, Describe Pictures; Check a Sound, Train Image Classifiers, Models, Datasets; System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -328,7 +328,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe and Check a Sound, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate and Check a Sound, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -383,7 +383,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Check a Sound, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -519,11 +519,11 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-**Model choice.** Chat, Speak, Music, Image, Transcribe, Cut Out, Find Objects and Classify use
+**Model choice.** Chat, Speak, Music, Image, Transcribe, Translate, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
 hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Erase and Describe Pictures have no
 choice or swap note. With `data-state="one"`, a single model
-shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
+shows as plain text, "Model: <name>" (Speak: "Voice model: <name>", Translate: "Languages: English to German",
 `data-field="name"`); `data-state="many"`: the native select
 `#<screen>-checkpoint-select`. The order: the model in memory first, its
 label ending " (in memory)"; then the last five used (newest first); then the
@@ -533,7 +533,7 @@ link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
 beside it. Classify uses "All trained models" (`#classifiers`) for this link.
 Chat keeps the choice in its header. Speak, Music and Image show it above
 Advanced. Speak labels it "Voice model" below Speed. Transcribe shows it
-below Language, Cut Out's Picture mode above the submit button, Find Objects under the drop area. Below 576 px the Chat settings panel also shows
+below Language, Translate above the text as "Languages" with "English to German" as the label of a model and the link "More languages", Cut Out's Picture mode above the submit button, Find Objects under the drop area. Below 576 px the Chat settings panel also shows
 `#chat-settings-checkpoint-choice` with the same options and the
 "More models" link. The link closes the panel.
 
@@ -1332,6 +1332,30 @@ screen ask "Discard your corrections?" (Discard / Keep editing) when a line was 
 reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was
 corrected somewhere else meanwhile, Save stays disabled and the sentence says to copy what to keep and open the dialog again.
 
+## Translate (`#screen-translate`)
+
+Type a text, press Translate, read the translation beside the original. The server part is
+`POST /api/translate` ([`docs/API.md`](docs/API.md#translate)). Navigation link "Translate" after "Text"; Home tile
+`#home-tile-translate` ("Translate a text between English and German, French or Spanish."). Loading, Rename, Keep
+and the model in memory are as on the other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#translate-checkpoint-panel` | The checkpoint panel; missing title "Translate needs a model", link "Choose another translation model" |
+| `#translate-note` | "The translation is made on this computer. It can be wrong, so check it before you use it." |
+| `#translate-models-note` | While no model is on disk: "Each model translates one way, to or from English. “Choose another translation model” lists the others." |
+| `#translate-checkpoint-choice`, `#translate-checkpoint-select` | "Languages": the models on disk as "English to German"; "More languages" opens `#checkpoints/translate` |
+| `#translate-text` | "Text"; the placeholder ends with "(Ctrl+Enter translates it)". Its `lang` is the model's source language |
+| `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it." |
+| `#translate-progress-text`, `#translate-progress-eta`, `#translate-progress-bar` | "Sentence 3 of 12", the elapsed time and the time left. Not a live region: the first sentence is read out, then one at most once a minute. After Stop "Stopping… nothing of this translation is kept." |
+| `#translate-error` | "The text was not translated." and the server's sentence |
+| `#translate-result-empty` | "Your translation appears here." |
+| `#translate-result-original`, `#translate-result-translation` | Two focusable regions with the `lang` of their text, headed "Original · English" and "Translation · German"; side by side, on a phone one above the other. The translation takes the focus after a result |
+| `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s" |
+| `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else `hidden` |
+| `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name), "Delete" |
+| `#translate-list` | "Recent translations": the start of the original, the start of the translation, "English to German" |
+
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
 Puts a text of Transcribe into the video it was made from, without a model. It is opened from Transcribe,
@@ -1770,6 +1794,12 @@ these pictures.”
   columns: answer); a box and bold digits mark the correct ones. With more
   classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
   note says how long the result stays.
+- **Wrong answers**: “The 60 most confident of 214 wrong answers.” or “All 7
+  wrong answers.” The select “Show” has “All” and each mistake in the list,
+  “cat, answered dog (5)”, most frequent first. The pictures come 12 at a time
+  with “Show more”; the caption reads “cat, answered dog (93%)”. An external
+  folder gives rows with the file name in place of pictures. Without mistakes:
+  “Every held-out picture was answered correctly.”
 - **Focus**: from the start button to “Stop”; from “Stop” to the heading
   “Result”, or back to the start button when there is no result.
 
@@ -1933,8 +1963,8 @@ Live updates keep rows with keyboard focus, a rename or a pending removal.
 | `#classifiers-models` | “Open Models” opens `#checkpoints/classify`. Each model name links to its pane. |
 
 **The step row** (`#classifiers-steps`) shows “1 Dataset · 2 Network · 3 Train”.
-The current step has `aria-current="step"`. When the user continues a model,
-the Network step has a dashed circle and explains that training uses the
+The current step has `aria-current="step"`. When the user continues a model or
+reuses its layers, the Network step has a dashed circle and explains that training uses the
 model’s network.
 
 **Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets
@@ -1944,8 +1974,12 @@ state of `#classifiers-train`). “Change the dataset” returns to the picker.
 - “Start from scratch” offers “Next: network” to choose or build a network.
 - “Continue a trained model” offers models with matching input dimensions,
   identical class names in the same order and room for more epochs. “Next: train” skips Network.
-  The page explains when no compatible model exists. If the selected model
-  disappears, choose another or start from scratch.
+- “Reuse a trained model for other classes” (`#classifiers-train-start-reuse`)
+  offers models with matching input dimensions, whatever their classes, and
+  also skips Network.
+
+The page explains when no compatible model exists. If the selected model
+disappears, choose another or start from scratch.
 
 **Step 2 “Network”** (`#classifiers-network`, `classifiers-network.js`) loads
 the dataset and the available layer kinds. If either is unavailable, the
@@ -1993,7 +2027,7 @@ from `GET /api/classifier-training` and the training picture count from
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
 | `unusable` | `#classifiers-train-unavailable` explains a missing or unfinished dataset, a missing or incompatible model, unavailable settings or an unknown run. The page rejects a job for another dataset or task. “Back to classifiers” returns to the lists. |
-| `ready` | `#classifiers-train-network` names the network for fresh training or the model and saved epoch for continuation. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
+| `ready` | `#classifiers-train-network` names the network for fresh training, the model and saved epoch for continuation, or the model whose layers are reused. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
@@ -2016,6 +2050,11 @@ leaves the original unchanged. The form shows the following details.
 - When two or more datasets match, “Dataset with matching resolution and
   classes” opens Train with the same model and the selected dataset.
 
+**Reusing a trained model.** The form is that of a fresh training without
+“Change the network”. `#classifiers-train-start-note` says “All layers are
+trained further. The class layer starts from new weights.” When only the
+picture size differs, the page offers to transform a copy to the model’s size.
+
 The form. An empty box uses the default, shown in grey as its placeholder
 ("An empty box uses the default, shown in grey."):
 
@@ -2029,7 +2068,9 @@ The form. An empty box uses the default, shown in grey as its placeholder
 | Under `#classifiers-train-more` "More settings" (closed unless a value under it is set): `#classifiers-train-learning-rate-decay` "Learning rate decay" | "The part taken off the learning rate per epoch, applied every 10 epochs at once: the default 0.01 multiplies it by 0.904 every 10 epochs. 0 keeps the learning rate as it is." (10, 0.01 and 0.904 come from the server's `staircase_epochs` and default) |
 | `#classifiers-train-l2-decay` "L2 decay" | "Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen." |
 | `#classifiers-train-momentum` "Momentum" | "How much of the last change each new change keeps." Disabled unless the optimizer uses it, with `#classifiers-train-momentum-reason` "Only SGD uses momentum; Adam does not, so this box is off." |
+| `#classifiers-train-colour-shift` "Random colour change" | "Changes the strength of red, green and blue at random, by up to this part. 0 is off." |
 | `#classifiers-train-flip` "Flip pictures left to right at random" | "Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters." |
+| `#classifiers-train-grey` "Also train on grey copies" (off) | "About a quarter of the training pictures are shown in grey. Turn it on when colour should not decide the class." |
 
 When a dataset has fewer training pictures than the server's default batch
 size, the form uses the training picture count as the default. For continued
@@ -2038,7 +2079,7 @@ epochs. In both cases the placeholder shows the reduced default and the help
 text explains it. The form leaves entered values alone.
 
 Then `#classifiers-train-defaults` "Back to the defaults" (empties every box
-and sets the server's optimizer and flip; the name stays; announced), the
+and sets the server's optimizer, flip and grey copies; the name stays; announced), the
 note "Other tasks wait while a training runs: the program does one task at a
 time, in the order they were started.", `#classifiers-train-error` and
 `#classifiers-train-start` "Start training" with
@@ -2061,7 +2102,7 @@ Start sends `POST /api/classifier-training` with entered values and any reduced
 defaults for empty boxes. The page sends momentum only when enabled. Fresh runs
 include `input_width` and `input_height` after another network check.
 “My own” adds `layers`. Continued training sends `start_from` and keeps
-the model's network and input dimensions. The page shows any network refusal like other refusals.
+the model's network and input dimensions; reused layers send `reuse_from`. The page shows any network refusal like other refusals.
 If the form is still open when training starts, the page replaces the address
 with `#classifiers/train/<dataset id>/<job id>` and focuses Stop. A reload
 shows the same training. A user who left the form meanwhile
@@ -2149,8 +2190,10 @@ first, then ended runs from the current server session, newest first.
 empty list reads “No recent training runs.” Rows show the model, settings,
 dataset, status, progress and best held-out accuracy. The settings line under
 the model name reads “your own network of 6 layers · Adam, learning rate
-0.001 · 5 epochs, batch 32 · flip on”. A continued run’s line begins
-“continued from "Shapes" after its epoch 6”. Before a run starts, its line
+0.001 · 5 epochs, batch 32 · flip on”, then “grey copies on” and “random
+colour change 0.1” when used. A continued run’s line begins
+“continued from "Shapes" after its epoch 6”, one with reused layers “reuses
+the layers of "Shapes"”. Before a run starts, its line
 gives the epoch count without optimizer, batch and flip; a continued run’s
 line then gives no network and counts the starting model’s epochs too: “8
 epochs in total”. Below 768 px each row stacks its fields and actions. Image
@@ -2213,7 +2256,9 @@ the training record of one saved model, from top to bottom:
   learning rate or time reads “not recorded”. Without recorded epochs: “This
   model has no record of its epochs.”
 - “Settings”: the setting rows of Compare runs, then input size, network and
-  starting point. A missing value reads “not recorded”.
+  starting point (“the layers of "Shapes"” for reused layers; a model continued
+  from such a one adds “First starting point”). A missing value reads “not recorded”, but a record from
+  before the grey and colour settings reads “on” and “0”, as it was trained.
 - “Trainings in this model”, only for a continued model: one row per training
   with its epochs, dataset and settings.
 
@@ -2335,7 +2380,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-route-status` | The screen checks the catalogue when a link names an unknown model or Classifiers has no entries. This line reports progress, a missing model or a failed lookup. |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures", "Transcribe", "Translate", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -2365,7 +2410,7 @@ with no Download or Delete, and the pane's button is "Delete" with the dialog of
 the Trained models list),
 `memory-marker` ("Needs more memory than the server has", every size
 listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
-("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and
+("0.5B to 3B", the sizes the filters leave; for Translate "6 language pairs"), `size` ("1.0 to 6.2 GB") and
 `description` (that of the recommended size, else the first). In
 `#checkpoints-local-list`: `states`, one span per size not missing ("0.5B
 Downloaded · in memory now · 949 MB", "1.5B Downloaded · 2.9 GB"; the size on

@@ -35,15 +35,20 @@ Coded by Claude (AI).
 
 Usage (from the repo root):
   python3 tools/marian_tiny_fixture.py
-writes tests/fixtures/tiny_marian{.safetensors,_config.json,_logits.json}.
+writes tests/fixtures/tiny_marian{.safetensors,_config.json,_logits.json}
+and tiny_marian.bin, the same weights as the published opus-mt
+pytorch_model.bin files store them: a legacy torch.save container with the
+tied embed_tokens aliases and the static position tables. With --bin only
+tiny_marian.bin is written, from the existing tiny_marian.safetensors.
 Needs torch + transformers + safetensors.
 """
 import json
 import math
+import sys
 
 import numpy as np
 import torch
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from transformers import MarianConfig, MarianMTModel
 
 N_LAYER = 2
@@ -56,6 +61,26 @@ MAX_POS = 16
 ENC_LEN = 10
 DEC_LEN = 6
 N_SEQUENCES = 2
+
+
+def write_bin(sd):
+    shared = sd['model.shared.weight']
+    pos = torch.arange(MAX_POS, dtype=torch.float64)[:, None]
+    freq = 10000 ** (2 * torch.arange(D_MODEL // 2, dtype=torch.float64)
+                     / D_MODEL)
+    table = torch.cat([torch.sin(pos / freq), torch.cos(pos / freq)], 1)
+    full = dict(sd)
+    for stack in ('encoder', 'decoder'):
+        full[f'model.{stack}.embed_tokens.weight'] = shared
+        full[f'model.{stack}.embed_positions.weight'] = table.float()
+    torch.save(full, 'tests/fixtures/tiny_marian.bin',
+               _use_new_zipfile_serialization=False)
+    print(f'wrote tiny_marian.bin ({len(full)} tensors)')
+
+
+if '--bin' in sys.argv[1:]:
+    write_bin(load_file('tests/fixtures/tiny_marian.safetensors'))
+    sys.exit()
 
 torch.manual_seed(20260612)
 
@@ -138,6 +163,7 @@ drop = {
 sd = {k: v.to(torch.float32).clone().contiguous()
       for k, v in model.state_dict().items() if k not in drop}
 save_file(sd, 'tests/fixtures/tiny_marian.safetensors')
+write_bin(sd)
 with open('tests/fixtures/tiny_marian_config.json', 'w') as f:
     json.dump(cfg_dict, f, indent=1)
 

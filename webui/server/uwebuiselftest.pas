@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -20312,6 +20312,340 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // SplitIntoSentences on text of the four source languages.
+  procedure SentenceSplitChecks();
+  const
+    // A line and its sentences, joined with '|'.
+    csLines: array[0..25, 0..1] of string = (
+      ('One. Two! Three? Four', 'One.|Two!|Three?|Four'),
+      ('  One.   Two.  ', 'One.|Two.'),
+      ('Wait... Now. Hm… Yes', 'Wait...|Now.|Hm…|Yes'),
+      ('Well... maybe. Well… maybe.', 'Well... maybe.|Well… maybe.'),
+      ('What?! No.', 'What?!|No.'),
+      ('hello. how are you?', 'hello.|how are you?'),
+      ('Dr. Smith met J. R. Smith. They left.',
+       'Dr. Smith met J. R. Smith.|They left.'),
+      ('The U.S. Army, e.g. here. End', 'The U.S. Army, e.g. here.|End'),
+      ('No. I mean No. 5. Pens etc. and ink. Ink etc. Then.',
+       'No.|I mean No. 5. Pens etc. and ink.|Ink etc.|Then.'),
+      ('Pi is 3.14 at example.com. Good.', 'Pi is 3.14 at example.com.|Good.'),
+      ('It was 2020. Then it ended.', 'It was 2020.|Then it ended.'),
+      ('Am 5. Mai kam z. B. Herr Müller. Er ging.',
+       'Am 5. Mai kam z. B. Herr Müller.|Er ging.'),
+      ('Das gilt bzw. Vgl. Seite 3. Ende. Gut.',
+       'Das gilt bzw. Vgl. Seite 3. Ende.|Gut.'),
+      ('Er sagte: „Komm!“ Sie kam.', 'Er sagte: „Komm!“|Sie kam.'),
+      ('Er kam. »Hallo.« Sie ging.', 'Er kam.|»Hallo.«|Sie ging.'),
+      ('Il dit : « Viens ! » Elle vient.', 'Il dit : « Viens ! »|Elle vient.'),
+      ('M. Dupont et Mme. Dupont. Oui !', 'M. Dupont et Mme. Dupont.|Oui !'),
+      ('El Sr. García. ¿Viene? ¡Sí!', 'El Sr. García.|¿Viene?|¡Sí!'),
+      ('He met “Dr. Miller.” He left.', 'He met “Dr. Miller.”|He left.'),
+      ('¿Sr. García? «M. Dupont.» Sí.', '¿Sr. García?|«M. Dupont.»|Sí.'),
+      ('"Really?" he asked. "Yes." She left.',
+       '"Really?" he asked.|"Yes."|She left.'),
+      ('(It rained.) We left.', '(It rained.)|We left.'),
+      ('One.'#$C2#$A0'Two.', 'One.|Two.'),
+      ('...', '...'), ('a', 'a'), (' ', ''));
+  var
+    LinePos: integer;
+    Sentences: string;
+  begin
+    for LinePos := 0 to High(csLines) do
+    begin
+      Sentences := string.Join('|', SplitIntoSentences(csLines[LinePos, 0]));
+      Check(Sentences = csLines[LinePos, 1], 'translate: the sentences of "' +
+        csLines[LinePos, 0] + '": ' + Sentences);
+    end;
+  end;
+
+  // POST /api/translate with the pico Marian fixture: refusals, record, line
+  // breaks, long sentences, the kept model, failures, Stop inside a sentence.
+  procedure TranslateChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csMarianEntry = ', {"id": "%0:s", "name": "%1:s", "task": "translate",' +
+      ' "family": "marian", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "pytorch_model.bin",' +
+      ' "source.spm", "vocab.json"]}], "defaults": {"source_language": "en",' +
+      ' "target_language": "de"}}';
+    // The 13 ids of the pico net.
+    csVocab = '{"</s>": 0, "<unk>": 1, "▁the": 2, "▁cat": 3, "▁a": 4, "▁s": 5,' +
+      ' "at": 6, ".": 7, "▁": 8, "a": 9, "t": 10, "▁Katze": 11, "<pad>": 12}';
+    csPadId = 12;
+    csPositionCount = 16;
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Entry: TWebUICheckpointEntry;
+    Tokenizer: TNeuralMarianTokenizer;
+    FixturesDir, TempRoot, OldCacheDir, CatDir, OutputDir, Body, ErrorText,
+      Phases, Expected, Id, LongText: string;
+    JobId, EntryPos, PairCount, ExpectedTokens, ExpectedCuts: integer;
+    Output: TJSONObject;
+    IsDone, IsRight: boolean;
+    StartTick: QWord;
+
+    procedure PlaceModel(const Repo, WeightsFixture, VocabText: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIMarianVocabFile, csRevision),
+        VocabText);
+      CopyFixture(FixturesDir + 'tiny_marian_config.json', HubLocalPath(Repo,
+        csWebUIMarianConfigFile, csRevision));
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIMarianWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_marian_source.spm', HubLocalPath(Repo,
+        csWebUIMarianSourceSpmFile, csRevision));
+    end;
+
+    // csVocab with the ids of the end token and of Token (TokenId) exchanged.
+    function VocabWithEndAt(const Token: string; TokenId: integer): string;
+    begin
+      Result := StringReplace(csVocab, '"</s>": 0', '"</s>": ' +
+        IntToStr(TokenId), []);
+      Result := StringReplace(Result, '"' + Token + '": ' + IntToStr(TokenId),
+        '"' + Token + '": 0', []);
+    end;
+
+    function RunJob(const Text, Model, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUITranslatePath, '{"text": "' + Text +
+        '", "model": "' + Model + '"}', State, JobId, Output, Phases);
+    end;
+
+    // The translation of Sentence by the library's calls on new nets of its
+    // length; counts its tokens and whether it was cut.
+    function Reference(const Sentence: string): string;
+    var
+      Encoder, Decoder: TNNet;
+      Config: TMarianConfig;
+      Source: TNNetVolume;
+      SourceIds, TokenIds: TNeuralIntegerArray;
+      TokenPos, TokenCount: integer;
+    begin
+      SourceIds := Tokenizer.Encode(Sentence);
+      BuildMarianFromSafeTensors(FixturesDir + 'tiny_marian.safetensors',
+        Encoder, Decoder, Config, Length(SourceIds), {DecSeqLen=}1,
+        {pTrainable=}false, FixturesDir + 'tiny_marian_config.json',
+        {pQuantizeInt8=}false, {pFullPositionTables=}true);
+      Source := TNNetVolume.Create(Length(SourceIds), 1, 1);
+      try
+        for TokenPos := 0 to High(SourceIds) do
+          Source.FData[TokenPos] := SourceIds[TokenPos];
+        Encoder.Compute(Source);
+        TokenIds := DecodeSeq2SeqForcedPrefixCached(Decoder,
+          Encoder.GetLastLayer().Output, [csPadId], Tokenizer.EosId,
+          csPositionCount - 1, csPadId);
+      finally
+        Source.Free;
+        Decoder.Free;
+        Encoder.Free;
+      end;
+      TokenCount := Length(TokenIds);
+      if TokenIds[TokenCount - 1] = Tokenizer.EosId then Dec(TokenCount)
+      else Inc(ExpectedCuts);
+      Inc(ExpectedTokens, TokenCount);
+      Result := Tokenizer.Decode(TokenIds);
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended(csWebUITranslateTask);
+      Check((Entry <> nil) and (Entry.Id = 'opus-mt-en-de') and
+        (Pos('CC BY 4.0', Entry.Licence) > 0),
+        'translate: webui/catalogue recommends English to German, whose licence' +
+        ' names its authors');
+      PairCount := 0;
+      IsRight := true;
+      for EntryPos := 0 to DefaultCatalogue.Count() - 1 do
+      begin
+        Entry := DefaultCatalogue.Entries()[EntryPos];
+        if Entry.Task <> csWebUITranslateTask then continue;
+        Inc(PairCount);
+        IsRight := IsRight and (Entry.Defaults <> nil) and
+          (Length(Entry.Sources[0].Revision) = 40) and
+          (Entry.Sources[0].RepoId = 'Helsinki-NLP/opus-mt-' +
+          Entry.Defaults.Get('source_language', '') + '-' +
+          Entry.Defaults.Get('target_language', '')) and
+          (string.Join(' ', Entry.Sources[0].FileNames) =
+          csWebUIMarianConfigFile + ' ' + csWebUIMarianWeightsFile + ' ' +
+          csWebUIMarianSourceSpmFile + ' ' + csWebUIMarianVocabFile);
+      end;
+      Check(IsRight and (PairCount = 6), Format('translate: %d pairs, each with' +
+        ' its languages and the four files the loader reads, at a pinned' +
+        ' revision', [PairCount]));
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-translate-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PlaceModel('test/pico-marian', 'tiny_marian.bin', csVocab);
+    // The weights of another model; a word list that is no JSON.
+    PlaceModel('test/wrong-marian', 'tiny_ddcolor.pth', csVocab);
+    // The end token is one the pico net gives: after some tokens, at once.
+    PlaceModel('test/ending-marian', 'tiny_marian.bin', VocabWithEndAt('a', 9));
+    PlaceModel('test/mute-marian', 'tiny_marian.bin', VocabWithEndAt('at', 6));
+    PlaceModel('test/broken-marian', 'tiny_marian.bin', Copy(csVocab, 1, 40));
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    WriteTextFile(CatDir + 'translate-test.json', TestCatalogueText(
+      Format(csMarianEntry, ['pico-marian', 'Pico Marian', 'true']) +
+      Format(csMarianEntry, ['wrong-marian', 'Wrong Marian', 'false']) +
+      Format(csMarianEntry, ['ending-marian', 'Ending Marian', 'false']) +
+      Format(csMarianEntry, ['mute-marian', 'Mute Marian', 'false']) +
+      Format(csMarianEntry, ['broken-marian', 'Broken Marian', 'false']) +
+      Format(csMarianEntry, ['missing-marian', 'Missing Marian', 'false']),
+      '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Tokenizer := TNeuralMarianTokenizer.Create();
+    Server := nil;
+    try
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/pico-marian', csWebUIMarianVocabFile, csRevision));
+      Catalogue.LoadFromFile(CatDir + 'translate-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUITranslateFeature.Create(Catalogue,
+        Server.Store));
+      OutputDir := Server.Store.KindDir(csWebUITranslationKind);
+      Server.Start(csWebUITranslationKind);
+      Check(Server.Code = 200, 'translate: GET /api/outputs/translation answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-marian', '');
+      Check((Pos('"limits" : { "max_text_chars" : 5000 }', Body) > 0) and
+        (Pos('"source_language" : "en"', Body) > 0), 'translate: GET' +
+        ' /api/checkpoints/<id> gives the text limit and the languages');
+
+      LongText := DupeString(#$C3#$A9, csWebUITranslateMaxTextChars + 1);
+      ErrorText := Server.Refusal(csWebUITranslatePath, '{}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": " \n "}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": 5}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": "' + LongText + '"}') +
+        '|' + Server.Refusal(csWebUITranslatePath, '{"text": "a", "model":' +
+        ' "fake-c"}') + '|' + Server.Refusal(csWebUITranslatePath,
+        '{"text": "a", "model": "nope"}') + '|' +
+        Server.Refusal(csWebUITranslatePath, '{"text": "a", "model":' +
+        ' "missing-marian"}');
+      Check(ErrorText = '400 text_empty|400 text_empty|400 text_empty|400' +
+        ' text_too_long|400 wrong_model|404 unknown_model|409' +
+        ' model_not_downloaded', 'translate: the refusals: ' + ErrorText);
+
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the cat sat.') + #10#10'  - ' + Reference('a cat.') +
+        ' ' + Reference('the cat') + #10'***'#10;
+      IsDone := RunJob('the cat sat.\r\n\r\n  - a cat. the cat\n***\n',
+        'pico-marian', 'done');
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Output.Objects['info'].Get('sentence_count', 0) = 3) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens) and
+        (Output.Objects['info'].Get('cut_sentence_count', -1) = ExpectedCuts),
+        Format('translate: three sentences have the text of the library''s own' +
+        ' calls on new nets, the line breaks, the list mark and the line without words' +
+        ' stay; %d tokens, %d cut: %s', [ExpectedTokens, ExpectedCuts, Expected]));
+      Check(IsDone and (Output.Objects['info'].Find('elapsed_seconds') is
+        TJSONNumber) and (Output.Objects['settings'].AsJSON = '{ "text" :' +
+        ' "the cat sat.\r\n\r\n  - a cat. the cat\n***\n", "source_language" :' +
+        ' "en", "target_language" : "de" }') and
+        (Output.Get('url', '') = '/files/translation/' + Id + '.txt') and
+        (Pos('"Loaded Pico Marian"', Phases) > 0) and
+        (Pos('"Translating the text"', Phases) > 0) and
+        (Pos('Translate · the cat sat.', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: the record, phases and title: ' + Phases);
+
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the cat sat.');
+      IsDone := RunJob('the cat sat.', 'pico-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (Pos('Loading', Phases) = 0),
+        'translate: the model is kept for the next text');
+      // 41 tokens; the net has 16 positions.
+      IsDone := RunJob(Trim(DupeString('the cat ', 20)), 'pico-marian', 'done');
+      Expected := Reference(Trim(DupeString('the cat ', 5)));
+      Expected := Expected + ' ' + Expected + ' ' + Expected + ' ' + Expected;
+      Check(IsDone and (Output.Objects['info'].Get('sentence_count', 0) = 4) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: a sentence of too many tokens is split at spaces: ' + Phases);
+      Expected := Reference(DupeString('a', 10));
+      Expected := '😀'#10'———'#10 + Expected + Expected + #10#$E2#$80#$8B#10 +
+        Reference('the cat');
+      IsDone := RunJob('😀\r———\r' + DupeString('a', 20) + '\r'#$E2#$80#$8B +
+        '\rthe cat', 'pico-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('sentence_count', 0) = 3) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: #13 breaks lines, lines of signs are copied, and a long run' +
+        ' without spaces is split without adding one: ' + Phases);
+
+      IsDone := RunJob('the cat', 'mute-marian', 'failed');
+      Check(IsDone and (Pos('The model gave no translation of this text. Change' +
+        ' the text and try again.', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: an empty translation fails with its sentence: ' + Phases);
+      IsDone := RunJob('the cat', 'wrong-marian', 'failed');
+      Check(IsDone and (Pos('Wrong Marian could not be loaded', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = ''), 'translate: the file of another' +
+        ' model fails the load with its sentence: ' + Phases);
+      IsDone := RunJob('the cat', 'broken-marian', 'failed');
+      Check(IsDone and (Pos('Broken Marian could not be loaded', Phases) > 0),
+        'translate: a damaged word list fails the load with its sentence: ' +
+        Phases);
+
+      // Every token waits, so Stop comes inside the one sentence.
+      RunJob('the cat', 'pico-marian', 'done');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUITranslatePath, '{"text": "the cat sat."}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Server.WaitJob(JobId, 'running', 5000);
+      until (Server.JobObject.Get('fraction', double(0)) > 0) or
+        (GetTickCount64() - StartTick > 5000);
+      IsRight := Server.JobObject.Get('detail', '') = 'Sentence 1 of 1';
+      StartTick := GetTickCount64();
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000) and
+        (GetTickCount64() - StartTick < 1500);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsRight and IsDone and (FilesIn(OutputDir, '.tmp') = ''),
+        'translate: Stop inside a sentence ends the job cancelled, no temporary' +
+        ' file');
+      Expected := Reference('the cat sat.');
+      IsDone := RunJob('the cat sat.', 'pico-marian', 'done');
+      Check(IsDone and (Pos('Loading', Phases) = 0) and
+        (Output.Objects['info'].Get('translation', '') = Expected),
+        'translate: after Stop the kept model translates as before');
+
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
+      ExpectedTokens := 0;
+      ExpectedCuts := 0;
+      Expected := Reference('the');
+      IsDone := RunJob('the', 'ending-marian', 'done');
+      Check(IsDone and (Output.Objects['info'].Get('translation', '') =
+        Expected) and (ExpectedCuts = 0) and
+        (Output.Objects['info'].Get('cut_sentence_count', -1) = 0) and
+        (Output.Objects['info'].Get('token_count', 0) = ExpectedTokens),
+        Format('translate: a translation that ends by itself is not counted as' +
+        ' cut, nor its end token as a token: %d of "%s"', [ExpectedTokens,
+        Expected]));
+    finally
+      Server.Free;
+      Tokenizer.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // POST /api/describe with the pico BLIP fixture: refusals, records and texts,
   // alpha, an output as source, failures, Stop, then the user's own description.
   procedure DescribeChecks(const ClientDir: string);
@@ -21644,7 +21978,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       RenameFile(ClassDir + '000003.png', ClassDir + 'x.png');
       CheckAnswers(['0/training/0', '0/training/1'], '409 dataset_changed',
         'a renamed file');
-      RenameFile(ClassDir + 'x.png', ClassDir + '000003.png');
+      // The same count under valid names: only the expected name tells the swap.
+      RenameFile(ClassDir + 'x.png', ClassDir + '000009.png');
+      CheckAnswers(['0/training/1?file=000003.png'], '409 dataset_changed',
+        'another file at the position');
+      CheckAnswers(['0/training/1', '0/training/1?file=000009.png'], '200',
+        'the file at the position');
+      RenameFile(ClassDir + '000009.png', ClassDir + '000003.png');
       {$IFDEF UNIX}
       CheckLinked(FirstFile, 'picture');
       CheckLinked(ExcludeTrailingPathDelimiter(ClassDir), 'class folder');
@@ -23920,6 +24260,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         end;
       end;
 
+      procedure DeleteColourSettings(Settings: TJSONObject);
+      begin
+        Settings.Delete('grey');
+        Settings.Delete('colour_shift');
+      end;
+
+      function HasColourSettings(Settings: TJSONObject): boolean;
+      begin
+        Result := Settings.Get('grey', false) and
+          SameValue(Settings.Get('colour_shift', 0.0), 0.1, 1e-9);
+      end;
+
       function Continuing(const DatasetId, Fields: string): string;
       begin
         Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
@@ -23949,6 +24301,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       try
         OldFolder := ClassifiersDir + Catalogue.FindById(LateId).Sources[0].
           TrainedFolderName;
+        // LateId's record as one from before the grey and colour settings.
+        RecordName := OldFolder + PathDelim + csWebUIClassifierRecordFile;
+        Edited := TJSONObject(GetJSON(RecordText()));
+        try
+          DeleteColourSettings(Edited.Objects['settings']);
+          DeleteColourSettings(Edited.Arrays['stretches'].Objects[0].Objects[
+            'settings']);
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
         OldPrint := FolderFingerprint(OldFolder);
         OtherNamesId := SmallDataset('Other names', ['red', 'green']);
         ThreeId := SmallDataset('Three', ['red', 'blue', 'green']);
@@ -23983,7 +24346,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         // got InitialEpoch 1.
         JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
           Id + '", "name": "Colour more", "start_from": "' + LateId + '",' +
-          ' "epochs": 1, "batch_size": 4}');
+          ' "epochs": 1, "batch_size": 4, "grey": true, "colour_shift": 0.1}');
         Server.WaitJob(JobId, 'done', 60000);
         Outcome := JobResult();
         JobText := '';
@@ -24033,6 +24396,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ' old model''s files are byte-identical, and the new record holds the' +
           ' start, epoch 1 carried then epoch 2, both stretches and the' +
           ' network: ' + OldPrint + ' / ' + NewRecord.AsJSON);
+        try
+          IsRight := HasColourSettings(Outcome.Objects['settings']) and
+            HasColourSettings(TJSONObject(NewRecord).Objects['settings']) and
+            HasColourSettings(Stretches.Objects[1].Objects['settings']) and
+            (Stretches.Objects[0].Objects['settings'].Find('grey') = nil) and
+            (Stretches.Objects[0].Objects['settings'].Find('colour_shift') = nil);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight, 'classifiers: grey copies and the colour change are in' +
+          ' the result, the record and the new stretch; the stretch of an older' +
+          ' record stays without them: ' + NewRecord.AsJSON);
 
         FreeAndNil(Reply);
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
@@ -24257,6 +24632,312 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         RecordObject.Free;
         FreeAndNil(Reply);
       end;
+    end;
+
+    // Trains a 3-class dataset with the layers of a 2-class model: refusals, the
+    // copied weights, the record, continuing the result, a deleted source.
+    procedure ReuseChecks();
+    const
+      csReusedLayers = '[{"kind": "convolution", "filters": 4}, {"kind":' +
+        ' "normalisation", "method": "whole"}, {"kind": "convolution",' +
+        ' "filters": 4}, {"kind": "normalisation", "method": "per_channel"},' +
+        ' {"kind": "max_pool", "size": 4}, {"kind": "fully_connected",' +
+        ' "units": 8}]';
+    var
+      ThreeId, LargerId, SourceId, ReusedId, FasterId, MoreId, PlainId,
+        SourceFolder, SourcePrint, RecordName, SavedText, Refusals, Body,
+        WeightsText: string;
+      RecordObject: TJSONObject;
+      SourceNet, ReusedNet: TNNet;
+      IsRight: boolean;
+      LayerPos, ReuseJobId: integer;
+
+      // The id of the model a training on DatasetId kept; '' when it failed.
+      function TrainOn(const DatasetId, Fields: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '"' + Fields + '}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          Result := Outcome.Objects['classifier'].Get('id', '');
+      end;
+
+      function Reusing(const DatasetId, ReuseFields: string): string;
+      begin
+        Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '", "reuse_from": ' + ReuseFields + '}') + ',';
+      end;
+
+      // The status and error code of GET ?Query; the answer stays in Body.
+      function Asking(const Query: string): string;
+      begin
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '?' + Query, '');
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Body);
+        Result := IntToStr(Server.Code);
+        if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+          Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+        Result := Result + ',';
+      end;
+
+      procedure WriteLayers(const LayersJSON: string);
+      begin
+        RecordObject := TJSONObject(GetJSON(SavedText));
+        try
+          if LayersJSON = '' then RecordObject.Delete('network')
+          else RecordObject.Objects['network'].Arrays['layers'] :=
+            GetJSON(LayersJSON) as TJSONArray;
+          WriteTextFile(RecordName, RecordObject.FormatJSON());
+        finally
+          FreeAndNil(RecordObject);
+        end;
+      end;
+
+      function FolderOf(const ClassifierId: string): string;
+      begin
+        Result := ExcludeTrailingPathDelimiter(Catalogue.FindById(ClassifierId).
+          SnapshotDir(0));
+      end;
+
+      // The largest difference of a weight of layer LayerPos.
+      function WeightDifference(): double;
+      var
+        NeuronPos, WeightPos: integer;
+        Weights, SourceWeights: TNNetVolume;
+      begin
+        Result := 0;
+        for NeuronPos := 0 to SourceNet.Layers[LayerPos].Neurons.Count - 1 do
+        begin
+          Weights := ReusedNet.Layers[LayerPos].Neurons[NeuronPos].Weights;
+          SourceWeights := SourceNet.Layers[LayerPos].Neurons[NeuronPos].Weights;
+          for WeightPos := 0 to SourceWeights.Size - 1 do
+            Result := Max(Result, Abs(Weights.FData[WeightPos] -
+              SourceWeights.FData[WeightPos]));
+        end;
+      end;
+
+    begin
+      ThreeId := SmallDataset('Three others', ['cat', 'dog', 'owl']);
+      LargerId := SmallDataset('Larger', ['cat', 'dog', 'owl'], 40, 20);
+      SourceId := TrainOn(Id, ', "name": "Two colours", "epochs": 2,' +
+        ' "batch_size": 4, "layers": ' + csReusedLayers);
+      PlainId := TrainOn(Id, ', "epochs": 1, "batch_size": 4, "layers": []');
+      if (SourceId = '') or (PlainId = '') then
+      begin
+        Check(false, 'classifiers: no model to reuse the layers of');
+        exit;
+      end;
+      SourceFolder := FolderOf(SourceId);
+      // Both normalisation layers start at 1: other values must be copied.
+      SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+      try
+        SourceNet.Layers[2].Neurons[0].Weights.FData[1] := 5;
+        SourceNet.Layers[4].Neurons[1].Weights.Fill(1.5);
+        SourceNet.SaveToFile(SourceFolder + PathDelim + csWebUIClassifierModelFile);
+      finally
+        SourceNet.Free;
+      end;
+      RecordName := SourceFolder + PathDelim + csWebUIClassifierRecordFile;
+      RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+      SavedText := RecordObject.FormatJSON();
+      FreeAndNil(RecordObject);
+
+      Refusals := Reusing(ThreeId, '5') + Reusing(ThreeId, '"' + SourceId +
+        '", "layers": []') + Reusing(ThreeId, '"' + SourceId + '",' +
+        ' "start_from": "' + SourceId + '"') + Reusing(ThreeId, '"nope"') +
+        Reusing(ThreeId, '"fake-c"') + Reusing(ThreeId, '"' + PlainId + '"') +
+        Reusing(LargerId, '"' + SourceId + '"') +
+        Asking('reuse_from=nope') + Asking('reuse_from=' + SourceId +
+        '&start_from=' + SourceId) + Asking('reuse_from=' + SourceId +
+        '&dataset=' + LargerId);
+      Check(Refusals = '400 reuse_from_invalid,400 reuse_from_with_other_start,' +
+        '400 reuse_from_with_other_start,404 reuse_from_not_found,' +
+        '400 reuse_from_not_classifier,400 reuse_from_no_weights,' +
+        '400 input_size_mismatch,404 reuse_from_not_found,' +
+        '400 reuse_from_with_other_start,400 input_size_mismatch,',
+        'classifiers: refuse to reuse an id that is no text, a second starting' +
+        ' point, an unknown model, one not trained here, one without weights' +
+        ' before its class layer and one of another input size: ' + Refusals);
+      WriteLayers('');
+      Refusals := Reusing(ThreeId, '"' + SourceId + '"') + Asking('reuse_from=' +
+        SourceId);
+      IsRight := Pos('Two colours has no record of its network, so its layers' +
+        ' cannot be reused. Choose another model.', Body) > 0;
+      WriteLayers('[{"kind": "magic"}]');
+      Refusals := Refusals + Reusing(ThreeId, '"' + SourceId + '"');
+      WriteTextFile(RecordName, '{');
+      Refusals := Refusals + Reusing(ThreeId, '"' + SourceId + '"');
+      // A record whose layers are not those of the saved network.
+      WriteLayers('[{"kind": "convolution", "filters": 8}]');
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        ThreeId + '", "batch_size": 3, "reuse_from": "' + SourceId + '"}');
+      Server.WaitJob(JobId, 'failed', 30000);
+      Outcome := JobResult();
+      Check(IsRight and (Refusals = '409 reuse_from_no_network,' +
+        '409 reuse_from_no_network,409 reuse_from_unusable,' +
+        '409 reuse_from_unusable,') and (Outcome <> nil) and
+        (Pos('does not have the layers its record names', Outcome.Get('summary',
+        '')) > 0), 'classifiers: refuse to reuse a model without a record of its' +
+        ' network, with damaged layers or a damaged record, and layers unlike' +
+        ' the saved network: ' + Refusals + ' ' + Body);
+      WriteTextFile(RecordName, SavedText);
+      SourcePrint := FolderFingerprint(SourceFolder);
+
+      Refusals := Asking('dataset=' + ThreeId + '&reuse_from=' + SourceId);
+      Check((Refusals = '200,') and (Reply.Arrays['starting_points'].Count = 0) and
+        (Pos(SourceId, Reply.Arrays['reuse_points'].AsJSON) > 0) and
+        (Pos(PlainId, Reply.Arrays['reuse_points'].AsJSON) = 0) and
+        (Reply.Objects['reuse_from'].Get('id', '') = SourceId) and
+        (Reply.Objects['reuse_from'].Get('input_width', 0) = 64) and
+        (Reply.Objects['reuse_from'].Objects['network'].Get('layer_count', 0) = 6),
+        'classifiers: a dataset of other classes lists the models of its size' +
+        ' whose layers it can reuse: ' + Body);
+
+      ReusedId := TrainOn(ThreeId, ', "name": "Three animals", "epochs": 1,' +
+        ' "batch_size": 1, "learning_rate": 0.000001, "l2_decay": 0,' +
+        ' "reuse_from": "' + SourceId + '"');
+      if ReusedId = '' then
+      begin
+        Check(false, 'classifiers: the training that reuses layers kept no model');
+        exit;
+      end;
+      RecordObject := uwebuioutputs.ReadJSONFile(FolderOf(ReusedId) + PathDelim +
+        csWebUIClassifierRecordFile) as TJSONObject;
+      try
+        Body := '{ "id" : "' + SourceId + '", "name" : "Two colours" }';
+        Check((Outcome.Get('epoch_count', 0) = 1) and
+          (Outcome.Arrays['epochs'].Count = 1) and
+          (Outcome.Find('start_from') = nil) and
+          (Outcome.Objects['reused_from'].AsJSON = Body) and
+          (Outcome.Objects['network'].Get('kind', '') = 'own') and
+          (Outcome.Objects['network'].Arrays['layers'].Count = 6) and
+          (Pos('Trained 1 epoch.', Outcome.Get('summary', '')) = 1) and
+          (Pos('It reused the layers of "Two colours", which is unchanged.',
+          Outcome.Get('summary', '')) > 0) and
+          (RecordObject.Find('start_from') = nil) and
+          (RecordObject.Objects['reused_from'].AsJSON = Body) and
+          (RecordObject.Get('epochs_done', 0) = 1) and
+          (RecordObject.Arrays['stretches'].Count = 1) and
+          (RecordObject.Arrays['stretches'].Objects[0].Objects['reused_from'].
+          AsJSON = Body) and (Pos('Reused the layers of Two colours.',
+          Catalogue.FindById(ReusedId).Description) > 0), 'classifiers: a' +
+          ' training that reuses layers starts at epoch 1, and its result,' +
+          ' record, stretch and description name the source: ' +
+          Outcome.AsJSON + ' ' + RecordObject.AsJSON);
+      finally
+        FreeAndNil(RecordObject);
+      end;
+
+      ReusedNet := nil;
+      SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+      try
+        ReusedNet := LoadTrainedClassifier(FolderOf(ReusedId), CategoryNames);
+        IsRight := (Length(CategoryNames) = 3) and
+          (ReusedNet.Layers.Count = SourceNet.Layers.Count) and
+          (ReusedNet.GetLastLayer().Output.Size = 3);
+        WeightsText := '';
+        if IsRight then
+          for LayerPos := 0 to SourceNet.Layers.Count - 3 do
+          begin
+            WeightsText := WeightsText + Format(' %.3e', [WeightDifference()]);
+            // The whole-picture normalisation follows the pictures at a rate
+            // of its own.
+            if LayerPos = 2 then
+              IsRight := IsRight and (ReusedNet.Layers[2].Neurons[0].
+                Weights.FData[1] > 3)
+            else IsRight := IsRight and (WeightDifference() < 0.0001);
+          end;
+        Check(IsRight and (FolderFingerprint(SourceFolder) = SourcePrint),
+          'classifiers: one epoch at a very small learning rate leaves the copied' +
+          ' layers near the source, whose files are unchanged:' + WeightsText);
+      finally
+        ReusedNet.Free;
+        SourceNet.Free;
+      end;
+
+      MoreId := TrainOn(ThreeId, ', "epochs": 1, "batch_size": 3,' +
+        ' "start_from": "' + ReusedId + '"');
+      IsRight := MoreId <> '';
+      if IsRight then
+      begin
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '/' + MoreId, '');
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Body);
+        RecordObject := Reply.Objects['training'];
+        IsRight := (RecordObject.Get('epoch_count', 0) = 2) and
+          (RecordObject.Find('reused_from') = nil) and
+          (RecordObject.Objects['start_from'].Get('id', '') = ReusedId) and
+          (RecordObject.Arrays['stretches'].Count = 2) and
+          (RecordObject.Arrays['stretches'].Objects[0].Objects['reused_from'].
+          Get('id', '') = SourceId) and (RecordObject.Arrays['stretches'].
+          Objects[1].Find('reused_from') = nil);
+      end;
+      Check(IsRight, 'classifiers: a continued model that reused layers goes on' +
+        ' at epoch 2 and keeps the source in its first training: ' + Body);
+      FreeAndNil(Reply);
+
+      FasterId := TrainOn(ThreeId, ', "epochs": 1, "batch_size": 1,' +
+        ' "learning_rate": 0.01, "reuse_from": "' + SourceId + '"');
+      if FasterId <> '' then
+      begin
+        ReusedNet := nil;
+        SourceNet := LoadTrainedClassifier(SourceFolder, CategoryNames);
+        try
+          ReusedNet := LoadTrainedClassifier(FolderOf(FasterId), CategoryNames);
+          LayerPos := 1;
+          WeightsText := Format('%.3e', [WeightDifference()]);
+          Check(WeightDifference() > 0.0001, 'classifiers: the copied layers are' +
+            ' trained further: ' + WeightsText);
+        finally
+          ReusedNet.Free;
+          SourceNet.Free;
+        end;
+      end
+      else Check(false, 'classifiers: the training at a higher rate kept no model');
+
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Restarted.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+        Check((Restarted.FindById(ReusedId) <> nil) and
+          (Restarted.FindById(MoreId) <> nil), 'classifiers: a start lists the' +
+          ' model that reused layers and the one continued from it');
+      finally
+        FreeAndNil(Restarted);
+      end;
+
+      // The source goes while the training waits behind another one.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '", "epochs": 500, "batch_size": 4, "layers": []}');
+      ReuseJobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        ThreeId + '", "batch_size": 3, "reuse_from": "' + SourceId + '"}');
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      try
+        Feature.Handler := Server.Handler;
+        IsRight := Feature.RemoveAddedEntry(SourceId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        Server.WaitJob(ReuseJobId, 'failed', 60000);
+        Outcome := JobResult();
+        Check(IsRight and (Outcome <> nil) and (Pos('Two colours was deleted' +
+          ' before this training started, so its layers cannot be reused.',
+          Outcome.Get('summary', '')) = 1), 'classifiers: a training whose reused' +
+          ' model was deleted while it waited fails and says so: ' + ErrorText);
+        Feature.RemoveAddedEntry(PlainId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(ReusedId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(FasterId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        Feature.RemoveAddedEntry(MoreId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+      finally
+        FreeAndNil(Feature);
+      end;
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + ThreeId, '');
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + LargerId, '');
     end;
 
     // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
@@ -24501,7 +25182,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       csManyClasses = 30;
     var
       ManyId, ManyModelId, ExternalId, SwappedId, Refusals, ErrorMessage,
-        Problem, HeldOutFile: string;
+        Problem, HeldOutFile, WrongPictureFile: string;
+      WrongPicture: TJSONObject;
       Names: array of string;
       Many: TWebUIDataset;
       SmallPicture: TNNetVolume;
@@ -24541,8 +25223,51 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Checked: TWebUIDataset;
         Counts: array of array of integer;
         Fields, MixUp: TJSONArray;
+        // Per held-out picture: its position in its class, its answer and the
+        // probability of a wrong answer, -1 once listed or for a correct one.
+        Positions, Answers: array of integer;
+        WrongProbabilities: array of TNeuralFloat;
         Row, Column, Correct, RowSum, MixUpCount, Listed, LastCount,
           LastPlace: integer;
+
+        function WrongPicturesProblem(): string;
+        var
+          WrongPictures: TJSONArray;
+          Wrong: TJSONObject;
+          WrongPos, PicturePos, Expected, WrongCount: integer;
+        begin
+          Result := '';
+          WrongCount := 0;
+          for PicturePos := 0 to HeldOut.Count - 1 do
+            if WrongProbabilities[PicturePos] >= 0 then Inc(WrongCount);
+          WrongPictures := JobResult().Arrays['wrong_pictures'];
+          if (JobResult().Get('wrong_count', -1) <> WrongCount) or
+            (WrongPictures.Count <> Min(WrongCount, csWebUIMaxWrongPictures)) then
+            Exit('wrong_count');
+          for WrongPos := 0 to WrongPictures.Count - 1 do
+          begin
+            Wrong := WrongPictures.Objects[WrongPos];
+            // The first of the largest left.
+            Expected := 0;
+            for PicturePos := 1 to HeldOut.Count - 1 do
+              if WrongProbabilities[PicturePos] > WrongProbabilities[Expected] then
+                Expected := PicturePos;
+            if (Wrong.Get('class', -1) <> HeldOut.Integers[Expected]) or
+              (Wrong.Get('position', -1) <> Positions[Expected]) or
+              (Wrong.Get('answer', -1) <> Answers[Expected]) or
+              (Abs(Wrong.Get('probability', -1.0) -
+              WrongProbabilities[Expected]) > 0.0001) then
+              Exit('wrong_pictures ' + IntToStr(WrongPos));
+            if Wrong.Get('file', '') <> ExtractFileName(HeldOut[Expected]) then
+              Exit('wrong file');
+            if (Checked.SourceKind <> csWebUIDatasetSourceServer) and
+              (Store.StoredPictureFile(DatasetId, Wrong.Get('class', -1),
+              wdpHeldOut, Wrong.Get('position', -1)) <> HeldOut[Expected]) then
+              Exit('wrong position');
+            WrongProbabilities[Expected] := -1;
+          end;
+        end;
+
       begin
         Result := '';
         Fields := nil;
@@ -24558,6 +25283,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           SnapshotDir(0), Default(TWebUIOpenCLChoice));
         try
           Store.ListPictures(Checked, Training, HeldOut);
+          SetLength(Positions, HeldOut.Count);
+          SetLength(Answers, HeldOut.Count);
+          SetLength(WrongProbabilities, HeldOut.Count);
           for Row := 0 to HeldOut.Count - 1 do
           begin
             ReadDatasetPictureFile(HeldOut[Row], Source);
@@ -24566,8 +25294,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             for Correct := 1 to High(Counts) do
               if Probabilities.FData[Correct] > Probabilities.FData[Column] then
                 Column := Correct;
+            Positions[Row] := SumInt(Counts[HeldOut.Integers[Row]]);
+            Answers[Row] := Column;
+            WrongProbabilities[Row] := -1;
+            if Column <> HeldOut.Integers[Row] then
+              WrongProbabilities[Row] := Probabilities.FData[Column];
             Inc(Counts[HeldOut.Integers[Row], Column]);
           end;
+          Result := WrongPicturesProblem();
+          if Result <> '' then exit;
           if (HeldOut.Count < Length(Counts)) or
             (JobResult().Get('picture_count', -1) <> HeldOut.Count) then
             Result := 'picture_count';
@@ -24668,6 +25403,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             SmallPicture.Fill(NamePos * 8);
             SmallPicture[CopyPos, 0, 0] := 255;
             Store.AddPicture(ManyId, NamePos, wdpTraining, SmallPicture);
+            SmallPicture[CopyPos, 1, 0] := 255;
+            Store.AddPicture(ManyId, NamePos, wdpHeldOut, SmallPicture);
           end;
           for CopyPos := 1 to 2 do
             SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
@@ -24684,6 +25421,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
           ' give the counts and at most 20 mix-ups, no confusion table: ' +
           Problem + ' ' + Server.JobObject.AsJSON);
+        WrongPicture := JobResult().Arrays['wrong_pictures'].Objects[0];
+        WrongPictureFile := Store.StoredPictureFile(ManyId, WrongPicture.Get(
+          'class', -1), wdpHeldOut, WrongPicture.Get('position', -1));
+        Problem := Server.Call('GET', Format('%s/%s/pictures/%d/held-out/%d' +
+          '?file=%s', [csWebUIDatasetsPath, ManyId, WrongPicture.Get('class', -1),
+          WrongPicture.Get('position', -1), WrongPicture.Get('file', '')]), '');
+        Check((JobResult().Arrays['wrong_pictures'].Count =
+          csWebUIMaxWrongPictures) and (JobResult().Get('wrong_count', 0) >
+          csWebUIMaxWrongPictures) and (Server.Code = 200) and
+          (Problem = ReadFileBytes(WrongPictureFile)), 'classifier check: the' +
+          ' result lists at most 60 of the wrong pictures, and the picture' +
+          ' address of the first gives its file');
         ExternalId := RegisterFolder('Many outside', TempRoot + '/many');
         Problem := RunProblem(ManyModelId, ExternalId);
         Check((ExternalId <> '') and (Problem = ''), 'classifier check: a server' +
@@ -24747,7 +25496,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
         Server.WaitJob(JobId, 'cancelled', 10000);
         Check((Server.JobObject.Get('state', '') = 'cancelled') and
-          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          (JobResult().Find('picture_count') = nil) and
+          (JobResult().Find('wrong_count') = nil) and
+          (JobResult().Find('wrong_pictures') = nil) and not IsInUse(ManyId),
           'classifier check: Stop while running keeps no counts and releases the' +
           ' dataset: ' + Server.JobObject.AsJSON);
         Server.Handler.Options.TestStepDelayMs := 0;
@@ -25165,7 +25916,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Reply.Objects['defaults'].Get('optimizer', '') = 'adam') and
         (Reply.Objects['defaults'].Get('epochs', 0) = 50) and
         (Reply.Objects['defaults'].Get('batch_size', 0) = 64) and
-        (Reply.Find('optimizers') is TJSONArray) and
+        not Reply.Objects['defaults'].Get('grey', true) and
+        (Reply.Objects['defaults'].Get('colour_shift', -1.0) = 0) and
+        SameValue(Reply.Objects['limits'].Get('colour_shift_max', 0.0), 0.3,
+        1e-9) and (Reply.Find('optimizers') is TJSONArray) and
         (Reply.Arrays['optimizers'].Count = 4) and
         SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
         0.0), 0.0001, 1e-9) and
@@ -25191,15 +25945,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Train(', "batch_size": 2000') + ',' +
         Train(', "learning_rate_decay": 0.5') + ',' + Train(', "l2_decay": -1') +
         ',' + Train(', "momentum": 1') + ',' + Train(', "flip": "yes"') + ',' +
+        Train(', "grey": "yes"') + ',' + Train(', "colour_shift": 0.31') + ',' +
         Train(', "batch_size": 100');
       Check(Answer = '400 unknown_field,400 dataset_missing,404' +
         ' dataset_not_found,409 dataset_not_ready,400 name_invalid,400' +
         ' optimizer_invalid,400 epochs_out_of_range,400 epochs_out_of_range,400' +
         ' learning_rate_out_of_range,400 batch_size_out_of_range,400' +
         ' learning_rate_decay_out_of_range,400 l2_decay_out_of_range,400' +
-        ' momentum_out_of_range,400 flip_invalid,400 batch_size_too_large',
+        ' momentum_out_of_range,400 flip_invalid,400 grey_invalid,400' +
+        ' colour_shift_out_of_range,400 batch_size_too_large',
         'classifiers: training refusals (unknown field, no dataset, unknown and' +
-        ' unfinished dataset, name, optimizer, each number, flip, a batch' +
+        ' unfinished dataset, name, optimizer, each number, flip, grey, a batch' +
         ' larger than the training pictures): ' + Answer);
       Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
         '{"dataset": "' + Id + '", "epochs": 0}'));
@@ -25259,6 +26015,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('added.trained-', EntryId) = 1) and
         (Outcome.Get('name', '') = 'Colour check') and
         not Outcome.Get('stopped', true) and (Outcome.Get('threads', 0) >= 1) and
+        not Outcome.Objects['settings'].Get('grey', true) and
+        (Outcome.Objects['settings'].Get('colour_shift', -1.0) = 0) and
         SameValue(Outcome.Objects['settings'].Get('learning_rate', 0.0), 0.00004,
         1e-12) and SameValue(Epochs.Objects[0].Get('learning_rate', 0.0),
         0.00004, 1e-12) and (Pos(Format('on %d of %d pictures',
@@ -25364,6 +26122,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
+      ReuseChecks();
       if LateId <> '' then
       begin
         Feature := TWebUICheckpointFeature.Create(Catalogue);
@@ -27180,6 +27939,8 @@ begin
     if IsAsked('detect') then FacesToCoverChecks();
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
+    if IsAsked('translate') then SentenceSplitChecks();
+    if (ClientDir <> '') and IsAsked('translate') then TranslateChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);

@@ -19,6 +19,7 @@
   var TICK_STEPS = [1, 2, 5, 10, 20, 25, 50, 100];
   var OPTIMIZER_AFRESH_TEXT = 'The optimizer starts afresh on the saved weights. The first new epoch may lose' +
     ' a little accuracy before it gains again.';
+  var REUSE_TEXT = 'All layers are trained further. The class layer starts from new weights.';
   // The number boxes: key of the request, defaults and limits (<key>_min, <key>_max).
   var FIELDS = [
     { key: 'learning_rate', inputId: 'classifiers-train-learning-rate', isInteger: false, isMore: false },
@@ -26,11 +27,12 @@
     { key: 'batch_size', inputId: 'classifiers-train-batch-size', isInteger: true, isMore: false },
     { key: 'learning_rate_decay', inputId: 'classifiers-train-learning-rate-decay', isInteger: false, isMore: true },
     { key: 'l2_decay', inputId: 'classifiers-train-l2-decay', isInteger: false, isMore: true },
-    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true }
+    { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true },
+    { key: 'colour_shift', inputId: 'classifiers-train-colour-shift', isInteger: false, isMore: true }
   ];
   var NOT_RECORDED = 'not recorded';
   // The settings of Compare runs and Training details; type (default number) and isNullable say
-  // which recorded values can be shown.
+  // which recorded values can be shown; missing: what a record from before the setting trained with.
   var SETTINGS = [
     { key: 'optimizer', label: 'Optimizer', type: 'string', textOf: function (id) {
       return (optimizerOf(id) || { name: id }).name;
@@ -47,7 +49,11 @@
     { key: 'batch_size', label: 'Batch size' },
     { key: 'flip', label: 'Flip', type: 'boolean', textOf: function (value) {
       return value ? 'on' : 'off';
-    } }
+    } },
+    { key: 'grey', label: 'Grey copies', type: 'boolean', missing: true, textOf: function (value) {
+      return value ? 'on' : 'off';
+    } },
+    { key: 'colour_shift', label: 'Random colour change', missing: 0 }
   ];
 
   var isStarted = false;
@@ -194,10 +200,11 @@
     webui.setTextIfChanged(byId('classifiers-train-error-text'), text || '');
   }
 
-  // settings: {optimizer, flip, <key>: number or null}; name: the model name box.
+  // settings: {optimizer, flip, grey, <key>: number or null}; name: the model name box.
   function writeForm(settings, name) {
     byId('classifiers-train-optimizer').value = settings.optimizer;
     byId('classifiers-train-flip').checked = settings.flip;
+    byId('classifiers-train-grey').checked = settings.grey;
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       byId(fieldInfo.inputId).value = value === null || value === undefined ? '' : String(value);
@@ -205,13 +212,18 @@
     byId('classifiers-train-name').value = name;
     byId('classifiers-train-more').open = FIELDS.some(function (fieldInfo) {
       return fieldInfo.isMore && byId(fieldInfo.inputId).value !== '';
-    }) || settings.flip !== info.defaults.flip;
+    }) || settings.flip !== info.defaults.flip || settings.grey !== info.defaults.grey;
     clearRefused();
     showStartError('');
   }
 
+  // Every number box empty.
+  function defaultSettings() {
+    return { optimizer: info.defaults.optimizer, flip: info.defaults.flip, grey: info.defaults.grey };
+  }
+
   function writeDefaults() {
-    writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, byId('classifiers-train-name').value);
+    writeForm(defaultSettings(), byId('classifiers-train-name').value);
     byId('classifiers-train-more').open = false;
   }
 
@@ -228,7 +240,7 @@
       if (!reply.start_from.more_epochs_max) {
         return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
       }
-      var answer = { point: reply.start_from, datasets: reply.datasets || [], startingPoints: reply.starting_points,
+      var answer = { point: reply.start_from, datasets: reply.datasets || [],
         resizeDataset: reply.resize_dataset };
       if (!answer.datasets.length) {
         var size = designer.inputText(answer.point);
@@ -243,74 +255,127 @@
     });
   }
 
+  // The form that reuses a model's layers: the server says whether they can be reused.
+  function loadReused(modelId) {
+    return webui.api.get('/api/classifier-training?reuse_from=' + encodeURIComponent(modelId)).then(function (reply) {
+      return reply.reuse_from && reply.reuse_from.id === modelId ? { point: reply.reuse_from }
+        : { error: 'The program could not verify the selected model.' };
+    }, function (error) {
+      return { error: parts().failureText(error) };
+    });
+  }
+
   function trainMore(modelId) {
     window.location.hash = '#classifiers/continue/' + encodeURIComponent(modelId);
   }
 
-  function renderStartChoice() {
-    var modelRadio = byId('classifiers-train-start-model');
-    var continuing = modelRadio.checked;
+  // The starting point cards that take a trained model: the list of the server's answer each offers.
+  function modelCards() {
+    return [
+      { radio: byId('classifiers-train-start-model'), isReuse: false, listName: 'starting_points',
+        help: 'These models match the dataset\'s width, height and class names in the same order.',
+        emptyText: 'No trained model can continue on this dataset. Models need ' +
+          parts().datasetResolutionText(dataset) + ' pictures and the same class names in the same order.' },
+      { radio: byId('classifiers-train-start-reuse'), isReuse: true, listName: 'reuse_points',
+        help: 'These models match the dataset\'s width and height. Their classes can be different.',
+        emptyText: 'No trained model has layers to reuse on this dataset. Models need ' +
+          parts().datasetResolutionText(dataset) + ' pictures.' }
+    ];
+  }
+
+  function chosenCard() {
+    return modelCards().filter(function (card) {
+      return card.radio.checked;
+    })[0] || null;
+  }
+
+  // The models of the chosen card, once the server's answer is there; modelId is selected if listed.
+  function fillStartModels(modelId) {
+    var card = chosenCard();
     var select = byId('classifiers-train-start-select');
-    byId('classifiers-train-start-details').hidden = !continuing || modelRadio.disabled;
-    markStepTwo(continuing);
+    select.textContent = '';
+    if (!card) {
+      return;
+    }
+    webui.setTextIfChanged(byId('classifiers-train-start-help'), card.help);
+    (view.startLists ? view.startLists[card.listName] : []).forEach(function (point) {
+      var option = document.createElement('option');
+      option.value = point.id;
+      option.textContent = point.name + ' (' + designer.inputText(point) + ' · ' +
+        parts().count(point.epochs_done, 'epoch') + ')';
+      select.appendChild(option);
+    });
+    if (modelId) {
+      select.value = modelId;
+    }
+  }
+
+  function renderStartChoice() {
+    var card = chosenCard();
+    var select = byId('classifiers-train-start-select');
+    byId('classifiers-train-start-details').hidden = !card || card.radio.disabled;
+    markStepTwo(Boolean(card));
     var next = byId('classifiers-start-next');
-    webui.setTextIfChanged(next, continuing ? 'Next: train' : 'Next: network');
-    var mismatch = continuing && !select.value && view.resizeModel &&
+    webui.setTextIfChanged(next, card ? 'Next: train' : 'Next: network');
+    var mismatch = card && !select.value && view.resizeModel &&
       designer.mismatchReason(dataset, view.resizeModel);
     designer.setTransformLink(byId('classifiers-start-transform'), mismatch && dataset, view.resizeModel);
-    var problem = mismatch || modelRadio.disabled ||
+    var problem = mismatch || card && card.radio.disabled ||
       'The selected model is unavailable. Choose another model or start from scratch.';
-    webui.setDisabledReason(next, 'model', continuing && !select.value ? problem : '');
+    webui.setDisabledReason(next, 'model', card && !select.value ? problem : '');
   }
 
   function prepareStart(current) {
-    var modelRadio = byId('classifiers-train-start-model');
-    var select = byId('classifiers-train-start-select');
+    modelCards().forEach(function (card) {
+      card.radio.checked = Boolean(current.modelId) && card.isReuse === Boolean(current.isReuse);
+      webui.setDisabledReason(card.radio, 'models', 'Reading the trained models…');
+    });
     byId('classifiers-train-start-nothing').checked = !current.modelId;
-    modelRadio.checked = Boolean(current.modelId);
-    select.textContent = '';
-    webui.setDisabledReason(modelRadio, 'models', 'Reading the trained models…');
+    current.startLists = null;
+    fillStartModels('');
     setState('chosen');
     renderStartChoice();
-    var request = current.startingPoints ? Promise.resolve({ starting_points: current.startingPoints })
-      : webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id));
-    request.then(function (reply) {
+    webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id)).then(function (reply) {
       if (view !== current) {
         return;
       }
-      (reply.starting_points || []).forEach(function (point) {
-        if (point.more_epochs_max > 0) {
-          var option = document.createElement('option');
-          option.value = point.id;
-          option.textContent = point.name + ' (' + designer.inputText(point) + ' · ' +
-            parts().count(point.epochs_done, 'epoch') + ')';
-          select.appendChild(option);
-        }
+      current.startLists = {
+        starting_points: (reply.starting_points || []).filter(function (point) {
+          return point.more_epochs_max > 0;
+        }),
+        reuse_points: reply.reuse_points || []
+      };
+      modelCards().forEach(function (card) {
+        webui.setDisabledReason(card.radio, 'models', current.startLists[card.listName].length ? '' : card.emptyText);
       });
-      if (current.modelId) {
-        select.value = current.modelId;
-      }
-      webui.setDisabledReason(modelRadio, 'models', select.options.length ? ''
-        : 'No trained model can continue on this dataset. Models need ' + parts().datasetResolutionText(dataset) +
-          ' pictures and the same class names in the same order.');
+      fillStartModels(current.modelId);
       renderStartChoice();
     }, function (error) {
       if (view === current) {
-        webui.setDisabledReason(modelRadio, 'models', 'Could not read the trained models. ' + parts().failureText(error));
+        var text = 'Could not read the trained models. ' + parts().failureText(error);
+        modelCards().forEach(function (card) {
+          webui.setDisabledReason(card.radio, 'models', text);
+        });
       }
     });
   }
 
-  function onStartChange() {
+  function onStartChange(event) {
+    var card = chosenCard();
     view.resizeModel = null;
-    view.modelId = byId('classifiers-train-start-model').checked ? byId('classifiers-train-start-select').value : '';
-    window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId));
+    if (event.target.name === 'classifiers-train-start') {
+      fillStartModels('');
+    }
+    view.modelId = card ? byId('classifiers-train-start-select').value : '';
+    view.isReuse = Boolean(card && card.isReuse);
+    window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId, view.isReuse));
     renderStartChoice();
   }
 
   function nextFromStart() {
     if (view && view.mode === 'start' && !byId('classifiers-start-next').disabled) {
-      designer.goTo(view.modelId ? parts().trainHash(dataset.id, view.modelId) : parts().networkHash(dataset.id));
+      designer.goTo(view.modelId ? parts().trainHash(dataset.id, view.modelId, view.isReuse)
+        : parts().networkHash(dataset.id));
     }
   }
 
@@ -330,15 +395,25 @@
 
   function renderStart() {
     var point = view.point;
-    var summary = point ? 'Continue ' + parts().quoted(point.name) + ' from epoch ' + point.start_epoch +
-      (point.network ? ' using ' + designer.networkWords(point.network) : '') + ' at ' + designer.inputText(point) +
-      '. Training saves a new model and leaves the original unchanged.'
-      : 'Start from scratch with ' + designer.networkWords(view.network) + ' at ' + designer.inputText(view.network) + '.';
+    var reused = view.reused;
+    var summary;
+    if (reused) {
+      summary = 'Reuse the layers of ' + parts().quoted(reused.name) + ' (' + designer.networkWords(reused.network) +
+        ' at ' + designer.inputText(reused) + '). Training saves a new model and leaves the original unchanged.';
+    } else if (point) {
+      summary = 'Continue ' + parts().quoted(point.name) + ' from epoch ' + point.start_epoch +
+        (point.network ? ' using ' + designer.networkWords(point.network) : '') + ' at ' + designer.inputText(point) +
+        '. Training saves a new model and leaves the original unchanged.';
+    } else {
+      summary = 'Start from scratch with ' + designer.networkWords(view.network) + ' at ' +
+        designer.inputText(view.network) + '.';
+    }
     webui.setTextIfChanged(byId('classifiers-train-network'), summary);
-    byId('classifiers-train-start-link').href = parts().startHash(dataset.id, view.modelId);
-    byId('classifiers-train-network-link').hidden = Boolean(point);
-    byId('classifiers-train-start-optimizer').hidden = !point;
-    webui.setTextIfChanged(byId('classifiers-train-start-optimizer'), point ? OPTIMIZER_AFRESH_TEXT : '');
+    byId('classifiers-train-start-link').href = parts().startHash(dataset.id, view.modelId, Boolean(reused));
+    var note = reused ? REUSE_TEXT : point ? OPTIMIZER_AFRESH_TEXT : '';
+    byId('classifiers-train-network-link').hidden = Boolean(point || reused);
+    byId('classifiers-train-start-note').hidden = !note;
+    webui.setTextIfChanged(byId('classifiers-train-start-note'), note);
     renderStartDatasets(view.datasets || []);
     webui.setTextIfChanged(byId('classifiers-train-epochs-label'), point ? 'More epochs' : 'Epochs');
     webui.setTextIfChanged(byId('classifiers-train-epochs-so-far'), point ? point.start_epoch.toLocaleString('en-US') +
@@ -361,14 +436,14 @@
   }
 
   // Step 2 is not needed while a trained model is the starting point: its network is the model's.
-  function markStepTwo(isContinuing) {
+  function markStepTwo(isSkipped) {
     var item = byId('classifiers-step-network');
-    if (isContinuing) {
+    if (isSkipped) {
       item.setAttribute('data-skipped', '');
     } else {
       item.removeAttribute('data-skipped');
     }
-    webui.setTextIfChanged(byId('classifiers-step-network-note'), isContinuing ? '(use the model’s network)' : '');
+    webui.setTextIfChanged(byId('classifiers-step-network-note'), isSkipped ? '(use the model’s network)' : '');
   }
 
   // The reason Start waits, '' when the form can go.
@@ -413,10 +488,12 @@
 
   function requestBody() {
     var body = view.point ? { dataset: dataset.id, start_from: view.point.id } :
+      view.reused ? { dataset: dataset.id, reuse_from: view.reused.id } :
       designer.networkRequest(dataset.id, view.network);
     body.name = webui.checkpointParts.trimAddedName(byId('classifiers-train-name').value);
     body.optimizer = byId('classifiers-train-optimizer').value;
     body.flip = byId('classifiers-train-flip').checked;
+    body.grey = byId('classifiers-train-grey').checked;
     FIELDS.forEach(function (fieldInfo) {
       var box = byId(fieldInfo.inputId);
       var number = webui.readNumberBox(box, fieldInfo.isInteger);
@@ -466,10 +543,10 @@
         return;
       }
       if (['dataset_unavailable', 'dataset_resolution_mixed', 'input_size_mismatch'].indexOf(error.code) >= 0) {
-        showUnavailable(parts().failureText(error), dataset, current.point || current.network);
+        showUnavailable(parts().failureText(error), dataset, current.point || current.reused || current.network);
         return;
       }
-      if ((error.code || '').indexOf('start_from') === 0 || error.code === 'categories_differ' ||
+      if (/^(start|reuse)_from/.test(error.code || '') || error.code === 'categories_differ' ||
           error.code === 'dataset_not_found' || error.code === 'dataset_not_ready') {
         showUnavailable(parts().failureText(error));
         return;
@@ -507,6 +584,9 @@
     if (start) {
       items.push('continued from ' + parts().quoted(start.name) + ' after its epoch ' + start.epochs);
     }
+    if (result.reused_from) {
+      items.push('reuses the layers of ' + parts().quoted(result.reused_from.name));
+    }
     if (result.network) {
       items.push(designer.networkWords(result.network));
     }
@@ -519,6 +599,12 @@
         exactNumberText(settings.learning_rate));
       items.push(parts().count(settings.epochs, start ? 'more epoch' : 'epoch') + ', batch ' + settings.batch_size);
       items.push('flip ' + (settings.flip ? 'on' : 'off'));
+      if (settingValue('grey', settings)) {
+        items.push('grey copies on');
+      }
+      if (settingValue('colour_shift', settings)) {
+        items.push('random colour change ' + exactNumberText(settings.colour_shift));
+      }
     } else if (result.epoch_count) {
       // epoch_count includes the starting model's epochs.
       items.push(parts().count(result.epoch_count, 'epoch') + (start ? ' in total' : ''));
@@ -531,9 +617,16 @@
     return ['Model ' + parts().quoted(name)].concat(settingsItems(job, true)).join(' · ');
   }
 
+  // The recorded value, or the one a record from before the setting trained with.
+  function settingValue(key, settings) {
+    return key in settings ? settings[key] : SETTINGS.filter(function (setting) {
+      return setting.key === key;
+    })[0].missing;
+  }
+
   // A setting of a training's result as words; result.settings can come from an old or damaged record.
   function settingText(setting, result) {
-    var value = (result.settings || {})[setting.key];
+    var value = result.settings ? settingValue(setting.key, result.settings) : undefined;
     if (typeof value !== (setting.type || 'number') && !(setting.isNullable && value === null)) {
       return NOT_RECORDED;
     }
@@ -546,7 +639,8 @@
 
   function startText(result) {
     var start = result.start_from;
-    return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs : 'from scratch';
+    return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs
+      : result.reused_from ? 'the layers of ' + parts().quoted(result.reused_from.name) : 'from scratch';
   }
 
   function heldOutText(result) {
@@ -950,10 +1044,10 @@
     });
   }
 
-  // The box texts, optimizer, flip and name as the form holds them.
+  // The box texts, optimizer, flip, grey copies and name as the form holds them.
   function formSnapshot() {
     var snapshot = { optimizer: byId('classifiers-train-optimizer').value, flip: byId('classifiers-train-flip').checked,
-      name: byId('classifiers-train-name').value };
+      grey: byId('classifiers-train-grey').checked, name: byId('classifiers-train-name').value };
     FIELDS.forEach(function (fieldInfo) {
       snapshot[fieldInfo.key] = byId(fieldInfo.inputId).value;
     });
@@ -968,7 +1062,8 @@
       return sent;
     }
     var optimizer = optimizerOf(settings.optimizer);
-    var snapshot = { optimizer: settings.optimizer, flip: settings.flip, name: job.result.name || '' };
+    var snapshot = { optimizer: settings.optimizer, flip: settings.flip,
+      grey: settingValue('grey', settings), name: job.result.name || '' };
     FIELDS.forEach(function (fieldInfo) {
       var value = settings[fieldInfo.key];
       var defaultValue = fieldInfo.key === 'learning_rate' && optimizer ? optimizer.learning_rate
@@ -1069,7 +1164,7 @@
 
   function prepareForm() {
     if (formDatasetId !== dataset.id) {
-      writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, dataset.name);
+      writeForm(defaultSettings(), dataset.name);
       formDatasetId = dataset.id;
     }
     if (view.mode === 'fresh') {
@@ -1105,17 +1200,31 @@
   function open(current) {
     ensureStarted();
     view = current;
-    markStepTwo(current.mode === 'continue');
+    markStepTwo(current.mode === 'continue' || current.mode === 'reuse');
     webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
     designer.setTransformLink(byId('classifiers-train-unavailable-transform'));
     validate();
-    if (!current.modelId) {
+    if (!current.modelId || current.mode === 'start' && current.isReuse) {
       openDataset(current);
       return;
     }
     release();
     setState('loading');
     webui.setTextIfChanged(byId('classifiers-train-status'), 'Checking the trained model and its datasets…');
+    if (current.mode === 'reuse') {
+      loadReused(current.modelId).then(function (answer) {
+        if (view !== current) {
+          return;
+        }
+        if (answer.error) {
+          showUnavailable(answer.error);
+          return;
+        }
+        current.reused = answer.point;
+        openDataset(current);
+      });
+      return;
+    }
     loadContinuation(current.modelId, current.datasetId).then(function (answer) {
       if (view !== current) {
         return;
@@ -1124,7 +1233,6 @@
         current.resizeModel = answer.point;
       }
       if (current.mode === 'start') {
-        current.startingPoints = answer.startingPoints;
         openDataset(current);
         return;
       }
@@ -1189,13 +1297,15 @@
       } else if (dataset.id !== datasetId) {
         showUnavailable('The program could not verify the selected dataset.');
       } else if (!parts().canTrainDataset(dataset)) {
-        if (current.modelId && !current.resizeModel) {
+        if (current.modelId && !current.isReuse && !current.reused && !current.resizeModel) {
           showUnavailable(dataset.resolution && dataset.resolution.kind === 'mixed'
             ? 'This model needs one picture size and the same class names in the same order.'
             : parts().datasetTrainingReason(dataset));
         } else {
-          showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.resizeModel);
+          showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.resizeModel || current.reused);
         }
+      } else if (current.reused && designer.mismatchReason(dataset, current.reused)) {
+        showUnavailable(designer.mismatchReason(dataset, current.reused), dataset, current.reused);
       } else if (current.point && designer.mismatchReason(dataset, current.point)) {
         showUnavailable(designer.mismatchReason(dataset, current.point) +
           ' A continued model also needs the same class names in the same order.', current.resizeModel && dataset,
@@ -1416,13 +1526,13 @@
       row('Starting point', function (run) {
         return startText(run.result);
       }, function (run) {
-        return run.result.start_from || null;
+        return run.result.start_from || run.result.reused_from || null;
       })
     ].concat(SETTINGS.map(function (setting) {
       return row(setting.label, function (run) {
         return settingText(setting, run.result);
       }, function (run) {
-        return run.result.settings[setting.key];
+        return settingValue(setting.key, run.result.settings);
       });
     }), [
       row('Status', function (run) {

@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe` and `classify` (whose
+`music`, `image`, `upscale`, `transcribe`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translate`, `describe` and `classify` (whose
 entries come only from training, so its folder can hold no valid entry);
 another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
@@ -69,12 +69,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase and describe
+exactly one `recommended` entry, and so do upscale, transcribe, cutout, colorize, blur, detect, erase, translate and describe
 when they have entries (the error lists the files of the ones marked; upscale,
-transcribe, cutout, colorize, blur, detect, erase and describe are the optional tasks: without entries their feature refuses with
+transcribe, cutout, colorize, blur, detect, erase, translate and describe are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, describe; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout, colorize, blur, detect, erase, translate, describe; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -83,7 +83,7 @@ with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
 replies). It must hold one recommended entry per task (upscale, transcribe,
-cutout, colorize, blur, detect, erase and describe: none, or one when they have entries). A version 1 file
+cutout, colorize, blur, detect, erase, translate and describe: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -100,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | erase | describe | classify
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | colorize | blur | detect | erase | translate | describe | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -225,6 +225,7 @@ the program at start with a sentence that names the allowed ones:
 | `detect` | `owlvit` | `server/uwebuidetect.pas` (`TWebUIOwlViTDetector`); one source with `model.safetensors`, `config.json`, `vocab.json`, `merges.txt` and `preprocessor_config.json` of an OWL-ViT repository (`google/owlvit-base-patch32`; not OWLv2), read by `BuildOwlViTFromSafeTensorsWithConfig`. The request names what to find (`takes_words`) |
 | `detect` | `retinaface` | `server/uwebuidetect.pas` (`TWebUIRetinaFaceDetector`); one source with the one file `detection_mobilenet0.25_Final.pth` of facexlib, read by `BuildRetinaFaceFromSafeTensors`. It finds faces, and takes videos too (`takes_video`) |
 | `erase` | `lama` | `server/uwebuierase.pas` (`TWebUILaMaEraser`); one source with the one file `big-lama.safetensors` of `anyisalin/big-lama`, read by `BuildLaMaFromSafeTensors` |
+| `translate` | `marian` | `server/uwebuitranslate.pas` (`TWebUITranslator`); one source with `config.json`, `pytorch_model.bin`, `source.spm` and `vocab.json` of an OPUS-MT repository (`Helsinki-NLP/opus-mt-*`), read by `TNeuralMarianTokenizer` and `BuildMarianFromSafeTensors`. `defaults` must name `source_language` and `target_language` (`en`, `de`) |
 | `describe` | `blip` | `server/uwebuidescribe.pas` (`TWebUIBlipCaptioner`); one source with `config.json`, `preprocessor_config.json`, `pytorch_model.bin` and `tokenizer.json` of a BLIP captioning repository (`Salesforce/blip-image-captioning-base`), read by `BuildBlipForCaptioningFromSafeTensorsWithConfig` |
 | `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
@@ -262,7 +263,7 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none, except `rvm-mobilenetv3`, `birefnet-lite`, `big-lama` and `blip-image-captioning-base` below.
+Apache 2.0 and have none, except `rvm-mobilenetv3`, `birefnet-lite`, `big-lama`, `blip-image-captioning-base` and `opus-mt-en-de` below.
 `facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
 licence on its Hub page.
 
@@ -318,8 +319,22 @@ entry pins the commit `82a37760796d32b1411fe092ab5d4e227313294b`; its `pytorch_m
 has 989,820,849 bytes and the SHA-256
 `d6638651a5526cc2ede56f2b5104d6851b0755816d220e5e046870430180c767`.
 
+The `opus-mt-*` entries (Translate) come from `Helsinki-NLP/opus-mt-*`. The page of
+`opus-mt-en-de` states CC BY 4.0, so its `licence` sentence names the authors; the pages of
+the others state Apache 2.0. The pinned commits are in the catalogue file. The SHA-256 of
+each `pytorch_model.bin`:
+
+| Entry | SHA-256 |
+| --- | --- |
+| `opus-mt-en-de` | `da068344b1b0c20e6d4a8f77f48e06646b90d679029006b18579e68977206bdd` |
+| `opus-mt-de-en` | `e743c3070f61f477cb62fe95ef2c9be2e77f3e488cb6b8030ff8a19e8295c87d` |
+| `opus-mt-en-fr` | `cc1de10b49342ad2f33e06bc4474ddd6eaca278474903c4a8636ce15680d64de` |
+| `opus-mt-fr-en` | `599b819e3488f0fb888fef09511370ce4c0388b6f0f6beeb49a1f4b19043bebc` |
+| `opus-mt-en-es` | `befce0f620e8e63f83bbb7f0818eb51d541cba28057a7cc14b00466d85c4994c` |
+| `opus-mt-es-en` | `586a4e69e0804459ac7c176a5dc76852652100d9af1ee0db796de719899a5deb` |
+
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
-entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet and RetinaFace; BSD 3-Clause for BLIP), `non-commercial` (Qwen Research, CC BY-NC
+entry without a `licence` sentence; GPL-3.0 for RVM; MIT for BiRefNet and RetinaFace; BSD 3-Clause for BLIP; CC BY 4.0 for OPUS-MT English to German), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
 rules are neither; Big LaMa, whose copy states none). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
@@ -381,6 +396,7 @@ for memory. Where the two image numbers come from:
 | `owlvit-base-patch32` | 1300000000 | The server's peak RSS (VmHWM) while it finds objects in photos of up to 2048 × 2048, the load included: 1,214,880 KiB, 1.24 GB (AVX2, CPU). Every picture is resized to the model's 768 × 768 input |
 | `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 | `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
+| `opus-mt-*` | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, describe, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -980,6 +980,17 @@ so a photo of 2048 × 2048 pixels adds only about 0.2 GB; the kept net holds abo
 The selftest compares the filled pixels of `tests/fixtures/tiny_lama.safetensors` with
 a net without shared outputs, and erases a result again: it must not change.
 
+**Translate (`server/uwebuitranslate.pas`)**: `TWebUITranslateFeature` serves `POST
+/api/translate` for the entries of task `translate` (family `marian`), each one language
+pair. `TWebUITranslateJob` loads the entry into a `TWebUITranslator`, kept in the slot
+between requests, always on the CPU. A Marian net has one source length and no padding
+mask, so the translator keeps one encoder and decoder that own the weights and a second
+pair of the current sentence's length that borrows them; memory stays near one model.
+`DecodeSeq2SeqForcedPrefixCached` calls the job after each token, which reports progress
+and lets Stop end the job inside a sentence. `SplitForTranslation` splits the text into
+sentences and the text between them. The selftest compares the translations of
+`tests/fixtures/tiny_marian.bin` with the library's own calls on new nets.
+
 **Describe Pictures (`server/uwebuidescribe.pas`)**: `TWebUIDescribeFeature` serves `POST
 /api/describe` for the entries of task `describe` (family `blip`) on the same bases, and
 the picture is the output file, as in Classify. `TWebUIDescribeJob` loads the entry into a
@@ -1127,6 +1138,12 @@ held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and
 starts with a missing, damaged, partly refused and unsavable list, and with
 trainings cut off at each step of saving a network.
+
+**Reusing layers**: `reuse_from` goes through `FindStart` and
+`HasReusableLayers`. At its start the job's `TakeReused` builds the recorded
+layers for the new class count, then copies each layer but the last two (class
+layer and softmax) with `TNNetLayer.CopyWeights`; `TNNet.CopyWeights` would
+copy the class layer too. `ReserveTrained` guards the source for both.
 
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record

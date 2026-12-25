@@ -79,6 +79,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   of a long recording can be saved as one file. **Add to a video…** puts them into the MP4 or MOV video they were
   made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe and libx264). A chosen
   sound can be played and a recording saved.
+- **Translate**: translates a text of up to 5,000 characters on this computer with OPUS-MT, between English and
+  German, French or Spanish; English is always one side. Each direction is a download of about 300 MB. The original
+  and the translation show side by side; copy the translation or save it as a text file. It can be wrong, so check
+  it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
@@ -255,12 +259,17 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    - **Continue a trained model** reuses its network and saved weights.
      Select a model with the same input width and height and the same
      class names in the same order, then choose **Next: train**.
+   - **Reuse a trained model for other classes** starts with what a model of
+     the same input size learned and trains it on this dataset's classes.
+     This can help when you have few pictures.
 5. Check the model name and settings. Leave **Batch size** blank to use 64
    or the number of training pictures, whichever is smaller. For two classes
    with two pictures each, WebUI holds out one picture per class and sets
    the default to 2. For continued training, WebUI also limits the default
    for **More epochs** to the number of epochs left before the model reaches
-   its limit. Select **Start training**.
+   its limit. Under **More settings**, **Also train on grey copies** and
+   **Random colour change** help when colour should not decide the class.
+   Select **Start training**.
    Follow progress under **Train** → **Training runs** or in **Activity**.
    WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the
@@ -269,7 +278,7 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    To compare the answers with a dataset, choose **View pictures** on it, then
    **Check with held-out pictures**. Choose the model, then **Classify**.
    **Check all … held-out pictures** in the same dialog counts the correct
-   answers per class over every held-out picture.
+   answers per class over every held-out picture and shows the wrong ones.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

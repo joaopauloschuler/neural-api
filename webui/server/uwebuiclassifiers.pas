@@ -24,13 +24,17 @@ Coded by Claude (AI).
 // uwebuiclassifiers -- training image classifiers in WebUIServer:
 //   GET  /api/classifier-training   the settings' defaults and limits;
 //        ?dataset=<id>              + the trained models it can continue
+//                                   and those whose layers it can reuse
 //        ?start_from=<model id>     + the datasets that model can train further on
+//        ?reuse_from=<model id>     + that model, when its layers can be reused
 //   POST /api/classifier-training   {"dataset": "<id>", "name"?, settings?,
-//                                    "layers"? or "start_from"?}
+//                                    "layers"?, "start_from"? or
+//                                    "reuse_from"?}
 // The HTTP thread checks the request and reserves the dataset (uwebuidatasets)
 // until the job ends; a TWebUIClassifierTrainingJob (kind "training", compute
 // lane) builds the ready-made network or the request's layer list
-// (uwebuinetworks), or loads the trained model it continues, trains it with
+// (uwebuinetworks), copies a trained model's layers into it when the request
+// reuses one, or loads the trained model it continues, trains it with
 // TNeuralImageLoadingFit
 // over the dataset's training/ and held-out/ folders, keeps the network of
 // its best held-out accuracy in <data>/classifiers/<folder>/ and lists it as a
@@ -44,7 +48,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, fphttpserver, neuralnetwork, neuralfit,
-  uwebuijobs, uwebuihttp, uwebuicheckpoints, uwebuidatasets;
+  uwebuijobs, uwebuihttp, uwebuicheckpoints, uwebuidatasets, uwebuinetworks;
 
 const
   csWebUIClassifierTrainingPath = '/api/classifier-training';
@@ -88,14 +92,17 @@ const
   csWebUIClassifierMaxRateDecay = 0.49;
   csWebUIClassifierMaxL2Decay = 0.1;
   csWebUIClassifierMaxMomentum = 0.99;
+  csWebUIClassifierMaxColourShift = 0.3;
 
 type
   // A checked training request.
   TWebUIClassifierSettings = record
     OptimizerPos: integer;        // in csWebUIClassifierOptimizers
     LearningRate, LearningRateDecay, L2Decay, Momentum: double;
+    // The most a channel's strength changes at random (ChannelShiftRate).
+    ColourShift: double;
     Epochs, BatchSize, InputWidth, InputHeight: integer;
-    HasFlip: boolean;
+    HasFlip, HasGrey: boolean;
   end;
 
   // What a trained classifier's folder says about it (ReadTrainedClassifierFacts).
@@ -114,10 +121,15 @@ type
     // the record kept it).
     NetworkKind: string;
     NetworkLayerCount: integer;
+    // The layers of that network; LayersProblem says why they cannot be read.
+    Layers: TWebUILayerSpecArray;
+    LayersProblem: string;
     // The trained model this training continued, as it was then; StartId ''
     // when it started from nothing.
     StartId, StartName: string;
     StartEpochs: integer;
+    // The trained model whose layers this training reused; ReusedId '': none.
+    ReusedId, ReusedName: string;
     HeldOutAccuracy: double;
     HeldOutCounted, HeldOutPictures, EpochsDone: integer;
     // The epoch whose network classifier.nn holds (best_epoch; EpochsDone for
@@ -137,12 +149,14 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDetails(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    // The trained classifier listed as Id and its facts; false with the refusal.
-    function FindStart(const Id: string; out Entry: TWebUICheckpointEntry;
+    // The trained classifier listed as Id and its facts; false with the refusal,
+    // its code after FieldName (start_from or reuse_from).
+    function FindStart(const FieldName, Id: string; out Entry: TWebUICheckpointEntry;
       out Facts: TWebUITrainedClassifierFacts; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
-    // The classifiers that match Dataset's classes and size, newest first.
-    function StartingPointsJSON(const Dataset: TWebUIDataset): TJSONArray;
+    // The classifiers Dataset can continue (same classes and size) and those
+    // whose layers it can reuse (same size), newest first.
+    procedure AddStartingPoints(Reply: TJSONObject; const Dataset: TWebUIDataset);
     // Offer to resize the selected dataset, or the original when none was selected.
     procedure AddMatchingDatasets(Reply: TJSONObject;
       const Facts: TWebUITrainedClassifierFacts; ResizeDatasetId: string);
@@ -184,6 +198,9 @@ function TrainedNetworkFactsJSON(const Facts: TWebUITrainedClassifierFacts):
 // when it started from nothing.
 function TrainedStartFactsJSON(const Facts: TWebUITrainedClassifierFacts):
   TJSONObject;
+// {"id", "name"} of the model whose layers the training of Facts reused, or nil.
+function TrainedReuseFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
 // Checks the training settings against Dataset's picture count and resolution.
 function CheckClassifierSettings(RequestObject: TJSONObject;
   const Dataset: TWebUIDataset; out Settings: TWebUIClassifierSettings;
@@ -199,7 +216,7 @@ implementation
 
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
-  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
+  neuralhfhub, uwebuioutputs, uwebuisettings;
 
 const
   csContinueRuleText = 'A model trains further only on a dataset with the same' +
@@ -236,6 +253,8 @@ type
     FStartId, FStartName: string;
     FStartEpochs: integer;
     FStartRecord: TJSONObject;    // its training.json, read at the start
+    // The trained model whose layers this training copies ('' none).
+    FReusedId, FReusedName: string;
     FStepDelayMs: integer;
     FIsReserved: boolean;
     // While training (compute thread only).
@@ -271,8 +290,16 @@ type
     // HeldOutAccuracyText of Accuracy on this training's held-out pictures.
     function AccuracyText(Accuracy: double): string;
     // {"kind": "ready_made" or "own", "layers"}: the record's and result's;
-    // a continued training's is its starting model's (null when it had none).
+    // reused layers keep their source's kind; a continued training's is its start's or null.
     function NetworkJSON(): TJSONData;
+    // Reserves the listed trained model TrainedId against a removal; its folder,
+    // and Name as it is now. Raises when it is gone: "..., so <Consequence>. ...".
+    function ReserveTrained(const TrainedId: string; var Name: string;
+      const Consequence: string): string;
+    // Builds the reused model's network for this dataset's classes in FNN and
+    // copies all its weights but the class layer's; raises a sentence.
+    procedure TakeReused();
+    function ReusedFromJSON(): TJSONObject;
     // Reserves the starting model while it loads its network into FNN and
     // reads its record; raises a sentence when it is gone or does not fit.
     procedure TakeStart();
@@ -302,7 +329,7 @@ type
       const AName: string; const ASettings: TWebUIClassifierSettings;
       const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
       const AStartId, AStartName: string; AStartEpochs: integer;
-      AStepDelayMs: integer);
+      const AReusedId, AReusedName: string; AStepDelayMs: integer);
     destructor Destroy; override;
   end;
 
@@ -318,12 +345,15 @@ type
   end;
 
 const
+  csOtherStartText = 'A training that reuses the layers of a trained model' +
+    ' takes its network from that model. Leave out "layers" and "start_from",' +
+    ' or leave out "reuse_from".';
   csSettingsAdvice = ' Change it in the training settings, or leave it empty' +
     ' to use the default.';
-  csRequestFields: array[0..13] of string = ('dataset', 'name', 'optimizer',
+  csRequestFields: array[0..16] of string = ('dataset', 'name', 'optimizer',
     'learning_rate', 'epochs', 'batch_size', 'learning_rate_decay',
-    'l2_decay', 'momentum', 'flip', 'layers', 'start_from', 'input_width',
-    'input_height');
+    'l2_decay', 'momentum', 'flip', 'grey', 'colour_shift', 'layers',
+    'start_from', 'reuse_from', 'input_width', 'input_height');
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
   // ended_early of a record written while the training still runs.
@@ -443,6 +473,7 @@ var
   Averaged: TJSONArray;
   ItemPos: integer;
   Prefix, RecordName: string;
+  LayersError: TWebUINetworkError;
 
   // Raises "<record> is not a training record ...: Problem".
   procedure Malformed(const Problem: string);
@@ -527,6 +558,8 @@ begin
         or not (Network.Find('layers') is TJSONArray) then
         Malformed('"network" is not a ready-made or own list of layers');
       Result.NetworkLayerCount := Network.Arrays['layers'].Count;
+      if not ReadNetworkLayers(Network.Arrays['layers'], Result.Layers,
+        LayersError) then Result.LayersProblem := LayersError.Text;
     end;
     if TrainingRecord.Find('start_from') is TJSONObject then
     begin
@@ -536,6 +569,11 @@ begin
       Result.StartEpochs := NeedWhole(Start, 'epochs', 1,
         csWebUIClassifierMaxChainEpochs);
       if Result.StartId = '' then Malformed('"start_from" names no model');
+    end;
+    if TrainingRecord.Find('reused_from') is TJSONObject then
+    begin
+      Result.ReusedId := TrainingRecord.Objects['reused_from'].Get('id', '');
+      Result.ReusedName := TrainingRecord.Objects['reused_from'].Get('name', '');
     end;
     if not (TrainingRecord.Find('best_held_out_accuracy') is TJSONNumber) or
       not InRange(TrainingRecord.Floats['best_held_out_accuracy'], 0, 1) then
@@ -605,6 +643,13 @@ begin
     'epochs', Facts.StartEpochs]);
 end;
 
+function TrainedReuseFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
+begin
+  if Facts.ReusedId = '' then Exit(nil);
+  Result := TJSONObject.Create(['id', Facts.ReusedId, 'name', Facts.ReusedName]);
+end;
+
 function CheckDatasetSizesKnown(const Dataset: TWebUIDataset;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 begin
@@ -654,6 +699,31 @@ begin
   end;
 end;
 
+// True when the record of Facts gives the layers of its network and one of them
+// has learned weights.
+function HasReusableLayers(const ModelName: string;
+  const Facts: TWebUITrainedClassifierFacts; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  LayerPos: integer;
+begin
+  if Facts.NetworkKind = '' then
+    Exit(WebUIRefuse(409, 'reuse_from_no_network', ModelName + ' has no record' +
+      ' of its network, so its layers cannot be reused. Choose another model.',
+      Status, ErrorCode, ErrorText));
+  if Facts.LayersProblem <> '' then
+    Exit(WebUIRefuse(409, 'reuse_from_unusable', Format('The layers in the' +
+      ' record of %s cannot be read, so they cannot be reused: %s Choose' +
+      ' another model.', [ModelName, Facts.LayersProblem]), Status, ErrorCode,
+      ErrorText));
+  for LayerPos := 0 to High(Facts.Layers) do
+    if Facts.Layers[LayerPos].Kind in [wlkConvolution, wlkFullyConnected] then
+      Exit(true);
+  Result := WebUIRefuse(400, 'reuse_from_no_weights', ModelName + ' has no' +
+    ' convolution or fully connected layer before its class layer, so there is' +
+    ' nothing to reuse. Choose another model.', Status, ErrorCode, ErrorText);
+end;
+
 function CheckClassifierSettings(RequestObject: TJSONObject;
   const Dataset: TWebUIDataset; out Settings: TWebUIClassifierSettings;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
@@ -669,6 +739,20 @@ var
       IsWhole, Node, Status, ErrorCode, ErrorText, csSettingsAdvice);
     if Node = nil then Value := Default
     else if Result then Value := Node.AsFloat;
+  end;
+
+  // Refuses with <Name>_invalid.
+  function ReadSettingBoolean(const Name, Caption: string; Default: boolean;
+    out Value: boolean): boolean;
+  begin
+    Result := true;
+    Value := Default;
+    Node := FindRequestValue(RequestObject, Name);
+    if Node = nil then exit;
+    if not (Node is TJSONBoolean) then
+      Exit(WebUIRefuse(400, Name + '_invalid', Caption + ' must be on or off' +
+        ' (true or false).', Status, ErrorCode, ErrorText));
+    Value := Node.AsBoolean;
   end;
 
 var
@@ -716,15 +800,13 @@ begin
     csWebUIClassifierDefaultL2Decay, false, Settings.L2Decay) then Exit(false);
   if not ReadSettingNumber('momentum', 'The momentum', 0, csWebUIClassifierMaxMomentum,
     csWebUIClassifierDefaultMomentum, false, Settings.Momentum) then Exit(false);
-  Node := FindRequestValue(RequestObject, 'flip');
-  Settings.HasFlip := true;
-  if Node <> nil then
-  begin
-    if not (Node is TJSONBoolean) then
-      Exit(WebUIRefuse(400, 'flip_invalid', 'Flip must be on or off (true or' +
-        ' false).', Status, ErrorCode, ErrorText));
-    Settings.HasFlip := Node.AsBoolean;
-  end;
+  if not ReadSettingBoolean('flip', 'Flip', true, Settings.HasFlip) then
+    Exit(false);
+  if not ReadSettingBoolean('grey', 'Grey copies', false, Settings.HasGrey) then
+    Exit(false);
+  if not ReadSettingNumber('colour_shift', 'The random colour change', 0,
+    csWebUIClassifierMaxColourShift, 0, false, Settings.ColourShift) then
+    Exit(false);
   TrainingCount := 0;
   for CategoryPos := 0 to High(Dataset.Categories) do
     Inc(TrainingCount, Dataset.Categories[CategoryPos].PictureCounts[wdpTraining]);
@@ -758,7 +840,7 @@ begin
       'learning_rate_decay', csWebUIClassifierDefaultRateDecay,
       'l2_decay', csWebUIClassifierDefaultL2Decay,
       'momentum', csWebUIClassifierDefaultMomentum,
-      'flip', true]),
+      'flip', true, 'grey', false, 'colour_shift', 0]),
     'limits', TJSONObject.Create([
       'learning_rate_min', csWebUIClassifierMinRate,
       'learning_rate_max', csWebUIClassifierMaxRate,
@@ -768,7 +850,9 @@ begin
       'learning_rate_decay_min', 0,
       'learning_rate_decay_max', csWebUIClassifierMaxRateDecay,
       'l2_decay_min', 0, 'l2_decay_max', csWebUIClassifierMaxL2Decay,
-      'momentum_min', 0, 'momentum_max', csWebUIClassifierMaxMomentum]),
+      'momentum_min', 0, 'momentum_max', csWebUIClassifierMaxMomentum,
+      'colour_shift_min', 0,
+      'colour_shift_max', csWebUIClassifierMaxColourShift]),
     'optimizers', Optimizers,
     'staircase_epochs', csWebUIClassifierStaircaseEpochs,
     'cpu_threads', NeuralDefaultThreadCount]);
@@ -804,7 +888,9 @@ begin
   ContinuedText := '';
   if Facts.StartId <> '' then
     ContinuedText := Format(' Continued from %s after its epoch %d.',
-      [Facts.StartName, Facts.StartEpochs]);
+      [Facts.StartName, Facts.StartEpochs])
+  else if Facts.ReusedId <> '' then
+    ContinuedText := Format(' Reused the layers of %s.', [Facts.ReusedName]);
   Result := TJSONObject.Create([
     'name', Name,
     'task', csWebUIClassifyTask,
@@ -1055,6 +1141,8 @@ begin
     Result.Add('momentum', SinglePrecisionNumber(Settings.Momentum))
   else Result.Add('momentum', TJSONNull.Create);
   Result.Add('flip', Settings.HasFlip);
+  Result.Add('grey', Settings.HasGrey);
+  Result.Add('colour_shift', SinglePrecisionNumber(Settings.ColourShift));
   Result.Add('staircase_epochs', csWebUIClassifierStaircaseEpochs);
 end;
 
@@ -1118,7 +1206,7 @@ constructor TWebUIClassifierTrainingJob.Create(
   const ASettings: TWebUIClassifierSettings;
   const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
   const AStartId, AStartName: string; AStartEpochs: integer;
-  AStepDelayMs: integer);
+  const AReusedId, AReusedName: string; AStepDelayMs: integer);
 begin
   inherited Create(csWebUITrainingJobKind, WebUIJobTitle('Train', AName),
     wjlCompute);
@@ -1134,6 +1222,8 @@ begin
   FStartId := AStartId;
   FStartName := AStartName;
   FStartEpochs := AStartEpochs;
+  FReusedId := AReusedId;
+  FReusedName := AReusedName;
   FStepDelayMs := AStepDelayMs;
   FIsReserved := true;
   FEpochList := TJSONArray.Create;
@@ -1146,6 +1236,7 @@ begin
   SetResultValue('epoch_count', TJSONIntegerNumber.Create(FStartEpochs +
     FSettings.Epochs));
   if FStartId <> '' then SetResultValue('start_from', StartFromJSON());
+  if FReusedId <> '' then SetResultValue('reused_from', ReusedFromJSON());
   SetResultValue('network', NetworkJSON());
   SetResultValue('epochs', TJSONArray.Create);
   SetResultValue('classifier', TJSONNull.Create);
@@ -1311,29 +1402,36 @@ begin
   else Result := Data.Clone;
 end;
 
-procedure TWebUIClassifierTrainingJob.TakeStart();
+function TWebUIClassifierTrainingJob.ReserveTrained(const TrainedId: string;
+  var Name: string; const Consequence: string): string;
 var
   Entry: TWebUICheckpointEntry;
+begin
+  // As BeginCheckpointLoad: a removal answers "in use" while it is reserved.
+  FCatalogue.FilesLock.Enter;
+  try
+    Entry := FCatalogue.FindById(TrainedId);
+    if (Entry = nil) or not Entry.IsTrainedByUser() then
+      raise EWebUITrainingError.CreateFmt('%s was deleted before this training' +
+        ' started, so %s. Choose another starting point, then train again.',
+        [Name, Consequence]);
+    FCatalogue.Reserve(TrainedId);
+    // A rename while the training waited is taken.
+    Name := Entry.Name;
+    Result := Entry.SnapshotDir(0);
+  finally
+    FCatalogue.FilesLock.Leave;
+  end;
+end;
+
+procedure TWebUIClassifierTrainingJob.TakeStart();
+var
   Facts: TWebUITrainedClassifierFacts;
   Folder, ErrorCode, Mismatch: string;
   Status: integer;
   Root: TJSONData;
 begin
-  // As BeginCheckpointLoad: a removal answers "in use" while it is reserved.
-  FCatalogue.FilesLock.Enter;
-  try
-    Entry := FCatalogue.FindById(FStartId);
-    if (Entry = nil) or not Entry.IsTrainedByUser() then
-      raise EWebUITrainingError.CreateFmt('%s was deleted before this training' +
-        ' started, so there is nothing to continue. Choose another starting' +
-        ' point, then train again.', [FStartName]);
-    FCatalogue.Reserve(FStartId);
-    // A rename while the training waited is taken.
-    FStartName := Entry.Name;
-    Folder := Entry.SnapshotDir(0);
-  finally
-    FCatalogue.FilesLock.Leave;
-  end;
+  Folder := ReserveTrained(FStartId, FStartName, 'there is nothing to continue');
   try
     Facts := ReadTrainedClassifierFacts(Folder);
     if not CanContinue(FStartName, Facts, FDataset, Status, ErrorCode,
@@ -1348,6 +1446,69 @@ begin
   finally
     FCatalogue.Unreserve(FStartId);
   end;
+end;
+
+// True when CopyWeights can copy every weight of Source into Layer.
+function HasSameWeightShape(Layer, Source: TNNetLayer): boolean;
+var
+  NeuronPos: integer;
+begin
+  Result := (Layer.ClassType = Source.ClassType) and
+    (Layer.Neurons.Count = Source.Neurons.Count);
+  if Result then
+    for NeuronPos := 0 to Layer.Neurons.Count - 1 do
+      if Layer.Neurons[NeuronPos].Weights.Size <>
+        Source.Neurons[NeuronPos].Weights.Size then Exit(false);
+end;
+
+procedure TWebUIClassifierTrainingJob.TakeReused();
+const
+  // The class layer and its softmax.
+  csClassLayerCount = 2;
+var
+  Facts: TWebUITrainedClassifierFacts;
+  Folder, ErrorCode, Refusal: string;
+  Status, LayerPos: integer;
+  NetworkError: TWebUINetworkError;
+  Source: TNNet;
+begin
+  Folder := ReserveTrained(FReusedId, FReusedName, 'its layers cannot be' +
+    ' reused');
+  try
+    Facts := ReadTrainedClassifierFacts(Folder);
+    if not HasReusableLayers(FReusedName, Facts, Status, ErrorCode, Refusal) or
+      not CheckDatasetInput(FDataset, Facts.InputWidth, Facts.InputHeight,
+      FReusedName, Status, ErrorCode, Refusal) then
+      raise EWebUITrainingError.Create(Refusal);
+    FLayers := Facts.Layers;
+    FIsOwnNetwork := Facts.NetworkKind = 'own';
+    FNN := TNNet.Create();
+    if not BuildClassifierNetwork(FNN, FLayers, Length(FDataset.Categories),
+      Facts.InputWidth, Facts.InputHeight, nil, NetworkError) then
+      raise EWebUITrainingError.Create(NetworkError.Text);
+    Source := LoadTrainedClassifierNetwork(Folder, Facts);
+    try
+      // TNNet.CopyWeights would also copy the class layer.
+      for LayerPos := 0 to FNN.Layers.Count - 1 - csClassLayerCount do
+      begin
+        if (Source.Layers.Count <> FNN.Layers.Count) or not HasSameWeightShape(
+          FNN.Layers[LayerPos], Source.Layers[LayerPos]) then
+          raise EWebUITrainingError.CreateFmt('The saved network of %s does not' +
+            ' have the layers its record names, so its layers cannot be reused.' +
+            ' Choose another starting point, then train again.', [FReusedName]);
+        FNN.Layers[LayerPos].CopyWeights(Source.Layers[LayerPos]);
+      end;
+    finally
+      Source.Free;
+    end;
+  finally
+    FCatalogue.Unreserve(FReusedId);
+  end;
+end;
+
+function TWebUIClassifierTrainingJob.ReusedFromJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['id', FReusedId, 'name', FReusedName]);
 end;
 
 function TWebUIClassifierTrainingJob.StartFromJSON(): TJSONObject;
@@ -1429,6 +1590,7 @@ begin
     'dataset', TJSONObject.Create(['id', FDataset.Id, 'name', FDataset.Name]),
     'settings', SettingsJSON(FSettings, FBatchSize)]);
   if FStartId <> '' then Stretch.Add('start_from', StartFromJSON());
+  if FReusedId <> '' then Stretch.Add('reused_from', ReusedFromJSON());
   Result.Add(Stretch);
 end;
 
@@ -1449,6 +1611,7 @@ begin
     if Network is TJSONObject then TrainingRecord.Add('network', Network)
     else Network.Free;
     if FStartId <> '' then TrainingRecord.Add('start_from', StartFromJSON());
+    if FReusedId <> '' then TrainingRecord.Add('reused_from', ReusedFromJSON());
     TrainingRecord.Add('stretches', StretchesJSON());
     TrainingRecord.Add('threads', FThreads);
     TrainingRecord.Add('input', InputJSON(FSettings));
@@ -1578,13 +1741,19 @@ begin
         SetResultValue('start_from', StartFromJSON());
         SetResultValue('network', NetworkJSON());
         SetResultValue('epochs', AllEpochsJSON());
+      end
+      else if FReusedId <> '' then
+      begin
+        TakeReused();
+        SetResultValue('reused_from', ReusedFromJSON());
+        SetResultValue('network', NetworkJSON());
       end;
       TrainingList := TFileNameList.Create;
       HeldOutList := TFileNameList.Create;
       FDatasets.ListPictures(FDataset, TrainingList, HeldOutList);
       CheckCancelled();
-      // A continued training's network came from its starting model (TakeStart).
-      if FStartId = '' then
+      // TakeStart or TakeReused made the network of a trained model.
+      if FNN = nil then
       begin
         FNN := TNNet.Create();
         if not BuildClassifierNetwork(FNN, FLayers, CategoryCount,
@@ -1635,6 +1804,8 @@ begin
       FFit.HasResizing := false;
       FFit.MaxCropSize := 0;
       FFit.HasFlipX := FSettings.HasFlip;
+      FFit.HasMakeGray := FSettings.HasGrey;
+      FFit.ChannelShiftRate := FSettings.ColourShift;
       FFit.MaxThreadNum := FThreads;
       // The held-out accuracy and the kept network are each epoch's own.
       FFit.AvgWeightEpochCount := 1;
@@ -1719,7 +1890,10 @@ begin
         ' accuracy %s) as "%s".', [FBestEpoch, AccuracyText(
         FBestAccuracy), Entry.Name]);
       if FStartId <> '' then
-        Summary := Summary + Format(' "%s" is unchanged.', [FStartName]);
+        Summary := Summary + Format(' "%s" is unchanged.', [FStartName])
+      else if FReusedId <> '' then
+        Summary := Summary + Format(' It reused the layers of "%s", which is' +
+          ' unchanged.', [FReusedName]);
       SetResultValue('summary', TJSONString.Create(Summary));
     except
       on E: EWebUIJobCancelled do
@@ -1788,22 +1962,25 @@ begin
     csWebUIClassifierMaxChainEpochs - StartEpoch]);
 end;
 
-function TWebUIClassifierTrainingFeature.FindStart(const Id: string;
+function TWebUIClassifierTrainingFeature.FindStart(const FieldName, Id: string;
   out Entry: TWebUICheckpointEntry; out Facts: TWebUITrainedClassifierFacts;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
+const
+  csConsequences: array[boolean] of string = ('training cannot continue from' +
+    ' it', 'its layers cannot be reused');
 begin
   Facts := Default(TWebUITrainedClassifierFacts);
   // An id looked up in the catalogue, never a path.
   Entry := FCatalogue.FindById(Id);
   if Entry = nil then
-    Exit(WebUIRefuse(404, 'start_from_not_found', 'There is no trained model' +
+    Exit(WebUIRefuse(404, FieldName + '_not_found', 'There is no trained model' +
       ' of that id; it may have been deleted. Reload the page, then choose the' +
       ' starting point again.', Status, ErrorCode, ErrorText));
   if not Entry.IsTrainedByUser() or (Entry.Family <>
     csWebUIImageClassifierFamily) then
-    Exit(WebUIRefuse(400, 'start_from_not_classifier', Format('%s is not a' +
-      ' classifier trained here, so training cannot continue from it. Choose' +
-      ' one of the trained models.', [Entry.Name]), Status, ErrorCode,
+    Exit(WebUIRefuse(400, FieldName + '_not_classifier', Format('%s is not a' +
+      ' classifier trained here, so %s. Choose one of the trained models.',
+      [Entry.Name, csConsequences[FieldName = 'reuse_from']]), Status, ErrorCode,
       ErrorText));
   try
     Facts := ReadTrainedClassifierFacts(Entry.SnapshotDir(0));
@@ -1813,7 +1990,7 @@ begin
   except
     on E: EOutOfMemory do raise;
     on E: Exception do
-      Exit(WebUIRefuse(409, 'start_from_unusable', TrainedEntryProblemText(
+      Exit(WebUIRefuse(409, FieldName + '_unusable', TrainedEntryProblemText(
         Entry, E.Message), Status, ErrorCode, ErrorText));
   end;
   Status := 200;
@@ -1838,23 +2015,33 @@ begin
   if Network <> nil then Result.Add('network', Network);
 end;
 
-function TWebUIClassifierTrainingFeature.StartingPointsJSON(
-  const Dataset: TWebUIDataset): TJSONArray;
+procedure TWebUIClassifierTrainingFeature.AddStartingPoints(
+  Reply: TJSONObject; const Dataset: TWebUIDataset);
 var
   Entries: TWebUICheckpointEntryArray;
   Entry: TWebUICheckpointEntry;
   Facts: TWebUITrainedClassifierFacts;
+  StartingPoints, ReusePoints: TJSONArray;
   EntryPos, Status: integer;
   ErrorCode, ErrorText: string;
 begin
-  Result := TJSONArray.Create;
+  StartingPoints := TJSONArray.Create;
+  Reply.Add('starting_points', StartingPoints);
+  ReusePoints := TJSONArray.Create;
+  Reply.Add('reuse_points', ReusePoints);
   if (Dataset.State <> wdsReady) or not Dataset.Resolution.IsUniform() then exit;
   Entries := FCatalogue.Entries();
   for EntryPos := High(Entries) downto 0 do
-    if Entries[EntryPos].IsTrainedByUser() and FindStart(Entries[EntryPos].Id,
-      Entry, Facts, Status, ErrorCode, ErrorText) and
-      CanContinue(Entry.Name, Facts, Dataset, Status, ErrorCode, ErrorText) then
-      Result.Add(StartPointJSON(Entry, Facts));
+  begin
+    if not Entries[EntryPos].IsTrainedByUser() or not FindStart('start_from',
+      Entries[EntryPos].Id, Entry, Facts, Status, ErrorCode, ErrorText) or
+      not CheckDatasetInput(Dataset, Facts.InputWidth, Facts.InputHeight,
+      Entry.Name, Status, ErrorCode, ErrorText) then continue;
+    if CanContinue(Entry.Name, Facts, Dataset, Status, ErrorCode, ErrorText) then
+      StartingPoints.Add(StartPointJSON(Entry, Facts));
+    if HasReusableLayers(Entry.Name, Facts, Status, ErrorCode, ErrorText) then
+      ReusePoints.Add(StartPointJSON(Entry, Facts));
+  end;
 end;
 
 procedure TWebUIClassifierTrainingFeature.AddMatchingDatasets(
@@ -1895,9 +2082,9 @@ procedure TWebUIClassifierTrainingFeature.HandleSettings(
 var
   Reply: TJSONObject;
   Dataset: TWebUIDataset;
-  Entry: TWebUICheckpointEntry;
-  Facts: TWebUITrainedClassifierFacts;
-  DatasetId, StartId, ErrorCode, ErrorText: string;
+  Entry, ReusedEntry: TWebUICheckpointEntry;
+  Facts, ReusedFacts: TWebUITrainedClassifierFacts;
+  DatasetId, StartId, ReusedId, ErrorCode, ErrorText: string;
   Status: integer;
 begin
   if PathRest <> '' then
@@ -1915,15 +2102,31 @@ begin
     exit;
   end;
   Entry := nil;
-  if (StartId <> '') and not FindStart(StartId, Entry, Facts, Status,
-    ErrorCode, ErrorText) then
+  if (StartId <> '') and not FindStart('start_from', StartId, Entry, Facts,
+    Status, ErrorCode, ErrorText) then
   begin
     SendError(AResponse, Status, ErrorText, ErrorCode);
     exit;
   end;
+  ReusedId := ARequest.QueryFields.Values['reuse_from'];
+  ReusedEntry := nil;
+  if ReusedId <> '' then
+    if (StartId <> '') and not WebUIRefuse(400, 'reuse_from_with_other_start',
+      csOtherStartText, Status, ErrorCode, ErrorText) or
+      not FindStart('reuse_from', ReusedId, ReusedEntry, ReusedFacts, Status,
+      ErrorCode, ErrorText) or not HasReusableLayers(ReusedEntry.Name,
+      ReusedFacts, Status, ErrorCode, ErrorText) or ((DatasetId <> '') and
+      not CheckDatasetInput(Dataset, ReusedFacts.InputWidth,
+      ReusedFacts.InputHeight, ReusedEntry.Name, Status, ErrorCode, ErrorText))
+      then
+    begin
+      SendError(AResponse, Status, ErrorText, ErrorCode);
+      exit;
+    end;
   Reply := ClassifierTrainingLimitsJSON();
-  if DatasetId <> '' then
-    Reply.Add('starting_points', StartingPointsJSON(Dataset));
+  if DatasetId <> '' then AddStartingPoints(Reply, Dataset);
+  if ReusedEntry <> nil then
+    Reply.Add('reuse_from', StartPointJSON(ReusedEntry, ReusedFacts));
   if Entry <> nil then
   begin
     AddClassifierInputSize(Reply, Facts.InputWidth, Facts.InputHeight);
@@ -1997,6 +2200,8 @@ begin
         Result.Add(FieldName, TrainingRecord.Objects[FieldName].Clone);
     Start := TrainedStartFactsJSON(Facts);
     if Start <> nil then Result.Add('start_from', Start);
+    Start := TrainedReuseFactsJSON(Facts);
+    if Start <> nil then Result.Add('reused_from', Start);
     if IsStretchList(TrainingRecord.Find('stretches')) then
       Result.Add('stretches', TrainingRecord.Arrays['stretches'].Clone);
     if TrainingRecord.Find('epochs') is TJSONArray then
@@ -2017,7 +2222,8 @@ var
   ErrorCode, ErrorText: string;
   Status: integer;
 begin
-  if not FindStart(PathRest, Entry, Facts, Status, ErrorCode, ErrorText) then
+  if not FindStart('start_from', PathRest, Entry, Facts, Status, ErrorCode,
+    ErrorText) then
   begin
     // FindStart's other sentences advise on a starting point.
     if Status = 404 then
@@ -2057,7 +2263,8 @@ var
   Network: TJSONObject;
   StartEntry: TWebUICheckpointEntry;
   StartFacts: TWebUITrainedClassifierFacts;
-  FieldName, Name, StartId, StartName, ErrorCode, ErrorText: string;
+  FieldName, Name, StartId, StartName, ReusedId, ReusedName, ErrorCode,
+    ErrorText: string;
   Status, JobId, StartEpochs: integer;
   IsAccepted, IsOwnNetwork: boolean;
 begin
@@ -2111,6 +2318,31 @@ begin
     StartId := '';
     StartName := '';
     StartEpochs := 0;
+    ReusedId := '';
+    ReusedName := '';
+    Node := FindRequestValue(RequestObject, 'reuse_from');
+    if Node <> nil then
+    begin
+      IsAccepted := (Node is TJSONString) or WebUIRefuse(400,
+        'reuse_from_invalid', '"reuse_from" must be the id of a trained model,' +
+        ' as a text.', Status, ErrorCode, ErrorText);
+      if IsAccepted and ((FindRequestValue(RequestObject, 'layers') <> nil) or
+        (FindRequestValue(RequestObject, 'start_from') <> nil)) then
+        IsAccepted := WebUIRefuse(400, 'reuse_from_with_other_start',
+          csOtherStartText, Status, ErrorCode, ErrorText);
+      IsAccepted := IsAccepted and FindStart('reuse_from', Node.AsString,
+        StartEntry, StartFacts, Status, ErrorCode, ErrorText) and
+        HasReusableLayers(StartEntry.Name, StartFacts, Status, ErrorCode,
+        ErrorText) and CheckDatasetInput(Dataset, StartFacts.InputWidth,
+        StartFacts.InputHeight, StartEntry.Name, Status, ErrorCode, ErrorText);
+      if not IsAccepted then
+      begin
+        SendError(AResponse, Status, ErrorText, ErrorCode);
+        exit;
+      end;
+      ReusedId := StartEntry.Id;
+      ReusedName := StartEntry.Name;
+    end;
     Node := FindRequestValue(RequestObject, 'start_from');
     if Node <> nil then
     begin
@@ -2127,8 +2359,8 @@ begin
           ' "layers", or start from nothing.', 'layers_with_start_from');
         exit;
       end;
-      if not FindStart(Node.AsString, StartEntry, StartFacts, Status,
-        ErrorCode, ErrorText) then
+      if not FindStart('start_from', Node.AsString, StartEntry, StartFacts,
+        Status, ErrorCode, ErrorText) then
       begin
         SendError(AResponse, Status, ErrorText, ErrorCode);
         exit;
@@ -2151,7 +2383,12 @@ begin
         StartName, StartEpochs), Status, ErrorCode, ErrorText);
     Node := FindRequestValue(RequestObject, 'layers');
     IsOwnNetwork := Node <> nil;
-    if not IsOwnNetwork then Layers := ReadyMadeLayerSpecs()
+    if ReusedId <> '' then
+    begin
+      Layers := StartFacts.Layers;
+      IsOwnNetwork := StartFacts.NetworkKind = 'own';
+    end
+    else if not IsOwnNetwork then Layers := ReadyMadeLayerSpecs()
     else if IsAccepted and not ReadNetworkLayers(Node, Layers, NetworkError) then
       IsAccepted := WebUIRefuse(400, NetworkError.Code, NetworkError.Text,
         Status, ErrorCode, ErrorText);
@@ -2163,7 +2400,7 @@ begin
     SendError(AResponse, Status, ErrorText, ErrorCode);
     exit;
   end;
-  // Check both ready-made and custom networks before queueing.
+  // Check ready-made, custom and reused networks before queueing.
   if StartId = '' then
   begin
     Network := CheckClassifierNetwork(Layers, Length(Dataset.Categories),
@@ -2195,7 +2432,7 @@ begin
   JobId := Handler.JobSystem.Submit(TWebUIClassifierTrainingJob.Create(
     FCatalogue, FDatasets, Handler.JobSystem.CheckpointSlot, FDataDir, Dataset,
     Name, Settings, Layers, IsOwnNetwork, StartId, StartName,
-    StartEpochs, Handler.Options.TestStepDelayMs));
+    StartEpochs, ReusedId, ReusedName, Handler.Options.TestStepDelayMs));
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())

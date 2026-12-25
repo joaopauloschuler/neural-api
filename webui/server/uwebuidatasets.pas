@@ -224,9 +224,11 @@ type
     procedure ListPictures(const Dataset: TWebUIDataset;
       Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
     // The picture at Position (from 0) of a class's sorted files in Part, checked
-    // without a reservation. Raises EWebUIDatasetRefused.
+    // without a reservation. Raises EWebUIDatasetRefused, also when ExpectedName
+    // is given and the file has another name.
     function StoredPictureFile(const Id: string; CategoryIndex: integer;
-      Part: TWebUIDatasetPart; Position: integer): string;
+      Part: TWebUIDatasetPart; Position: integer;
+      const ExpectedName: string = ''): string;
     // Deletes the dataset's files; false when there is none. Raises 409 while
     // a job reserved it or a picture or Finish is being written.
     // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
@@ -1426,7 +1428,8 @@ begin
 end;
 
 function TWebUIDatasetStore.StoredPictureFile(const Id: string;
-  CategoryIndex: integer; Part: TWebUIDatasetPart; Position: integer): string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart; Position: integer;
+  const ExpectedName: string): string;
 var
   Dataset: TWebUIDataset;
   PartDir, CategoryDir: string;
@@ -1478,6 +1481,7 @@ begin
       RequireUnchanged((PictureNumber > 0) and
         (Names[FilePos] = PictureFileName(PictureNumber)));
     end;
+    RequireUnchanged((ExpectedName = '') or (Names[Position] = ExpectedName));
     Result := CategoryDir + Names[Position];
   finally
     Names.Free;
@@ -1975,7 +1979,8 @@ begin
   end;
   try
     ServeResolvedFile(FStore.StoredPictureFile(Id, StrToInt(Segments[1]),
-      TWebUIDatasetPart(PartIndex), StrToInt(Segments[3])), ARequest, AResponse);
+      TWebUIDatasetPart(PartIndex), StrToInt(Segments[3]),
+      ARequest.QueryFields.Values['file']), ARequest, AResponse);
   except
     on E: EWebUIDatasetRefused do SendRefusal(AResponse, E);
     // Delete can remove the file between the check and the open.

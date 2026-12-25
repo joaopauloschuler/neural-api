@@ -16,6 +16,12 @@
   var errorAlert = byId('dataset-check-error');
   var stoppedLine = byId('dataset-check-stopped');
   var result = byId('dataset-check-result');
+  var wrongFilter = byId('dataset-check-wrong-filter');
+  var wrongTiles = byId('dataset-check-wrong-tiles');
+  var wrongFiles = byId('dataset-check-wrong-files');
+  var wrongShown = byId('dataset-check-wrong-shown');
+  var wrongMore = byId('dataset-check-wrong-more');
+  var WRONG_PER_STEP = 12;
   var STOPPED_TEXT = 'Check stopped. No result was kept.';
   var LOST_TEXT = 'The program restarted before the check ended. Check the pictures again.';
   var shown = null;   // the check of the open dialog: {dataset, job, ...}; null while it shows none
@@ -111,6 +117,89 @@
     scrollBox.scrollTop = scrollBox.scrollLeft = 0;
   }
 
+  function mistakeText(wrong) {
+    var categories = shown.dataset.categories;
+    return categories[wrong.class].name + ', answered ' + categories[wrong.answer].name;
+  }
+
+  function mistakeKey(wrong) {
+    return wrong.class + '/' + wrong.answer;
+  }
+
+  function wrongTile(wrong) {
+    var tile = document.createElement('li');
+    var holder = document.createElement('div');
+    var picture = document.createElement('img');
+    var caption = document.createElement('div');
+    tile.className = 'is-captioned';
+    caption.textContent = picture.alt = mistakeText(wrong) + ' (' + classifiers.percentText(wrong.probability) + ')';
+    picture.loading = 'lazy';
+    picture.onerror = shown.onPictureError.bind(null, holder);
+    holder.appendChild(picture);
+    tile.append(holder, caption);
+    // With the file name the server refuses another picture that took this position.
+    picture.src = classifiers.datasetPath(shown.dataset.id) + '/pictures/' + wrong.class + '/held-out/' + wrong.position +
+      '?file=' + encodeURIComponent(wrong.file);
+    return tile;
+  }
+
+  // The server does not send the pictures of its own folders, so these rows name the files.
+  function wrongFileRow(wrong) {
+    var row = document.createElement('li');
+    row.textContent = wrong.file + ': ' + mistakeText(wrong) + ' (' + classifiers.percentText(wrong.probability) + ')';
+    return row;
+  }
+
+  function showMoreWrong() {
+    var isExternal = shown.dataset.external;
+    var list = isExternal ? wrongFiles : wrongTiles;
+    var chosen = shown.job.result.wrong_pictures.filter(function (wrong) {
+      return !wrongFilter.value || mistakeKey(wrong) === wrongFilter.value;
+    });
+    chosen.slice(list.children.length, list.children.length + WRONG_PER_STEP).forEach(function (wrong) {
+      list.appendChild(isExternal ? wrongFileRow(wrong) : wrongTile(wrong));
+    });
+    wrongShown.textContent = list.children.length + ' of ' + classifiers.count(chosen.length, 'picture');
+    wrongMore.hidden = list.children.length === chosen.length;
+  }
+
+  function clearWrong() {
+    wrongTiles.textContent = wrongFiles.textContent = wrongShown.textContent = '';
+  }
+
+  function wrongCountText(wrongCount, listedCount) {
+    if (!wrongCount) {
+      return 'Every held-out picture was answered correctly.';
+    }
+    if (listedCount < wrongCount) {
+      return 'The ' + listedCount + ' most confident of ' + wrongCount.toLocaleString('en-US') + ' wrong answers.';
+    }
+    return wrongCount === 1 ? '1 wrong answer.' : 'All ' + wrongCount + ' wrong answers.';
+  }
+
+  function showWrongPictures(counts) {
+    var pairs = {};
+    counts.wrong_pictures.forEach(function (wrong) {
+      var key = mistakeKey(wrong);
+      pairs[key] = pairs[key] || { key: key, text: mistakeText(wrong), count: 0 };
+      pairs[key].count++;
+    });
+    byId('dataset-check-wrong-count').textContent = wrongCountText(counts.wrong_count, counts.wrong_pictures.length);
+    byId('dataset-check-wrong-list').hidden = !counts.wrong_count;
+    wrongFilter.replaceChildren.apply(wrongFilter, [new Option('All', '')].concat(
+      Object.keys(pairs).map(function (key) {
+        return pairs[key];
+      }).sort(function (pairA, pairB) {
+        return pairB.count - pairA.count;
+      }).map(function (pair) {
+        return new Option(pair.text + ' (' + pair.count + ')', pair.key);
+      })));
+    wrongTiles.hidden = shown.dataset.external;
+    wrongFiles.hidden = !shown.dataset.external;
+    clearWrong();
+    showMoreWrong();
+  }
+
   function showResult(job) {
     var counts = job.result;
     var names = shown.dataset.categories.map(function (category) { return category.name; });
@@ -126,6 +215,7 @@
           mixUp[2].toLocaleString('en-US') + ')';
         return item;
       }));
+    showWrongPictures(counts);
   }
 
   function renderError(job) {
@@ -188,6 +278,18 @@
     shown.chosenModelId = select.value;
   };
 
+  wrongFilter.onchange = function () {
+    clearWrong();
+    showMoreWrong();
+  };
+
+  wrongMore.onclick = function () {
+    showMoreWrong();
+    if (wrongMore.hidden) {
+      wrongShown.focus();
+    }
+  };
+
   start.onclick = function () {
     var current = shown;
     if (current.isStarting) {
@@ -230,15 +332,15 @@
   });
 
   webui.datasetCheck = {
-    // dataset: the object of GET /api/datasets/<id>.
-    show: function (dataset) {
+    // dataset: the object of GET /api/datasets/<id>. onPictureError(holder): the picture in holder failed to load.
+    show: function (dataset, onPictureError) {
       var heldOutCount = dataset.categories.reduce(function (sum, category) {
         return sum + category.held_out;
       }, 0);
       if (!heldOutCount) {
         return;
       }
-      var current = shown = { dataset: dataset, job: null };
+      var current = shown = { dataset: dataset, onPictureError: onPictureError, job: null };
       start.textContent = heldOutCount === 1 ? 'Check the held-out picture'
         : 'Check all ' + classifiers.count(heldOutCount, 'held-out picture');
       section.hidden = false;
@@ -263,6 +365,7 @@
       }
       shown = null;
       section.hidden = true;
+      clearWrong();
       classifiers.showListAlert(errorAlert, '');
     }
   };

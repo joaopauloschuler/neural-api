@@ -44,13 +44,15 @@
 
   // Drawn again when the optimizers' names arrive; until then a row shows the optimizer's id.
   function renderSettings(details) {
+    var first = (details.stretches || [])[0];
     parts().fillRows('classifiers-details-settings', training.SETTINGS.map(function (setting) {
       return [setting.label, training.settingText(setting, details)];
     }).concat([
       ['Input size', webui.classifierNetwork.inputText(details) + ' px'],
       ['Network', training.networkText(details)],
       ['Starting point', training.startText(details)]
-    ]));
+    ]).concat(details.start_from && first && first.reused_from
+      ? [['First starting point', training.startText(first)]] : []));
     renderStretches(details.stretches || []);
   }
 

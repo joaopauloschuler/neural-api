@@ -55,6 +55,7 @@
   <symbol id="icon-detect" viewBox="0 0 24 24"><path d="M3 8V4a1 1 0 0 1 1-1h4M16 3h4a1 1 0 0 1 1 1v4M21 16v4a1 1 0 0 1-1 1h-4M8 21H4a1 1 0 0 1-1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol>
   <symbol id="icon-erase" viewBox="0 0 24 24"><path d="M9 20l-5-5a1.4 1.4 0 0 1 0-2l9-9a1.4 1.4 0 0 1 2 0l5 5a1.4 1.4 0 0 1 0 2l-9 9z"/><path d="M8.5 8.5l7 7"/><path d="M9 20h11"/></symbol>
   <symbol id="icon-describe" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="11" rx="1"/><circle cx="8" cy="7" r="1.2"/><path d="M6 14l5-4 3 2.5 2.5-2 4.5 3"/><path d="M4 18h16"/><path d="M4 21h10"/></symbol>
+  <symbol id="icon-translate" viewBox="0 0 24 24"><path d="M3 5h11"/><path d="M8.5 3v2"/><path d="M11.5 5c-.8 4.5-3.8 7.8-7.5 9.5"/><path d="M5.5 9c1.2 2.5 3.2 4.3 5.5 5.3"/><path d="M12 21l4.5-10L21 21"/><path d="M13.6 17.5h5.8"/></symbol>
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
@@ -88,6 +89,7 @@
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
       <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#translate" data-screen-link="translate"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg><span>Translate</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
@@ -241,6 +243,18 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Transcribe</span>
               <span class="home-tile-description">Turn speech into text.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-translate" href="#translate" data-task="translate" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Translate</span>
+              <span class="home-tile-description">Translate a text between English and German, French or Spanish.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -2983,6 +2997,101 @@
       </div>
     </section>
 
+    <!-- ============================== Translate ============================== -->
+    <section class="screen screen-task" id="screen-translate" data-screen="translate" data-screen-title="Translate" data-screen-state="missing" aria-labelledby="translate-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="translate-heading" class="screen-heading">Translate</h1>
+
+        <div id="translate-checkpoint-panel" data-show-in="missing downloading"></div>
+
+        <div class="task-layout">
+          <form class="task-form" id="translate-form">
+            <p class="form-text mt-0 mb-2" id="translate-note">The translation is made on this computer. It can be wrong, so check it before you use it.</p>
+            <p class="form-text mt-0 mb-2" id="translate-models-note" data-show-in="missing">Each model translates one way, to or from English. “Choose another translation model” lists the others.</p>
+            <div class="mb-3 checkpoint-choice" id="translate-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="translate-checkpoint-select" data-show-when="many">Languages</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Languages: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/translate">More languages</a>
+              </div>
+              <select class="form-select" id="translate-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="translate-text">Text</label>
+              <textarea class="form-control" id="translate-text" rows="8" placeholder="Type or paste the text to translate&#10;(Ctrl+Enter translates it)"></textarea>
+            </div>
+            <div class="alert alert-warning memory-warning" id="translate-memory-warning" hidden></div>
+            <p class="swap-note" id="translate-swap-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="translate-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="translate-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg> Translate
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="translate-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="translate-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="translate-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="translate-loading-name"></span></h2>
+                <ol class="phase-log" id="translate-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="translate-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="translate-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="translate-progress-text"></span><span id="translate-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Translation progress" aria-valuemin="0" aria-valuemax="100" id="translate-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="translate-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="translate-error-title"></strong>
+                <span id="translate-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="translate-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="translate-result-empty" data-show-in="ready failed">Your translation appears here.</p>
+              <div id="translate-result-body" hidden>
+                <p class="result-caption result-user-name" id="translate-result-name" hidden></p>
+                <div class="translate-texts">
+                  <div>
+                    <h2 class="translate-text-heading">Original · <span id="translate-result-original-language"></span></h2>
+                    <div class="transcript-text" id="translate-result-original" tabindex="0" role="region" aria-label="Original text"></div>
+                  </div>
+                  <div>
+                    <h2 class="translate-text-heading">Translation · <span id="translate-result-translation-language"></span></h2>
+                    <div class="transcript-text" id="translate-result-translation" tabindex="0" role="region" aria-label="Translated text"></div>
+                  </div>
+                </div>
+                <p class="result-detail mt-2" id="translate-result-detail"></p>
+                <p class="result-note" id="translate-result-note" hidden></p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="translate-copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+                  <a class="btn btn-outline-secondary" id="translate-download" href="#" download="translation.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="translate-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <section class="recent" id="translate-recent" aria-labelledby="translate-recent-heading" hidden>
+              <h2 class="recent-heading" id="translate-recent-heading">Recent translations</h2>
+              <ul class="clip-list" id="translate-list"></ul>
+              <p class="recent-note" id="translate-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="translate-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Add subtitles to a video ============================== -->
     <section class="screen screen-task" id="screen-subtitle-video" data-screen="subtitle-video" data-parent-screen="transcribe" data-screen-title="Add subtitles to a video" data-screen-state="ready" aria-labelledby="subtitle-video-heading" hidden>
       <div class="screen-wide">
@@ -3359,13 +3468,16 @@
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">Start from scratch</span><span class="classifiers-choice-text">Choose or build a new network</span></label>
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">Continue a trained model</span><span class="classifiers-choice-text">Keep its network and train a copy</span></label>
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-reuse" value="reuse" aria-describedby="classifiers-train-start-reuse-reason">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span class="classifiers-choice-name">Reuse a trained model for other classes</span><span class="classifiers-choice-text">Keep what its layers learned, train them on your classes</span></label>
               </div>
               <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
+              <div class="disabled-reason" id="classifiers-train-start-reuse-reason"></div>
               <a id="classifiers-start-transform" hidden>Transform a copy</a>
               <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
                 <label class="form-label" for="classifiers-train-start-select">Trained model</label>
                 <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
-                <div class="form-text" id="classifiers-train-start-help">These models match the dataset's width, height and class names in the same order.</div>
+                <div class="form-text" id="classifiers-train-start-help"></div>
               </div>
             </fieldset>
             <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-start-next" aria-describedby="classifiers-start-next-reason"></button>
@@ -3380,7 +3492,7 @@
               <label class="form-label" for="classifiers-train-start-dataset">Dataset with matching resolution and classes</label>
               <select class="form-select" id="classifiers-train-start-dataset"></select>
             </div>
-            <p class="result-note mb-3" id="classifiers-train-start-optimizer" hidden></p>
+            <p class="result-note mb-3" id="classifiers-train-start-note" hidden></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
               <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
@@ -3398,7 +3510,9 @@
                 <div><label class="form-label" for="classifiers-train-learning-rate-decay">Learning rate decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate-decay" aria-describedby="classifiers-train-learning-rate-decay-help"><div class="form-text" id="classifiers-train-learning-rate-decay-help"></div></div>
                 <div><label class="form-label" for="classifiers-train-l2-decay">L2 decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-l2-decay" aria-describedby="classifiers-train-l2-decay-help"><div class="form-text" id="classifiers-train-l2-decay-help">Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen.</div></div>
                 <div><label class="form-label" for="classifiers-train-momentum">Momentum</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-momentum" aria-describedby="classifiers-train-momentum-help classifiers-train-momentum-reason"><div class="form-text" id="classifiers-train-momentum-help">How much of the last change each new change keeps.</div><div class="disabled-reason" id="classifiers-train-momentum-reason"></div></div>
+                <div><label class="form-label" for="classifiers-train-colour-shift">Random colour change</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-colour-shift" aria-describedby="classifiers-train-colour-shift-help"><div class="form-text" id="classifiers-train-colour-shift-help">Changes the strength of red, green and blue at random, by up to this part. 0 is off.</div></div>
                 <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-flip" aria-describedby="classifiers-train-flip-help"><label class="form-check-label" for="classifiers-train-flip">Flip pictures left to right at random</label><div class="form-text" id="classifiers-train-flip-help">Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters.</div></div>
+                <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-grey" aria-describedby="classifiers-train-grey-help"><label class="form-check-label" for="classifiers-train-grey">Also train on grey copies</label><div class="form-text" id="classifiers-train-grey-help">About a quarter of the training pictures are shown in grey. Turn it on when colour should not decide the class.</div></div>
               </div>
             </details>
             <p class="form-text mb-1">An empty box uses the default, shown in grey.</p>
@@ -3450,7 +3564,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-train-continued-note" hidden></p>
-              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy in this run.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw flipped, in grey or with changed colours. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy in this run.</p>
             </section>
           </div>
         </div>
@@ -3481,7 +3595,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-details-continued-note" hidden></p>
-              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw flipped, in grey or with changed colours. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
             </section>
             <section class="classifiers-details-settings" aria-labelledby="classifiers-details-settings-heading">
               <h3 class="classifiers-block-heading" id="classifiers-details-settings-heading">Settings</h3>
@@ -3788,6 +3902,7 @@
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-erase" value="erase"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-erase">Erase <span class="checkpoints-task-count" data-field="count-erase"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-describe" value="describe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-describe">Describe Pictures <span class="checkpoints-task-count" data-field="count-describe"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-transcribe" value="transcribe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-transcribe">Transcribe <span class="checkpoints-task-count" data-field="count-transcribe"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-translate" value="translate"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-translate">Translate <span class="checkpoints-task-count" data-field="count-translate"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-classify" value="classify"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-classify">Classifiers <span class="checkpoints-task-count" data-field="count-classify"></span></label>
             </div>
           </fieldset>
@@ -5336,6 +5451,22 @@
               <h5 class="h6">Largest mix-ups</h5>
               <ol class="mb-0" id="dataset-check-mix-ups-list"></ol>
             </div>
+            <div class="mt-3">
+              <h5 class="h6" id="dataset-check-wrong-heading">Wrong answers</h5>
+              <p class="mb-2" id="dataset-check-wrong-count"></p>
+              <div id="dataset-check-wrong-list">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                  <label class="small" for="dataset-check-wrong-filter">Show</label>
+                  <select class="form-select form-select-sm dataset-check-model" id="dataset-check-wrong-filter"></select>
+                </div>
+                <ul class="dataset-pictures-grid" id="dataset-check-wrong-tiles" aria-labelledby="dataset-check-wrong-heading"></ul>
+                <ul class="small mb-0" id="dataset-check-wrong-files" aria-labelledby="dataset-check-wrong-heading"></ul>
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                  <p class="small text-body-secondary mb-0" id="dataset-check-wrong-shown" role="status" tabindex="-1"></p>
+                  <button class="btn btn-sm btn-outline-secondary" type="button" id="dataset-check-wrong-more">Show more</button>
+                </div>
+              </div>
+            </div>
             <p class="small text-body-secondary mt-2 mb-0">This result stays until the program restarts or newer jobs replace it.</p>
           </div>
         </section>
@@ -5592,6 +5723,7 @@
 <script src="js/transcript-join.js"></script>
 <script src="js/transcript-edit.js"></script>
 <script src="js/transcribe.js"></script>
+<script src="js/translate.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-check.js"></script>
 <script src="js/classifiers.js"></script>

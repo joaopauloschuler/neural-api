@@ -58,10 +58,12 @@ const
   // The most characters of a request's "words".
   csWebUIMaxWordsChars = 200;
   csWebUISynthRenderKind = 'synth_render';
-  csWebUIOutputKinds: array[0..19] of string = ('speech', 'music', 'image',
+  // The kind of the Translate feature (uwebuitranslate).
+  csWebUITranslationKind = 'translation';
+  csWebUIOutputKinds: array[0..20] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
     csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'video_subtitle', 'synth', 'synth_sound', csWebUISynthRenderKind,
-    'sound_check');
+    'sound_check', csWebUITranslationKind);
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
