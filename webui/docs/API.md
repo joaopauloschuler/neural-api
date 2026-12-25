@@ -27,6 +27,7 @@ them too. The request checks every route passes are in
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Describe Pictures](#describe-pictures)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -205,7 +206,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -357,7 +358,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`) and Erase entries (family `lama`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
+Background entries (family `depth_anything_v2`), Erase entries (family `lama`) and Describe Pictures entries (family `blip`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -367,7 +368,7 @@ Background entries (family `depth_anything_v2`) and Erase entries (family `lama`
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
 of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
-`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase` and `uwebuiclassify` do), and any other
+`uwebuitranscribe`, `uwebuicutout`, `uwebuicolorize`, `uwebuiblur`, `uwebuidetect`, `uwebuierase`, `uwebuidescribe` and `uwebuiclassify` do), and any other
 field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
 new features use them, while the older limits stay written in
 `uwebuicheckpoints`. The registered fields are read before the reply takes
@@ -974,7 +975,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
 `synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
@@ -999,7 +1000,9 @@ the number of outputs stored, `max_kept` the most the server stores.
 `kept_by_user_max` is the most there can be. For `synth_render` these three
 are null because the studio limits temporary previews by bytes. An item marked
 Keep has `"kept_by_user": true`; other items lack the field. A result the user
-named has `"name_by_user": "Interview Ana"`; other items lack the field.
+named has `"name_by_user": "Interview Ana"`; other items lack the field. A `describe`
+item whose text the user changed has `description_by_user`
+([Describe Pictures](#describe-pictures)).
 
 The transcripts of one recording (the same `settings.recording.id`) are kept and
 deleted by the cap together: a mark on one section shows on all, and a new section
@@ -2166,7 +2169,7 @@ seconds; without such a pause the part is 30 seconds long
 (`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each
 part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
 to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
-picks the language (the decoder's likeliest language token after
+that is not digital silence picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
 uses it. A job with a `recording` and no `language` first looks for the earliest
 stored transcript of the same `recording.id` that has text, and takes its language
@@ -2179,8 +2182,20 @@ token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
 left out of the text. A part whose decode reaches 224 tokens without the end
 token is cut there: the rest of its speech is missing from the text, an
 unfinished character at the cut is dropped, and the part is counted in
-`info.cut_part_count`. The parts' texts are joined with a space. A model
-whose vocabulary is below 51,865 tokens (English only; none is in the
+`info.cut_part_count`. The parts' texts are joined with a space.
+
+Whisper can invent text. The job leaves a part out without running the model when no
+sample is above 0.0001 of full scale (`IsDigitalSilence`), and when the probability of the
+no-speech token after `<|startoftranscript|>` is above 0.6 and the mean log
+probability of the decoded tokens is below -1 (OpenAI's rule,
+`IsWhisperPartWithoutSpeech`); `info.left_out_part_count` counts both kinds.
+When the tokens at the end of a part repeat (at least 5 copies and 20
+tokens), the text keeps one copy (`TrimRepeatedEnd`);
+`info.repeated_part_count` counts these parts. `info.token_count` and
+`info.cut_part_count` do not count a part left out. Limit: Whisper can be sure of an
+invented word, for example in faint noise, and that word stays.
+
+A model whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
 Turbo and distilled checkpoints have the token `<|translate|>` but are not
 trained to translate: `can_translate` is true for them, and the text may stay
@@ -2192,7 +2207,7 @@ cache for Whisper), so a part takes longer than its speech lasts on
 slower computers.
 
 Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
-(`#10`, on every platform; the file is empty when nothing was heard), served
+(`#10`, on every platform; the file is empty when nothing was heard or every part was left out), served
 as `text/plain; charset=utf-8`. A transcript with text also gets two subtitle
 files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
 `<id>.vtt` (`vtt_url`, `text/vtt; charset=utf-8`). The item:
@@ -2207,7 +2222,8 @@ files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
  "settings": {"language": null, "task": "transcribe", "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
    "is_language_detected": true, "part_count": 1, "token_count": 23,
-   "cut_part_count": 0, "preview": "The start of the text, on one line",
+   "cut_part_count": 0, "left_out_part_count": 0, "repeated_part_count": 0,
+   "preview": "The start of the text, on one line",
    "elapsed_seconds": 14.1}}
 ```
 
@@ -2248,13 +2264,16 @@ start of the upload, and the page adds it to the times it shows.
 the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
-the one used (null on an English-only model asked for no language); both are
+the one used (null on an English-only model asked for no language, and when no
+language was asked for or found because every part was digital silence); both are
 the spoken language, also for a translation. `settings.task` is `transcribe` or
 `translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
-the text (the page says so). The server keeps up to 200 and deletes the oldest
+the text. The page has a sentence for each of `info.cut_part_count`,
+`info.left_out_part_count` and `info.repeated_part_count` above 0; an item made by an
+earlier version lacks the last two. The server keeps up to 200 and deletes the oldest
 not marked Keep. Failures (job `error`): "<model> knows only English.
 Choose English or Detect, or choose another model."; "This sound file is no
 longer on the server. Choose the sound file again." (the file vanished
@@ -2824,6 +2843,57 @@ Output: `<id>.png` in `outputs/erase/`, the input's size, with the input
 255). `info` is `{"width", "height", "has_alpha", "elapsed_seconds"}`, and
 `settings.source` is Image Enlarge's. The result is a source for the other picture
 routes and for Erase itself.
+
+## Describe Pictures
+
+### `POST /api/describe`
+
+Writes one short English sentence about a picture (`server/uwebuidescribe.pas`): BLIP,
+on the graphics card or the CPU as `use_graphics_card` says. The sentence can be wrong.
+The body, the answer and the refusals are those of [`POST /api/colorize`](#colorize):
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "blip-image-captioning-base"}                         // optional
+{"output": {"kind": "image" | "upscale" | "cutout" | "colorize" | "blur" | "detect" | "erase", "id": "<output id>"}, "model": "..."}
+```
+
+One request describes one picture. The job has the kind `describe` and the title
+"Describe · <name>"; its phases are `Reading the image` and `Describing the image`.
+Stop does not interrupt the second one.
+
+How it computes (`TWebUIBlipCaptioner.Describe`): the net sees the picture stretched to
+384 × 384, a see-through part laid over white. The decoder then takes the likeliest
+token each time, at most 30 (`csWebUIDescribeMaxTokens`). The text is the model's own,
+usually without a capital letter or a full stop.
+
+Output: the picture itself as `<id>.png` in `outputs/describe/` (the upload moved, or an
+output copied; no `input_url`). `settings.source` is Image Enlarge's. The result is no
+source for the other picture routes. `info`:
+
+```json
+{"width": 941, "height": 518,
+ "description": "people are sitting in the grass in a park",
+ "token_count": 9, "elapsed_seconds": 14.063}
+```
+
+A job without a text fails: "The model gave no description for this image. Choose
+another image and try again." Any other failure: "The image could not be described
+(<reason>). Choose another image and try again."
+
+### `POST /api/describe/<id>/description`
+
+Body `{"description": "Our picnic in the park"}` puts the user's text beside the
+model's: the server trims it and stores it as `description_by_user` of the item.
+`info.description` never changes. `{"description": null}`, or the model's own text,
+removes the field. The answer is `{"now_ms", "output"}` with the item as
+`GET /api/outputs/describe/<id>` gives it.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `description_invalid` | "The description must be one line of 1 to 500 characters, with no control characters or text-direction marks." Also when `description` is missing or not a text |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 500 `description_not_saved` | "The description could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." The old text stays |
 
 ## Datasets
 
@@ -5377,6 +5447,7 @@ all that are kept).
   "session": 1797200401000, "state": "waiting_for_approval",
   "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
   "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null},
+  "undo_ids": [1797200401002],
   "last_number": 5,
   "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
     "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null, "change": null}]
@@ -5399,6 +5470,8 @@ all that are kept).
   | `target_size` | bytes of a file that `exists`, else null |
   | `old_text` | the text that a `savetofile` replaces, else null |
   | `old_text_problem` | why a `savetofile` has no `old_text`: `too_large` (above `csMaxOldTextBytes`, 128 KB), `not_text` (not UTF-8, or a NUL byte) or `unreadable`; else null |
+- `undo_ids`: the approval ids of the saves that
+  [`POST /api/coder/undo`](#post-apicoderundo) can still take back.
 - An `after` that is not a number: 400 `after_invalid`.
 
 Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
@@ -5411,7 +5484,8 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `commands` | `step`, `text`: a command block, before its approval |
 | `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`, `replaceinfile`), `content` (for `replaceinfile` the lines around the change, each with one character before it: `-` removed, `+` added, a blank for unchanged, `\` for a note), `write_target` (the resolved path), `change` (what the write does, with the line counts: "Replaces the file: it has 3 lines and will have 2"); both null for `runcode` |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
-| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
+| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null, `undo_problem`: why a `done` file has no undo, `too_large` (above 4 MB before the save or 16 MB after it) or `unreadable` (the old file could not be read), else null. A `failed` file has no undo, also when the server wrote it in place and the write ended halfway |
+| `undone` | `approval` (the id of the save), `write_target`, `deleted` (true: the save had created the file) |
 | `output` | `step`, `text` (stdout and stderr; of a long one the middle is left out, but not its lines that look like failures, and a line names the file on the server that holds the whole output), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
 | `answer` | `step` (of the reply that holds it: the one before when the model only confirmed it with `<previous_reply_is_final_answer/>`), `text`: the final answer |
@@ -5456,6 +5530,25 @@ Body `{"id": 1797200401003, "approve": true}`, with the `id` of `approval`. Repl
 `approval_stale`; a missing field or another type: 400 `approval_invalid`. A
 rejection ends the turn with `not_approved`.
 
+### `POST /api/coder/undo`
+
+Body `{"approval": 1797200401002}`, an id of `undo_ids`. Puts the file back as it
+was before that save, of any of the three file tags, or deletes the file when the
+save created it; folders created with it stay. Replies `{"now_ms", "approval",
+"deleted"}`, adds an `undone` event and tells the model with the next task. Several
+saves of one file are undone from the newest to the oldest.
+
+A refusal leaves the save in `undo_ids`, and all but `undo_failed` change nothing:
+
+| Refusal | When |
+| --- | --- |
+| 400 `undo_invalid` | no `approval`, or it is not a whole number |
+| 409 `coder_busy` | a turn runs |
+| 409 `undo_gone` | the id is unknown, undone, of another conversation, or no longer kept: the server keeps the newest `csWebUICoderMaxUndoSaves` (500) saves with at most `csWebUICoderMaxUndoBytes` (32 MB) of old content |
+| 409 `path_changed` | a symbolic link is now in the path |
+| 409 `file_changed` | the file is gone or does not hold exactly what the save left |
+| 500 `undo_failed` | the system refused the write or the deletion; the sentence has the reason. The server writes a file with other hard links or of another owner in place, so it can then hold a mix of the old and the new bytes; the same request tries again |
+
 ### `POST /api/coder/stop`
 
 Body `{}` or none. Rejects the pending request, kills the running command and
@@ -5465,7 +5558,7 @@ event follows. Cancelling the job under Activity ends the turn with `error`.
 
 ### `POST /api/coder/new`
 
-Body `{}` or none. Forgets the conversation and its events; replies `{"now_ms",
+Body `{}` or none. Forgets the conversation, its events and its undos; replies `{"now_ms",
 "session"}`. 409 `coder_busy` while a turn runs.
 
 A field that a request does not have is 400 `unknown_field` on every POST route.

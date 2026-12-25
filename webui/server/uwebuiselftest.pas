@@ -45,7 +45,7 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
@@ -1741,7 +1741,7 @@ type
     Replies: TStringArray;
     HasVision: boolean;
     // Of the last request.
-    SystemPrompt: string;
+    SystemPrompt, LastMessage: string;
     RequestPictures: integer;
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -1758,6 +1758,7 @@ function TCoderScriptBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 begin
   SystemPrompt := Messages[0].Content;
+  LastMessage := Messages[High(Messages)].Content;
   RequestPictures := PictureCount(Messages);
   if Length(Replies) = 0 then
     raise ENCBackendError.Create('the script has no reply left');
@@ -2874,13 +2875,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
         (Catalogue.FindById('qwen3.5-0.8b') <> nil) and
         (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'erase') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'describe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), erase last; Qwen3 has' +
+        ' pictures and sounds), describe last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -7141,6 +7142,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     csStopPath = '/api/coder/stop';
     csNewPath = '/api/coder/new';
     csApprovalPath = '/api/coder/approval';
+    csUndoPath = '/api/coder/undo';
     csAnswerReply = '<final_answer>All done.</final_answer>';
   var
     Server: TGenerateTestServer;
@@ -7466,6 +7468,189 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (FileBytes(WorkFolder + '/other.txt') = 'old'), 'coder: a symbolic link in' +
         ' the place of the file is not followed: ' + Fields);
     end;
+
+    // POST /api/coder/undo restores the bytes before a save, and touches no file that
+    // holds anything else than the save left.
+    procedure UndoChecks();
+    var
+      FileName: string;
+
+      // Writes Content with Tag, approved; the approval id of the save, -1 on failure.
+      function Save(const Tag, Name, Content: string): Int64;
+      begin
+        if not RunScript(['<' + Tag + ' filename="' + Name + '">' + Content + '</' +
+          Tag + '>', csAnswerReply], 'waiting_for_approval') then exit(-1);
+        Result := PendingId();
+        if (Answer(Result, 'true') <> '200') or not WaitForCoder('idle') or
+          (LastEvent('file').Get('result', '') <> 'done') then Result := -1;
+      end;
+
+      function Undo(Id: Int64): string;
+      begin
+        Result := Server.Refusal(csUndoPath, Format('{"approval": %d}', [Id]));
+        Look();
+      end;
+
+      function IsOffered(Id: Int64): boolean;
+      var
+        IdPos: integer;
+      begin
+        Result := false;
+        for IdPos := 0 to Snapshot.Arrays['undo_ids'].Count - 1 do
+          Result := Result or (Snapshot.Arrays['undo_ids'].Int64s[IdPos] = Id);
+      end;
+
+      procedure CheckRestored(const Tag, Content, OldContent, NewContent,
+        Name: string);
+      var
+        Id: Int64;
+        Outcome: string;
+        IsSaved: boolean;
+        Info: stat;
+      begin
+        SaveBytes(FileName, OldContent);
+        fpChmod(FileName, &640);
+        Id := Save(Tag, 'undo.txt', Content);
+        IsSaved := (FileBytes(FileName) = NewContent) and IsOffered(Id) and
+          LastEvent('file').Nulls['undo_problem'];
+        Outcome := Undo(Id);
+        Check(IsSaved and (Outcome = '200') and
+          (FileBytes(FileName) = OldContent) and not IsOffered(Id) and
+          (LastEvent('undone').Get('approval', Int64(0)) = Id) and
+          (LastEvent('undone').Get('write_target', '') = FileName) and
+          not LastEvent('undone').Get('deleted', true) and
+          (fpStat(FileName, Info) = 0) and (Info.st_mode and &777 = &640) and
+          (Undo(Id) = '409 undo_gone'), 'coder: undo restores the bytes and keeps' +
+          ' the mode, once, ' + Name + ': ' + Outcome);
+      end;
+
+      // The refusal of Id, which leaves the file with Content and the undo on offer.
+      procedure CheckRefused(Id: Int64; const Refusal, Content, Name: string);
+      var
+        Outcome: string;
+      begin
+        Outcome := Undo(Id);
+        Check((Outcome = Refusal) and (FileBytes(FileName) = Content) and
+          IsOffered(Id), 'coder: undo leaves ' + Name + ': ' + Outcome);
+      end;
+
+    var
+      Id, SecondId: Int64;
+      Outcome: string;
+    begin
+      FileName := ExpandFileName(WorkFolder + '/undo.txt');
+      CheckRestored('savetofile', 'new', 'a'#0#13#10#$FF, 'new', 'after a save');
+      CheckRestored('savetofile', '', 'old', '', 'after a save of no bytes');
+      CheckRestored('savetofile', 'new', '', 'new', 'of an empty file');
+      CheckRestored('appendtofile', 'new', 'a'#0#$FF, 'a'#0#$FF'new',
+        'after an addition');
+      CheckRestored('replaceinfile', '<old>two</old><new>2</new>', 'one two'#13#10,
+        'one 2'#13#10, 'after a change');
+      RunScript([csAnswerReply], 'idle');
+      Check(Script.LastMessage = 'The user undid your save of ''' + FileName +
+        ''': the file has its earlier content again.'#10#10'Work',
+        'coder: the next task tells the model of the undo: ' + Script.LastMessage);
+
+      DeleteFile(FileName);
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SecondId := Save('appendtofile', 'undo.txt', ' two');
+      CheckRefused(Id, '409 file_changed', 'one two', 'a file that a later save' +
+        ' changed');
+      Outcome := Undo(SecondId) + ' ' + FileBytes(FileName) + ' ' + Undo(Id);
+      Check((Outcome = '200 one 200') and not FileExists(FileName) and
+        LastEvent('undone').Get('deleted', false), 'coder: two saves are undone' +
+        ' the newest first, and a created file is deleted: ' + Outcome);
+      Outcome := '';
+      if RunScript(['<runcode>true</runcode>'], 'waiting_for_approval') then
+        Outcome := Undo(Id);
+      Check((Outcome = '409 coder_busy') and (Pos('''' + FileName +
+        ''': the file has its earlier content again.'#10'The user undid your save' +
+        ' of ''' + FileName + ''': the file you created was deleted.'#10#10'Work',
+        Script.LastMessage) > 0), 'coder: no undo while a turn runs; both undos' +
+        ' are told in their order: ' + Outcome + ' ' + Script.LastMessage);
+      Answer(PendingId(), 'false');
+      WaitForCoder('idle');
+
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SaveBytes(FileName, 'One');
+      CheckRefused(Id, '409 file_changed', 'One', 'an edited file of the same size');
+      DeleteFile(FileName);
+      Outcome := Undo(Id);
+      Check((Outcome = '409 file_changed') and not FileExists(FileName) and
+        IsOffered(Id), 'coder: undo creates no file that is gone: ' + Outcome);
+      // The link leads to the same bytes: only the path tells.
+      SaveBytes(WorkFolder + '/other.txt', 'one');
+      fpSymlink('other.txt', PChar(FileName));
+      CheckRefused(Id, '409 path_changed', 'one', 'a file behind a new link');
+      Check(FileExists(WorkFolder + '/other.txt') and
+        (fpReadLink(FileName) = 'other.txt'), 'coder: the link and its file stay');
+      DeleteFile(FileName);
+      SaveBytes(FileName, 'one');
+      Outcome := Undo(Id);
+      Check((Outcome = '200') and not FileExists(FileName),
+        'coder: a refused undo works once the file holds the save again: ' + Outcome);
+
+      ForceDirectories(WorkFolder + '/folder-a');
+      SaveBytes(WorkFolder + '/folder-a/b.txt', 'old');
+      Id := Save('savetofile', 'folder-a/b.txt', 'new');
+      RenameFile(WorkFolder + '/folder-a', WorkFolder + '/folder-b');
+      fpSymlink('folder-b', PChar(WorkFolder + '/folder-a'));
+      Outcome := Undo(Id);
+      Check((Outcome = '409 path_changed') and
+        (FileBytes(WorkFolder + '/folder-b/b.txt') = 'new'),
+        'coder: undo follows no link in the place of a folder: ' + Outcome);
+
+      SaveBytes(FileName, 'old');
+      Id := Save('savetofile', 'undo.txt', 'new');
+      fpLink(PChar(FileName), PChar(FileName + '.second'));
+      Outcome := Undo(Id);
+      Check((Outcome = '200') and (FileBytes(FileName + '.second') = 'old'),
+        'coder: undo writes a file with two names in place: ' + Outcome);
+      DeleteFile(FileName + '.second');
+
+      // Only a user whose rights the system checks sees the deletion fail.
+      if fpGetEUid() = 0 then
+        Skip('coder: an undo that the system refuses', 'root may delete any file')
+      else
+      begin
+        Id := Save('savetofile', 'locked/new.txt', 'new');
+        fpChmod(WorkFolder + '/locked', &555);
+        Outcome := Undo(Id);
+        IsSeen := (Outcome = '500 undo_failed') and IsOffered(Id) and
+          (FileBytes(WorkFolder + '/locked/new.txt') = 'new');
+        fpChmod(WorkFolder + '/locked', &755);
+        Outcome := Outcome + ' ' + Undo(Id);
+        Check(IsSeen and (Outcome = '500 undo_failed 200'), 'coder: an undo that the' +
+          ' system refuses says so and can be tried again: ' + Outcome);
+      end;
+
+      SaveBytes(FileName, StringOfChar('x', 4 * 1024 * 1024 + 1));
+      Id := Save('savetofile', 'undo.txt', 'new');
+      Check((LastEvent('file').Get('undo_problem', '') = 'too_large') and
+        not IsOffered(Id) and (FileBytes(FileName) = 'new') and
+        (Undo(Id) = '409 undo_gone'), 'coder: a save of a file above 4 MB is' +
+        ' written and says that it cannot be undone');
+
+      Check((Server.Refusal(csUndoPath, '{}') = '400 undo_invalid') and
+        (Server.Refusal(csUndoPath, '{"approval": "1"}') = '400 undo_invalid') and
+        (Server.Refusal(csUndoPath, '{"approval": 1, "path": "/"}') =
+        '400 unknown_field') and (Undo(1) = '409 undo_gone'),
+        'coder: refused is an undo without an id, with another field and of an' +
+        ' unknown save');
+
+      Feature.Session.MaxUndoBytes := 5;
+      SaveBytes(FileName, 'old');
+      Id := Save('savetofile', 'undo.txt', 'one');
+      SecondId := Save('savetofile', 'undo.txt', 'two');
+      Check(not IsOffered(Id) and IsOffered(SecondId) and
+        (Undo(Id) = '409 undo_gone'), 'coder: past the limit the oldest save can' +
+        ' no longer be undone');
+      IsSeen := Server.Refusal(csNewPath, '{}') = '200';
+      Outcome := Undo(SecondId);
+      Check(IsSeen and (Snapshot.Arrays['undo_ids'].Count = 0) and
+        (Outcome = '409 undo_gone') and (FileBytes(FileName) = 'two'),
+        'coder: a new conversation forgets the saves: ' + Outcome);
+    end;
     {$ENDIF}
 
   begin
@@ -7707,6 +7892,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' byte is asked for and written');
 
       TargetChecks();
+      UndoChecks();
 
       IsSeen := RunScript(['<savetofile filename="quoted.txt">a</savetofile>' +
         '<runcode>touch quoted</runcode>b</savetofile><runcode>touch quoted</runcode>',
@@ -15719,6 +15905,72 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech
+  // and the limit of IsDigitalSilence.
+  procedure InventedTextChecks();
+
+    // The tokens of Text, one letter each, after TrimRepeatedTokens.
+    function Trimmed(const Text: string): string;
+    var
+      Tokens: TNeuralIntegerArray;
+      TokenPos: integer;
+      IsTrimmed: boolean;
+    begin
+      SetLength(Tokens, Length(Text));
+      for TokenPos := 0 to High(Tokens) do
+        Tokens[TokenPos] := Ord(Text[TokenPos + 1]);
+      IsTrimmed := TrimRepeatedTokens(Tokens);
+      Result := '';
+      for TokenPos := 0 to High(Tokens) do Result := Result + Chr(Tokens[TokenPos]);
+      if IsTrimmed <> (Result <> Text) then Result := Result + ' (wrong result)';
+    end;
+
+    // IsDigitalSilence of 1000 zero samples but for one of Peak.
+    function IsSilentWithPeak(Peak: TNeuralFloat): boolean;
+    var
+      Samples: TNNetVolume;
+    begin
+      Samples := TNNetVolume.Create(1000, 1, 1);
+      try
+        Samples.Fill(0);
+        Samples.FData[997] := Peak;
+        Result := IsDigitalSilence(Samples);
+      finally
+        Samples.Free;
+      end;
+    end;
+
+  var
+    Text: string;
+  begin
+    Check(IsSilentWithPeak(0) and IsSilentWithPeak(-1 / 32768) and
+      not IsSilentWithPeak(0.0002) and not IsSilentWithPeak(-0.0002),
+      'transcribe: zeros and the smallest 16-bit sample are digital silence,' +
+      ' a peak of 0.0002 is not');
+    Text := Trimmed('xy' + StringOfChar('a', 20)) + '|' +
+      Trimmed('xy' + DupeString('abc', 7)) + '|' +
+      Trimmed('xy' + DupeString('abc', 6) + 'ab') + '|' +
+      Trimmed(DupeString('abcd', 5)) + '|' +
+      Trimmed('xy' + DupeString('aab', 7));
+    Check(Text = 'xya|xyabc|xyabc|abcd|xyaab', 'transcribe: tokens that repeat' +
+      ' up to the end stay once: period 1, 3, an unfinished last copy, exactly' +
+      ' 5 copies of 4, a token twice in the period: ' + Text);
+    Check((Trimmed(StringOfChar('a', 19)) = StringOfChar('a', 19)) and
+      (Trimmed(DupeString('abcdefgh', 4)) = DupeString('abcdefgh', 4)) and
+      (Trimmed(DupeString('abcdefgh', 4) + 'abcdefg') =
+      DupeString('abcdefgh', 4) + 'abcdefg') and
+      (Trimmed('x' + StringOfChar('a', 30) + 'y') =
+      'x' + StringOfChar('a', 30) + 'y') and (Trimmed('') = '') and
+      (Trimmed('a') = 'a'), 'transcribe: 19 repeated tokens, 4 copies, 4 copies' +
+      ' and an unfinished one, a repetition in the middle, no token and one' +
+      ' token stay as they are');
+    Check(IsWhisperPartWithoutSpeech(0.61, -1.01) and
+      not IsWhisperPartWithoutSpeech(0.6, -1.01) and
+      not IsWhisperPartWithoutSpeech(0.61, -1) and
+      not IsWhisperPartWithoutSpeech(0.59, -0.99),
+      'transcribe: a part has no speech only above 0.6 and below -1 together');
+  end;
+
   // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
   // and VttText on made-up words.
   procedure SubtitleTextChecks();
@@ -16315,6 +16567,169 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.wav');
     end;
 
+    // MeasurePart against the softmax of a new decoder run over the same tokens, and
+    // TrimRepeatedEnd on made-up tokens.
+    procedure MeasureChecks();
+    const
+      csNoSpeechId = 4;   // the place of [MASK] in the fixture
+    var
+      Model: TWebUIWhisperModel;
+      Samples, Tokens: TNNetVolume;
+      Generated, Repeated: TNeuralIntegerArray;
+      Prologue: array of integer;
+      IsCut, IsTrimmed: boolean;
+      TokenPos, FullStopId: integer;
+      NoSpeech, Mean, NoSpeechCut, MeanCut, ExpectedSum: double;
+
+      function RowProbability(Row, TokenId: integer): double;
+      var
+        Logits: TNNetVolume;
+        DepthPos: integer;
+        ExpSum: double;
+      begin
+        Logits := Model.Decoder.GetLastLayer().Output;
+        ExpSum := 0;
+        for DepthPos := 0 to Logits.Depth - 1 do
+          ExpSum := ExpSum + Exp(Logits[Row, 0, DepthPos]);
+        Result := Exp(Logits[Row, 0, TokenId]) / ExpSum;
+      end;
+
+    begin
+      Model := TWebUIWhisperModel.Create(ExtractFileDir(HubLocalPath(
+        'test/nospeech-whisper', 'config.json')), Default(TWebUIOpenCLChoice));
+      Samples := TNNetVolume.Create(4160, 1, 1);
+      Tokens := TNNetVolume.Create(Model.Decoder.GetFirstLayer().Output.Size, 1, 1);
+      try
+        for TokenPos := 0 to Samples.Size - 1 do
+          Samples.FData[TokenPos] := 0.5 * Sin(TokenPos / 5);
+        // A prologue longer than one token: row 0 is not the row of the first token.
+        SetLength(Prologue, 3);
+        Prologue[0] := Model.Config.DecoderStartTokenId;
+        Prologue[1] := 5;
+        Prologue[2] := 7;
+        Model.EncodePart(Samples);
+        Model.DecodePart(Prologue, Generated, IsCut);
+        // Three tokens leave the row after the last one, decoded or not.
+        SetLength(Generated, Min(3, Length(Generated)));
+        Model.MeasurePart(Prologue, Generated, false, NoSpeech, Mean);
+        Model.MeasurePart(Prologue, Generated, true, NoSpeechCut, MeanCut);
+        Tokens.Fill(Model.Config.DecoderStartTokenId);
+        for TokenPos := 0 to High(Prologue) do
+          Tokens.FData[TokenPos] := Prologue[TokenPos];
+        for TokenPos := 0 to High(Generated) do
+          Tokens.FData[Length(Prologue) + TokenPos] := Generated[TokenPos];
+        Model.Decoder.Compute(Tokens);
+        ExpectedSum := 0;
+        for TokenPos := 0 to High(Generated) do
+          ExpectedSum := ExpectedSum + Ln(RowProbability(Length(Prologue) - 1 +
+            TokenPos, Generated[TokenPos]));
+        // "7 . 5 7 . 5 7 .": the repetition starts at the first full stop.
+        FullStopId := Model.Tokenizer.TokenToId('.');
+        SetLength(Repeated, 22);
+        for TokenPos := 0 to High(Repeated) do
+          case TokenPos mod 3 of
+            0: Repeated[TokenPos] := 7;
+            1: Repeated[TokenPos] := FullStopId;
+            2: Repeated[TokenPos] := 5;
+          end;
+        Repeated[0] := 6;
+        IsTrimmed := Model.TrimRepeatedEnd(Repeated);
+        Check((FullStopId >= 0) and IsTrimmed and (Length(Repeated) = 5) and
+          (Repeated[4] = FullStopId), Format('transcribe: the kept copy of a' +
+          ' repeated sentence keeps its full stop: %d tokens',
+          [Length(Repeated)]));
+        SetLength(Repeated, 21);
+        for TokenPos := 0 to High(Repeated) do Repeated[TokenPos] := FullStopId;
+        Check(Model.TrimRepeatedEnd(Repeated) and (Length(Repeated) = 1),
+          'transcribe: repeated full stops stay once');
+        Check((Length(Generated) = 3) and (NoSpeech > 0) and
+          (Abs(NoSpeech - RowProbability(0, csNoSpeechId)) < 1e-5) and
+          (NoSpeechCut = NoSpeech) and (Abs(MeanCut - ExpectedSum / 3) < 1e-5) and
+          (Abs(Mean - (ExpectedSum + Ln(RowProbability(5,
+          Model.Config.EosTokenId))) / 4) < 1e-5), Format('transcribe: the' +
+          ' no-speech probability of row 0 and the mean log probability, with' +
+          ' the end token unless cut: %.6f %.6f %.6f',
+          [NoSpeech, Mean, MeanCut]));
+      finally
+        Tokens.Free;
+        Samples.Free;
+        Model.Free;
+      end;
+    end;
+
+    // Jobs whose limits leave every part out, or trim what repeats twice.
+    procedure InventedTextJobChecks();
+    var
+      OldLimits: TWebUIWhisperLimits;
+
+      // The counts, the text and the subtitles of a job of 1 second with ModelId;
+      // the sound starts with SilentFrames frames of digital silence.
+      function ResultOf(const ModelId: string; SilentFrames: integer = 0): string;
+      const
+        csHeaderBytes = 44;
+        csFrameBytes = 4;
+      var
+        Item, ItemInfo: TJSONObject;
+        Wav: string;
+      begin
+        Wav := SampleWav(22050, 2, 22050);
+        if SilentFrames > 0 then
+          FillChar(Wav[1 + csHeaderBytes], SilentFrames * csFrameBytes, 0);
+        UploadId := UploadIdOf(PostAudio(Wav, 'audio/wav'));
+        if not RunTranscribe('{"upload": "' + UploadId + '", "model": "' +
+          ModelId + '"}', 'done') then Exit('failed ' + Phases);
+        Item := Server.OutputOfJob();
+        ItemInfo := Item.Objects['info'];
+        Result := Format('parts %d, left out %d, repeated %d, cut %d, tokens' +
+          ' %d, preview "%s", text "%s", subtitles %s', [
+          ItemInfo.Get('part_count', -1), ItemInfo.Get('left_out_part_count', -1),
+          ItemInfo.Get('repeated_part_count', -1),
+          ItemInfo.Get('cut_part_count', -1), ItemInfo.Get('token_count', -1),
+          ItemInfo.Get('preview', '?'),
+          Trim(Server.Call('GET', Item.Get('url', ''), '')),
+          BoolToStr(Item.Find('srt_url') <> nil, 'yes', 'no')]);
+      end;
+
+    var
+      Plain, Answer: string;
+    begin
+      Answer := ResultOf('pico-whisper', 22050);
+      Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
+        ' preview "", text "", subtitles no', 'transcribe: digital silence' +
+        ' gives an empty text: ' + Answer);
+      // 0.6 seconds: the first two parts of 0.26 seconds.
+      Answer := ResultOf('pico-whisper', 13230);
+      Check((Pos('parts 4, left out 2, repeated 0,', Answer) = 1) and
+        (Pos('text ""', Answer) = 0) and EndsStr('subtitles yes', Answer),
+        'transcribe: the parts after digital silence keep their text: ' + Answer);
+      Plain := ResultOf('nospeech-whisper');
+      OldLimits := WebUIWhisperLimits;
+      try
+        WebUIWhisperLimits.NoSpeechProbabilityAbove := 0;
+        WebUIWhisperLimits.MeanLogProbabilityBelow := 0;
+        Answer := ResultOf('nospeech-whisper');
+        Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
+          ' preview "", text "", subtitles no', 'transcribe: a sound whose' +
+          ' parts are all without speech gives an empty text: ' + Answer);
+        Answer := ResultOf('pico-whisper');
+        Check(Pos('parts 4, left out 0, repeated 0,', Answer) = 1, 'transcribe:' +
+          ' a tokenizer without a no-speech token leaves no part out: ' + Answer);
+        WebUIWhisperLimits := OldLimits;
+        WebUIWhisperLimits.CopiesMin := 2;
+        WebUIWhisperLimits.RepeatedTokensMin := 2;
+        Answer := ResultOf('nospeech-whisper');
+        Check((Pos('left out 0, repeated 0,', Plain) > 0) and
+          (Pos('left out 0, repeated ', Answer) > 0) and
+          (Pos('repeated 0,', Answer) = 0) and
+          (ExtractWord(4, Answer, [',']) = ExtractWord(4, Plain, [','])) and
+          (Length(Answer) < Length(Plain)) and EndsStr('subtitles yes', Answer),
+          'transcribe: parts whose repeated end is trimmed have a shorter text' +
+          ' with subtitles and stay counted as cut: ' + Answer);
+      finally
+        WebUIWhisperLimits := OldLimits;
+      end;
+    end;
+
     procedure PutPicoWhisper(const Repo, WeightsFile: string);
     var
       Dir: string;
@@ -16408,6 +16823,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     UseTestCacheDir(TempRoot);
     PutPicoWhisper('test/pico-whisper', 'tiny_whisper.safetensors');
     PutPicoWhisper('test/broken-whisper', '');
+    PutPicoWhisper('test/nospeech-whisper', 'tiny_whisper.safetensors');
+    Body := HubLocalPath('test/nospeech-whisper', 'tokenizer.json');
+    WriteTextFile(Body, StringReplace(ReadTextFile(Body), '[MASK]',
+      '<|nospeech|>', [rfReplaceAll]));
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16431,6 +16850,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '{"id": "pico-whisper", "name": "Pico Whisper", "task": "transcribe",' +
         ' "family": "whisper", "description": "d", "recommended": true,' +
         ' "size_bytes": 3, "sources": [{"repo": "test/pico-whisper", "files":' +
+        ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "nospeech-whisper", "name": "Nospeech Whisper", "task":' +
+        ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
+        ' 3, "sources": [{"repo": "test/nospeech-whisper", "files":' +
         ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
         '{"id": "broken-whisper", "name": "Broken Whisper", "task":' +
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
@@ -16556,6 +16979,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Info.Get('token_count', 99) <= 4 * 11) and
         (Info.Get('cut_part_count', 99) <= 4) and
         (Info.Get('token_count', 0) >= 11 * Info.Get('cut_part_count', 99)) and
+        (Info.Get('left_out_part_count', 99) = 0) and
+        (Info.Get('repeated_part_count', 99) = 0) and
         (Info.Find('language') is TJSONNull) and
         not Info.Get('is_language_detected', true) and
         (Info.Find('elapsed_seconds') is TJSONNumber) and
@@ -16692,6 +17117,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('transcribe: Stop between the parts (%d of %d, "%s") ends the' +
         ' job cancelled, no temporary file, the upload gone', [PartIndex,
         PartCount, ErrorText]));
+      MeasureChecks();
+      InventedTextJobChecks();
     finally
       Info.Free;
       Server.Free;
@@ -19254,6 +19681,360 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and not IsWaiting(UploadId) and not IsWaiting(MaskId) and
         (FilesIn(EraseDir, '.tmp') = ''), 'erase: Stop ends the job cancelled,' +
         ' no temporary file, the uploads gone');
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/describe with the pico BLIP fixture: refusals, records and texts,
+  // alpha, an output as source, failures, Stop, then the user's own description.
+  procedure DescribeChecks(const ClientDir: string);
+  const
+    csRevision = '0123456789abcdef0123456789abcdef01234567';
+    csBlipEntry = ', {"id": "%0:s", "name": "%1:s", "task": "describe",' +
+      ' "family": "blip", "description": "d", "recommended": %2:s,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/%0:s", "revision": "' +
+      csRevision + '", "files": ["config.json", "preprocessor_config.json",' +
+      ' "pytorch_model.bin", "tokenizer.json"]}]}';
+    // Of the published checkpoint, for the pico net's 16 x 16 input.
+    csProcessor = '{"do_normalize": true, "do_resize": true, "image_mean":' +
+      ' [0.48145466, 0.4578275, 0.40821073], "image_processor_type":' +
+      ' "BlipImageProcessor", "image_std": [0.26862954, 0.26130258,' +
+      ' 0.27577711], "size": 16}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    FixturesDir, ConfigText, TempRoot, OldCacheDir, CatDir, DescribeDir, Body,
+      ErrorText, UploadId, FirstId, FirstText, SecondText, Phases,
+      Expected: string;
+    JobId, ExpectedCount: integer;
+    Output: TJSONObject;
+    IsDone: boolean;
+
+    procedure PlaceModel(const Repo, Config, Processor, WeightsFixture: string);
+    begin
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipConfigFile, csRevision), Config);
+      WriteTextFile(HubLocalPath(Repo, csWebUIBlipProcessorFile, csRevision),
+        Processor);
+      CopyFixture(FixturesDir + WeightsFixture, HubLocalPath(Repo,
+        csWebUIBlipWeightsFile, csRevision));
+      CopyFixture(FixturesDir + 'tiny_wordpiece_tokenizer.json', HubLocalPath(
+        Repo, csWebUIBlipTokenizerFile, csRevision));
+    end;
+
+    function RunJob(const RequestBody, State: string): boolean;
+    begin
+      Result := Server.RunJob(csWebUIDescribePath, RequestBody, State, JobId,
+        Output, Phases);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+    // The text of the picture at URL laid over white, by the library's calls on
+    // new nets; TokenCount without the end token.
+    function ReferenceText(const URL: string; out TokenCount: integer): string;
+    var
+      VisionNet, TextNet: TNNet;
+      Config: TBlipConfig;
+      Picture, PixelValues: TNNetVolume;
+      Tokenizer: TNeuralHFTokenizer;
+      TokenIds: TNeuralIntegerArray;
+    begin
+      Result := '';
+      TokenCount := 0;
+      VisionNet := nil;
+      TextNet := nil;
+      Picture := TNNetVolume.Create;
+      PixelValues := TNNetVolume.Create;
+      Tokenizer := TNeuralHFTokenizer.Create;
+      try
+        if not Server.LoadPicture(URL, Picture) then exit;
+        if Picture.Depth = 4 then LayImageOverWhite(Picture);
+        ClipPreprocessImage(Picture, PixelValues,
+          ReadClipImageProcessorConfigFromJSONText(csProcessor, 'test'));
+        BuildBlipForCaptioningFromSafeTensors(FixturesDir +
+          'tiny_blip.safetensors', VisionNet, TextNet, Config, {DecSeqLen=}32,
+          {pTrainable=}false, FixturesDir + 'tiny_blip_config.json');
+        TokenIds := DecodeBlipCaptionGreedy(VisionNet, TextNet, PixelValues,
+          Config, csWebUIDescribeMaxTokens);
+        TokenCount := Length(TokenIds);
+        if TokenIds[TokenCount - 1] = Config.EosTokenId then Dec(TokenCount);
+        SetLength(TokenIds, TokenCount);
+        Tokenizer.LoadFromFile(FixturesDir + 'tiny_wordpiece_tokenizer.json');
+        Result := Trim(Tokenizer.Decode(TokenIds));
+      finally
+        Tokenizer.Free;
+        PixelValues.Free;
+        Picture.Free;
+        TextNet.Free;
+        VisionNet.Free;
+      end;
+    end;
+
+    // The picture at URL with its colours kept and every pixel see-through.
+    function SeeThroughPng(const URL: string): string;
+    var
+      Picture: TNNetVolume;
+      PixelPos: integer;
+    begin
+      Picture := TNNetVolume.Create;
+      try
+        Server.LoadPicture(URL, Picture);
+        for PixelPos := 0 to Picture.SizeX * Picture.SizeY - 1 do
+          Picture.FData[PixelPos * 4 + 3] := 0;
+        SaveImageFromVolumeIntoPNGFile(Picture, TempRoot + '/see-through.png');
+      finally
+        Picture.Free;
+      end;
+      Result := FileBytes(TempRoot + '/see-through.png');
+    end;
+
+    // Describes Picture and checks its record against ReferenceText.
+    procedure CheckPicture(const Picture: string; W, H: integer);
+    begin
+      UploadId := Server.PostUpload(Picture);
+      IsDone := RunJob('{"upload": "' + UploadId + '", "name": "park.png"}',
+        'done');
+      Expected := '';
+      if IsDone then Expected := ReferenceText(Output.Get('url', ''),
+        ExpectedCount);
+      Check(IsDone and (Expected <> '') and
+        (Output.Objects['info'].Get('description', '') = Expected) and
+        (Output.Objects['info'].Get('token_count', -1) = ExpectedCount) and
+        (Output.Objects['info'].Get('width', 0) = W) and
+        (Output.Objects['info'].Get('height', 0) = H) and UploadGone(UploadId),
+        Format('describe: a %d x %d picture has the text of the library''s own' +
+        ' calls on new nets, %d tokens "%s": %s', [W, H, ExpectedCount,
+        Expected, Phases]));
+    end;
+
+    // "<status> <error.code> <description>|<description_by_user>" of the answer
+    // to a description of Id; '-': no such field.
+    function SetDescription(const Id, ValueJSON: string): string;
+    var
+      Answer: TJSONObject;
+    begin
+      Body := Server.Call('POST', csWebUIDescribePath + '/' + Id +
+        '/description', '{"description": ' + ValueJSON + '}');
+      Result := IntToStr(Server.Code);
+      Answer := TJSONObject(GetJSON(Body));
+      try
+        if Answer.Find('error') <> nil then
+          Result := Result + ' ' + Answer.Objects['error'].Get('code', '')
+        else Result := Result + ' ' + Answer.Objects['output'].Objects['info'].
+          Get('description', '') + '|' + Answer.Objects['output'].Get(
+          'description_by_user', '-');
+      finally
+        Answer.Free;
+      end;
+    end;
+
+    // The user's own description of FirstId.
+    procedure DescriptionChecks();
+    const
+      // UTF-8 bytes of "caf<e acute>", in JSON.
+      csOwnText = 'A \"park\", caf'#$C3#$A9;
+      csOwnTextRead = 'A "park", caf'#$C3#$A9;
+    var
+      Sidecar, Before, PictureBytes, Facts, LongText: string;
+      IsBlocked: boolean;
+    begin
+      Sidecar := DescribeDir + FirstId + '.json';
+      Before := FileBytes(Sidecar);
+      PictureBytes := FileBytes(DescribeDir + FirstId + '.png');
+      Facts := SetDescription(FirstId, '"  ' + csOwnText + ' "');
+      Check((Facts = '200 ' + FirstText + '|' + csOwnTextRead) and
+        (Pos('"now_ms"', Body) > 0) and (Pos(csOwnText, Server.Call('GET',
+        '/api/outputs/describe', '')) > 0) and
+        (FileBytes(DescribeDir + FirstId + '.png') = PictureBytes),
+        'describe: the user''s text is trimmed and stands beside the model''s,' +
+        ' also in the list; the picture stays: ' + Facts);
+      Before := FileBytes(Sidecar);
+      LongText := DupeString(#$C3#$A9, csWebUIMaxDescriptionChars);
+      Facts := SetDescription(FirstId, '"a\nb"') + '|' +
+        SetDescription(FirstId, '"a\u0007b"') + '|' +
+        SetDescription(FirstId, '" "') + '|' + SetDescription(FirstId, '5') +
+        '|' + SetDescription(FirstId, '"' + LongText + 'x"') + '|' +
+        SetDescription('20200101-000000-000', '"a"') + '|' +
+        SetDescription('..', '"a"') + '|' + Server.Refusal(csWebUIDescribePath +
+        '/' + FirstId + '/description', '{}');
+      Check((Facts = '400 description_invalid|400 description_invalid|400' +
+        ' description_invalid|400 description_invalid|400 description_invalid|' +
+        '404 unknown_output|404 unknown_output|400 description_invalid') and
+        (FileBytes(Sidecar) = Before), 'describe: a line break, a control' +
+        ' character, blanks, a number, 501 characters, an unknown output and no' +
+        ' description are refused: ' + Facts);
+      Server.Call('POST', csWebUIDescribePath + '/' + FirstId + '/other', '{}');
+      Check(Server.Code = 404, 'describe: another address below an output is 404');
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(Sidecar + '.tmp');
+      Facts := SetDescription(FirstId, '"other"');
+      RemoveDir(Sidecar + '.tmp');
+      Check(IsBlocked and (Facts = '500 description_not_saved') and
+        (FileBytes(Sidecar) = Before) and (Pos(ExcludeTrailingPathDelimiter(
+        DescribeDir), Body) > 0), 'describe: a failed write names the folder and' +
+        ' leaves the old text: ' + Body);
+      Facts := SetDescription(FirstId, '"' + LongText + '"');
+      Check(Facts = '200 ' + FirstText + '|' + LongText,
+        'describe: 500 characters are taken');
+      Facts := SetDescription(FirstId, 'null');
+      SetDescription(FirstId, '"mine"');
+      Facts := Facts + ' ' + SetDescription(FirstId, '"' + FirstText + ' "');
+      Check((Facts = '200 ' + FirstText + '|- 200 ' + FirstText + '|-') and
+        (Pos('description_by_user', FileBytes(Sidecar)) = 0), 'describe: null' +
+        ' and the model''s own text both restore it: ' + Facts);
+      Before := FileBytes(Sidecar);
+      WriteTextFile(Sidecar, StringReplace(Before, '{',
+        '{"description_by_user": "a\nb", ', []));
+      Facts := Server.Call('GET', '/api/outputs/describe/' + FirstId, '');
+      WriteTextFile(Sidecar, Before);
+      Check((Pos(FirstId, Facts) > 0) and (Pos('description_by_user', Facts) = 0),
+        'describe: a stored text the route would refuse is left out');
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended(csWebUIDescribeTask);
+      Check((Entry <> nil) and (Entry.Id = 'blip-image-captioning-base') and
+        (Entry.Family = csWebUIBlipFamily) and (Entry.LicenceKind = 'open') and
+        (Entry.SizeBytes = 990537095) and (Entry.RamBytes > 0) and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (string.Join(' ', Entry.Sources[0].FileNames) = csWebUIBlipConfigFile +
+        ' ' + csWebUIBlipProcessorFile + ' ' + csWebUIBlipWeightsFile + ' ' +
+        csWebUIBlipTokenizerFile), 'describe: webui/catalogue recommends BLIP' +
+        ' Base (the four files the loader reads, at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    FixturesDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-describe-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    ConfigText := FileBytes(FixturesDir + 'tiny_blip_config.json');
+    PlaceModel('test/pico-blip', ConfigText, csProcessor, 'tiny_blip.bin');
+    // Ends at the first token the pico net gives.
+    PlaceModel('test/mute-blip', StringReplace(ConfigText, '"sep_token_id": 2',
+      '"sep_token_id": 37', []), csProcessor, 'tiny_blip.bin');
+    PlaceModel('test/odd-blip', ConfigText, StringReplace(csProcessor,
+      '"size": 16', '"size": 24', []), 'tiny_blip.bin');
+    // The weights of another model.
+    PlaceModel('test/wrong-blip', ConfigText, csProcessor, 'tiny_ddcolor.pth');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    WriteTextFile(CatDir + 'describe-test.json', TestCatalogueText(
+      Format(csBlipEntry, ['pico-blip', 'Pico BLIP', 'true']) +
+      Format(csBlipEntry, ['mute-blip', 'Mute BLIP', 'false']) +
+      Format(csBlipEntry, ['odd-blip', 'Odd BLIP', 'false']) +
+      Format(csBlipEntry, ['wrong-blip', 'Wrong BLIP', 'false']) +
+      Format(csBlipEntry, ['missing-blip', 'Missing BLIP', 'false']), '', ''));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'describe-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIDescribeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      DescribeDir := Server.Store.KindDir(csWebUIDescribeTask);
+      Server.Start(csWebUIDescribeTask);
+      Check(Server.Code = 200, 'describe: GET /api/outputs/describe answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-blip', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'describe: GET /api/checkpoints/<id> gives the picture limits');
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      ErrorText := Server.Refusal(csWebUIDescribePath, '{}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "describe",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"output": {"kind": "colorize",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "fake-c"}') + '|' +
+        Server.Refusal(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '", "model": "missing-blip"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded') and not UploadGone(UploadId),
+        'describe: the refusals (a description is no picture source); the' +
+        ' upload stays: ' + ErrorText);
+
+      CheckPicture(SamplePng(44, 36, true), 44, 36);
+      if IsDone then
+      begin
+        FirstId := Output.Get('id', '');
+        FirstText := Output.Objects['info'].Get('description', '');
+      end;
+      Check(IsDone and (Output.Objects['info'].Find('elapsed_seconds') is
+        TJSONNumber) and (Output.Objects['settings'].AsJSON =
+        '{ "source" : { "kind" : "upload", "name" : "park.png" } }') and
+        (Output.Get('url', '') = '/files/describe/' + FirstId + '.png') and
+        (Output.Find('input_url') = nil) and
+        (Output.Find('description_by_user') = nil) and
+        (Pos('"Loaded Pico BLIP"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Reading the image"', Phases) > 0) and
+        (Pos('"Describing the image"', Phases) > 0) and
+        (Pos('Describe · park.png', Phases) > 0) and
+        (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an upload gives its record, phases and title: ' + Phases);
+      CheckPicture(SamplePng(9, 1, false), 9, 1);
+      Check(Pos('Loading', Phases) = 0, 'describe: the model is kept for the' +
+        ' next picture');
+      CheckPicture(SamplePng(300, 40, false), 300, 40);
+      SecondText := Expected;
+      if IsDone then CheckPicture(SeeThroughPng(Output.Get('url', '')), 300, 40);
+      Check(IsDone and (Expected <> SecondText), 'describe: the colours of' +
+        ' see-through pixels do not count');
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "mute-blip"}',
+        'failed');
+      Check(IsDone and (Pos('The model gave no description for this image.' +
+        ' Choose another image and try again.', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') = ''),
+        'describe: an empty text fails with its sentence, no file stays: ' +
+        Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "wrong-blip"}',
+        'failed');
+      Check(IsDone and (Pos('Wrong BLIP could not be loaded', Phases) > 0) and
+        UploadGone(UploadId), 'describe: the file of another model fails the' +
+        ' load with its sentence: ' + Phases);
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob('{"upload": "' + UploadId + '", "model": "odd-blip"}',
+        'failed');
+      Check(IsDone and (Pos('does not stretch a picture to 16 × 16', Phases) > 0),
+        'describe: a preprocessor of another size fails the load: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUIDescribePath, '{"upload": "' + UploadId +
+        '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(DescribeDir, '.tmp') =
+        ''), 'describe: Stop ends the job cancelled, no temporary file, the' +
+        ' upload gone');
+      if FirstId <> '' then DescriptionChecks();
     finally
       Server.Free;
       Uploads.Free;
@@ -25298,6 +26079,7 @@ begin
     if (ClientDir <> '') and IsAsked('upscale') then UpscaleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image-edit') then ImageEditChecks(ClientDir);
     if IsAsked('whisper-parts') then WhisperPartStartsChecks();
+    if IsAsked('whisper-parts') then InventedTextChecks();
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
@@ -25305,6 +26087,7 @@ begin
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);

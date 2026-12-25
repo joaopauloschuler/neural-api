@@ -1055,6 +1055,23 @@
       : isEmpty ? 'There is no text to copy.' : null);
   }
 
+  // Says what the text does not show; an older result has only cut_part_count.
+  function renderResultNote(info) {
+    var sentences = [];
+    if (info.cut_part_count > 0) {
+      sentences.push('Part of the speech may be missing from this text.');
+    }
+    if (info.left_out_part_count > 0) {
+      sentences.push(info.left_out_part_count === 1 ? '1 part without speech was left out.'
+        : info.left_out_part_count + ' parts without speech were left out.');
+    }
+    if (info.repeated_part_count > 0) {
+      sentences.push('Text that repeated many times is shown once.');
+    }
+    webui.setTextIfChanged(byId('transcribe-result-note'), sentences.join(' '));
+    byId('transcribe-result-note').hidden = sentences.length === 0;
+  }
+
   // The focus goes to the text when the control or line that had it went away.
   function renderResult(output) {
     var focused = document.activeElement;
@@ -1070,7 +1087,7 @@
     byId('transcribe-whole').hidden = !recordingOf(output);
     webui.setTextIfChanged(byId('transcribe-result-name'), resultName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
-    byId('transcribe-result-note').hidden = !((output.info || {}).cut_part_count > 0);
+    renderResultNote(output.info || {});
     renderSubtitleControls(output);
     readText(output);
     if (areTimesShown()) {

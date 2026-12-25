@@ -30,7 +30,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   chats…** adds them back in any browser.
 - **Coder**: give a chat model a coding task in one folder. It proposes
   commands and files, and each waits for your approval; a file that replaces
-  another shows its changes line by line. Off unless the program is started
+  another shows its changes line by line. **Undo this save** puts the old file
+  back while nothing else has changed it. Off unless the program is started
   with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once; **Make
@@ -67,7 +68,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays) or of a microphone recording into text (up to 10 minutes; a sound
   file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper.
-  Up to 20 sound files chosen at once are transcribed one after another. The
+  Up to 20 sound files chosen at once are transcribed one after another. Parts that
+  Whisper finds to be without speech are left out, and text it repeats many times is shown once. The
   language is detected or chosen, and the text is in that language or translated
   to English. The text can be copied, saved, or put in Speak or a new chat.
   Subtitles can be saved as SRT or VTT, or shown as lines with
@@ -117,6 +119,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
+- **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
+  example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
+  put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the
+  CPU a picture takes about 15 seconds. Up to 20 pictures chosen at once are described one after another,
+  and Crop, Turn and Mirror work here too.
 - **Train** shows the training queue and recent runs, compares up to 4 runs,
   and shows image datasets and trained models. [Train an image classifier](#train-an-image-classifier)
   from scratch or continue a saved model. **Why this answer?** shows on a

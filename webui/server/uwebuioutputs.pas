@@ -58,9 +58,9 @@ const
   // The most characters of a request's "words".
   csWebUIMaxWordsChars = 200;
   csWebUISynthRenderKind = 'synth_render';
-  csWebUIOutputKinds: array[0..15] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..16] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
-    'classify', 'video_upscale', 'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
+    csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -74,6 +74,8 @@ const
   csWebUIMaxOutputIdLength = 64;
   // The most characters of the name the user gives a result.
   csWebUIMaxOutputNameChars = 80;
+  // The most characters of a description the user writes.
+  csWebUIMaxDescriptionChars = 500;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
   csWebUIFilesURL = '/files/';
   // The second sentence of a refused Advanced number of a generation request.
@@ -136,6 +138,11 @@ type
       Value: TJSONData): boolean;
     // WriteFieldToItems of the Keep mark. Caller holds FLock.
     function WriteKeepMark(const Kind: string; const Ids: TStringArray; IsKept: boolean): boolean;
+    // WriteFieldToItems of Value (nil: removes the field), then Item := Kind/Id; false with ErrorCode and
+    // "<What> could not be saved in <folder>." or the refusal of an unknown output. Caller holds FLock.
+    function SaveFieldByUser(const Kind, Id: string; const Ids: TStringArray; const Name: string;
+      Value: TJSONData; const NotSavedCode, What: string; out Item: TJSONObject; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
     // Deletes the oldest items and recordings beyond the cap, each recording whole, never that of
     // PublishedId nor one the user marked Keep. Caller holds FLock.
     procedure DeleteBeyondCap(const Kind, PublishedId: string);
@@ -179,6 +186,10 @@ type
     // Names the item, with all sections of its recording, Name (trimmed), or removes the name when that is
     // empty; true with the item JSON (caller frees), else false with the refusal.
     function SetNameByUser(const Kind, Id, Name: string; out Item: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+    // Puts the text Value (trimmed) beside the model's own text of the "describe" item Id; JSON null or the
+    // model's own text removes it. True with the item JSON (caller frees), else false with the refusal.
+    function SetDescriptionByUser(const Id: string; Value: TJSONData; out Item: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean;
     // The item with the texts of the main file and of its companion CompanionName ('' when it has none), all
     // of one revision. Its Keep mark and name are only those in its own sidecar.
@@ -474,6 +485,10 @@ procedure SendNoSuchOutputPost(ARequest: TFPHTTPConnectionRequest;
 // The refusal 404 unknown_output of an output that does not exist (WebUIRefuse).
 function RefuseUnknownOutput(out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// The Id of a path rest "<Id>/<LastPart>"; false after it sent 404.
+function ParseOutputPartPath(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest, LastPart: string;
+  out Id: string): boolean;
 // The size of FileName in bytes, -1 when it cannot be read.
 function FileByteSize(const FileName: string): int64;
 // Sets the refusal of a request check and returns false:
@@ -644,6 +659,7 @@ const
   csTempExtension = '.tmp';
   csKeptByUserField = 'kept_by_user';
   csNameByUserField = 'name_by_user';
+  csDescriptionByUserField = 'description_by_user';
   // {"revision", "original": {"file", "companions", "bytes", "preview"}};
   // "original" is absent while the original files are the item's files.
   csCorrectionField = 'correction';
@@ -695,6 +711,20 @@ procedure SendNoSuchOutputPost(ARequest: TFPHTTPConnectionRequest;
 begin
   SendError(AResponse, 404, 'No such address: POST ' + RequestPath(ARequest) +
     '.');
+end;
+
+function ParseOutputPartPath(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest, LastPart: string;
+  out Id: string): boolean;
+var
+  Parts: TStringArray;
+begin
+  Id := '';
+  Parts := PathRest.Split(['/']);
+  Result := (Length(Parts) = 2) and (Parts[1] = LastPart);
+  if Result then Id := Parts[0]
+  else SendError(AResponse, 404, Format('No such address: %s %s.',
+    [ARequest.Method, RequestPath(ARequest)]));
 end;
 
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
@@ -1128,14 +1158,20 @@ begin
   Result := (Node is TJSONBoolean) and Node.AsBoolean;
 end;
 
-// Whether the user gave the item of Sidecar a name (only a valid text counts).
-function IsNamedByUser(Sidecar: TJSONObject): boolean;
+// Whether Sidecar has a text in Name that the user could have written: a record
+// changed by hand can hold anything.
+function HasTextByUser(Sidecar: TJSONObject; const Name: string; MaxChars: integer): boolean;
 var
   Node: TJSONData;
 begin
-  Node := Sidecar.Find(csNameByUserField);
-  Result := (Node is TJSONString) and
-    IsWebUIDisplayText(Node.AsString, csWebUIMaxOutputNameChars);
+  Node := Sidecar.Find(Name);
+  Result := (Node is TJSONString) and IsWebUIDisplayText(Node.AsString, MaxChars);
+end;
+
+// Whether the user gave the item of Sidecar a name (only a valid text counts).
+function IsNamedByUser(Sidecar: TJSONObject): boolean;
+begin
+  Result := HasTextByUser(Sidecar, csNameByUserField, csWebUIMaxOutputNameChars);
 end;
 
 // Target's Name becomes a copy of Source's, or absent when Source has none.
@@ -1210,6 +1246,8 @@ begin
   if Result = nil then exit;
   if not IsKeptByUser(Result) then Result.Delete(csKeptByUserField);
   if not IsNamedByUser(Result) then Result.Delete(csNameByUserField);
+  if not HasTextByUser(Result, csDescriptionByUserField, csWebUIMaxDescriptionChars) then
+    Result.Delete(csDescriptionByUserField);
   Result.Delete('url');
   Result.Add('url', csWebUIFilesURL + Kind + '/' + Result.Get('file', ''));
   AddCompanionURLs(Result, Kind, Id);
@@ -1352,6 +1390,23 @@ begin
   if Result then exit;
   for IdPos := 0 to High(Ids) do
     if OldTexts[IdPos] <> '' then Write(Ids[IdPos], OldTexts[IdPos]);
+end;
+
+function TWebUIOutputStore.SaveFieldByUser(const Kind, Id: string; const Ids: TStringArray;
+  const Name: string; Value: TJSONData; const NotSavedCode, What: string;
+  out Item: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Item := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  if not WriteFieldToItems(Kind, Ids, Name, Value) then
+    Exit(WebUIRefuse(500, NotSavedCode, Format('%s could not be saved in' +
+      ' %s. Free some disk space or check the folder''s rights, then try again.',
+      [What, ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode, ErrorText));
+  Item := ItemJSON(Kind, Id);
+  Result := Item <> nil;
+  if not Result then RefuseUnknownOutput(Status, ErrorCode, ErrorText);
 end;
 
 function TWebUIOutputStore.WriteKeepMark(const Kind: string; const Ids: TStringArray;
@@ -1919,16 +1974,49 @@ begin
     SectionIds := SectionIdsOf(Kind, Id, IsKept, KeptTotal);
     if SectionIds = nil then
       Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
-    if not WriteFieldToItems(Kind, SectionIds, csNameByUserField, NewName) then
-      Exit(WebUIRefuse(500, 'name_not_saved', Format('The name could not be saved in' +
-        ' %s. Free some disk space or check the folder''s rights, then try again.',
-        [ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode, ErrorText));
-    Item := ItemJSON(Kind, Id);
-    Result := Item <> nil;
-    if not Result then RefuseUnknownOutput(Status, ErrorCode, ErrorText);
+    Result := SaveFieldByUser(Kind, Id, SectionIds, csNameByUserField, NewName,
+      'name_not_saved', 'The name', Item, Status, ErrorCode, ErrorText);
   finally
     FLock.Leave;
     NewName.Free;
+  end;
+end;
+
+function TWebUIOutputStore.SetDescriptionByUser(const Id: string; Value: TJSONData;
+  out Item: TJSONObject; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Info: TJSONObject;
+  Text: string;
+  NewText: TJSONData;
+begin
+  Item := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Text := '';
+  if Value is TJSONString then Text := Trim(Value.AsString);
+  if not (Value is TJSONNull) and
+    not IsWebUIDisplayText(Text, csWebUIMaxDescriptionChars) then
+    Exit(WebUIRefuse(400, 'description_invalid', Format('The description must be one' +
+      ' line of 1 to %d characters, with no control characters or text-direction' +
+      ' marks.', [csWebUIMaxDescriptionChars]), Status, ErrorCode, ErrorText));
+  if not IsWebUIOutputId(Id) then
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+  NewText := nil;
+  FLock.Enter;
+  try
+    Item := ItemJSON(csWebUIDescribeTask, Id);
+    if Item = nil then Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+    Info := Item.Get('info', TJSONObject(nil));
+    if (Text <> '') and ((Info = nil) or (Info.Get('description', '') <> Text)) then
+      NewText := TJSONString.Create(Text);
+    FreeAndNil(Item);
+    Result := SaveFieldByUser(csWebUIDescribeTask, Id, [Id], csDescriptionByUserField,
+      NewText, 'description_not_saved', 'The description', Item, Status, ErrorCode,
+      ErrorText);
+  finally
+    FLock.Leave;
+    NewText.Free;
   end;
 end;
 

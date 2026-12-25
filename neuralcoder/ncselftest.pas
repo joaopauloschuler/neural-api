@@ -1745,6 +1745,69 @@ begin
   end;
 end;
 
+type
+  // Notes the undo fields of each file.
+  // Coded by Claude (AI).
+  TNCUndoObserver = class(TObject)
+    FNotes: string;
+    procedure TakeEvent(const Event: TNCAgentEvent);
+  end;
+
+procedure TNCUndoObserver.TakeEvent(const Event: TNCAgentEvent);
+begin
+  if Event.Kind <> nakFileOutcome then exit;
+  FNotes := FNotes + Format('|%d:%s:%s:%s', [Ord(Event.UndoProblem),
+    BoolToStr(Event.HadFile, 'had', 'new'), Event.OldContent,
+    BoolToStr(Event.NewDigest = InspectWriteTarget(Event.WriteTarget, true).Digest,
+    'same', 'other')]);
+end;
+
+// What an undo needs comes with each write, only for a front end that asks.
+procedure TestKeptOldContent(const Folder: string);
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+  Observer: TNCUndoObserver;
+begin
+  Backend := TNCScriptedBackend.Create(['<savetofile filename="a.txt">one</savetofile>' +
+    '<appendtofile filename="a.txt"> two</appendtofile><replaceinfile' +
+    ' filename="a.txt"><old>one</old><new>1</new></replaceinfile>',
+    '<savetofile filename="a.txt"></savetofile><appendtofile filename="b/c.txt">x' +
+    '</appendtofile>', '<savetofile filename="large.txt">x</savetofile>',
+    '<final_answer>ok</final_answer>',
+    '<savetofile filename="a.txt">y</savetofile><final_answer>ok</final_answer>']);
+  Approval := TNCApproval.Create(nil, false);
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', nil);
+  Observer := TNCUndoObserver.Create();
+  try
+    WriteTextFile(Folder + 'large.txt', StringOfChar('x', csMaxKeptOldBytes + 1), false);
+    AgentLoop.WorkingDirectory := ExcludeTrailingPathDelimiter(Folder);
+    AgentLoop.OnEvent := @Observer.TakeEvent;
+    AgentLoop.KeepsOldContent := true;
+    Approval.AutoApprove := true;
+    AgentLoop.RunTurn('the task');
+    Check((Observer.FNotes = '|0:new::same|0:had:one:same|0:had:one two:same' +
+      '|0:had:1 two:same|0:new::same|1:had::other') and
+      (FileText(Folder + 'large.txt') = 'x'),
+      'the old content and the new digest of each write: ' + Observer.FNotes);
+    Observer.FNotes := '';
+    AgentLoop.KeepsOldContent := false;
+    AgentLoop.AddReport('First.');
+    AgentLoop.AddReport('Second.');
+    AgentLoop.RunTurn('more');
+    Check((Observer.FNotes = '|0:new::other') and (Pos('First.' + LineEnding +
+      'Second.' + LineEnding + LineEnding + 'more', AgentLoop.Messages[
+      High(AgentLoop.Messages) - 1].Content) > 0), 'no old content unless asked for;' +
+      ' reports go before the next task: ' + Observer.FNotes);
+  finally
+    Observer.Free;
+    AgentLoop.Free;
+    Approval.Free;
+    Backend.Free;
+  end;
+end;
+
 procedure TestInspectWriteTarget(const Folder: string);
 var
   Before, Now: TNCTargetInfo;
@@ -5362,6 +5425,7 @@ begin
   TestInTemporaryFolder(@TestFileTags);
   TestInTemporaryFolder(@TestStopDuringTargetCheck);
   TestInTemporaryFolder(@TestChangedTarget);
+  TestInTemporaryFolder(@TestKeptOldContent);
   TestInTemporaryFolder(@TestInspectWriteTarget);
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestWriteRoutes);

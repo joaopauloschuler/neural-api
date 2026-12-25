@@ -48,12 +48,16 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..11] of string = ('chat', 'speech', 'music', 'image',
+  csWebUITaskNames: array[0..12] of string = ('chat', 'speech', 'music', 'image',
     'upscale', 'transcribe', 'cutout', 'colorize', 'blur', 'detect', 'erase',
-    'classify');
+    'describe', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true, true, true, true, true, true, true);
+    false, false, false, true, true, true, true, true, true, true, true, true);
+  // The task of the Describe Pictures feature (uwebuidescribe), also the kind of
+  // its outputs and jobs, and its catalogue "family".
+  csWebUIDescribeTask = 'describe';
+  csWebUIBlipFamily = 'blip';
   // The task and catalogue "family" of the image classifiers the user trains
   // (uwebuiclassifiers).
   csWebUIClassifyTask = 'classify';
@@ -1081,7 +1085,7 @@ const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, csTrainedSourceField,
   // or '' for Hub sources.
-  csWebUITaskFamilies: array[0..16, 0..2] of string = (
+  csWebUITaskFamilies: array[0..17, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
@@ -1095,6 +1099,7 @@ const
     ('detect', csWebUIRtDetrFamily, ''), ('detect', csWebUIOwlViTFamily, ''),
     ('detect', csWebUIRetinaFaceFamily, ''),
     ('erase', csWebUILaMaFamily, ''),
+    (csWebUIDescribeTask, csWebUIBlipFamily, ''),
     (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;

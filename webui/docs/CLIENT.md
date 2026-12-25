@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Transcribe, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -37,6 +37,7 @@ folder.
 - [Blur Background](#blur-background)
 - [Find Objects](#find-objects)
 - [Erase](#erase)
+- [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
@@ -192,12 +193,12 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>` and `#transcribe/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>` and `#transcribe/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
 names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
-`upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `transcribe` or `classify` selected. Entering a task
+`upscale`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `transcribe` or `classify` selected. Entering a task
 from another screen clears the search. `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open the model’s pane. `#checkpoints/add`
 opens **Add a chat model** over the current list. Other sub-paths open All.
@@ -365,6 +366,7 @@ uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
 | Cards | One `tpl-coder-card` per command block and file, `data-state` `waiting`, `running`, `done`, `failed` or `rejected`. The card of `replaceinfile` has one `.coder-line` per line, `.coder-line-removed` or `.coder-line-added` in colour; when there was no approval, the lines come from the reply. An output of more than 8 lines shows its last 4 below "Show all N lines". Below the output, one line of text names each picture of `pictures` with its original size and the size sent; the page never loads the picture |
 | Comparison | `addApproval` calls `showTarget` when `approval` of the snapshot has the id of the event, so only a file that waits when its card is drawn gets it, also after a reload. Only a `savetofile` has a comparison: the card of a `replaceinfile` shows its changed lines itself. `compareLines(oldText, newText)` leaves out the common start and end and aligns the rest by the longest common subsequence; above `DIFF_CELLS_MAX` (old times new lines) all old lines come before the new ones, and the card says so. It splits at line feeds only, so a change of line ends shows. `comparisonRow` also marks tabs (an arrow) and blanks at the end of a changed line. The card keeps the comparison after the answer until the transcript is built again |
 | Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. "Changes", "Whole file" and "Show N unchanged lines" send nothing. A waiting card taller than the screen is scrolled to its first line |
+| Undo | `bindUndo` keeps the card of each saved file in `savedCards` under its approval id. "Undo this save" shows while `undo_ids` of the snapshot holds the id and is disabled during a turn. The `undone` event writes the outcome on the card, so a reload shows it too; a refusal or an `undo_problem` also shows on the card, not in `#coder-error` |
 | Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
 | Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
 | Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
@@ -401,7 +403,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Transcribe screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -418,6 +420,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `compareClips` | Music and Synth Sound use `tpl-clip-comparison` and the row's `data-action="compare"` with the result player. Both pause playback on leaving the screen and only autoplay a new result on the visible screen. |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`), its base through `webui.taskScreen.savedBase` |
+| Optional: `saveFile(output)` | Saves a result chosen in [Results](#results) in place of the output's own file (Describe Pictures: the text) |
 | Optional: `nameLineId` | The line that shows the user's name above the text or description (Speak, Music, Image); the component fills or hides it |
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
@@ -428,7 +431,7 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Rename (`#<screen>-rename`) and Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25", or a function that gives it when a run starts (Transcribe: "Text" for a list of files, "Section" for one recording); true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped(), followers(), onUnsent()}` instead (a named run; the last two are optional) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25", or a function that gives it when a run starts (Transcribe: "Text" for a list of files, "Section" for one recording); true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped(), followers(), onUnsent()}` instead (a named run; the last two are optional) |
 | Optional: `batchSendingText` | Instead of "Sending the image" while no job of a named run is left to follow (Transcribe: "Sending the sound") |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `unsentText(unsentCount, unsentNames, partName)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
@@ -441,18 +444,18 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
 sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
-deleteOutput(output, button, errorLine), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id), maxKeptByUser(),
+deleteOutput(output, button, errorLine), refreshRecent(showMore), replaceOutputs(changed) (as in `resultLists` below), currentOutput(), outputs(), findOutput(id), maxKeptByUser(),
 shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
 Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output),
-fileName(output), deletionQuestion(output), requestDeletion(output), requestKeep(outputId, isKept),
+fileName(output), saveFile (null without it), deletionQuestion(output), requestDeletion(output), requestKeep(outputId, isKept),
 forgetOutputs(deleted), replaceOutputs(changed)}`
 to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
 request of the list, also a failed one. The two requests change no list:
 `forgetOutputs` takes deleted outputs out of the screen's list, player and
-result area, `replaceOutputs` puts in changed outputs (those `requestKeep` gave), and
+result area, `replaceOutputs` puts in changed outputs (those `requestKeep` or the server's answer gave), and
 both read the list again. `webui:outputs` fires on `document`
 (`detail`: `{kind}`) each time a screen has drawn its recent list.
 
@@ -1160,30 +1163,31 @@ Scores rendered through `POST /api/synth` (kind
 
 Loaded after `taskscreen.js` and before `image.js`. Image Enlarge, Cut Out, Colorize,
 Blur Background, Find Objects and Erase have one shape: one picture in, one picture out; only Blur Background and
-Find Objects have form values. The Classify
-view in Train takes one picture and returns a list of classes (see the optional
-keys below).
+Find Objects have form values. Describe Pictures takes a picture and returns a sentence, the Classify
+view in Train a list of classes (see the optional keys below).
 `webui.createPictureScreen(config)` builds such a screen from the shared
 picture choice (below), the task screen (above) and the compare view, with
 the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
-prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js` and `erase.js` configure it:
+prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js`, `erase.js` and `describe.js` configure it:
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase` |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout`; `colorize`, `colorize`, `colorize`, `/api/colorize`; `blur`, `blur`, `blur`, `/api/blur` (or `/api/blur/adjust`, by the body); `detect`, `detect`, `detect`, `/api/detect` (or `/api/detect/hide`, by the body); `erase`, `erase`, `erase`, `/api/erase`; `describe`, `describe`, `describe`, `/api/describe` |
 | Optional: `requestFields(hasPicture)` | The screen's own fields of each request, read when the request starts; `hasPicture` is true for the picture in the drop area, false for several pictures or a result sent from another screen |
 | Optional: `formProblem()` | What the screen's own fields still need, or `''` (Cut Out: "Type what to cut out."). The submit button waits with it, and a result sent from another screen waits in the drop area |
 | Optional: `onChoice(item)` | The chosen item of the picture choice, at each of its changes (null: none) |
 | Optional: `readForm()`, `writeForm(values)` | Passed to the task screen: the values kept in the browser |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Find Objects, Erase, Classify; not Image Enlarge) |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify; not Image Enlarge) |
 | Optional: `canCrop`, `onPictureChanged()`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | Passed to the picture choice (the last three: Erase) |
 | Optional: `isSinglePicture` | True leaves out the list of several pictures and its elements (Erase) |
+| Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own (Describe Pictures) the list of several pictures, and `webui.fileTargets[prefix]` for a file from Home; the other screens but Classify have both |
+| Optional: `saveFile(output)` | Passed to the task screen |
 | Optional: `focusAfterChoice()` | The control that takes the focus after a choice, or null for the submit button (Erase: "Mark what to erase") |
 | Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows (Erase opens the marking dialog) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background, Find Objects, Erase); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again", Erase's "Erase more"; the others have none) |
-| Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects; Blur Background closes "Change blur") |
-| Optional, for a result that is not a picture of the screen's own (Classify) | `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
+| Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects, Describe Pictures; Blur Background closes "Change blur") |
+| Optional, for a result that is not a picture of the screen's own (Classify, Describe Pictures) | `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
 | Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
 | Optional: `showsModelName` | True puts the name of the result's model in the result line (Cut Out) |
 | Optional: `detailWords(output)` | The words the result was made with, quoted in the result line (Cut Out) |
@@ -1210,7 +1214,7 @@ It returns `{refuses, takeFiles, isOpen, reason, render, refuseOutput, firstBody
 `refuses(files)` shows why the files cannot be taken now (`takeFiles` asks it first).
 When a job of a file is stopped, the file returns to its place in the list, once in a run.
 
-Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize, Blur Background and Find Objects):
+Several pictures (`client/js/picture-several.js`, loaded before; Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures):
 `webui.createPictureSeveral(config)` is `createFileSeveral` for pictures. `takeFiles` leaves one file to the picture choice and opens the list
 `#<prefix>-several` for 2 to 20. Each file is opened once for its size and closed again; `render`
 decides the refusals from the limits known at that time. `firstBody(fields)` uploads the first
@@ -1222,7 +1226,7 @@ were chosen meanwhile. An upload refused with `busy` (another tab sends) is trie
 times; after that the picture can still be started again.
 
 `createPictureScreen` returns `{choice, taskScreen, compareView, jpegSave, modelStepText}` (`compareView` is null without
-`#<prefix>-compare`, `jpegSave` for Classify; `modelStepText()` says what to do before the submit button while
+`#<prefix>-compare`, `jpegSave` for Classify and Describe Pictures; `modelStepText()` says what to do before the submit button while
 the model is not on disk, else `''`).
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
@@ -1517,6 +1521,29 @@ dialog on the result. A saved file is named "photo-erased.png".
 now, or `''`, also while a job of Erase runs; `takeMarked(file, markingFile)` chooses the
 picture with its marking on the shown screen.
 
+## Describe Pictures
+
+Describe Pictures (`client/js/describe.js`, [`DESIGN.md`](../DESIGN.md) "Describe Pictures") is a
+picture screen (above) whose answer is a sentence: no compare view, no actions to other screens, and no result
+of another screen comes here. `focusAfterDoneId` is the Copy button.
+
+- **The box** `#describe-text` shows `description_by_user`, else `info.description`. `writtenText` is what the
+  page last put there: a different text was typed, and no redraw replaces it.
+- **Saving**: `saveTyped` runs at `change`, at Enter, before another result shows and at `webui:route`. It
+  joins the lines with spaces and posts to `/api/describe/<id>/description` for the result shown at that moment;
+  an empty box and "Restore original" send `null`. `lastSave` puts the requests in a row, so the last text stays.
+- **Failures**: `unsaved` holds, per result, a text that is on its way or was refused. A refused text comes back
+  in the box with its reason, also after another result was shown, and Enter sends it again.
+  `webui.askBeforeUnload` asks while a text is not saved.
+- **Save all as CSV** waits for `lastSave`, then reads `GET /api/outputs/describe?limit=200`, the most the server holds.
+  A refused text goes into the file as typed.
+- **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
+  box, after a question when another text is there; nothing starts.
+
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify uses it too): `save(lines, fileName)` saves UTF-8 with a
+byte order mark and CRLF; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
+(`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted.
+
 ## Transcribe
 
 Transcribe (`client/js/transcribe.js`, [`DESIGN.md`](../DESIGN.md)
@@ -1543,8 +1570,8 @@ form remembers `task` and `language` (a remembered or reused code waits until th
 languages are here). The progress text is the job's `detail`. The result
 shows the file's name, the whole text (read from the output's `url`; a reply
 for an output no longer shown is dropped), the language with ", detected",
-the length, the model and the time taken, and "Part of the speech may be
-missing from this text." when `info.cut_part_count` is above 0; "Copy text"
+the length, the model and the time taken, and the note of `renderResultNote`: a sentence each for
+`info.cut_part_count`, `info.left_out_part_count` and `info.repeated_part_count` above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
 shown. The focus goes to the text after the job. Reuse
@@ -1866,7 +1893,7 @@ that ends while another model is open gets no comparison.
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Why this answer? | `client/js/classify-explanation.js` (loaded before `classifiers-classify.js`) gives `webui.classifyExplanation.show(output)`, which `renderAnswer` calls, and `.drop()`, which `open` with another model and `close` call. `explain(category)` posts `/api/classify-explanation` unless `maps` holds the finished map of this output and class or a job already makes it. `maps` keeps every finished map seen in `webui.jobs` until the page reloads. Choosing another class leaves the earlier job running. A reply that comes after another choice changes nothing shown; one that comes after Stop cancels its job. `drawMap` writes one pixel per map cell, the value as alpha; CSS scales the canvas over the picture box, whose shape is `--picture-ratio`. The canvas is `aria-hidden` and `webui.announce` reads the note. |
-| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, onModel, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. A row that is not Done is left (`isLeft`) and keeps its `file`; a row with `url` is fetched again. `start` runs the rows left: `prepareRows` sets them to waiting. `firstModel` is the model of the Done rows; `renderSubmit` writes the button’s label and disables it for another model once a row is Done, or without contact, at each opening of the view (`onModel`), each change of contact and in `start`. The first run empties the kept job ids; `keepJob` appends to them while they are of the same `started_ms`. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
+| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, onModel, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. `imageChoice.blobWithinLimits` decides what to send. `rows` holds `{name, thumbnailUrl, status, className, probability, isClose, output, error}` in the chosen order. `preparePicture` makes `thumbnailUrl` (`imageChoice.thumbnailUrl`) from the bitmap it has open; only the dialog `#classify-picture-dialog` (`createDetail`) loads `output.url`, one picture at a time. The dialog fills its classes with `config.renderClasses` and `config.classCountText`, the functions of the single result; `setStatus` refreshes its position when a row ends, and `open` and `close` of the table close it. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `mixUpsText` counts the rows with `agreement` 'No' by dataset class and answer; `showDisagreementsOnly` sets `hidden` on the other rows and leaves `rows`, which `saveCsv` reads, as it is. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. A row that is not Done is left (`isLeft`) and keeps its `file`; a row with `url` is fetched again. `start` runs the rows left: `prepareRows` sets them to waiting. `firstModel` is the model of the Done rows; `renderSubmit` writes the button’s label and disables it for another model once a row is Done, or without contact, at each opening of the view (`onModel`), each change of contact and in `start`. The first run empties the kept job ids; `keepJob` appends to them while they are of the same `started_ms`. `finish` sends the run's one notification, unless the user pressed Stop, and `webui.jobNotices.leaveOut(isBatchJob)` drops those of its jobs. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal for which `pictureScreens.isRefusalForAll` is true or a job that failed while the model was loading. `saveCsv` writes `rows` with `webui.csvFile` (see [Describe Pictures](#describe-pictures)). |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Training details, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
@@ -1892,7 +1919,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and Transcribe's sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -1910,7 +1937,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
 | Optional: `secondUpload(item)` | `{file, field, sending}` or null: a second file that `sourceBody()` uploads after the chosen one, its id in `field` of the body and `sending` as the status text (Image: the marking) |
-| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
+| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Describe Pictures, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRestored(item, restoredItem)` | Called when `restore` has put `item` back as the new `restoredItem`, to copy what a screen keeps on the item (Image: the marking) |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
@@ -1953,7 +1980,7 @@ the drag rule; Chat uses both.
 ## Picture choice (`client/js/image-choice.js`)
 
 Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
-Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase and Image edit, on the file choice above, whose picture functions Chat
+Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -1964,8 +1991,8 @@ the preview `<prefix>-choice-image` and the line `<prefix>-choice-notice` beside
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
-| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Find Objects, Erase, Classify, Image edit); called before the smaller `File` replaces the chosen one |
-| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Image edit); called when the user crops, undoes a crop, turns or mirrors |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onPictureChanged()` | True offers `#<prefix>-choice-crop`, `#<prefix>-choice-uncrop` and the turn buttons (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit); called when the user crops, undoes a crop, turns or mirrors |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons`, `secondUpload(item)`, `onRestored(item, restoredItem)` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 

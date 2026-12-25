@@ -437,14 +437,7 @@ begin
       '", and Find Objects can only use "' + csWebUIOwlViTFamily + '"');
   FProcessor := ReadClipImageProcessorConfig(Folder +
     'preprocessor_config.json');
-  if FProcessor.ResizeKeepsAspect or not FProcessor.DoResize or
-    (FProcessor.ResizeWidth <> FConfig.ImageSize) or
-    (FProcessor.ResizeHeight <> FConfig.ImageSize) or
-    (FProcessor.CropWidth <> FConfig.ImageSize) or
-    (FProcessor.CropHeight <> FConfig.ImageSize) then
-    raise Exception.Create(Format('its preprocessor_config.json does not' +
-      ' stretch a picture to %d × %d pixels, the size its config.json asks for',
-      [FConfig.ImageSize, FConfig.ImageSize]));
+  RequireStretchingProcessor(FProcessor, FConfig.ImageSize);
   FTokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json', Folder +
     'merges.txt');
   // The text net has the config's full length: SetWords fills up to it.
@@ -705,16 +698,6 @@ begin
       Result.Add(TJSONObject.Create(['label', ClassLabel,
         'score', Round(Score * 10000) / 10000, 'x', X, 'y', Y,
         'width', Width, 'height', Height]));
-end;
-
-// Color laid over white where Alpha (its scratch afterwards) is see-through:
-// a box or a cover on a see-through part would not be visible.
-procedure LayColorOverWhite(Color, Alpha: TNNetVolume; HasAlpha: boolean);
-begin
-  if not HasAlpha then exit;
-  MergeColorAndResizedAlpha(Color, Alpha, Alpha);
-  LayImageOverWhite(Alpha);
-  Color.Copy(Alpha);
 end;
 
 // Stored items of "detections" as boxes of a Width x Height picture; raises

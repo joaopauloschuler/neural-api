@@ -43,6 +43,11 @@
     not_text: 'No comparison: the existing file is not UTF-8 text.',
     unreadable: 'No comparison: the program could not read the existing file.'
   };
+  // Why a save has no undo (undo_problem).
+  var NO_UNDO_TEXTS = {
+    too_large: 'This save cannot be undone: the old or new file is too large.',
+    unreadable: 'This save cannot be undone: the old file could not be read.'
+  };
   var DIFF_CLASSES = { '-': 'coder-line-removed', '+': 'coder-line-added' };
   var ENDED_TEXTS = {
     step_limit: 'The task ended at the step limit. Send a message to go on.',
@@ -71,6 +76,7 @@
   var reply = null;            // the newest reply of the turn: {step, text, shown, isOpen, isActing, isAnswer, element}
   var previousReply = null;    // the one before it in this turn
   var card = null;             // the card without a result yet: {tag, approvalId, element}
+  var savedCards = new Map();  // approval id -> the card of a save that was done
   var rejectedTag = '';        // of the card this turn rejected or stopped
   var isStuckToEnd = true;
   var isSending = false;       // from Send until the page has read the new state
@@ -610,6 +616,52 @@
     }
     var state = { done: 'done', failed: 'failed', not_attempted: 'failed' }[event.result] || 'rejected';
     finishCard(target, state, fileResultText(event));
+    if (state === 'done') {
+      showUndoText(target, NO_UNDO_TEXTS[event.undo_problem] || '');
+      if (target.approvalId !== null) {
+        bindUndo(target);
+      }
+    }
+  }
+
+  function showUndoText(target, text, isFailure) {
+    var line = webui.field(target.element, 'undo-text');
+    line.classList.toggle('coder-card-failure', Boolean(isFailure));
+    setMarkedText(line, text);
+  }
+
+  // The button sends the approval id of its own save; the server refuses one whose
+  // file has other content by now.
+  function bindUndo(target) {
+    savedCards.set(target.approvalId, target);
+    target.element.querySelector('[data-action="undo"]').addEventListener('click', function () {
+      target.isUndoing = true;
+      showUndoText(target, '');
+      renderUndoButtons();
+      target.element.focus({ preventScroll: true });
+      webui.api.post('/api/coder/undo', { approval: target.approvalId }).catch(function (error) {
+        showUndoText(target, error.message, true);
+      }).then(pollNow).then(function () {
+        target.isUndoing = false;
+        renderUndoButtons();
+      });
+    });
+  }
+
+  function renderUndoButtons() {
+    savedCards.forEach(function (target, approvalId) {
+      var button = target.element.querySelector('[data-action="undo"]');
+      button.hidden = !snapshot || snapshot.undo_ids.indexOf(approvalId) < 0;
+      button.disabled = isRunning() || isSending || Boolean(target.isUndoing);
+    });
+  }
+
+  function addUndone(event) {
+    var target = savedCards.get(event.approval);
+    if (target) {
+      showUndoText(target, event.deleted ? 'Undone: the file this save created was deleted.'
+        : 'Undone: the file is as it was before this save.');
+    }
   }
 
   // One line per picture that goes to the model with the output. A line of text only:
@@ -713,6 +765,7 @@
     approval: addApproval,
     decision: addDecision,
     file: addFileResult,
+    undone: addUndone,
     output: addOutput,
     answer: addAnswer,
     ended: addEnd,
@@ -732,6 +785,7 @@
     reply = previousReply = null;
     card = null;
     rejectedTag = '';
+    savedCards.clear();
   }
 
   // ---------------------------------------------------------------- the screen
@@ -761,6 +815,7 @@
     } else if (list.lastElementChild !== typing) {
       list.appendChild(typing);
     }
+    renderUndoButtons();
     renderModel();
     renderSend();
   }

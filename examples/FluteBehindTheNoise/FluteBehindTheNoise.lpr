@@ -80,28 +80,33 @@ begin
 end;
 
 procedure TEar.Listen(var P: TPiece);            // the power in each band, in dB; the bands are triangles, half over their neighbours
-var t, b, k, n: integer; S: double; Weight: array[0..BANDS - 1, 0..256] of single;
+var t, b, k, n: integer; X, Strength: double; Band: array[5..256] of integer; Share: array[5..256] of double; S: array[-1..BANDS] of double;
 begin
-  for b := 0 to BANDS - 1 do for k := 0 to 256 do Weight[b, k] := Max(0, 1 - Abs(BANDS * Ln(Max(1, k * RATE / 512) / LOWEST) / Ln(HIGHEST / LOWEST) - 0.5 - b));
+  for k := 5 to 256 do begin X := BANDS * Ln(k * RATE / 512 / LOWEST) / Ln(HIGHEST / LOWEST) - 0.5; Band[k] := EnsureRange(Floor(X), -2, BANDS); Share[k] := X - Floor(X); end;
   Spectrum.Transform(Wave, Re, Im); n := Wave.Size div HOP; if P.Heard = nil then P.Heard := TNNetVolume.Create(n, 1, BANDS) else P.Heard.ReSize(n, 1, BANDS);
-  for t := 0 to n - 1 do for b := 0 to BANDS - 1 do
+  for t := 0 to n - 1 do
   begin
-    S := 1e-3; for k := 5 to 256 do if Weight[b, k] > 0 then S := S + Weight[b, k] * (Sqr(Re[t, 0, k]) + Sqr(Im[t, 0, k])); P.Heard[t, 0, b] := 0.5 * Log10(S);
+    for b := -1 to BANDS do S[b] := 1e-3;
+    for k := 5 to 256 do if (Band[k] > -2) and (Band[k] < BANDS) then
+    begin
+      Strength := Sqr(Re[t, 0, k]) + Sqr(Im[t, 0, k]); S[Band[k]] := S[Band[k]] + (1 - Share[k]) * Strength; S[Band[k] + 1] := S[Band[k] + 1] + Share[k] * Strength;
+    end;
+    for b := 0 to BANDS - 1 do P.Heard[t, 0, b] := 0.5 * Log10(S[b]);
   end;
 end;
 
 // Adds a noise of one to three bands, narrow or wide, anywhere. Power: of all of it, on average
 procedure TEar.Burst(From, Count: integer; Power: double);
-var i, k, q: integer; X, Y, W, Alpha, Sharp, G: double; Z: array[0..1, 0..3] of double; N: array of double;
+var i, k, q: integer; X, Y, W, Alpha, Sharp, G, A1, A2: double; Z: array[0..1, 0..3] of double; N: array of double;
 begin
   SetLength(N, Count); for i := 0 to Count - 1 do N[i] := 0;
   for k := 1 to 1 + Trunc(Roll(0, 3)) do
   begin
-    Sharp := Exp(Roll(Ln(0.3), Ln(8))); W := 2 * Pi * Exp(Roll(Ln(250), Ln(6500))) / RATE; Alpha := Sin(W) / (2 * Sharp); FillChar(Z, SizeOf(Z), 0);
+    Sharp := Exp(Roll(Ln(0.3), Ln(8))); W := 2 * Pi * Exp(Roll(Ln(250), Ln(6500))) / RATE; Alpha := Sin(W) / (2 * Sharp); A1 := 2 * Cos(W) / (1 + Alpha); A2 := (1 - Alpha) / (1 + Alpha); Alpha := Alpha / (1 + Alpha); FillChar(Z, SizeOf(Z), 0);
     for i := -400 to Count - 1 do                // two band passes, one after the other
     begin
       X := Bell() * Sqrt(Sharp);
-      for q := 0 to 1 do begin Y := (Alpha * (X - Z[q, 1]) + 2 * Cos(W) * Z[q, 2] - (1 - Alpha) * Z[q, 3]) / (1 + Alpha); Z[q, 1] := Z[q, 0]; Z[q, 0] := X; Z[q, 3] := Z[q, 2]; Z[q, 2] := Y; X := Y; end;
+      for q := 0 to 1 do begin Y := Alpha * (X - Z[q, 1]) + A1 * Z[q, 2] - A2 * Z[q, 3]; Z[q, 1] := Z[q, 0]; Z[q, 0] := X; Z[q, 3] := Z[q, 2]; Z[q, 2] := Y; X := Y; end;
       if i >= 0 then N[i] := N[i] + X;
     end;
   end;
@@ -111,10 +116,10 @@ end;
 
 // 20 seconds: a flute that starts, stops, glides and jumps as it likes, and noises that know nothing of it
 procedure TEar.NewPiece(var P: TPiece);
-var i, h, Stop, Next, GlideEnd: integer; Note, Aim, Speed, Gate, Edge, Phase, Loud, Floor, T: double; A: array[1..5] of double; Sound: boolean;
+var i, h, Stop, Next, GlideEnd: integer; Note, Aim, Speed, Gate, Edge, Phase, Pitch, Loud, Floor, T: double; A: array[1..5] of double; Sound: boolean;
 begin
   Wave.ReSize(PIECE, 1, 1); SetLength(P.Truth, LONG); Loud := dB(Roll(-12, 12)); Floor := dB(Roll(-60, -35)); A[1] := 1; for h := 2 to 5 do A[h] := dB(Roll(-24, -4) - 4 * h);
-  Phase := 0; Gate := 0; Note := Roll(LOW, LOW + NOTES - 1); Aim := Note; Speed := 1; Sound := true; Edge := 0.01; Stop := Round(Roll(0.1, 2) * RATE); Next := Round(Roll(0.1, 1) * RATE);
+  Phase := 0; Pitch := 0; Gate := 0; Note := Roll(LOW, LOW + NOTES - 1); Aim := Note; Speed := 1; Sound := true; Edge := 0.01; Stop := Round(Roll(0.1, 2) * RATE); Next := Round(Roll(0.1, 1) * RATE);
   for i := 0 to PIECE - 1 do
   begin
     if i >= Stop then
@@ -130,7 +135,7 @@ begin
     end;
     if Sound then Note := Note + EnsureRange(Aim - Note, -Speed, Speed);
     Gate := EnsureRange(Gate + (2 * Ord(Sound) - 1) / (Edge * RATE), 0, 1); T := 0;
-    if Gate > 0 then begin Phase := Frac(Phase + Hertz(Note) / RATE); for h := 1 to 5 do T := T + A[h] * Sine(h * Phase); end;
+    if Gate > 0 then begin if i and 15 = 0 then Pitch := Hertz(Note) / RATE; Phase := Frac(Phase + Pitch); for h := 1 to 5 do T := T + A[h] * Sine(h * Phase); end;
     Wave.FData[i] := Loud * (T * Gate * Gate * (3 - 2 * Gate) + Floor * Bell()); if i mod HOP = 0 then P.Truth[i div HOP] := IfThen(Gate > 0.5, 1 + EnsureRange(Round(Note) - LOW, 0, NOTES - 1), 0);
   end;
   i := Round(Roll(0, 1) * RATE);
@@ -141,13 +146,13 @@ end;
 // Two seconds with a hole round second 1, in the middle of a held note, and one noise over it: a sum of many tones, as strong in every octave.
 // Level: dB of the noise against the flute, in the one band of the human ear in which the note lies
 procedure TEar.NewHole(Kind: TKind; Level: double; var P: TPiece; out Note: double);
-var i, h, Count: integer; F0, F, All, Kept, Phase, Loud, T, G, A: double; N0, N1, T0, T1: double; Harm: array[1..5] of double; Noise: array of double; Near: boolean; At, Go: longword;
+var i, h, Count: integer; F0, F, All, Kept, Phase, Pitch, Loud, T, G, A: double; N0, N1, T0, T1: double; Harm: array[1..5] of double; Noise: array of double; Near: boolean; At, Go: longword;
 begin
   Wave.ReSize(2 * RATE, 1, 1); Note := Roll(LOW + 1, LOW + NOTES - 2); N0 := EnsureRange(Note + Roll(-7, 7), LOW, LOW + NOTES - 1); N1 := EnsureRange(Note + Roll(-7, 7), LOW, LOW + NOTES - 1); T0 := Roll(0.3, 0.6); T1 := Roll(1.4, 1.7);
-  Loud := dB(Roll(-12, 12)); Phase := 0; Harm[1] := 1; for h := 2 to 5 do Harm[h] := dB(Roll(-24, -4) - 4 * h);
+  Loud := dB(Roll(-12, 12)); Phase := 0; Pitch := 0; Harm[1] := 1; for h := 2 to 5 do Harm[h] := dB(Roll(-24, -4) - 4 * h);
   for i := 0 to 2 * RATE - 1 do
   begin
-    T := i / RATE; F := Note; if T < T0 then F := N0 else if T > T1 then F := N1; Phase := Frac(Phase + Hertz(F) / RATE); A := 0; for h := 1 to 5 do A := A + Harm[h] * Sine(h * Phase);
+    T := i / RATE; F := Note; if T < T0 then F := N0 else if T > T1 then F := N1; if i and 15 = 0 then Pitch := Hertz(F) / RATE; Phase := Frac(Phase + Pitch); A := 0; for h := 1 to 5 do A := A + Harm[h] * Sine(h * Phase);
     G := Ord(Kind <> kNoFlute); if not (Kind in [kNoHole, kNoFlute]) then G := EnsureRange((Abs(T - 1) - HOLE / 2) / 0.005, 0, 1); Wave.FData[i] := Loud * (A * G + 0.003 * Bell());
   end;
   if Kind <> kNothing then
