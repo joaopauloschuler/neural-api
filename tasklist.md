@@ -2155,6 +2155,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
+- [ ] Chat: a long word without spaces runs out of its message box
+      (`.chat-message-text`, `.markdown-body`, `webui/client/css/webui.css`).
 - [ ] Chat, offer to get a missing model file: after Close, Send still says "The
       picture is not added..." until something else redraws it
       (`closeMissingOffer`, `webui/client/js/chat.js`).

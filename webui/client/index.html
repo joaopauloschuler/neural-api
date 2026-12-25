@@ -589,7 +589,10 @@
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
             <p class="chat-answer-format-note" id="chat-answer-format-note" hidden></p>
-            <p class="chat-context-use" id="chat-context-use" hidden></p>
+            <p class="chat-context-use" id="chat-context-use" hidden>
+              <span id="chat-context-use-text"></span>
+              <button type="button" class="text-button" id="chat-without-oldest" hidden>Go on without the oldest messages</button>
+            </p>
           </div>
         </form>
       </div>
@@ -4340,6 +4343,13 @@
   </article>
 </template>
 
+<template id="tpl-chat-read-line">
+  <p class="chat-read-line">
+    <span>The model no longer reads the messages above this line</span>
+    <button type="button" class="text-button" data-action="read-all">Read them again</button>
+  </p>
+</template>
+
 <template id="tpl-chat-attachment">
   <li class="chat-attachment" data-attachment-state="ready">
     <img class="chat-attachment-thumbnail" data-field="thumbnail" alt="" hidden>
@@ -4380,6 +4390,7 @@
         <button type="button" class="text-button" data-action="speak" data-show-when="done stopped" title="Put this answer in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
         <button type="button" class="text-button" data-action="continue" data-show-when="done stopped" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Continue the answer</button>
         <button type="button" class="text-button" data-action="branch" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Continue in a new chat</button>
+        <button type="button" class="text-button" data-action="without-oldest" data-show-when="done failed" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Go on without the oldest messages</button>
         <button type="button" class="text-button" data-action="regenerate"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> Regenerate</button>
       </span>
     </div>
