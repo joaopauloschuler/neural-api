@@ -511,10 +511,8 @@ end;
 
 function TAnyJevL0Scorer.PromptMessages(const UserMessage: string): TChatMessages;
 begin
-  if FEngine.ChatFormat in [cfGemma, cfMistral] then
-    Exit([ChatMessage('user', csAnyJevSystemPrompt + #10#10 + UserMessage)]);
-  Result := [ChatMessage('system', csAnyJevSystemPrompt),
-    ChatMessage('user', UserMessage)];
+  Result := InstructedChatMessages(FEngine.ChatFormat, csAnyJevSystemPrompt,
+    UserMessage);
 end;
 
 function TAnyJevL0Scorer.RenderPrompt(const UserMessage: string): string;

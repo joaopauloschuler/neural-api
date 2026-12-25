@@ -2189,8 +2189,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       check them first.
 - [ ] Add subtitles to a video: when another text is opened while the video is being
       sent again, the old video stays chosen. Read in the code.
-- [ ] Sort Texts: the refusal for a model that is not a chat model names "the list above the conversation",
-      which only Chat has (`FindWebUIChatEntry`, `uwebuichat.pas`).
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 

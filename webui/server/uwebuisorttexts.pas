@@ -36,7 +36,7 @@ interface
 
 uses
   SysUtils, SyncObjs, fpjson, fphttpserver, neuralchatengine, neuraldecision, neuralanyjev,
-  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat;
+  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat, uwebuitextlists;
 
 const
   csWebUISortTextsPath = '/api/sort-texts';
@@ -45,10 +45,6 @@ const
   csWebUISortMaxCategories = csAnyJevMaxChoiceOptions;
   csWebUISortMaxNameChars = 60;
   csWebUISortMaxDescriptionChars = 300;
-  csWebUISortMaxTexts = 500;
-  csWebUISortMaxTextChars = 2000;
-  // Keeps a request below csWebUIMaxRequestBodyBytes at 4 bytes a character.
-  csWebUISortMaxTotalChars = 200000;
   // Sort jobs waiting or running at the same time.
   csWebUIMaxActiveSortJobs = 4;
 
@@ -123,7 +119,6 @@ const
     'careful');
   csCategoryFields: array[0..1] of string = ('name', 'description');
   csCategoriesInvalid = 'categories_invalid';
-  csTextsInvalid = 'texts_invalid';
 
 function SortTextsQuestion(const Names,
   Descriptions: TStringArray): TDecisionQuestion;
@@ -134,16 +129,6 @@ begin
   Result.Instructions := csSortQuestionText;
   Result.OptionNames := Copy(Names);
   Result.OptionDescriptions := Copy(Descriptions);
-end;
-
-// "2,000".
-function CountText(Count: integer): string;
-var
-  Settings: TFormatSettings;
-begin
-  Settings := DefaultFormatSettings;
-  Settings.ThousandSeparator := ',';
-  Result := FormatFloat('#,##0', Count, Settings);
 end;
 
 { TWebUISortTextsJob }
@@ -391,9 +376,9 @@ begin
     'max_categories', csWebUISortMaxCategories,
     'max_name_chars', csWebUISortMaxNameChars,
     'max_description_chars', csWebUISortMaxDescriptionChars,
-    'max_texts', csWebUISortMaxTexts,
-    'max_text_chars', csWebUISortMaxTextChars,
-    'max_total_chars', csWebUISortMaxTotalChars]));
+    'max_texts', csWebUIListMaxTexts,
+    'max_text_chars', csWebUIListMaxTextChars,
+    'max_total_chars', csWebUIListMaxTotalChars]));
 end;
 
 procedure TWebUISortTextsFeature.HandleTable(ARequest: TFPHTTPConnectionRequest;
@@ -493,41 +478,6 @@ begin
   Result := '';
 end;
 
-// Reads "texts" into Texts; '' or what to correct.
-function TextsProblem(Node: TJSONData; out Texts: TStringArray): string;
-var
-  Items: TJSONArray;
-  TextPos, CharCount, TotalChars: integer;
-begin
-  Texts := nil;
-  if not (Node is TJSONArray) or (Node.Count = 0) then
-    Exit(Format('Enter 1 to %d texts.', [csWebUISortMaxTexts]));
-  Items := TJSONArray(Node);
-  if Items.Count > csWebUISortMaxTexts then
-    Exit(Format('Up to %d texts can be sorted at once. This list has %s.',
-      [csWebUISortMaxTexts, CountText(Items.Count)]));
-  SetLength(Texts, Items.Count);
-  TotalChars := 0;
-  for TextPos := 0 to Items.Count - 1 do
-  begin
-    if not (Items.Items[TextPos] is TJSONString) then
-      Exit(Format('Item %d of the list is not a text.', [TextPos + 1]));
-    Texts[TextPos] := Items.Strings[TextPos];
-    if Trim(Texts[TextPos]) = '' then
-      Exit(Format('Text %d is empty. Remove it.', [TextPos + 1]));
-    CharCount := CodePointCount(Texts[TextPos]);
-    if CharCount > csWebUISortMaxTextChars then
-      Exit(Format('Text %d is longer than %s characters. Shorten it.', [TextPos +
-        1, CountText(csWebUISortMaxTextChars)]));
-    Inc(TotalChars, CharCount);
-  end;
-  Result := '';
-  if TotalChars > csWebUISortMaxTotalChars then
-    Result := Format('The texts are too long together: they have %s characters,' +
-      ' and up to %s can be sorted at once. Sort them in smaller lists.',
-      [CountText(TotalChars), CountText(csWebUISortMaxTotalChars)]);
-end;
-
 procedure TWebUISortTextsFeature.HandleSort(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
@@ -572,8 +522,9 @@ var
         'categories'), Question);
       if ErrorText = '' then
       begin
-        ErrorCode := csTextsInvalid;
-        ErrorText := TextsProblem(FindRequestValue(RequestObject, 'texts'), Texts);
+        ErrorCode := csWebUITextsInvalid;
+        ErrorText := TextsProblem(FindRequestValue(RequestObject, 'texts'),
+          'sort', 'sorted', Texts);
       end;
     end;
     if ErrorText <> '' then

@@ -225,6 +225,11 @@ function OrdinaryTextMarkup(Tokenizer: TNeuralHFTokenizer;
 // Convenience constructor: ChatMessage('user', 'Hi!').
 function ChatMessage(const Role, Content: string): TChatMessage;
 
+// Instructions as the system turn before a user turn with UserText, or both in
+// one user turn for a chat format that refuses a system turn (gemma, mistral).
+function InstructedChatMessages(ChatFormat: TNeuralChatFormat;
+  const Instructions, UserText: string): TChatMessages;
+
 // Renders the conversation in the given format. AddGenerationPrompt
 // appends the assistant turn opener so the model continues as the
 // assistant (formats where the template ignores the flag -- cfLlama2,
@@ -404,6 +409,14 @@ begin
   Result.Role := Role;
   Result.Content := Content;
   Result.LeadingTokens := nil;
+end;
+
+function InstructedChatMessages(ChatFormat: TNeuralChatFormat;
+  const Instructions, UserText: string): TChatMessages;
+begin
+  if ChatFormat in [cfGemma, cfMistral] then
+    Exit([ChatMessage('user', Instructions + #10#10 + UserText)]);
+  Result := [ChatMessage('system', Instructions), ChatMessage('user', UserText)];
 end;
 
 function ChatTemplateOptions(

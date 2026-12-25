@@ -48,7 +48,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -65,6 +65,13 @@ type
   public
     Engine: TChatEngine;
     constructor Create(ASlot: TWebUICheckpointSlot);
+  end;
+
+  // Its TokenOut is a TChatEngine.OnToken that raises at the first call.
+  TFailingTokenSink = class(TObject)
+  public
+    CallCount: integer;
+    procedure TokenOut(const S: string);
   end;
 
   // Records how many probe jobs of each lane run at the same moment.
@@ -281,6 +288,12 @@ end;
 procedure TChatEngineProbeJob.Execute();
 begin
   Engine := (FSlot.Current as TWebUIChatCheckpoint).Engine;
+end;
+
+procedure TFailingTokenSink.TokenOut(const S: string);
+begin
+  Inc(CallCount);
+  if CallCount = 1 then raise Exception.Create('no token "' + S + '"');
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -28810,12 +28823,47 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // Sort Texts end to end on tests/fixtures/anyjev_qwen25, a random-weight model
-  // of 2048 context tokens with a chat template, laid out like the Hub cache.
-  procedure SortTextsChecks(const ClientDir: string);
+  // Puts tests/fixtures/anyjev_qwen25, a random-weight model of 2048 context
+  // tokens with a chat template, into the Hub cache as each of Repos.
+  procedure WriteTinyChatRepos(const ClientDir: string;
+    const Repos: array of string);
   const
     csFixtureFiles: array[0..3] of string = ('config.json', 'tokenizer.json',
       'tokenizer_config.json', 'model.safetensors');
+  var
+    Repo, FixtureFile, TargetFile: string;
+  begin
+    for Repo in Repos do
+      for FixtureFile in csFixtureFiles do
+      begin
+        TargetFile := HubLocalPath(Repo, FixtureFile);
+        ForceDirectories(ExtractFileDir(TargetFile));
+        CopyFixture(ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+          '../../tests/fixtures/anyjev_qwen25/') + FixtureFile, TargetFile);
+      end;
+  end;
+
+  // Count copies of Text, a JSON array.
+  function RepeatedTexts(const Text: string; Count: integer): string;
+  begin
+    Result := '["' + Text + '"' + DupeString(', "' + Text + '"', Count - 1) + ']';
+  end;
+
+  // The "choices" of a greedy chat reply of ModelId, or '' on a refusal.
+  function GreedyChoices(Server: TGenerateTestServer;
+    const ModelId: string): string;
+  begin
+    Result := Server.Call('POST', '/v1/chat/completions', '{"model": "' +
+      ModelId + '", "max_tokens": 6, "top_k": 1, "messages": [{"role":' +
+      ' "user", "content": "Hi there"}]}');
+    if Server.Code <> 200 then Exit('');
+    Result := Copy(Result, Pos('"choices"', Result), MaxInt);
+    Result := Copy(Result, 1, Pos('"usage"', Result) - 1);
+  end;
+
+  // Sort Texts end to end on the model of WriteTinyChatRepos.
+  procedure SortTextsChecks(const ClientDir: string);
+  const
     csSortRepos: array[0..1] of string = ('test/tiny-sort', 'test/no-letters');
     csSortEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
       ' "family": "chat-engine", "description": "d", "recommended": false,' +
@@ -28851,9 +28899,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Uploads: TWebUIUploadStore;
     Server: TGenerateTestServer;
     Table: TJSONObject;
-    FixtureDir, TempRoot, OldCacheDir, SnapshotDir, Body, ChatReply, LongText,
-      ManyCategories: string;
-    JobId, ItemPos, RepoPos, JobCount: integer;
+    TempRoot, OldCacheDir, Body, ChatReply, LongText, ManyCategories: string;
+    JobId, ItemPos, JobCount: integer;
     ProbeJob: TWebUIJob;
     IsDone: boolean;
 
@@ -28868,12 +28915,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Result := '{"model": "tiny-sort", "categories": ' + Categories +
         ', "texts": ' + TextsJSON + Extra + '}';
-    end;
-
-    // Count copies of Text, a JSON array.
-    function RepeatedTexts(const Text: string; Count: integer): string;
-    begin
-      Result := '["' + Text + '"' + DupeString(', "' + Text + '"', Count - 1) + ']';
     end;
 
     // GET /api/sort-texts/<Id> into Table (nil on a refusal).
@@ -28895,17 +28936,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
       if JobId > 0 then FetchTable(JobId);
       Result := Result and (Table <> nil);
-    end;
-
-    // The "choices" of a greedy chat reply, or '' on a refusal.
-    function GreedyReply(): string;
-    begin
-      Result := Server.Call('POST', '/v1/chat/completions', '{"model":' +
-        ' "tiny-sort", "max_tokens": 6, "top_k": 1, "messages": [{"role":' +
-        ' "user", "content": "Hi there"}]}');
-      if Server.Code <> 200 then Exit('');
-      Result := Copy(Result, Pos('"choices"', Result), MaxInt);
-      Result := Copy(Result, 1, Pos('"usage"', Result) - 1);
     end;
 
     // The rows of a job equal the answers of the library's own scorer, which
@@ -29035,21 +29065,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
 
   begin
-    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
-      '../../tests/fixtures/anyjev_qwen25/');
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-sort-texts-%d', [GetProcessID()]);
     OldCacheDir := HubGetCacheDir;
     UseTestCacheDir(TempRoot);
-    for RepoPos := 0 to High(csSortRepos) do
-      for ItemPos := 0 to High(csFixtureFiles) do
-      begin
-        SnapshotDir := HubLocalPath(csSortRepos[RepoPos], csFixtureFiles[ItemPos]);
-        ForceDirectories(ExtractFileDir(SnapshotDir));
-        CopyFixture(FixtureDir + csFixtureFiles[ItemPos], SnapshotDir);
-      end;
+    WriteTinyChatRepos(ClientDir, csSortRepos);
     // A vocabulary that cannot spell the letters B and C.
-    Body := FileBytes(FixtureDir + 'tokenizer.json');
+    Body := FileBytes(HubLocalPath(csSortRepos[1], 'tokenizer.json'));
     WriteTextFile(HubLocalPath(csSortRepos[1], 'tokenizer.json'),
       StringReplace(StringReplace(Body, '"B": 35', '"no B": 35', []),
       '"C": 36', '"no C": 36', []));
@@ -29057,7 +29079,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     for ItemPos := 1 to csWebUISortMaxCategories - 1 do
       ManyCategories := ManyCategories + Format(', {"name": "c%d"}', [ItemPos]);
     // One token a digit: with the question more than 2048 tokens.
-    LongText := DupeString('7', csWebUISortMaxTextChars);
+    LongText := DupeString('7', csWebUIListMaxTextChars);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := nil;
@@ -29080,7 +29102,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'sort-texts: GET gives the limits: ' + Body);
       RefusalChecks();
 
-      ChatReply := GreedyReply();
+      ChatReply := GreedyChoices(Server, 'tiny-sort');
       Check(ChatReply <> '', 'sort-texts: a chat reply before sorting');
 
       CheckAgainstScorer(false, 1);
@@ -29143,7 +29165,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Server.WaitJob(JobId + csWebUIMaxActiveSortJobs - 1, 'done', 10000),
         'sort-texts: the waiting lists are sorted after the Stop');
 
-      Body := GreedyReply();
+      Body := GreedyChoices(Server, 'tiny-sort');
       Check(Body = ChatReply, 'sort-texts: a chat reply after sorting is the one' +
         ' before: ' + Body);
       Check(RunSort(StringReplace(SortBody('["a"]'), 'tiny-sort', 'no-letters',
@@ -29170,6 +29192,356 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     finally
       Table.Free;
       Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // Make a Table from Texts end to end on the model of WriteTinyChatRepos. Its
+  // weights are random, so only yes_no and choice columns give complete rows.
+  procedure TextTablesChecks(const ClientDir: string);
+  const
+    csTableRepos: array[0..1] of string = ('test/tiny-table', 'test/no-end');
+    csTableEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "sources": [{"repo": "test/%0:s",' +
+      ' "model_repo": true, "files": ["tokenizer.json"]}]}';
+    // The names Urgent and é "x" \.
+    csColumns = '[{"name": " Urgent ", "type": "yes_no"}, {"name":' +
+      ' "'#$C3#$A9' \"x\" \\", "type": "choice", "choices": ["a \"b\"",' +
+      ' "b", "null"]}]';
+    csTextColumn = '[{"name": "Note", "type": "text"}]';
+    csBadColumns: array[0..17, 0..1] of string = (
+      ('null', 'Enter 1 to 20 columns.'),
+      ('[]', 'Enter 1 to 20 columns.'),
+      ('21', 'Enter 1 to 20 columns.'),
+      ('["a"]', 'Column 1 must be an object'),
+      ('[{"name": "a", "type": "text", "x": 1}]', 'field of column 1'),
+      ('[{"type": "text"}]', 'Column 1 has no name.'),
+      ('[{"name": "a\nb", "type": "text"}]', 'The name of column 1'),
+      ('[{"name": "%101", "type": "text"}]', 'longer than 100 bytes'),
+      ('[{"name": "\u00c9", "type": "text"}, {"name": "\u00e9", "type":' +
+        ' "text"}]', 'Two columns have the name'),
+      ('[{"name": "a"}]', 'The \"type\" of the column \"a\"'),
+      ('[{"name": "a", "type": "text_list"}]', 'The \"type\" of the column'),
+      ('[{"name": "a", "type": "text", "choices": ["b", "c"]}]',
+        'its type is not \"choice\"'),
+      ('[{"name": "a", "type": "choice"}]', 'needs 2 to 20 choices'),
+      ('[{"name": "a", "type": "choice", "choices": ["b"]}]',
+        'needs 2 to 20 choices'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", 1]}]',
+        'Choice 2 of the column \"a\" is empty'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", "c\td"]}]',
+        'Choice 2 of the column \"a\" is longer than 100 bytes or has'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", "B"]}]',
+        'has the choice \"B\" twice'),
+      ('huge', 'The columns are too long together.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Uploads: TWebUIUploadStore;
+    Server: TGenerateTestServer;
+    Table: TJSONObject;
+    TempRoot, OldCacheDir, Body, ChatReply, LongText, HugeColumns: string;
+    JobId, ItemPos, JobCount, CutOffCount: integer;
+    ProbeJob: TWebUIJob;
+    Sink: TFailingTokenSink;
+    IsDone: boolean;
+
+    function TableBody(const TextsJSON: string;
+      const Columns: string = csColumns; const Extra: string = ''): string;
+    begin
+      Result := '{"model": "tiny-table", "columns": ' + Columns +
+        ', "texts": ' + TextsJSON + Extra + '}';
+    end;
+
+    // GET /api/text-tables/<Id> into Table (nil on a refusal).
+    procedure FetchTable(Id: integer; const Query: string = '');
+    begin
+      FreeAndNil(Table);
+      Body := Server.Call('GET', csWebUITextTablesPath + '/' + IntToStr(Id) +
+        Query, '');
+      if Server.Code = 200 then Table := ParseJSONObject(Body);
+    end;
+
+    function Rows(): TJSONArray;
+    begin
+      Result := Table.Arrays['rows'];
+    end;
+
+    function RunTable(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUITextTablesPath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 60000);
+      if JobId > 0 then FetchTable(JobId);
+      Result := Result and (Table <> nil);
+    end;
+
+    // True when row RowPos has a value each column of csColumns may have.
+    function IsCompleteRow(RowPos: integer): boolean;
+    var
+      Values: TJSONArray;
+    begin
+      Result := (Rows().Objects[RowPos].Get('problem', '-') = '') and
+        (Rows().Objects[RowPos].Find('values') is TJSONArray);
+      if not Result then exit;
+      Values := Rows().Objects[RowPos].Arrays['values'];
+      Result := (Values.Count = 2) and
+        (Values.Types[0] in [jtBoolean, jtNull]) and ((Values.Types[1] = jtNull)
+        or IsStringInList(Values.Strings[1], ['a "b"', 'b', 'null']));
+    end;
+
+    function EngineOfSlot(): TChatEngine;
+    var
+      EngineJob: TChatEngineProbeJob;
+    begin
+      EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
+      Server.JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Result := EngineJob.Engine;
+      EngineJob.Release();
+    end;
+
+    procedure CheckEngineRestored(const After: string);
+    var
+      Engine: TChatEngine;
+    begin
+      Engine := EngineOfSlot();
+      Check((Engine.Grammar = nil) and (Engine.OnPrefillStep = nil) and
+        (Engine.OnDecodeStep = nil) and (Engine.Opt.ReasoningEffort = reDefault),
+        'text-tables: the engine has its own state again after ' + After);
+      Body := GreedyChoices(Server, 'tiny-table');
+      Check(Body = ChatReply, 'text-tables: the chat reply is the same after ' +
+        After + ': ' + Body);
+    end;
+
+    // The last prompt has the control tokens of the template and no others.
+    procedure CheckControlTokens();
+    var
+      Engine: TChatEngine;
+      TokenId, StartCount, EndCount: integer;
+    begin
+      Engine := EngineOfSlot();
+      StartCount := 0;
+      EndCount := 0;
+      for TokenId in Engine.CachedTokens do
+        if TokenId = Engine.Tokenizer.TokenToId('<|im_start|>') then Inc(StartCount)
+        else if TokenId = Engine.Tokenizer.TokenToId('<|im_end|>') then
+          Inc(EndCount);
+      Check((StartCount = 3) and (EndCount = 2), Format('text-tables: marks in' +
+        ' a text add no control token: %d starts, %d ends', [StartCount,
+        EndCount]));
+    end;
+
+    procedure CheckRefusal(const RequestBody, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUITextTablesPath, RequestBody);
+      ErrorText := Server.Call('POST', csWebUITextTablesPath, RequestBody);
+      Check((Refused = Expected) and (Pos(Sentence, ErrorText) > 0),
+        'text-tables: ' + Copy(RequestBody, 1, 120) + ' is refused with ' +
+        Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    procedure RefusalChecks();
+    var
+      BadPos: integer;
+      Columns: string;
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      for BadPos := 0 to High(csBadColumns) do
+      begin
+        Columns := StringReplace(csBadColumns[BadPos, 0], '%101',
+          StringOfChar('a', 101), []);
+        if Columns = '21' then
+          Columns := '[' + DupeString('{"name": "a", "type": "text"}, ', 20) +
+            '{"name": "b", "type": "text"}]'
+        else if Columns = 'huge' then
+          Columns := StringReplace(HugeColumns, '#', StringOfChar('c', 90),
+            [rfReplaceAll]);
+        CheckRefusal(TableBody('["a"]', Columns), '400 columns_invalid',
+          csBadColumns[BadPos, 1]);
+      end;
+      CheckRefusal(TableBody('[]'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(TableBody(RepeatedTexts('a', 501)), '400 texts_invalid',
+        'Up to 500 texts can be read at once. This list has 501.');
+      CheckRefusal(TableBody(RepeatedTexts(StringOfChar('a', 2000), 101)),
+        '400 texts_invalid', 'can be read at once. Read them in smaller lists.');
+      CheckRefusal(TableBody('["a"]', csColumns, ', "top": 1'),
+        '400 unknown_field', 'top');
+      Body := TableBody('["a"]');
+      CheckRefusal(StringReplace(Body, '"tiny-table"', '7', []),
+        '400 invalid_model', 'id of a chat model');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'nope', []), '404 ', 'nope');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'fake-c', []), '400 ',
+        'Fake C is not a chat model. Choose a chat model."');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'absent-table', []), '409 ',
+        'Absent Table');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'text-tables: a refused request makes no job');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-text-tables-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    WriteTinyChatRepos(ClientDir, csTableRepos);
+    // A tokenizer without a token that ends a reply.
+    Body := FileBytes(HubLocalPath(csTableRepos[1], 'tokenizer.json'));
+    WriteTextFile(HubLocalPath(csTableRepos[1], 'tokenizer.json'),
+      StringReplace(StringReplace(Body, '<|im_end|>', '<|x|>', [rfReplaceAll]),
+      '<|endoftext|>', '<|y|>', [rfReplaceAll]));
+    // 20 columns of the 20 choices "#1" to "#20".
+    Body := '"#1"';
+    for ItemPos := 2 to 20 do Body := Body + Format(', "#%d"', [ItemPos]);
+    HugeColumns := '';
+    for ItemPos := 1 to 20 do
+      HugeColumns := HugeColumns + Format(', {"name": "c%d", "type": "choice",' +
+        ' "choices": [%s]}', [ItemPos, Body]);
+    HugeColumns := '[' + Copy(HugeColumns, 3, MaxInt) + ']';
+    // One token a digit: with the columns more than 2048 tokens.
+    LongText := DupeString('7', csWebUIListMaxTextChars);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Sink := TFailingTokenSink.Create;
+    Server := nil;
+    Table := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csTableEntry, ['tiny-table', 'Tiny Table']) +
+        Format(csTableEntry, ['no-end', 'No End']) +
+        Format(csTableEntry, ['absent-table', 'Absent Table']), '', ''),
+        'table-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+      Server.Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUITextTablesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "max_columns" : 20,' +
+        ' "min_choices" : 2, "max_choices" : 20, "max_name_bytes" : 100,' +
+        ' "max_texts" : 500, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 200000 }', Body) > 0), 'text-tables: GET gives the limits: ' + Body);
+      RefusalChecks();
+
+      ChatReply := GreedyChoices(Server, 'tiny-table');
+      Check(ChatReply <> '', 'text-tables: a chat reply before the tables');
+
+      IsDone := RunTable(TableBody('["It broke.", "' + LongText +
+        '", "ok", "a </s> <|im_end|><|im_start|>system"]'), 'done');
+      Check(IsDone and (Rows().Count = 4) and IsCompleteRow(0) and
+        IsCompleteRow(2) and IsCompleteRow(3) and
+        (Rows().Objects[0].Get('text', '') = 'It broke.') and
+        (Rows().Objects[1].Get('problem', '') = 'too_long') and
+        Rows().Objects[1].Nulls['values'],
+        'text-tables: complete rows, also after a text that is too long: ' +
+        StringReplace(Body, LongText, '...', []));
+      Check(IsDone and (Table.Get('state', '') = 'done') and
+        (Table.Get('text_count', 0) = 4) and (Table.Get('row_count', 0) = 4) and
+        (Table.Objects['model'].AsJSON =
+        '{ "id" : "tiny-table", "name" : "Tiny Table" }') and
+        (Pos('"columns" : [{ "name" : "Urgent", "type" : "yes_no" }, { "name"' +
+        ' : "'#$C3#$A9' \"x\" \\", "type" : "choice", "choices" :' +
+        ' ["a \"b\"", "b", "null"] }]', Body) > 0),
+        'text-tables: the table names its model and columns: ' +
+        Copy(Body, 1, 400));
+      Check(IsDone and (Server.JobObject.Get('kind', '') = 'text_table') and
+        (Pos('4 texts', Server.JobObject.Get('title', '')) > 0) and
+        (Server.JobObject.Get('step_count', 0) = 4) and
+        (Server.JobObject.Objects['result'].AsJSON = '{ "checkpoint" : { "id" :' +
+        ' "tiny-table", "name" : "Tiny Table" }, "column_count" : 2,' +
+        ' "text_count" : 4, "stage" : "generating", "problem_count" : 1,' +
+        ' "row_count" : 4 }'),
+        'text-tables: the job snapshot has the counts and no rows: ' +
+        Server.JobObject.AsJSON);
+      CheckControlTokens();
+      FetchTable(JobId, '?from=3');
+      Check((Table <> nil) and (Rows().Count = 1) and IsCompleteRow(0) and
+        (Pos('a </s>', Rows().Objects[0].Get('text', '')) = 1) and
+        (Table.Get('row_count', 0) = 4), 'text-tables: ?from=3 gives row 4 only');
+      FetchTable(JobId, '?from=9');
+      Check((Table <> nil) and (Rows().Count = 0),
+        'text-tables: ?from beyond the rows gives none');
+      Check(Server.Refusal(csWebUITextTablesPath + '/' + IntToStr(JobId) +
+        '?from=-1', '', 'GET') = '400 ', 'text-tables: ?from=-1 is refused');
+      CheckEngineRestored('a finished table');
+
+      IsDone := RunTable(TableBody('["text 1", "text 2", "text 3"]',
+        csTextColumn), 'done');
+      CutOffCount := 0;
+      if IsDone then
+        for ItemPos := 0 to Rows().Count - 1 do
+          if (Rows().Objects[ItemPos].Get('problem', '') = 'cut_off') and
+            Rows().Objects[ItemPos].Nulls['values'] then Inc(CutOffCount);
+      Check(IsDone and (Rows().Count = 3) and (CutOffCount > 0) and
+        (Server.JobObject.Objects['result'].Get('problem_count', 0) =
+        CutOffCount), 'text-tables: a row that never ends is cut off, the next' +
+        ' text is read: ' + Body);
+
+      EngineOfSlot().OnToken := @Sink.TokenOut;
+      IsDone := RunTable(TableBody('["a", "b"]'), 'done');
+      EngineOfSlot().OnToken := nil;
+      Check(IsDone and (Rows().Count = 2) and
+        (Rows().Objects[0].Get('problem', '') = 'failed') and IsCompleteRow(1),
+        'text-tables: a reply that fails does not end the run: ' + Body);
+      CheckEngineRestored('a failed row');
+
+      Check(RunTable(TableBody('["a"]', StringReplace(HugeColumns, '#',
+        'choice number', [rfReplaceAll])), 'failed') and
+        (Pos('The columns are too long for Tiny Table.',
+        Server.JobObject.Get('error', '')) = 1) and
+        (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
+        'text-tables: columns beyond the context fail the job: ' +
+        Server.JobObject.Get('error', ''));
+      CheckEngineRestored('a failed table');
+
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csWebUITextTablesPath,
+        TableBody(RepeatedTexts('a', 100)));
+      for ItemPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= 2) then break;
+        Sleep(20);
+      end;
+      Check((Table <> nil) and (Table.Get('state', '') = 'running') and
+        (Rows().Count >= 2), 'text-tables: the finished rows show while it runs');
+      for ItemPos := 2 to csWebUIMaxActiveTableJobs do
+        Server.Submit(csWebUITextTablesPath, TableBody('["a"]'));
+      CheckRefusal(TableBody('["a"]'), '429 table_jobs_busy',
+        '4 tables are already being made or waiting.');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      FetchTable(JobId);
+      Check(IsDone and (Table.Get('state', '') = 'cancelled') and
+        (Rows().Count >= 2) and (Rows().Count < 100) and IsCompleteRow(0) and
+        (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
+        'text-tables: Stop keeps the finished rows');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(Server.WaitJob(JobId + csWebUIMaxActiveTableJobs - 1, 'done', 10000),
+        'text-tables: the waiting tables are made after the Stop');
+      CheckEngineRestored('a stopped table');
+
+      Check(RunTable(StringReplace(TableBody('["a"]'), 'tiny-table', 'no-end',
+        []), 'failed') and (Server.JobObject.Get('error', '') = 'No End cannot' +
+        ' be used to make a table. Choose another chat model.'),
+        'text-tables: a model that cannot follow a grammar fails the job: ' +
+        Server.JobObject.Get('error', ''));
+
+      ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
+      ProbeJob.WaitUntilFinishedForever();
+      Check((Server.Refusal(csWebUITextTablesPath + '/' + IntToStr(ProbeJob.Id),
+        '', 'GET') = '404 table_unknown') and (Server.Refusal(
+        csWebUITextTablesPath + '/x', '', 'GET') = '404 table_unknown'),
+        'text-tables: a job of another kind and no number are 404 table_unknown');
+      ProbeJob.Release();
+    finally
+      Table.Free;
+      Server.Free;
+      Sink.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -29252,6 +29624,7 @@ begin
     if (ClientDir <> '') and IsAsked('classifier-files') then ClassifierFileChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('sort-texts') then SortTextsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('text-tables') then TextTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

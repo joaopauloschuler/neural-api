@@ -216,6 +216,7 @@ type
     // Every mark of every format is an added token and stands at both ends of
     // the contents: a span one byte too long would unmatch the markup.
     procedure TestPlainTextContentEveryMark;
+    procedure TestInstructedChatMessages;
     // LeadingTokens stay control tokens, the same text in a content does not.
     procedure TestPlainTextContentLeadingTokens;
     procedure TestLoadChatTemplateFromTokenizerConfig;
@@ -3796,6 +3797,22 @@ begin
     end;
   finally
     Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestInstructedChatMessages;
+var
+  ChatFormat: TNeuralChatFormat;
+  Rendered: string;
+begin
+  // Every format renders the instructions before the text, none refuses them.
+  for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+  begin
+    Rendered := ApplyChatTemplate(ChatFormat, InstructedChatMessages(ChatFormat,
+      'Read it.', 'The cat.'), true);
+    AssertTrue(ChatFormatName(ChatFormat) + ': ' + Rendered,
+      (Pos('Read it.', Rendered) > 0) and
+      (Pos('The cat.', Rendered) > Pos('Read it.', Rendered)));
   end;
 end;
 

@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisorttexts,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisorttexts, uwebuitexttables,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
@@ -291,6 +291,7 @@ begin
   Handler.AddFeature(TWebUIClassifierCheckFeature.Create(Catalogue,
     DatasetStore));
   Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue));
+  Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
     OutputsFeature));
   Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));

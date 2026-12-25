@@ -1018,7 +1018,21 @@ That scorer reads three content-free probes again for each text; the job creates
 same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
 categories. The rows live in the job under their own lock, because HTTP threads read them while
 it runs and a job snapshot would copy them at every poll. The selftest compares the rows with
-`TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`.
+`TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
+list of texts for this job and the next one.
+
+**Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
+[routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a
+`TWebUIChatEngineJob`. `TableRowSchema` makes the JSON Schema of a row from the column types
+of Chat's answer fields (`AnswerFieldTypeSchema`), each with `null` as another choice. The job
+compiles it into one grammar processor for all texts, because the processor decodes the whole
+vocabulary, and lends it to the engine as `TChatEngine.Grammar` until it ends. Each row is a
+greedy `ChatReply` with `PlainTextContent`, so a text cannot hold a control token. The
+instructions are the system turn, or the start of the user turn for a chat format without one
+(`InstructedChatMessages`, `neural/neuralchat.pas`). `MaxRowTokens` bounds a row, because a
+JSON Schema text has no length limit here. An error of one row is its `problem`; only Stop, a
+failed OpenCL call and too little memory end the job. As in Sort Texts, the rows live in the job
+under their own lock.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
