@@ -18,6 +18,7 @@ are relative to the `webui/` folder.
 - [Hugging Face datasets](#hugging-face-datasets)
 - [Model files](#model-files)
 - [Trained classifiers](#trained-classifiers)
+- [Saved classifiers](#saved-classifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
@@ -43,10 +44,10 @@ validation, not a login: anyone who can reach the port can use the UI.
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`); the body is not read | 413, `error.code` `request_too_large` |
-| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
+| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
+| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/uploads/classifier`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
-| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
+| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`, for `/api/uploads/classifier` `application/octet-stream` or `application/zip`) | 415 |
 | The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
 | No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads) | 408 `request_timeout`; the body is dropped |
@@ -495,6 +496,33 @@ The routes are in [`API.md`](API.md#classifier-training).
   neuron allocations, weights, gradients, optimizer state and layer buffers.
   The job fails if one worker would exceed the budget. This estimate cannot
   guarantee that all allocations will succeed.
+
+## Saved classifiers
+
+A classifier file (`POST /api/classifiers`,
+[`API.md`](API.md#post-apiclassifiers)) can come from anyone. The server
+unpacks it into memory and writes nothing before the network, the class names
+and the shape of the record have passed (`server/uwebuiclassifierfiles.pas`):
+
+- **ZIP**: exactly the three known names, once each; no folder, link, other
+  file, comment or Zip64. The file count is read from the end record before
+  the directory. Limits of 128 MiB for `classifier.nn` and 8 MiB for each JSON
+  file hold for the declared size and for the bytes that really come out; the
+  checksums must match. No name in the ZIP becomes part of a path.
+- **Network**: `ReadSavedNetworkLayers` reads the layers from the structure
+  text, `BuildClassifierNetwork` checks them against the limits of the Train
+  screen before it allocates, and the structure of the network it builds must
+  equal the text, letter for letter. The data must hold exactly one finite
+  number per weight of that network. The library's `LoadFromFile` trusts the
+  sizes in the file, so it only ever reads a file that passed.
+- **JSON**: nesting is limited before parsing. `PortableTrainingRecord` copies
+  only known fields of the right type; names pass `IsWebUIDisplayText`. The
+  server writes both JSON files anew.
+- **Publish**: into a new `<folder>.partial/` with the network last, so a start
+  after a crash deletes the folder or lists a checked classifier.
+
+A saved file names the classes, the dataset and a starting model, as its
+training record does; it holds no picture and no path of this computer.
 
 ## Networks built by hand
 

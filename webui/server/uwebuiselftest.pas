@@ -46,13 +46,13 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
-  paszlib;
+  paszlib, zipper;
 
 type
   // Hands out the engine of the loaded chat checkpoint, which only the compute
@@ -26313,6 +26313,34 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       end;
     end;
 
+    // A network as a training saves it goes out as a file and in again.
+    procedure TrainedFileCheck();
+    var
+      Bytes, AddedId: string;
+      Added: TJSONObject;
+    begin
+      Bytes := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      Added := ParseJSONObject(Server.Call('POST', csWebUIClassifiersPath,
+        '{"upload": "' + Server.PostUpload(Bytes, csWebUIClassifierUploadsPath) +
+        '"}'));
+      AddedId := '';
+      if (Added <> nil) and (Added.Find('checkpoint') is TJSONObject) then
+        AddedId := Added.Objects['checkpoint'].Get('id', '');
+      Added.Free;
+      Check((AddedId <> '') and (FileBytes(IncludeTrailingPathDelimiter(
+        Catalogue.FindById(AddedId).SnapshotDir(0)) +
+        csWebUIClassifierModelFile) = FileBytes(ClassifiersDir + FolderName +
+        PathDelim + csWebUIClassifierModelFile)), 'classifiers: a trained' +
+        ' network goes through a saved file unchanged');
+      if AddedId = '' then exit;
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      Feature.Handler := Server.Handler;
+      Feature.RemoveAddedEntry(AddedId, false, FreedBytes, Status, ErrorCode,
+        ErrorText);
+      FreeAndNil(Feature);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -26357,6 +26385,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
         Store, DataDir));
+      Server.Handler.AddFeature(TWebUIClassifierFilesFeature.Create(
+        Server.CheckpointFeature, Uploads, DataDir));
       Server.Handler.AddFeature(TWebUINetworksFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
@@ -26571,6 +26601,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         LateId := Outcome.Objects['classifier'].Get('id', '');
       if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
       if LateId <> '' then TrainingDetailsChecks();
+      TrainedFileCheck();
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
@@ -26713,6 +26744,398 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Store.Free;
       Catalogue.Free;
       Picture.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // A trained classifier out as a file and in again: the same answers under a
+  // new id; then every ZIP a stranger may send, refused without a trace.
+  procedure ClassifierFileChecks(const ClientDir: string);
+  const
+    csMissingDataset = '20200101-000000-007';
+    csLayers = '[{"kind": "convolution", "filters": 4, "size": 5, "padding": 1,' +
+      ' "stride": 2}, {"kind": "convolution", "activation": "linear",' +
+      ' "filters": 3}, {"kind": "max_pool"}, {"kind": "average_pool"},' +
+      ' {"kind": "normalisation"}, {"kind": "normalisation", "method":' +
+      ' "per_channel"}, {"kind": "dropout", "percent": 33}, {"kind":' +
+      ' "fully_connected", "units": 6}, {"kind": "fully_connected", "units": 5,' +
+      ' "activation": "linear"}]';
+    csCategories = '["red", "gr\u00fcn", "blue"]';
+  var
+    TempRoot, ClassifiersDir, FirstFolder, EntryId, AddedId, FirstZip, Network,
+      RecordText, Answer, Problem: string;
+    Datasets: TWebUIDatasetStore;
+    Uploads: TWebUIUploadStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Layers: TJSONData;
+    Specs: TWebUILayerSpecArray;
+    NetworkError: TWebUINetworkError;
+    NN: TNNet;
+    Reply: TJSONObject;
+    Picture, Before, After: TNNetVolume;
+    ValuePos, RemovedCount, DataPos: integer;
+
+    // LinkPos: the entry that is a symbolic link; -1 none.
+    function ZipOf(const Names, Contents: array of string;
+      LinkPos: integer = -1): string;
+    var
+      Zip: TZipper;
+      Streams: array of TStringStream;
+      Output: TStringStream;
+      NamePos: integer;
+    begin
+      Streams := nil;
+      SetLength(Streams, Length(Names));
+      Zip := TZipper.Create;
+      Output := TStringStream.Create('');
+      try
+        Zip.InMemSize := High(int64);
+        for NamePos := 0 to High(Names) do
+        begin
+          Streams[NamePos] := TStringStream.Create(Contents[NamePos]);
+          Zip.Entries.AddFileEntry(Streams[NamePos], Names[NamePos]);
+          if NamePos = LinkPos then
+            Zip.Entries[NamePos].Attributes := $A1FF; // S_IFLNK or 0777
+        end;
+        Zip.SaveToStream(Output);
+        Result := Output.DataString;
+      finally
+        Zip.Free;
+        Output.Free;
+        for NamePos := 0 to High(Streams) do Streams[NamePos].Free;
+      end;
+    end;
+
+    function ClassifierZip(const NetworkText, CategoriesText,
+      TrainingText: string): string;
+    begin
+      Result := ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile],
+        [NetworkText, CategoriesText, TrainingText]);
+    end;
+
+    // Network with its first Part replaced; Part must be in it.
+    function Changed(const Part, NewPart: string): string;
+    begin
+      Check(Pos(Part, Network) > 0, 'classifier files: the network holds ' + Part);
+      Result := StringReplace(Network, Part, NewPart, []);
+    end;
+
+    function FolderCount(): integer;
+    var
+      Info: TSearchRec;
+    begin
+      Result := 0;
+      if FindFirst(ClassifiersDir + '*', faAnyFile or faDirectory, Info) = 0 then
+        repeat
+          if (Info.Name <> '.') and (Info.Name <> '..') then Inc(Result);
+        until FindNext(Info) <> 0;
+      FindClose(Info);
+    end;
+
+    // Uploads Bytes and adds them; "<status> <error.code>", Reply the answer.
+    function Add(const Bytes: string): string;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifiersPath,
+        '{"upload": "' + Server.PostUpload(Bytes, csWebUIClassifierUploadsPath) +
+        '"}'));
+      Result := IntToStr(Server.Code);
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+    end;
+
+    procedure CheckRefused(const Title, Bytes, Code: string);
+    var
+      CountBefore, FoldersBefore: integer;
+      Refusal, Message: string;
+    begin
+      CountBefore := Catalogue.Count();
+      FoldersBefore := FolderCount();
+      Refusal := Add(Bytes);
+      Message := '';
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Message := Reply.Objects['error'].Get('message', '');
+      Check((Refusal = '400 classifier_file_' + Code) and
+        (Catalogue.Count() = CountBefore) and (FolderCount() = FoldersBefore) and
+        (Uploads.WaitingCount() = 0) and (Pos(TempRoot, Message) = 0) and
+        not FileExists(Uploads.UploadsDir + '../training.json'),
+        'classifier files: ' + Title + ' is refused and leaves nothing: ' +
+        Refusal + ' ' + Message);
+    end;
+
+    // Bytes of a ZIP whose entry Name declares SizeBytes unpacked.
+    function WithDeclaredSize(const Bytes, Name: string;
+      SizeBytes: longword): string;
+    var
+      Found, SizePos: integer;
+    begin
+      Result := Bytes;
+      Found := 0;
+      repeat
+        Found := PosEx(Name, Bytes, Found + 1);
+        if Found = 0 then break;
+        // From the name back to the size: a local header or the directory's.
+        if Copy(Bytes, Found - 30, 4) = 'PK'#3#4 then SizePos := Found - 30 + 22
+        else if Copy(Bytes, Found - 46, 4) = 'PK'#1#2 then
+          SizePos := Found - 46 + 24
+        else continue;
+        Move(SizeBytes, Result[SizePos], SizeOf(SizeBytes));
+      until false;
+    end;
+
+    procedure Classify(const Id: string; Probabilities: TNNetVolume);
+    var
+      Classifier: TWebUIImageClassifier;
+    begin
+      Classifier := TWebUIImageClassifier.Create(Catalogue.FindById(Id).
+        SnapshotDir(0), Default(TWebUIOpenCLChoice));
+      try
+        Classifier.Classify(Picture, Probabilities);
+      finally
+        Classifier.Free;
+      end;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-classifier-files-%d', [GetProcessID()]);
+    RemoveFolderTree(TempRoot);
+    ClassifiersDir := TempRoot + PathDelim + csWebUIClassifiersFolder + PathDelim;
+    FirstFolder := ClassifiersDir + '20200102-030405-006' + PathDelim;
+    ForceDirectories(FirstFolder);
+    Datasets := TWebUIDatasetStore.Create(TempRoot + PathDelim +
+      csWebUIDatasetsFolder);
+    Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim +
+      csWebUIUploadsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Picture := TNNetVolume.Create(32, 24, 3);
+    Before := TNNetVolume.Create;
+    After := TNNetVolume.Create;
+    NN := TNNet.Create();
+    Server := nil;
+    Reply := nil;
+    Layers := GetJSON(csLayers);
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+      RandSeed := 7;
+      Check(ReadNetworkLayers(Layers, Specs, NetworkError) and
+        BuildClassifierNetwork(NN, Specs, 3, 32, 24, nil, NetworkError),
+        'classifier files: a network of every layer kind: ' + NetworkError.Text);
+      NN.SaveToFile(FirstFolder + csWebUIClassifierModelFile);
+      Network := FileBytes(FirstFolder + csWebUIClassifierModelFile);
+      WriteTextFile(FirstFolder + csWebUIClassifierCategoriesFile, csCategories);
+      RecordText := '{"name": "Farben: Gr\u00fcn/Rot", "dataset": {"id": "' +
+        csMissingDataset + '", "name": "Colours"}, "settings": {"optimizer":' +
+        ' "adam", "epochs": 2, "momentum": null, "flip": true, "note":' +
+        ' "/home/someone"}, "network": {"kind": "own", "layers": ' + csLayers +
+        '}, "start_from": {"id": "added.trained-20200101-000000-001", "name":' +
+        ' "Earlier", "epochs": 1}, "stretches": [{"first_epoch": 1,' +
+        ' "epoch_count": 2, "dataset": {"id": "' + csMissingDataset + '",' +
+        ' "name": "Colours"}, "settings": {"epochs": 2}}], "input": {"width":' +
+        ' 32, "height": 24, "depth": 3, "encoding": "csEncodeRGB", "resizing":' +
+        ' "none"}, "held_out_pass": {"pictures_counted": 9, "pictures": 9,' +
+        ' "averaged": ["picture", "flip"], "crop_size": 0}, "epochs_done": 2,' +
+        ' "best_epoch": 2, "best_held_out_accuracy": 0.5, "epochs": [{"epoch":' +
+        ' 1, "training_accuracy": 0.25, "held_out_accuracy": 0.5,' +
+        ' "held_out_loss": 1.5}], "ended_early": "/home/someone/x is full",' +
+        ' "trained_ms": 1700000000000}';
+      WriteTextFile(FirstFolder + csWebUIClassifierRecordFile, RecordText);
+      Answer := RestoreClassifierFolders(TempRoot, Catalogue, RemovedCount);
+      EntryId := Catalogue.Entries()[Catalogue.Count() - 1].Id;
+      Check(Catalogue.FindById(EntryId).IsTrainedByUser(),
+        'classifier files: a classifier is listed: ' + Answer);
+
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIAddedModelsFeature.Create(
+        Server.CheckpointFeature, ''));
+      Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+        Datasets, TempRoot));
+      Server.Handler.AddFeature(TWebUIClassifierFilesFeature.Create(
+        Server.CheckpointFeature, Uploads, TempRoot));
+      Server.Start('image');
+
+      FirstZip := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      Check((Server.Code = 200) and (Pos('filename="Farben_ Gr_n_Rot' +
+        ' classifier.zip"; filename*=UTF-8''''Farben_%20Gr%C3%BCn_Rot%20classifier.zip',
+        Server.Headers) > 0) and (Pos('application/zip', Server.Headers) > 0),
+        'classifier files: the ZIP comes as an attachment with a safe name: ' +
+        Server.Headers);
+      Answer := '';
+      for Problem in ['fake-a', 'nope', '..%2Fx'] do
+      begin
+        Server.Call('GET', csWebUIClassifiersPath + '/' + Problem + '/file', '');
+        Answer := Answer + IntToStr(Server.Code) + ' ';
+      end;
+      Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId, '');
+      RenameFile(FirstFolder + csWebUIClassifierRecordFile, FirstFolder + 'x');
+      Problem := Server.Call('GET', csWebUIClassifiersPath + '/' + EntryId +
+        '/file', '');
+      RenameFile(FirstFolder + 'x', FirstFolder + csWebUIClassifierRecordFile);
+      Check((Answer = '400 404 404 ') and (Server.Code = 409) and
+        (Pos('cannot be used', Problem) > 0), 'classifier files: another model,' +
+        ' an unknown one and a damaged one are not sent: ' + Answer + Problem);
+
+      for ValuePos := 0 to Picture.Size - 1 do
+        Picture.FData[ValuePos] := (ValuePos * 37) mod 256;
+      Classify(EntryId, Before);
+      Answer := Add(FirstZip);
+      Check((Answer = '200') and (Pos('"name" : "Farben: Grün/Rot (2)"',
+        Reply.AsJSON) > 0) and (Pos('"name_in_file" : "Farben: Grün/Rot",',
+        Reply.AsJSON) > 0), 'classifier files: a used name gets a free one: ' +
+        Answer + ' ' + Reply.AsJSON);
+      Server.Call('DELETE', '/api/added-models/' + EntryId, '{}');
+      Check((Server.Code = 200) and not DirectoryExists(FirstFolder),
+        'classifier files: the first classifier is deleted');
+      Answer := Add(FirstZip);
+      AddedId := '';
+      if Answer = '200' then
+        AddedId := Reply.Objects['checkpoint'].Get('id', '');
+      Check((AddedId <> '') and (AddedId <> EntryId) and
+        (Catalogue.FindById(AddedId).Name = 'Farben: Grün/Rot'),
+        'classifier files: the deleted classifier comes back under a new id: ' +
+        Answer);
+      if AddedId = '' then exit;
+      Classify(AddedId, After);
+      Problem := '';
+      for ValuePos := 0 to Before.Size - 1 do
+        if Before.FData[ValuePos] <> After.FData[ValuePos] then
+          Problem := Format('%g and %g', [Before.FData[ValuePos],
+            After.FData[ValuePos]]);
+      Check((Before.Size = 3) and (Problem = ''), 'classifier files: it gives' +
+        ' the same picture the same scores: ' + Problem);
+      Problem := FileBytes(IncludeTrailingPathDelimiter(Catalogue.FindById(
+        AddedId).SnapshotDir(0)) + csWebUIClassifierRecordFile);
+      Check((Pos('someone', Problem) = 0) and (Pos('held_out_loss', Problem) > 0),
+        'classifier files: the record keeps its numbers, no path: ' + Problem);
+
+      Answer := Server.Call('GET', csWebUIClassifierTrainingPath + '/' + AddedId,
+        '');
+      Check((Server.Code = 200) and (Pos('"Earlier"', Answer) > 0) and
+        (Pos('"Colours"', Answer) > 0), 'classifier files: training details' +
+        ' name a dataset and a start that are not here: ' + Answer);
+      Answer := Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?start_from=' + AddedId, '');
+      Check((Server.Code = 200) and (Pos('"datasets" : []', Answer) > 0),
+        'classifier files: Train more finds no dataset for it');
+      Check(Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        csMissingDataset + '", "start_from": "' + AddedId + '"}') =
+        '404 dataset_not_found', 'classifier files: Train more on the absent' +
+        ' dataset is refused');
+
+      Answer := Server.Refusal(csWebUIClassifiersPath, '{}') + ',' +
+        Server.Refusal(csWebUIClassifiersPath, '{"upload": "../x"}') + ',' +
+        Server.Refusal(csWebUIClassifiersPath, '{"upload": "x", "name": "y"}') +
+        ',' + Server.Refusal(csWebUIClassifiersPath, '{"upload": "' +
+        Server.PostUpload(#137'PNG', csWebUIClassifierUploadsPath) + '"}');
+      Check(Answer = '400 source_invalid,404 upload_unknown,400 unknown_field,' +
+        '404 upload_unknown', 'classifier files: refused requests: ' + Answer);
+
+      // The ZIP.
+      CheckRefused('a cut ZIP', Copy(FirstZip, 1, Length(FirstZip) - 30),
+        'damaged');
+      CheckRefused('a ZIP without its first files', Copy(FirstZip, 1, 8) +
+        Copy(FirstZip, Length(FirstZip) div 2, MaxInt), 'damaged');
+      Answer := FirstZip;
+      Answer[Length(Answer) div 3] := Chr(Ord(Answer[Length(Answer) div 3]) xor 1);
+      CheckRefused('a ZIP with a changed bit', Answer, 'damaged');
+      CheckRefused('a file with a folder above', ZipOf([
+        csWebUIClassifierModelFile, csWebUIClassifierCategoriesFile,
+        '../training.json'], [Network, csCategories, RecordText]), 'contents');
+      CheckRefused('a folder', ZipOf(['x/classifier.nn', 'x/categories.json',
+        'x/training.json'], [Network, csCategories, RecordText]), 'contents');
+      CheckRefused('a further file', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile, 'x.txt'],
+        [Network, csCategories, RecordText, 'x']), 'contents');
+      CheckRefused('a file twice', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierRecordFile, csWebUIClassifierRecordFile], [Network,
+        RecordText, RecordText]), 'contents');
+      CheckRefused('a link', ZipOf([csWebUIClassifierModelFile,
+        csWebUIClassifierCategoriesFile, csWebUIClassifierRecordFile], [Network,
+        csCategories, '/etc/passwd'], 2), 'contents');
+      // Another name in front of the data than in the directory.
+      Answer := FirstZip;
+      ValuePos := Pos(csWebUIClassifierRecordFile, Answer);
+      Answer[ValuePos] := '/';
+      CheckRefused('a second name', Answer, 'damaged');
+      Answer := ClassifierZip(Network, csCategories, RecordText +
+        StringOfChar(' ', csWebUIMaxClassifierJSONBytes));
+      CheckRefused('a file above its limit', Answer, 'too_large');
+      CheckRefused('a file that declares less than it holds',
+        WithDeclaredSize(Answer, csWebUIClassifierRecordFile, 100), 'too_large');
+
+      // The JSON files.
+      CheckRefused('a cut training record', ClassifierZip(Network, csCategories,
+        Copy(RecordText, 1, 200)), 'damaged');
+      CheckRefused('JSON nested too deep', ClassifierZip(Network, csCategories,
+        StringOfChar('[', 100000) + StringOfChar(']', 100000)), 'damaged');
+      CheckRefused('a record of another size', ClassifierZip(Network,
+        csCategories, StringReplace(RecordText, '"width": 32', '"width": 33',
+        [])), 'record');
+      CheckRefused('a record with other layers', ClassifierZip(Network,
+        csCategories, StringReplace(RecordText, '"units": 6', '"units": 7',
+        [])), 'record');
+      CheckRefused('a record that is a list', ClassifierZip(Network,
+        csCategories, '[]'), 'record');
+      CheckRefused('a class too few', ClassifierZip(Network, '["red", "blue"]',
+        RecordText), 'classes');
+      CheckRefused('a class name with a line break', ClassifierZip(Network,
+        '["red", "a\nb", "blue"]', RecordText), 'classes');
+      CheckRefused('class names that are no texts', ClassifierZip(Network,
+        '[1, 2, 3]', RecordText), 'classes');
+
+      // The network.
+      CheckRefused('a cut network', ClassifierZip(Copy(Network, 1,
+        Length(Network) - 100), csCategories, RecordText), 'damaged');
+      CheckRefused('a layer out of its range', ClassifierZip(Changed(
+        'TNNetFullConnectReLU:6;', 'TNNetFullConnectReLU:2000000000;'),
+        csCategories, RecordText), 'network');
+      CheckRefused('a network of too many weights', ClassifierZip(Changed(
+        'TNNetInput:32;24;', 'TNNetInput:2048;2048;'), csCategories, RecordText),
+        'too_large');
+      CheckRefused('a layer this program never trains', ClassifierZip(Changed(
+        'TNNetFullConnectReLU', 'TNNetFullConnectSigmoid'), csCategories,
+        RecordText), 'network');
+      CheckRefused('a layer after another one than the last', ClassifierZip(
+        Changed('1)TNNetConvolutionLinear', '0)TNNetConvolutionLinear'),
+        csCategories, RecordText), 'network');
+      // The first neuron's sizes, then its first weight.
+      DataPos := Pos(']1;5;5;3;', Network);
+      CheckRefused('a neuron of a huge size', ClassifierZip(StringReplace(
+        Network, ']1;5;5;3;', ']1;50000;5;3;', []), csCategories, RecordText),
+        'damaged');
+      CheckRefused('a neuron with a weight too many', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;1;', []), csCategories,
+        RecordText), 'damaged');
+      CheckRefused('a weight that is no number', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;N', []), csCategories,
+        RecordText), 'damaged');
+      CheckRefused('a weight beyond single precision', ClassifierZip(
+        StringReplace(Network, ']1;5;5;3;', ']1;5;5;3;9e99', []), csCategories,
+        RecordText), 'damaged');
+      Check(DataPos > 0, 'classifier files: the network data starts as assumed');
+
+      // As re-saved by hand, with Windows line ends and no "network".
+      Answer := Add(ClassifierZip(StringReplace(Network, #10, #13#10,
+        [rfReplaceAll]), csCategories, StringReplace(RecordText, '"network"',
+        '"networks"', [])));
+      Check(Answer = '200', 'classifier files: a record from before it named the' +
+        ' network is taken: ' + Answer);
+    finally
+      Reply.Free;
+      Server.Free;
+      Layers.Free;
+      NN.Free;
+      After.Free;
+      Before.Free;
+      Picture.Free;
+      Catalogue.Free;
+      Uploads.Free;
+      Datasets.Free;
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -28429,6 +28852,7 @@ begin
     if (ClientDir <> '') and IsAsked('datasets') then DatasetChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('folder-uploads') then FolderUploadChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('classifier-files') then ClassifierFileChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;

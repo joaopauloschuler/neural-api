@@ -1251,6 +1251,13 @@ the inference-only network in the slot cannot run, so the job loads its own
 copy on the CPU, prepares the picture with `PrepareClassifierInput` as Classify
 does, and frees the copy when it ends.
 
+**Classifier files (`server/uwebuiclassifierfiles.pas`)**: a trained
+classifier [out as a ZIP](API.md#get-apiclassifiersmodel-idfile) and
+[in again](API.md#post-apiclassifiers). Both run on the HTTP thread, one at a
+time. The training job and the import share `MakePartialClassifierFolder`,
+`TrainedClassifierItem` and `AddTrainedEntry`; the checks of an untrusted file
+are in [`SECURITY.md`](SECURITY.md#saved-classifiers).
+
 **Classifier check (`server/uwebuiclassifiercheck.pas`)**: the
 [check route](API.md#post-apiclassifier-check) submits a
 `TWebUIClassifierCheckJob`. It reserves the dataset in its constructor and

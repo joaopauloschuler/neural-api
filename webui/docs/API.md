@@ -32,6 +32,8 @@ them too. The request checks every route passes are in
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
+  - [Save a classifier to a file](#get-apiclassifiersmodel-idfile)
+  - [Add a classifier from a file](#post-apiclassifiers)
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
   - [Show where a classifier looked](#post-apiclassify-explanation)
@@ -1788,6 +1790,25 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 | 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
 | 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
 | 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
+
+### `POST /api/uploads/classifier`
+
+Sends one saved classifier for [`POST /api/classifiers`](#post-apiclassifiers).
+The body is the raw bytes of the ZIP file (`Content-Type:
+application/octet-stream` or `application/zip`, with a `Content-Length`); the
+request rules of `POST /api/uploads` with "file" for "image", at most 64 MiB
+(`csWebUIMaxUploadClassifierBytes`), a body slot of its own and at most 2
+waiting uploads. This route only looks at the first bytes; `POST
+/api/classifiers` checks the content.
+
+Reply `{"now_ms": ..., "upload": {"id": "...", "bytes": 812345, "format":
+"zip"}}`.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `upload_empty` | No body | "The request held no file. Choose a file, then send it again." |
+| 400 `classifier_file_not_zip` | Not a ZIP file | "This file is not a classifier saved by this program, which is a ZIP file. Choose another file." |
+| 413 `request_too_large` | Above 64 MiB | "This file is larger than 64 MB. A classifier saved by this program is smaller. Choose another file." |
 
 ### `POST /api/uploads/subtitle-video`
 
@@ -3802,7 +3823,7 @@ training job:
 | `best_epoch` (optional) | The epoch of the saved network |
 | `settings`, `network`, `start_from`, `reused_from` (optional) | As in the job's result. Check the type of each setting |
 | `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and `start_from` or `reused_from` when it had one |
-| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
+| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `held_out_loss`, `learning_rate` and `seconds` |
 
 The server leaves out an optional field that the record lacks or holds with
 another type. It passes on only the epochs that rise from 1 to `epoch_count`
@@ -4122,6 +4143,62 @@ shown `unusable`. `ReadTrainedClassifierFacts` reads the category names and
 checks the `training.json` record for classification, starting points
 and `GET /api/checkpoints/<id>`. `LoadTrainedClassifierNetwork(Folder,
 Facts)` also checks the network's input dimensions and one output per name.
+
+### `GET /api/classifiers/<model id>/file`
+
+Sends a trained classifier as one ZIP file (`application/zip`, an attachment
+named "<name> classifier.zip"). Code: `server/uwebuiclassifierfiles.pas`. The
+ZIP holds exactly `classifier.nn` (unchanged), `categories.json` and
+`training.json`. `PortableTrainingRecord` writes the record: the fields of the
+table above with the model's present name, without `ended_early`, whose text
+can name a folder of this computer. The names and ids of the dataset and of a
+starting model stay in it.
+
+The reply starts once the file is packed: up to about 5 seconds for the
+largest network. A page that wants to show a refusal reads the reply with
+`fetch` instead of following a link.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 | No model has this id. A training that has not ended is no model yet |
+| 400 `not_classifier` | "<name> is not a classifier trained here, so it cannot be saved to a file." |
+| 409 `model_not_downloaded` | A file of the classifier is missing or damaged; the sentence of [Classify](#classify) |
+| 429 `classifier_file_busy` | Another file is being packed or checked: "Another classifier is being saved to a file or added from one. Wait until that is done, then try again." |
+
+### `POST /api/classifiers`
+
+Adds the classifier of a saved file: `{"upload": "<id>"}`, the id from [`POST
+/api/uploads/classifier`](#post-apiuploadsclassifier). The model always gets a
+new id and folder. When a model has its name already, it gets " (2)", " (3)"
+and so on. The reply comes when the model is listed (a few seconds for a large
+network):
+
+```json
+{"now_ms": 1798205762256, "catalogue_version": "31d2642328fd68aa",
+ "name_in_file": "Shapes",
+ "checkpoint": {"id": "added.trained-20261225-133602-226", "name": "Shapes (2)", ...}}
+```
+
+`checkpoint` is that of `GET /api/checkpoints/<id>`. The model then works like
+one trained here. Its dataset and its starting model may be absent: Training
+details still show their names, and `datasets` of `GET
+/api/classifier-training?start_from=<id>` lists only the datasets here that fit.
+
+Every answer but 429 and a malformed request uses up the upload, so after a
+refusal the page sends the file again. A refused file leaves nothing behind.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `source_invalid` | `upload` missing or not a text | "\"upload\" must be the id that POST /api/uploads/classifier gave. Choose the file again." |
+| 404 `upload_unknown` | Used up, dropped or never sent | "This file is no longer on the server. Choose the file again." |
+| 400 `classifier_file_contents` | Another file, a folder, a link, a file twice or missing | "This ZIP file is not a classifier saved by this program: such a file holds classifier.nn, categories.json and training.json, once each, and nothing else. Choose another file." |
+| 400 `classifier_file_damaged` | The ZIP, a JSON file or the numbers of the network are cut short or broken | "This classifier file is damaged or incomplete. Copy it again, or save the classifier to a new file." |
+| 400 `classifier_file_too_large` | A file or the network is above the limits | "The classifier in this file is larger than this program takes (at most 32 layers and 5,000,000 weights). Choose another file." |
+| 400 `classifier_file_network` | A network that the Train screen cannot build | "The network in this file is not one that this program trains as a classifier. Choose another file." |
+| 400 `classifier_file_classes` | Bad class names, or not one per output of the network | "This file names 2 classes, but its network tells 3 apart. Save the classifier to a new file." / "The categories.json in this file is not a list of 2 to 1,000 class names of at most 100 characters. Save the classifier to a new file." |
+| 400 `classifier_file_record` | A training record that is unusable or describes another network | "The training.json in this file is not the record of a training this program can use. Save the classifier to a new file." |
+| 429 `classifier_file_busy` | As for the GET | |
+| 500 `classifier_not_saved`, `added_models_not_saved` | The folder or the model list could not be written | |
 
 ## Networks built by hand
 
