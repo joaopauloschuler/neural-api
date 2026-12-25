@@ -663,6 +663,7 @@
       if (isTaken && fill === sent) {
         closeFill();
       }
+      job.returnFocus(fillSubmit, isTaken);
     });
   }
 

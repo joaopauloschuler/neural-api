@@ -18,7 +18,11 @@
   var UNCLEAR_PATTERN = /^[+-]?[1-9]\d{0,2}[.,]\d{3}$/;
   // 1.234,5 shows the mark although it is not a number for the server.
   var GROUPED_PATTERNS = { '.': /^[+-]?\d{1,3}(,\d{3})+\.\d+$/, ',': /^[+-]?\d{1,3}(\.\d{3})+,\d+$/ };
-  var NUMBERLIKE_PATTERN = /^[+-]?[.,]?\d[\d.,'\s]*$/;
+  var NUMBERLIKE_PATTERN = /^[+-]?[.,]?\d[\d.,'\s]*%?$/;
+  // A whole number written so is a code, such as a postal code.
+  var LEADING_ZERO_PATTERN = /^0\d+$/;
+  // The column that Save CSV of Predict a Column adds; its name can have a number.
+  var PREDICTED_NAME_PATTERN = /^Predicted( \(\d+\))?$/;
   // What the server refuses in a name (IsWebUIDisplayText).
   var BAD_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
   var MAX_NAME_CHARS = 200;
@@ -162,12 +166,16 @@
       column.note = 'Every cell is empty';
     } else if (valueCount === 1) {
       column.note = 'The same value in every row';
+    } else if (column.emptyCount === 0 && PREDICTED_NAME_PATTERN.test(table.names[columnPos]) &&
+        Array.from(column.counts.keys()).every(function (value) { return value === 'Yes' || value === 'No'; })) {
+      column.note = 'Tells which cells were predicted before';
     } else if (column.isNumber) {
       if (isRowNumber(column.cells)) {
         column.note = 'Looks like a row number or name';
       } else {
         column.type = 'number';
-        column.note = valueCount <= FEW_NUMBERS && filledCount >= 5 * valueCount && /^\d+$/.test(column.cells[0])
+        column.note = column.cells.some(function (cell) { return LEADING_ZERO_PATTERN.test(cell); }) ||
+          (valueCount <= FEW_NUMBERS && filledCount >= 5 * valueCount && /^\d+$/.test(column.cells[0]))
           ? 'If these numbers are codes, choose Category' : '';
       }
     } else if (valueCount > OWN_VALUE_SHARE * filledCount) {

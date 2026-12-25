@@ -240,10 +240,17 @@
       }
     }
 
+    // Sending disables button, which takes its focus; after a refusal it gets it back. isTaken: what send() promised.
+    function returnFocus(button, isTaken) {
+      if (!isTaken && !screen.hidden && document.activeElement === document.body) {
+        button.focus({ preventScroll: true });
+      }
+    }
+
     byId(prefix + '-form').addEventListener('submit', function (event) {
       event.preventDefault();
       if (!submitButton.disabled) {
-        send(options.request);
+        send(options.request).then(function (isTaken) { returnFocus(submitButton, isTaken); });
       }
     });
     stopButton.addEventListener('click', function () {
@@ -258,6 +265,7 @@
       render: render,
       renderForm: renderForm,
       send: send,
+      returnFocus: returnFocus,
       limits: function () { return limits; },
       // Shows the screen and follows the program; the owner calls it once, when its own fields are there.
       start: function () {
