@@ -81,7 +81,7 @@
     return Array.from(counts).sort(function (first, second) {
       return second[1] - first[1];
     }).map(function (entry) {
-      return entry[0] + ' × ' + entry[1];
+      return entry[0] + ' × ' + entry[1].toLocaleString('en-US');
     }).join(', ');
   }
 
@@ -374,7 +374,7 @@
         var hidden = hiddenOf(job.result.output);
         var detections = detectionsOf(job.result.output);
         if (hidden) {
-          return (hidden.length === 1 ? '1 object was' : hidden.length + ' objects were') +
+          return (hidden.length === 1 ? '1 object was' : hidden.length.toLocaleString('en-US') + ' objects were') +
             ' hidden. Check the picture before you share it.' +
             (hasMore(job.result.output) ? ' ' + NOT_COVERED_TEXT : '');
         }
