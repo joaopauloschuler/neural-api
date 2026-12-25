@@ -1976,6 +1976,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the CSV file; the hint of the type "Number" is not linked to its field for screen readers; when the server no
       longer has a table at the end of its run (404), the visible rows cannot be saved.
 - [ ] The navigation bar takes three rows from 1200 to about 1235 px width with no task running (`webui/client/css/webui.css`).
+- [ ] Datasets: `WriteFileReplacing` does not flush to disk, so a power cut can leave `dataset.json` unreadable on some
+      file systems: the pictures stay, but the dataset leaves the list. Read in the code.
+- [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer
+      409 `dataset_changed` although nothing is wrong; a retry works (`uwebuidatasets.pas`).
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
