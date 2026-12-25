@@ -15,10 +15,13 @@
   // A larger file is refused before it is decoded (the decode holds it all in memory).
   var FILE_BYTES_MAX = 1024 * 1024 * 1024;
 
-  // A file whose header the browser does not read in this time is decoded without its length.
-  var HEADER_WAIT_MS = 5000;
-  // Where the sample rate of a WAV or FLAC file is looked for.
+  // Where the header fields of a WAV or FLAC file are looked for.
   var HEADER_BYTES = 64 * 1024;
+  // Of a file whose header tells no length: decoded for an estimate.
+  var ESTIMATE_BYTES = 1024 * 1024;
+  var ESTIMATE_RATE = 8000;
+  // An MP4 file has its few top-level boxes before the one with the length.
+  var MP4_BOXES_MAX = 100;
 
   // Decodes a sound file to floats at sampleRate, default 16 kHz (decodeAudioData resamples to its context's
   // rate); a file above FILE_BYTES_MAX gives {isFileTooLarge: true} without being read.
@@ -31,52 +34,97 @@
     });
   }
 
-  // A promise of the length the file's header tells, without decoding the sound; NaN when it tells none.
-  function headerSeconds(file) {
-    var url = window.URL.createObjectURL(file);
-    var audio = new window.Audio();
-    return new Promise(function (resolve) {
-      audio.addEventListener('loadedmetadata', function () {
-        resolve(Number.isFinite(audio.duration) ? audio.duration : NaN);
-      });
-      audio.addEventListener('error', function () {
-        resolve(NaN);
-      });
-      window.setTimeout(resolve, HEADER_WAIT_MS, NaN);
-      audio.preload = 'metadata';
-      audio.src = url;
-    }).finally(function () {
-      audio.removeAttribute('src');
-      audio.load();
-      window.URL.revokeObjectURL(url);
+  function viewOf(file, firstByte, byteCount) {
+    return file.slice(firstByte, firstByte + byteCount).arrayBuffer().then(function (bytes) {
+      return new DataView(bytes);
     });
   }
 
-  // A promise of the samples per second in the header of a WAV or FLAC file; 0 for another file.
-  function headerRate(file) {
-    return file.slice(0, HEADER_BYTES).arrayBuffer().then(function (bytes) {
-      var view = new DataView(bytes);
-      function hasAscii(bytePos, text) {
-        return Array.from(text).every(function (character, charPos) {
-          return view.getUint8(bytePos + charPos) === character.charCodeAt(0);
-        });
+  function hasAscii(view, bytePos, text) {
+    return bytePos + text.length <= view.byteLength && Array.from(text).every(function (character, charPos) {
+      return view.getUint8(bytePos + charPos) === character.charCodeAt(0);
+    });
+  }
+
+  // NaN when the header leaves one of the two out.
+  function secondsOf(units, unitsPerSecond) {
+    return units > 0 && unitsPerSecond > 0 ? units / unitsPerSecond : NaN;
+  }
+
+  // {sampleRate, seconds} of the chunks of a WAV file (view: its start), 0 and NaN for what they do not tell.
+  function wavFields(view, fileBytes) {
+    var fields = { sampleRate: 0, seconds: NaN };
+    var bytesPerSecond = 0;
+    for (var chunkPos = 12; chunkPos + 8 <= view.byteLength;) {
+      var chunkBytes = view.getUint32(chunkPos + 4, true);
+      if (hasAscii(view, chunkPos, 'fmt ') && chunkPos + 20 <= view.byteLength) {
+        fields.sampleRate = view.getUint32(chunkPos + 12, true);
+        bytesPerSecond = view.getUint32(chunkPos + 16, true);
+      } else if (hasAscii(view, chunkPos, 'data')) {
+        // RF64 files and unfinished recordings give a size beyond the file, or 0.
+        fields.seconds = secondsOf(Math.min(chunkBytes, fileBytes - chunkPos - 8), bytesPerSecond);
+        break;
       }
-      if (bytes.byteLength < WAV_HEADER_BYTES) {
-        return 0;
+      chunkPos += 8 + chunkBytes + chunkBytes % 2;
+    }
+    return fields;
+  }
+
+  // The length in the "mvhd" box of an MP4 or M4A file, NaN when it tells none (a fragmented file).
+  async function mp4Seconds(file) {
+    var boxPos = 0;
+    for (var boxCount = 0; boxCount < MP4_BOXES_MAX; boxCount += 1) {
+      var view = await viewOf(file, boxPos, 64);
+      if (view.byteLength < 64) {
+        break;
       }
-      if (hasAscii(0, 'fLaC')) {
-        return view.getUint32(18) >>> 12; // STREAMINFO, always the first block
+      var hasLongSize = view.getUint32(0) === 1;
+      var boxBytes = hasLongSize ? Number(view.getBigUint64(8)) : view.getUint32(0);
+      var innerPos = hasLongSize ? 16 : 8;
+      if (hasAscii(view, 4, 'moov')) {
+        var isLongForm = view.getUint8(innerPos + 8) === 1;
+        var units = isLongForm ? view.getUint32(innerPos + 36) : view.getUint32(innerPos + 24);
+        return hasAscii(view, innerPos + 4, 'mvhd') && units !== 0xFFFFFFFF
+          ? secondsOf(units, view.getUint32(innerPos + (isLongForm ? 28 : 20))) : NaN;
       }
-      if (hasAscii(8, 'WAVE')) {
-        for (var chunkPos = 12; chunkPos + 16 <= bytes.byteLength;) {
-          if (hasAscii(chunkPos, 'fmt ')) {
-            return view.getUint32(chunkPos + 12, true);
-          }
-          var chunkBytes = view.getUint32(chunkPos + 4, true);
-          chunkPos += 8 + chunkBytes + chunkBytes % 2;
-        }
+      if (boxBytes < innerPos) {
+        break;
       }
-      return 0;
+      boxPos += boxBytes;
+    }
+    return NaN;
+  }
+
+  // A promise of {sampleRate, seconds} as the file's header tells them, without decoding: sampleRate for WAV and
+  // FLAC, else 0; seconds for WAV, FLAC and MP4, else NaN.
+  async function headerFields(file) {
+    var view = await viewOf(file, 0, HEADER_BYTES);
+    if (hasAscii(view, 8, 'WAVE')) {
+      return wavFields(view, file.size);
+    }
+    if (hasAscii(view, 0, 'fLaC') && view.byteLength >= 26) {
+      // STREAMINFO, always the first block: 20 bits of rate, 8 of format, 36 of sample count.
+      var sampleRate = view.getUint32(18) >>> 12;
+      var sampleCount = (view.getUint8(21) & 15) * 0x100000000 + view.getUint32(22);
+      return { sampleRate: sampleRate, seconds: secondsOf(sampleCount, sampleRate) };
+    }
+    return { sampleRate: 0, seconds: hasAscii(view, 4, 'ftyp') ? await mp4Seconds(file) : NaN };
+  }
+
+  // A promise of the file's length as its first ESTIMATE_BYTES suggest it (after the ID3 tag of an MP3 file);
+  // NaN for a file not longer than that, or one whose start the browser cannot decode alone.
+  async function estimatedSeconds(file) {
+    var tag = await viewOf(file, 0, 10);
+    var soundPos = hasAscii(tag, 0, 'ID3') && tag.byteLength === 10 ? 10 + tag.getUint8(6) * 0x200000 +
+      tag.getUint8(7) * 0x4000 + tag.getUint8(8) * 0x80 + tag.getUint8(9) : 0;
+    var soundBytes = file.size - soundPos;
+    if (soundBytes <= ESTIMATE_BYTES) {
+      return NaN;
+    }
+    return decode(file.slice(soundPos, soundPos + ESTIMATE_BYTES), ESTIMATE_RATE).then(function (audio) {
+      return audio.duration * soundBytes / ESTIMATE_BYTES;
+    }, function () {
+      return NaN;
     });
   }
 
@@ -161,8 +209,8 @@
     SHORTEST_SECONDS: SHORTEST_SECONDS,
     SAMPLE_RATE: SAMPLE_RATE,
     decode: decode,
-    headerSeconds: headerSeconds,
-    headerRate: headerRate,
+    headerFields: headerFields,
+    estimatedSeconds: estimatedSeconds,
     wavFile: wavFile,
     soundFields: soundFields,
     wavBlob: wavBlob,

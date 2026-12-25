@@ -20,15 +20,15 @@
   var LEVEL_DB_MAX = 40;
   var CHANNELS_MAX = 2;
   var SHOWN_RANGES = 5;
+  // An estimate refuses a file only from this many times SECONDS_MAX on: the start of a file can be its quietest part.
+  var ESTIMATE_FACTOR = 3;
   // Files that keep every sample; the others may hide clipping from before they were compressed.
   var UNCOMPRESSED_NAME = /\.(wave?|flac)$/i;
 
-  var player = byId('sound-check-player');
   var submitButton = byId('sound-check-submit');
   var chooseButton = byId('sound-check-choose');
   var chooseOtherButton = byId('sound-check-choose-other');
   var resultImage = byId('sound-check-result-image');
-  var playerUrl = '';             // the object URL of the file the player holds
   var taskScreen = null;
 
   // ------------------------------------------------------------ the sound
@@ -44,21 +44,25 @@
     return 20 * Math.log10(peak);
   }
 
-  // The item's fields: {isFileTooLarge, seconds, channelCount, levelDb, wav}; wav (the Blob to send) is null for a
-  // sound that cannot go. A length the header tells refuses a long file before it is decoded.
+  // The item's fields: {isFileTooLarge, seconds, isEstimated, channelCount, levelDb, wav (the Blob to send), audio (the
+  // AudioBuffer to play)}; both are null for a sound that cannot go. A long file is refused before it is decoded.
   async function readSound(file) {
-    var sound = { isFileTooLarge: file.size > soundFile.FILE_BYTES_MAX, seconds: 0, channelCount: 0, levelDb: 0, wav: null };
+    var sound = { isFileTooLarge: file.size > soundFile.FILE_BYTES_MAX, seconds: 0, isEstimated: false, channelCount: 0, levelDb: 0,
+      wav: null, audio: null };
     if (sound.isFileTooLarge) {
       return sound;
     }
-    sound.seconds = await soundFile.headerSeconds(file) || 0;
-    if (sound.seconds > SECONDS_MAX) {
+    var header = await soundFile.headerFields(file);
+    sound.isEstimated = Number.isNaN(header.seconds);
+    sound.seconds = (sound.isEstimated ? await soundFile.estimatedSeconds(file) : header.seconds) || 0;
+    if (sound.seconds > (sound.isEstimated ? ESTIMATE_FACTOR : 1) * SECONDS_MAX) {
       return sound;
     }
     // Resampling would round off the flat tops of a clipped sound.
-    var rate = await soundFile.headerRate(file);
+    var rate = header.sampleRate;
     var audio = await soundFile.decode(file, rate >= RATE_MIN && rate <= RATE_MAX ? rate : RATE_MAX);
     sound.seconds = audio.duration;
+    sound.isEstimated = false;
     sound.channelCount = audio.numberOfChannels;
     if (soundProblem(sound)) {
       return sound;
@@ -69,8 +73,14 @@
     sound.levelDb = levelAboveFullScaleDb(channels);
     if (sound.levelDb <= LEVEL_DB_MAX) {
       sound.wav = soundFile.wavFile(channels, audio.sampleRate, Math.pow(10, -sound.levelDb / 20));
+      sound.audio = audio;
     }
     return sound;
+  }
+
+  // "3:12", or "about 2:00:01" for an estimate.
+  function soundLengthText(sound) {
+    return (sound.isEstimated ? 'about ' : '') + lengthText(sound.seconds);
   }
 
   // Why a sound of these fields cannot be checked, or ''.
@@ -80,7 +90,7 @@
         '; the check reads sounds up to ' + lengthText(SECONDS_MAX) + '. Choose a shorter sound.';
     }
     if (sound.seconds > SECONDS_MAX) {
-      return 'This sound is ' + lengthText(sound.seconds) + ' long; the check reads at most ' + lengthText(SECONDS_MAX) +
+      return 'This sound is ' + soundLengthText(sound) + ' long; the check reads at most ' + lengthText(SECONDS_MAX) +
         '. Choose a shorter sound, or cut this one first.';
     }
     if (sound.channelCount > CHANNELS_MAX) {
@@ -93,21 +103,20 @@
       ? 'This sound is far above full scale. Save it again at a lower level, then choose it here.' : '';
   }
 
-  // The player holds the chosen file itself, not the copy that is sent.
-  function renderPlayer(item) {
-    var isPlayable = Boolean(item && item.wav);
-    player.hidden = !isPlayable;
-    if (isPlayable && !playerUrl) {
-      playerUrl = window.URL.createObjectURL(item.file);
-      player.src = playerUrl;
-    } else if (!isPlayable && playerUrl) {
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-      window.URL.revokeObjectURL(playerUrl);
-      playerUrl = '';
-    }
+  // The decoded sound, before it is turned down for the copy to send; null while there is none.
+  function chosenAudio() {
+    var item = choice && choice.chosen();
+    return item && item.audio || null;
   }
+
+  var player = webui.createSoundPlayer({
+    prefix: 'sound-check',
+    seconds: function () {
+      var audio = chosenAudio();
+      return audio ? audio.duration : 0;
+    },
+    makeBuffer: chosenAudio
+  });
 
   var choice = webui.createFileChoice({
     prefix: 'sound-check',
@@ -122,13 +131,19 @@
     },
     read: readSound,
     take: Object.assign,
-    renderChosen: renderPlayer,
+    renderChosen: function () {
+      player.render();
+    },
+    forget: function (item) {
+      item.audio = null;
+      player.forget();
+    },
     unreadableText: function () {
       return soundFile.unreadableText;
     },
     problemText: soundProblem,
     detailText: function (item) {
-      return item.seconds > 0 ? lengthText(item.seconds) : '';
+      return item.seconds > 0 ? soundLengthText(item) : '';
     },
     chosenText: function (item) {
       return (item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound.';
@@ -157,7 +172,7 @@
 
   document.addEventListener('webui:route', function (event) {
     if (event.detail.screenName !== 'sound-check') {
-      player.pause();
+      player.rewind();
     }
   });
 

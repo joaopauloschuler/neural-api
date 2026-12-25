@@ -2890,7 +2890,11 @@
               <div class="file-choice-chosen" data-show-when="chosen">
                 <span class="result-caption" id="sound-check-choice-name"></span>
                 <span class="result-detail" id="sound-check-choice-size"></span>
-                <audio class="audio-player mt-2" id="sound-check-player" controls preload="metadata" aria-label="Chosen sound" hidden></audio>
+                <div class="sound-player" id="sound-check-player" role="group" aria-label="Player" hidden>
+                  <button type="button" class="icon-button" id="sound-check-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-check-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-check-play-time"></span>
+                </div>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="sound-check-choose-other" aria-describedby="sound-check-choose-reason">Choose another sound file</button>
                 </div>
@@ -5339,6 +5343,7 @@
 <script src="js/picture-marking.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
+<script src="js/sound-player.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/coder.js"></script>
 <script src="js/engine-settings.js"></script>

@@ -10,7 +10,7 @@
   var byId = webui.byId;
 
   // Tested on the file's MIME type, on ".<extension>" when the browser gives no type.
-  // A WebM (or Ogg) video counts as a sound: only Transcribe reads it, the Video modes do not.
+  // A WebM (or Ogg) video counts as a sound: Transcribe and Check a Sound read it, the Video modes do not.
   var KINDS = [
     { name: 'picture', pattern: /^image\/|^\.(png|jpe?g|webp|gif|bmp|avif)$/i },
     { name: 'video', pattern: /^video\/(mp4|quicktime|x-m4v)$|^\.(mp4|m4v|mov)$/i },

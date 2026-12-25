@@ -48,6 +48,7 @@ folder.
 - [Subtitle cues (`client/js/subtitle-cues.js`)](#subtitle-cues-clientjssubtitle-cuesjs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
+- [Sound player (`client/js/sound-player.js`)](#sound-player-clientjssound-playerjs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -1648,9 +1649,7 @@ When the answer has `keep_limit_reached`, `onKeepLimit` shows `#transcribe-keep-
 once the output is marked Keep, its original text is back or the user opens another text. After a lost answer
 only "The corrections were saved." is announced, and the Keep button shows the state.
 
-The player plays the decoded samples with Web Audio, because the CSP allows no
-`blob:` media. Its `AudioContext` is made at the first Play and suspended while
-nothing plays. The chosen recording counts as unsaved until Save recording is
+The [sound player](#sound-player-clientjssound-playerjs) plays the decoded samples. The chosen recording counts as unsaved until Save recording is
 pressed; Transcribe does not change that, because the server does not keep the
 sound. While it is unsaved, `takeFiles` of the file choice and Record ask with
 `webui.confirm` before they replace it.
@@ -1670,16 +1669,18 @@ Check a Sound (`client/js/sound-check.js`, [`DESIGN.md`](../DESIGN.md)
 [`webui.soundFile`](#sound-file-clientjssound-filejs).
 
 `readSound` runs when the file is chosen. It refuses a file above 1 GB unread
-and one longer than 10 minutes by `headerSeconds`, before the decode; a file
-whose header tells no length is refused after the decode. It decodes a WAV or
+and one longer than 10 minutes by `headerFields`, before the decode. When the header
+tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
+("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
+so is any long file whose start the browser cannot decode alone. It decodes a WAV or
 FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
 48,000 Hz, since resampling would round off the flat tops of a clipped sound.
 A sound with a sample above full scale is turned down to fit 16 bits; the
-request says by how much (`level_db`). The item keeps only the WAV to send.
+request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
 More than two channels, less than a tenth of a second and more than 40 dB above
 full scale are refused too. The limits are constants of the script: no route
-reports them. `#sound-check-player` plays the chosen file itself through an
-object URL (CSP `media-src blob:`) and pauses when the user leaves the screen.
+reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
+leaves the screen.
 
 `loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
 the output's `info`; a figure that is null is left out, except a loudness that could not be
@@ -2207,10 +2208,10 @@ above `secondsMax` or for a file too large; `secondsMax` null = no limit
 known), `wavFile(channels, sampleRate, gain)` (each sample times `gain`, clamped to
 -1..1, times 32767: a 16-bit PCM WAV with the 44-byte header), `wavBlob(samples)`
 (the same for the 16 kHz mono samples of Transcribe and Chat),
-`headerSeconds(file)` (a promise of the length that an `<audio>` element reads
-from the header, without decoding; NaN when it tells none within 5 s),
-`headerRate(file)` (a promise of the samples per second in the header of a WAV or
-FLAC file, 0 for another file), `lengthText(seconds)` ("0:31", rounded up so a
+`headerFields(file)` (a promise of `{sampleRate, seconds}` from the header, without
+decoding: the rate of WAV and FLAC files, else 0; the length of WAV, FLAC and MP4 files, else NaN),
+`estimatedSeconds(file)` (a promise of the length that the decoded first MB suggests; NaN when the file
+is not longer than that or its start cannot be decoded alone), `lengthText(seconds)` ("0:31", rounded up so a
 refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and
@@ -2236,6 +2237,17 @@ Loaded after `sound-file.js`, before `transcribe.js`.
   `m4a`) come from `recorder.mimeType`.
 - `state()` is `idle` again before `onFile`. The page uploads nothing until
   Transcribe is pressed.
+
+## Sound player (`client/js/sound-player.js`)
+
+Loaded after `sound-file.js`, before `transcribe.js` and `sound-check.js`.
+`webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying)})` runs the
+elements `<prefix>-player`, `-play`, `-seek` and `-play-time` of a sound decoded in the page. It plays with
+Web Audio, because the CSP allows no `blob:` media. `seconds()` is 0 while there is no sound, which hides the
+player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is optional. The `AudioContext` is
+made at the first Play and suspended while nothing plays.
+It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()` and `forget()` (the
+sound is gone: frees the buffer).
 
 ## Job indicator and listeners
 
