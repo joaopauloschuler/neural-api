@@ -2815,7 +2815,10 @@ begin
     try
       Fit.HideMessages;
       Fit.Verbose := False;
-      Fit.FileNameBase := Base;
+      // Independent file name per case: an exception can skip the CSV
+      // close (a handle leak), and reusing the same base makes the next
+      // case's ReWrite fail with EInOutError before the worker error surfaces.
+      Fit.FileNameBase := Base + IntToStr(CaseIdx);
       Fit.MaxThreadNum := 4;
       Fit.FDefaultThreadCount := 4;
       Fit.InferHitFn := @EvenPictureHit;
