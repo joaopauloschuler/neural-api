@@ -1490,9 +1490,9 @@
     return isResultAddress ? shownHash.slice(outputHash(kind).length + 1) : '';
   }
 
-  // Where a job's Activity title leads: its result once there is one, else its screen.
+  // Where a job's Activity title leads: its result once there is one, else its screen. A stopped or failed job may have one.
   function jobLinkHash(job) {
-    var output = job.state === 'done' && job.result && job.result.output;
+    var output = !isActiveJob(job) && job.result && job.result.output;
     return output && RESULT_ADDRESS_KINDS[job.kind] ? outputHash(job.kind, output.id) : jobScreenHash(job);
   }
 

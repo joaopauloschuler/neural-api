@@ -389,8 +389,8 @@
 
     // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
 
-    function saveCsv(table, output) {
-      webui.csvFile.save(options.csvLines(table), fileName(output));
+    function saveCsv(table, output, isQuiet) {
+      webui.csvFile.save(options.csvLines(table), fileName(output), isQuiet);
     }
 
     function fileName(output) {
@@ -583,7 +583,8 @@
         fileName: fileName,
         saveFile: function (output) {
           return webui.api.get(output.url).then(function (table) {
-            saveCsv(table, output);
+            // Results announces the saves of all ticked results once.
+            saveCsv(table, output, true);
           });
         },
         deletionQuestion: deletionQuestion,
