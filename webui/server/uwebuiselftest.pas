@@ -26832,13 +26832,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   const
     csPath = csWebUISubtitleVideoPath;
     csVtt = 'WEBVTT'#10#10;
+    csWordJoiner = #$E2#$81#$A0;
     csExpectedArguments = '-protocol_whitelist file -f mov -i file:/d/a.mp4' +
-      ' -protocol_whitelist file -f webvtt -i file:/d/b.vtt.tmp -map 0:2 -c:v' +
-      ' copy -tag:v hvc1 -map 0:1 -c:a aac -b:a 192k -map 1:0 -c:s mov_text' +
+      ' -c:s text -keep_ass_markup 1 -protocol_whitelist file -f srt -i' +
+      ' file:/d/b.srt.tmp -map 0:2 -c:v copy -tag:v hvc1 -map' +
+      ' 0:1 -c:a aac -b:a 192k -map 1:0 -c:s mov_text' +
       ' -disposition:s:0 default -map_metadata -1 -map_chapters -1 -movflags' +
       ' +faststart -f mp4 -y file:/d/c.mp4.tmp';
-    csLines = csVtt + '00:00.100 --> 00:00.600'#10'A <foo> & '#$C3#$A9' (x)' +
-      ' \'#$E2#$81#$A0'N'#10#10'00:01.000 --> 00:01.500'#10'corrected'#10#10 +
+    csLines = csVtt + '00:00.100 --> 00:00.600'#10'A <foo> & '#$C3#$A9' {x} ' +
+      csWordJoiner + '\' + csWordJoiner + 'N {' + csWordJoiner + '\' +
+      csWordJoiner + 'b1}'#10'42'#10#10'00:01.000 --> 00:02.000'#10'corrected'#10#10 +
       '00:02.000 --> 00:02.500'#10'part two'#10'same time'#10#10 +
       '00:03.200 --> 00:03.500'#10'last';
   var
@@ -26930,7 +26933,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   begin
     ErrorText := string.Join(' ', FfmpegSubtitleVideoArguments('/d/a.mp4',
-      '/d/b.vtt.tmp', 2, 1, true, false, '/d/c.mp4.tmp'));
+      '/d/b.srt.tmp', 2, 1, true, false, '/d/c.mp4.tmp'));
     Check(ErrorText = csExpectedArguments, 'video: the subtitle run reads two' +
       ' files with fixed demuxers and copies the picture: ' + ErrorText);
     Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
@@ -26986,8 +26989,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       SaveTextFile(Clip, Bytes);
 
       FirstId := PublishTranscript(csVtt + '00:00:00.100 --> 00:00:00.600'#10 +
-        'A &lt;foo&gt; &amp; '#$C3#$A9' {x} \N'#10#10'00:00:01.000 -->' +
-        ' 00:00:01.500'#10'heard'#10#10'00:00:02.000 --> 00:00:02.200'#10 +
+        'A &lt;foo&gt; &amp; '#$C3#$A9' {x} \N {\b1}'#10#10 +
+        '00:00:00.100 --> 00:00:00.300'#10'42'#10#10 +
+        '00:00:01.000 --> 00:00:02.100'#10'heard'#10#10'00:00:02.000 --> 00:00:02.200'#10 +
         'same time'#10#10, 0);
       PartId := PublishTranscript(csVtt + '00:00:00.000 --> 00:00:00.500'#10 +
         'part two'#10#10'00:00:01.200 --> 00:00:03.000'#10'last'#10#10 +
@@ -27046,7 +27050,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ResultFile := Dir + Output.Get('file', '');
       CopyProber.Probe(ResultFile, Info);
       ErrorText := Output.Objects['info'].AsJSON;
-      Check((Pos('"cue_count" : 5, "left_out_cue_count" : 1, "duration_seconds"' +
+      Check((Pos('"cue_count" : 6, "left_out_cue_count" : 1, "duration_seconds"' +
         ' : 3.5', ErrorText) > 0) and (Pos('"width" : 32, "height" : 48,' +
         ' "sound" : "copied"', ErrorText) > 0) and (Abs(Info.Rotation) = 90) and
         (Pos('secret', FileBytes(ResultFile)) = 0) and
@@ -27062,7 +27066,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 0.5 s: ' + ErrorText);
       Phases := Subtitles(ResultFile);
       Check(Trim(Phases) = csLines, 'video: the lines of two parts, one corrected,' +
-        ' are at their times, the last ended with the video: ' + Phases);
+        ' are word for word at their times, each ended by the next one or the' +
+        ' end of the video: ' + Phases);
 
       UploadId := PostVideo(LateSoundClip);
       IsDone := Server.RunJob(csPath, Body(UploadId, '"' + FirstId + '"'),

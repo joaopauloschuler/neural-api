@@ -5537,7 +5537,9 @@ from, as a text track that a player can turn on. It needs ffmpeg but no model. B
 The lines are read at the request, corrections included. Each transcript starts at its
 `settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
 sound, so all lines move by the time that sound starts late. They are sorted by time; those
-that start after the end of the video are left out, and the last ones end with it.
+that start after the end of the video are left out, and the last ones end with it. The track
+shows one line at a time, so a line also ends when the next one starts; lines that start in the
+same millisecond are shown together.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add subtitles ·
 <name>". The upload is taken last and deleted when the job ends. Refusals, in this order:
@@ -5547,7 +5549,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 | 409 `ffmpeg_missing` | As `POST /api/upscale/video` |
 | 400 `transcripts_invalid` | `transcripts` is not a list of 1 to 100 different ids |
 | 404 `unknown_output` | A transcript does not exist |
-| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote |
+| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out |
 | 400 `video_codec_not_supported` | The picture is not H.264, HEVC, AV1, VP9 or MPEG-4 |
 | 400 `subtitles_outside_video` | Every line starts after the end of the video |
 | 429 `video_jobs_busy` | 2 video jobs of any kind are queued or running |
@@ -5555,8 +5557,9 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add 
 
 The output is an MP4. Its picture is copied unchanged with its times and rotation; the sound is
 copied when it is AAC or MP3, else made AAC 192 kb/s. Other tracks, metadata
-(the place too) and chapters are dropped. `{` and `}` in a line become `(` and `)`, which
-ffmpeg's subtitle reader needs. `settings` is `{"source", "transcripts"}` and `info`:
+(the place too) and chapters are dropped. The words are those of the transcript, except that
+`-->` becomes `→`, as in its `.srt`, and an invisible character (U+2060) stands on both sides of
+each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` and `info`:
 
 | Field | Meaning |
 | --- | --- |

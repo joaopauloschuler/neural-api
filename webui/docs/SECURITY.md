@@ -826,13 +826,14 @@ WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-
 ```
 
 **Subtitles into a video** (`FfmpegSubtitleVideoArguments`; one run, 10 minutes at most, no
-frame is decoded). The second file is a WebVTT the server writes from the stored lines as
-`<id>.vtt.tmp`, deleted after the run; their text is never in an argument:
+frame is decoded). The second file is an SRT the server writes from the stored lines as
+`<id>.srt.tmp`, deleted after the run; their text is never in an argument:
 
 ```
 -hide_banner -nostdin -nostats -loglevel error -xerror
 -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
--protocol_whitelist file -f webvtt -i file:<outputs>/video_subtitle/<id>.vtt.tmp
+-c:s text -keep_ass_markup 1
+-protocol_whitelist file -f srt -i file:<outputs>/video_subtitle/<id>.srt.tmp
 -map 0:<video stream index> -c:v copy [-tag:v hvc1]   (the tag: HEVC only)
 -map 0:<sound stream index> -c:a copy | -c:a aac -b:a 192k   (only with sound)
 -map 1:0 -c:s mov_text -disposition:s:0 default -map_metadata -1 -map_chapters -1

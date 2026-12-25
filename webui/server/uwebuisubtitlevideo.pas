@@ -153,13 +153,14 @@ begin
   end;
 end;
 
-// Cues as the .vtt file ffmpeg reads. Its reader puts a "\" before each "{" and
-// takes "\N" for a line break: braces become parentheses, and an invisible word
-// joiner follows each "\".
-function VttTextForFfmpeg(const Cues: TWebUITimedTexts): string;
+// Cues as the .srt file ffmpeg reads. It takes "\N" for a line break and "{\" for
+// a style: an invisible word joiner on both sides of each "\" keeps them text.
+function SrtTextForFfmpeg(const Cues: TWebUITimedTexts): string;
+const
+  csWordJoiner = #$E2#$81#$A0;
 begin
-  Result := StringsReplace(VttText(Cues), ['{', '}', '\'], ['(', ')',
-    '\'#$E2#$81#$A0], [rfReplaceAll]);
+  Result := StringReplace(SrtText(Cues), '\', csWordJoiner + '\' + csWordJoiner,
+    [rfReplaceAll]);
 end;
 
 { TWebUISubtitleVideoJob }
@@ -199,7 +200,7 @@ end;
 procedure TWebUISubtitleVideoJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
 var
-  VttName, FailureText: string;
+  SrtName, FailureText: string;
   Run: TWebUIFfmpegRun;
   IsMade, IsSoundCopied: boolean;
 begin
@@ -207,18 +208,18 @@ begin
   if not FileExists(FSource.FileName) then
     raise EWebUIOutputError.Create(UploadNotHereText(wukSubtitleVideo));
   IsSoundCopied := IsVideoSoundCopied(FVideo.AudioCodec);
-  VttName := CompanionTempName('vtt');
+  SrtName := CompanionTempName('srt');
   Run := TWebUIFfmpegRun.Create(FFfmpeg.Path, FfmpegSubtitleVideoArguments(
-    FSource.FileName, VttName, FVideo.VideoStreamIndex, FVideo.AudioStreamIndex,
+    FSource.FileName, SrtName, FVideo.VideoStreamIndex, FVideo.AudioStreamIndex,
     FVideo.VideoCodec = 'hevc', IsSoundCopied, FileName),
     csWebUISubtitleVideoTimeLimitMs);
   try
-    SaveTextFile(VttName, VttTextForFfmpeg(FLines.Cues));
+    SaveTextFile(SrtName, SrtTextForFfmpeg(FLines.Cues));
     Run.StopCheck := @IsStopRequested;
     IsMade := Run.Execute(csNotMadeText, csNotMadeAdvice, FailureText);
   finally
     Run.Free;
-    DeleteFile(VttName);
+    DeleteFile(SrtName);
   end;
   CheckCancelled();
   if not IsMade then raise EWebUIOutputError.Create(FailureText);

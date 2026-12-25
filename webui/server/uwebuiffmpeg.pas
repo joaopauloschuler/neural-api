@@ -246,10 +246,10 @@ function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
   const OutFileName: string; const SoundStart: string = ''): TStringArray;
-// VideoFileName (an MP4/MOV) with the subtitles of VttFileName as a text track: the
-// picture as it is (IsHevc: tagged as Apple's players want it) and the sound
+// VideoFileName (an MP4/MOV) with the plain text of SrtFileName as a subtitle track:
+// the picture as it is (IsHevc: tagged as Apple's players want it) and the sound
 // AudioStreamIndex (-1: none) as it is or as AAC, on the times they had.
-function FfmpegSubtitleVideoArguments(const VideoFileName, VttFileName: string;
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
   VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
   const OutFileName: string): TStringArray;
 // The bytes of one raw frame of Encoding per pixel: 3 (RGB) or 4 (RGBA).
@@ -463,7 +463,7 @@ begin
       'bt709', '-color_range', 'tv'), VideoOutput]);
 end;
 
-function FfmpegSubtitleVideoArguments(const VideoFileName, VttFileName: string;
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
   VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
   const OutFileName: string): TStringArray;
 var
@@ -472,7 +472,9 @@ begin
   Tag := nil;
   if IsHevc then Tag := TStringArray.Create('-tag:v', 'hvc1');
   Result := JoinArrays([FfmpegInputArguments('mov', VideoFileName),
-    FfmpegInputArguments('webvtt', VttFileName), TStringArray.Create('-map',
+    // Decoded as plain text: ffmpeg's subtitle readers drop or change <, { and }.
+    TStringArray.Create('-c:s', 'text', '-keep_ass_markup', '1'),
+    FfmpegInputArguments('srt', SrtFileName), TStringArray.Create('-map',
       '0:' + IntToStr(VideoStreamIndex), '-c:v', 'copy'), Tag,
     Mp4SoundArguments(0, AudioStreamIndex, IsSoundCopied),
     TStringArray.Create('-map', '1:0', '-c:s', 'mov_text', '-disposition:s:0',
