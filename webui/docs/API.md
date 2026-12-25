@@ -105,7 +105,7 @@ line), `path` (the program used; null when none), `mp3_encoder` (its
 be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
 or no `libmp3lame`); both are null when nothing is missing. The page shows
 `mp3_unavailable_text` under its disabled "Save as MP3". The videos of
-Image Enlarge and Cut Out need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
+Image Enlarge, Cut Out, Find Objects and Transcribe need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
 too) and `ffprobe_path` (the `ffprobe` in the folder of the ffmpeg used,
 answering `-version` with "ffprobe version "; null when it does not);
 `video_unavailable_text` is the sentence when any of the three is missing
@@ -283,8 +283,8 @@ removed through `/api/added-models/<id>`. `can_edit` is
 the catalogue's `can_edit` (false when absent): true for an image model that
 changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 `takes_video` (`IsWebUIVideoEntry`) is true for a model that `POST
-/api/upscale/video` or `POST /api/cutout/video` takes: the Image Enlarge models
-and Robust Video Matting, not BiRefNet or CLIPSeg. `takes_words`
+/api/upscale/video`, `POST /api/cutout/video` or `POST /api/detect/video` takes: the
+Image Enlarge models, Robust Video Matting and RetinaFace. `takes_words`
 (`IsWebUIWordsEntry`) is true for a model that needs `words`: CLIPSeg (`POST
 /api/cutout`) and OWL-ViT (`POST /api/detect`).
 
@@ -359,7 +359,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 `POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (families
 `rvm`, `birefnet` and `clipseg`) carry the picture limits and `backgrounds`, and `rvm`
 also the same `video` object (see `POST /api/cutout/video`). Colorize entries (family `ddcolor`), Blur
-Background entries (family `depth_anything_v2`), Erase entries (family `lama`) and Describe Pictures entries (family `blip`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`). Transcribe entries
+Background entries (family `depth_anything_v2`), Erase entries (family `lama`) and Describe Pictures entries (family `blip`) carry the picture limits; Find Objects entries (families `rt_detr`, `owlvit` and `retinaface`) also carry `min_confidence` (see `POST /api/detect`), and `retinaface` also the `video` object (see `POST /api/detect/video`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 115343360, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
@@ -976,9 +976,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `synth`
+`transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -1736,7 +1736,7 @@ shorter recording.", "The sound could not be saved in <folder>..."):
 
 ### `POST /api/uploads/video`
 
-Sends one video for Video Enlarge or Video Cut Out. The body is the raw bytes of an MP4 or MOV
+Sends one video for Video Enlarge, Video Cut Out or hiding faces. The body is the raw bytes of an MP4 or MOV
 file (`Content-Type: application/octet-stream` or `video/<anything>`, with a
 `Content-Length`); the request rules of `POST /api/uploads`, with the video
 limits: at most `csWebUIMaxUploadVideoBytes` (512 MiB; the server holds a
@@ -1785,6 +1785,15 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 | 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
 | 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
 | 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
+
+### `POST /api/uploads/subtitle-video`
+
+Sends one video for `POST /api/subtitle-video`. Body, checks, reply and refusals are
+those of `POST /api/uploads/video`, but only the streams are copied later, so any frame rate
+(also a variable one), size and frame count is taken, up to 4 hours
+(`csWebUIMaxSubtitleVideoSeconds`). `duration_seconds` is that of the whole file. Both routes
+share the one body slot; at most 2 uploads of each wait. An upload serves only the
+job of its route: any other job answers 404 `upload_unknown`.
 
 ## Image Enlarge
 
@@ -1899,10 +1908,10 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
 "Enlarge video · <name>". Refusals, in this order: the model refusals of
 `POST /api/upscale`; 409 `ffmpeg_missing` (the sentence of
 `video_unavailable_text`); 429 `video_jobs_busy` when 2 video jobs are
-queued or running, Video Enlarge and Video Cut Out counted together
+queued or running, all kinds of `csWebUIVideoJobKinds` counted together
 (`csWebUIMaxActiveVideoJobs`: each holds its upload of up to 512 MiB on disk
-until it ends; "2 videos are already being made or waiting (Image Enlarge
-and Cut Out together). Wait until one is done, or stop one, then press
+until it ends; "2 videos are already being made or waiting (Image Enlarge,
+Cut Out, Find Objects and Transcribe together). Wait until one is done, or stop one, then press
 Enlarge video again."); 400 `start_seconds_out_of_range`,
 `end_seconds_out_of_range` (not a number from 0 to 600, or outside the video:
 "This video is 3.2 seconds long. Choose a To time within it."; an end at most
@@ -1960,8 +1969,9 @@ than its index said and more than `frames_max`; "This video holds no
 frames."; no step of ffmpeg may wait more than 300 s
 (`csWebUIVideoStepTimeLimitMs`).
 
-`POST /api/cutout/video` (Video Cut Out, under [Cut Out](#cut-out)) runs the
-same frame loop.
+`POST /api/cutout/video` (Video Cut Out, under [Cut Out](#cut-out)) and
+`POST /api/detect/video` (under [Find Objects](#find-objects)) run the same frame
+loop.
 
 ## Image Edit
 
@@ -2561,7 +2571,7 @@ absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
 `wrong_model` also for a BiRefNet or CLIPSeg model ("BiRefNet lite can cut out images, not
 videos. Choose Robust Video Matting MobileNetV3."; without `model` the first
 Cut Out model with `takes_video` serves, the recommended one before others); 429
-`video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
+`video_jobs_busy` (as `POST /api/upscale/video`: all video kinds count
 together, "... then press Cut out video again."); the refusals of a part, as there; 400
 `background_not_supported` for another name or a value that is not a string
 ("Choose the background colour from the list: green, blue, white, black or
@@ -2798,6 +2808,47 @@ tells it from a marked one. A stored box outside the picture fails the job.
 | 404 | `unknown_output` | No detect output has this `id` |
 | 409 | `input_missing` | The result has no input or no objects: "This result has no original image with objects to hide. Find the objects in the original image again." |
 | 400 | `objects_invalid` | `objects` is not a list of 1 to 100 different positions in `info.detections` |
+
+### `POST /api/detect/video`
+
+Covers every face it finds in a video (`server/uwebuivideo.pas`
+`TWebUIVideoHideFacesJob`), with a `retinaface` model. The sound stays, so voices
+can still be recognised. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
+ "model": "retinaface-mobilenet0.25",                                 // optional
+ "style": "solid",                              // optional, as POST /api/detect/hide
+ "start_seconds": 2.5, "end_seconds": 7}        // optional: a part, as POST /api/upscale/video
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `video_detect` titled "Hide
+faces · <name>". The refusals and their order are those of
+[`POST /api/cutout/video`](#post-apicutoutvideo), with 400 `style_invalid` in the
+place of `background_not_supported`; `wrong_model` for a model that takes pictures
+only names the one to choose.
+
+The job reads the video twice. `Finding faces` (0 to 90% of the progress) looks for
+faces in every frame of the part, at a certainty of 30%, without the limit of 100 faces
+of a picture, and also takes a face partly behind another one or outside the picture. `Covering faces` reads the same frames again and covers in each one every
+face found in it or up to 0.5 seconds before or after it, so a face the model misses
+for a moment stays covered. Both have `detail` "Frame 12 of 72". A box is grown by
+15% of its sides on every side; where a frame has no face near one of a nearby frame,
+by up to 75% more, the farther that frame is. So a face that moves fast has a covered
+trail. A face missed for longer, or never found, stays visible: the user must check
+the result. A second reading with other frames than the first fails the job. Stop
+works in both readings; nothing is kept.
+
+Outputs in `outputs/video_detect/`: `<id>.mp4`, encoded as Video Enlarge's result, of
+the upload's size made even as in Video Cut Out, and `<id>.poster.png`, its first
+frame. `settings` holds `style`, `source` and the part. `info` has the common facts of
+Video Enlarge without `scale`, and:
+
+```jsonc
+"style": "solid",
+"frames_with_faces": 39,   // frames in which a face was found; 0: nothing was covered
+"faces_max": 1             // the most faces found in one frame; two that mostly overlap count as one
+```
 
 ## Erase
 
@@ -5470,6 +5521,53 @@ Failures: "This sound is silent, so there is nothing to measure. Choose another
 file.", "The server ran out of memory while checking the sound. Choose a shorter
 sound.", "The sound could not be checked (<reason>). Choose another sound file,
 or save this one again."
+
+## Subtitles into a video
+
+### `POST /api/subtitle-video`
+
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts into the video they were made
+from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/subtitle-video>", "name": "clip.mp4",  // name: optional
+ "transcripts": ["<id>", "<id>"]}                                             // 1 to 100, all different
+```
+
+The lines are read at the request, corrections included. Each transcript starts at its
+`settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
+sound, so all lines move by the time that sound starts late. They are sorted by time; those
+that start after the end of the video are left out, and the last ones end with it. The track
+shows one line at a time, so a line also ends when the next one starts; lines that start in the
+same millisecond are shown together.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `video_subtitle` titled "Add subtitles ·
+<name>". The upload is taken last and deleted when the job ends. Refusals, in this order:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 409 `ffmpeg_missing` | As `POST /api/upscale/video` |
+| 400 `transcripts_invalid` | `transcripts` is not a list of 1 to 100 different ids |
+| 404 `unknown_output` | A transcript does not exist |
+| 409 `transcript_without_subtitles` | A transcript has no `.vtt` file the server wrote; one without speech has none, so leave it out |
+| 400 `video_codec_not_supported` | The picture is not H.264, HEVC, AV1, VP9 or MPEG-4 |
+| 400 `subtitles_outside_video` | Every line starts after the end of the video |
+| 429 `video_jobs_busy` | 2 video jobs of any kind are queued or running |
+| other | The refusals of `name` and `upload`, as in `POST /api/upscale/video` |
+
+The output is an MP4. Its picture is copied unchanged with its times and rotation; the sound is
+copied when it is AAC or MP3, else made AAC 192 kb/s. Other tracks, metadata
+(the place too) and chapters are dropped. The words are those of the transcript, except that
+`-->` becomes `→`, as in its `.srt`, and an invisible character (U+2060) stands on both sides of
+each `\`, which ffmpeg would else read as a command. `settings` is `{"source", "transcripts"}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `cue_count` | Lines in the video |
+| `left_out_cue_count` | Lines after its end, left out |
+| `duration_seconds`, `width`, `height` | Of the video, upright |
+| `sound` | `copied`, `aac` or `none` |
+| `bytes` | Size of the MP4 |
 
 ## Coder
 

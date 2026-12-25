@@ -37,6 +37,8 @@ Coded by Claude (AI).
 //   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image,
 //                         POST /api/uploads/audio with those of one WAV file,
 //                         POST /api/uploads/video with those of one MP4 video,
+//                         POST /api/uploads/subtitle-video with those of one
+//                         MP4 video that only gets subtitles (longer, any rate),
 //                         DELETE /api/uploads/<id>.
 // The checks exist because the fcl-image 3.2.2 readers and LoadWav16ToVolume
 // trust their headers: webui/docs/SECURITY.md ("Uploaded images", "Uploaded
@@ -57,6 +59,7 @@ const
   csWebUIUploadsPath = '/api/uploads';
   csWebUIAudioUploadsPath = '/api/uploads/audio';
   csWebUIVideoUploadsPath = '/api/uploads/video';
+  csWebUISubtitleVideoUploadsPath = '/api/uploads/subtitle-video';
   // The largest file POST /api/uploads reads (413 above, unread). Its
   // sentence says "32 MB": the page's sizes count 1 MB as 1024 x 1024 bytes.
   csWebUIMaxUploadBytes = 32 * 1024 * 1024;
@@ -90,7 +93,7 @@ const
   csWebUIMaxUploadVideoBytes = 512 * 1024 * 1024;
   // The whole video must arrive within this time (about 7 Mbit/s for 512 MiB).
   csWebUIVideoUploadBodyTimeMs = 10 * 60 * 1000;
-  // Videos no job has taken yet (each up to 512 MiB on disk).
+  // Videos of one kind no job has taken yet (each up to 512 MiB on disk).
   csWebUIMaxWaitingVideoUploads = 2;
   // The videos Video Enlarge and Video Cut Out take: at most this long and this
   // many frames (each frame is one picture's run), at a frame rate of 1 to 120.
@@ -98,6 +101,8 @@ const
   csWebUIMaxVideoFrames = 36000;
   csWebUIMinVideoFrameRate = 1;
   csWebUIMaxVideoFrameRate = 120;
+  // The longest video that only gets subtitles.
+  csWebUIMaxSubtitleVideoSeconds = 4 * 60 * 60;
 
 type
   TWebUIImageFormat = (wifPNG, wifJPEG, wifBMP, wifPNM, wifPCX);
@@ -108,7 +113,9 @@ const
     ('png', 'jpeg', 'bmp', 'pnm', 'pcx');
 
 type
-  TWebUIUploadKind = (wukImage, wukAudio, wukVideo);
+  // wukSubtitleVideo: checked against wider limits than wukVideo, so no job
+  // that reads frames may take it.
+  TWebUIUploadKind = (wukImage, wukAudio, wukVideo, wukSubtitleVideo);
   // The kinds a chat message may carry.
   TWebUIAttachmentKind = wukImage..wukAudio;
 
@@ -146,7 +153,10 @@ type
     DurationSeconds: double;
     Rotation: integer;                     // degrees, 0 when none
     HasAudio: boolean;
-    AudioCodec: string;                    // ffprobe's codec_name; '' without sound
+    VideoCodec: string;                    // ffprobe's codec_name
+    AudioCodec: string;                    // the same; '' without sound
+    // From the start of the file's timeline to that of the sound.
+    SoundDelaySeconds: double;
     // ffprobe's stream indexes of the picture and of the sound; -1: none.
     VideoStreamIndex, AudioStreamIndex: integer;
     SampleAspectNum, SampleAspectDen: integer;   // of the upright frames; 1:1 square
@@ -164,7 +174,7 @@ type
     Format: TWebUIImageFormat;  // the format of the file as it was sent
     HasAlpha: boolean;          // a pixel is not fully opaque; the PNG is RGBA
     Audio: TWebUIWavInfo;       // wukAudio only
-    Video: TWebUIVideoInfo;     // wukVideo only
+    Video: TWebUIVideoInfo;     // the video kinds only
     StoredBytes: int64;         // the size of the stored file
   end;
   TWebUIUploadArray = array of TWebUIUpload;
@@ -233,8 +243,9 @@ type
     // it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
     function AddAudio(Data: TMemoryStream; MaxSeconds: integer): TWebUIUpload;
     // CheckUploadedVideo on Data, then writes <id>.mp4, probes it with Prober
-    // and keeps it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
-    function AddVideo(Data: TMemoryStream; Prober: TWebUIVideoProbe): TWebUIUpload;
+    // and keeps it as Kind; raises EWebUIUploadRefused, EWebUIUploadSaveError.
+    function AddVideo(Data: TMemoryStream; Prober: TWebUIVideoProbe;
+      Kind: TWebUIUploadKind = wukVideo): TWebUIUpload;
     // Hands the upload Id of Kind to the caller, who deletes Upload.FileName
     // when its job ends; false (nothing taken) when no such upload is waiting.
     function Take(const Id: string; Kind: TWebUIUploadKind;
@@ -259,13 +270,13 @@ type
     property UploadsDir: string read FUploadsDir;
   end;
 
-  // POST /api/uploads, /api/uploads/audio and /api/uploads/video; the store
-  // and the prober are not owned.
+  // POST /api/uploads, /api/uploads/audio, /api/uploads/video and
+  // /api/uploads/subtitle-video; the store and the probers are not owned.
   TWebUIUploadsFeature = class(TWebUIFeature)
   private
     FStore: TWebUIUploadStore;
-    FVideoProbe: TWebUIVideoProbe;
-    // Per kind, one upload is read and stored at a time.
+    FVideoProbes: array[wukVideo..wukSubtitleVideo] of TWebUIVideoProbe;
+    // Per kind, one upload is read and stored at a time; both video kinds share one slot.
     FTransferSlots: array[TWebUIUploadKind] of TWebUIBodySlots;
     FBodyTimeMs: integer;
     // The body of a route of Kind into the store; sends the reply.
@@ -277,20 +288,22 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleVideoUpload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSubtitleVideoUpload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    // AVideoProbe nil: POST /api/uploads/video refuses every video.
+    // A probe that is nil: its route refuses every video.
     constructor Create(AStore: TWebUIUploadStore;
-      AVideoProbe: TWebUIVideoProbe = nil);
+      AVideoProbe: TWebUIVideoProbe = nil;
+      ASubtitleVideoProbe: TWebUIVideoProbe = nil);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
     // Default csWebUIUploadBodyTimeMs; the selftest sets less before AddFeature.
     property BodyTimeMs: integer read FBodyTimeMs write FBodyTimeMs;
   end;
 
-// The body rule of POST /api/uploads (Kind wukImage), /api/uploads/audio and
-// /api/uploads/video: size, time, content types and the sentences; Slots not owned.
+// The body rule of the upload route of Kind: size, time, content types and the sentences; Slots not owned.
 function UploadBodyRule(Kind: TWebUIUploadKind; Slots: TWebUIBodySlots;
   BodyTimeMs: integer): TWebUIBodyRule;
 // The body bytes of a request on a route of UploadBodyRule; nil after it sent
@@ -358,7 +371,7 @@ function CheckImageSourceRequest(RequestObject: TJSONObject;
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
   out ErrorCode, ErrorText: string; IsCheckOnly: boolean = false): boolean;
-// "name" and "upload" (an upload of Kind, wukAudio or wukVideo) of a request
+// "name" and "upload" (an upload of Kind, not wukImage) of a request
 // into Settings.source; Upload is the taken upload (see API.md, Uploads).
 function CheckUploadSourceRequest(RequestObject: TJSONObject;
   Uploads: TWebUIUploadStore; Kind: TWebUIUploadKind; const ActionWord,
@@ -536,12 +549,17 @@ const
     ' cannot read it. Choose another file, or save this image again.';
   // The file of each upload kind in the store.
   csUploadExtensions: array[TWebUIUploadKind] of string = ('.png', '.wav',
-    '.mp4');
+    '.mp4', '.mp4');
   csUploadNouns: array[TWebUIUploadKind] of string = ('image', 'sound',
-    'video');
+    'video', 'video');
   // The largest file of each kind a route reads.
   csUploadMaxBytes: array[TWebUIUploadKind] of int64 = (csWebUIMaxUploadBytes,
-    csWebUIMaxUploadAudioBytes, csWebUIMaxUploadVideoBytes);
+    csWebUIMaxUploadAudioBytes, csWebUIMaxUploadVideoBytes,
+    csWebUIMaxUploadVideoBytes);
+  // The route that gives the id of an upload of each kind.
+  csUploadPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
+    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath,
+    csWebUISubtitleVideoUploadsPath);
   // Most top-level boxes a video upload may have: a fragmented MP4 has two
   // per fragment (moof, mdat), a few hundred for a long clip.
   csMaxVideoBoxes = 100000;
@@ -1446,7 +1464,7 @@ end;
 
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 begin
-  if Upload.Kind = wukVideo then
+  if Upload.Kind in [wukVideo, wukSubtitleVideo] then
   begin
     Result := TJSONObject.Create([
       'id', Upload.Id,
@@ -1677,7 +1695,7 @@ begin
       Insert(Upload, FWaiting, Length(FWaiting));
       // The cap counts this kind only, so sounds never push out an image.
       KindMax := FMaxWaiting;
-      if Upload.Kind = wukVideo then
+      if Upload.Kind in [wukVideo, wukSubtitleVideo] then
         KindMax := Min(KindMax, csWebUIMaxWaitingVideoUploads);
       KindCount := 0;
       for Index := 0 to High(FWaiting) do
@@ -1765,7 +1783,7 @@ begin
 end;
 
 function TWebUIUploadStore.AddVideo(Data: TMemoryStream;
-  Prober: TWebUIVideoProbe): TWebUIUpload;
+  Prober: TWebUIVideoProbe; Kind: TWebUIUploadKind): TWebUIUpload;
 
   procedure WriteAndProbe(const FileName: string);
   begin
@@ -1775,7 +1793,7 @@ function TWebUIUploadStore.AddVideo(Data: TMemoryStream;
 
 begin
   Result := Default(TWebUIUpload);
-  Result.Kind := wukVideo;
+  Result.Kind := Kind;
   CheckUploadedVideo(PByte(Data.Memory), Data.Size);
   Result.Bytes := Data.Size;
   Keep(Result, @WriteAndProbe);
@@ -1959,15 +1977,17 @@ end;
 { TWebUIUploadsFeature }
 
 constructor TWebUIUploadsFeature.Create(AStore: TWebUIUploadStore;
-  AVideoProbe: TWebUIVideoProbe);
+  AVideoProbe, ASubtitleVideoProbe: TWebUIVideoProbe);
 var
   Kind: TWebUIUploadKind;
 begin
   inherited Create;
   FStore := AStore;
-  FVideoProbe := AVideoProbe;
-  for Kind := Low(Kind) to High(Kind) do
+  FVideoProbes[wukVideo] := AVideoProbe;
+  FVideoProbes[wukSubtitleVideo] := ASubtitleVideoProbe;
+  for Kind := Low(Kind) to wukVideo do
     FTransferSlots[Kind] := TWebUIBodySlots.Create(1);
+  FTransferSlots[wukSubtitleVideo] := FTransferSlots[wukVideo];
   FBodyTimeMs := csWebUIUploadBodyTimeMs;
 end;
 
@@ -1975,7 +1995,7 @@ destructor TWebUIUploadsFeature.Destroy;
 var
   Kind: TWebUIUploadKind;
 begin
-  for Kind := Low(Kind) to High(Kind) do FTransferSlots[Kind].Free;
+  for Kind := Low(Kind) to wukVideo do FTransferSlots[Kind].Free;
   inherited Destroy;
 end;
 
@@ -1985,11 +2005,12 @@ const
   // Per kind: the Content-Type prefix besides application/octet-stream, how
   // to send less ("a smaller image"), and the advice of the size refusal.
   csTypePrefixes: array[TWebUIUploadKind] of string = ('image/', 'audio/',
-    'video/');
+    'video/', 'video/');
   csSmallerTexts: array[TWebUIUploadKind] of string = ('a smaller image',
-    'a shorter recording', 'a shorter video');
+    'a shorter recording', 'a shorter video', 'a shorter video');
   csTooLargeAdvice: array[TWebUIUploadKind] of string = ('Choose a smaller' +
     ' image, for example one saved as JPEG.', 'Choose a shorter recording.',
+    'Choose a shorter video, or cut this one first.',
     'Choose a shorter video, or cut this one first.');
 var
   Noun, TimeText: string;
@@ -2024,10 +2045,12 @@ end;
 function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
 const
+  csNoVideoText = 'The request held no video. Choose a video file, then send' +
+    ' it again.';
   csEmptyTexts: array[TWebUIUploadKind] of string = ('The request held no' +
     ' image. Choose an image file, then send it again.', 'The request held no' +
-    ' sound. Choose a sound file, then send it again.', 'The request held no' +
-    ' video. Choose a video file, then send it again.');
+    ' sound. Choose a sound file, then send it again.', csNoVideoText,
+    csNoVideoText);
 begin
   Result := nil;
   if ARequest is TWebUIConnectionRequest then
@@ -2038,9 +2061,6 @@ begin
 end;
 
 procedure TWebUIUploadsFeature.RegisterRoutes();
-const
-  csPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
-    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath);
 var
   Kind: TWebUIUploadKind;
   Handlers: array[TWebUIUploadKind] of TWebUIRouteHandler;
@@ -2050,22 +2070,24 @@ begin
   Handlers[wukImage] := @HandleImageUpload;
   Handlers[wukAudio] := @HandleAudioUpload;
   Handlers[wukVideo] := @HandleVideoUpload;
+  Handlers[wukSubtitleVideo] := @HandleSubtitleVideoUpload;
   for Kind := Low(Kind) to High(Kind) do
   begin
     KindBodyTimeMs := FBodyTimeMs;
-    if Kind = wukVideo then KindBodyTimeMs := csWebUIVideoUploadBodyTimeMs;
+    if Kind in [wukVideo, wukSubtitleVideo] then
+      KindBodyTimeMs := csWebUIVideoUploadBodyTimeMs;
     Rule := UploadBodyRule(Kind, FTransferSlots[Kind], KindBodyTimeMs);
     // Without ffmpeg (found once at start) no video is read in at all.
-    if Kind = wukVideo then
+    if Kind in [wukVideo, wukSubtitleVideo] then
     begin
       Rule.OffStatus := 409;
       Rule.OffCode := 'ffmpeg_missing';
-      if FVideoProbe = nil then
+      if FVideoProbes[Kind] = nil then
         Rule.OffText := 'This program was started without a way to read videos.'
       else
-        Rule.OffText := FVideoProbe.UnavailableText();
+        Rule.OffText := FVideoProbes[Kind].UnavailableText();
     end;
-    Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind], Rule);
+    Handler.AddRoute('POST', csUploadPaths[Kind], Handlers[Kind], Rule);
   end;
   Handler.AddRoute('DELETE', csWebUIUploadsPath + '/', @HandleDelete);
 end;
@@ -2083,7 +2105,8 @@ begin
       case Kind of
         wukAudio: Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds);
         // The route's body rule refused every video while ffmpeg is missing.
-        wukVideo: Upload := FStore.AddVideo(Body, FVideoProbe);
+        wukVideo, wukSubtitleVideo:
+          Upload := FStore.AddVideo(Body, FVideoProbes[Kind], Kind);
         else
           Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
       end;
@@ -2127,6 +2150,13 @@ begin
   ReceiveUpload(ARequest, AResponse, wukVideo);
 end;
 
+procedure TWebUIUploadsFeature.HandleSubtitleVideoUpload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  ReceiveUpload(ARequest, AResponse, wukSubtitleVideo);
+end;
+
 // DELETE /api/uploads/<id>: the page no longer needs that picture or sound.
 procedure TWebUIUploadsFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -2144,10 +2174,7 @@ end;
 const
   // What a request's source is called, per upload kind.
   csSourceNouns: array[TWebUIUploadKind] of string = ('image', 'sound file',
-    'video');
-  // The route that gives the id of an upload of each kind.
-  csUploadPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
-    csWebUIAudioUploadsPath, csWebUIVideoUploadsPath);
+    'video', 'video');
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';

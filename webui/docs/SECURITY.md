@@ -685,7 +685,7 @@ another origin (scheme, host or port), the client of `HubCreateClient`
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
 It runs twice at start (`-version`, `-encoders`), once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM and for hiding faces, which runs the frame reader twice (below), and once per video that gets subtitles;
 `ffprobe` from the same folder runs once at start (`-version`) and on each
 video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
@@ -825,6 +825,25 @@ MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<o
 WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
 
+**Subtitles into a video** (`FfmpegSubtitleVideoArguments`; one run, 10 minutes at most, no
+frame is decoded). The second file is an SRT the server writes from the stored lines as
+`<id>.srt.tmp`, deleted after the run; their text is never in an argument:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
+-c:s text -keep_ass_markup 1
+-protocol_whitelist file -f srt -i file:<outputs>/video_subtitle/<id>.srt.tmp
+-map 0:<video stream index> -c:v copy [-tag:v hvc1]   (the tag: HEVC only)
+-map 0:<sound stream index> -c:a copy | -c:a aac -b:a 192k   (only with sound)
+-map 1:0 -c:s mov_text -disposition:s:0 default -map_metadata -1 -map_chapters -1
+-movflags +faststart -f mp4 -y file:<outputs>/video_subtitle/<id>.mp4.tmp
+```
+
+Its uploads (`POST /api/uploads/subtitle-video`) pass the same box check and ffprobe run, but not
+the frame limits, so they are a kind of their own (`wukSubtitleVideo`) that no frame job takes.
+
+The `style` of hiding faces is one of two fixed words and is never in an argument.
 The background colour of Video Cut Out is a name from a fixed list
 (`csWebUICutoutBackgrounds`; another value is refused) and is never in an
 argument: the server composites the frames itself.

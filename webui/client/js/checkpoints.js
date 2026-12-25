@@ -1206,7 +1206,11 @@
         error: store.errorText(entry)
       });
       showLicence(webui.field(panel, 'licence'), entry);
-      webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
+      // In the Video mode only another model that takes videos would help.
+      var isForVideo = Boolean(store.pins[task]) && entry.takes_video;
+      webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).filter(function (other) {
+        return !isForVideo || other.takes_video;
+      }).length < 2;
       showWarning(webui.field(panel, 'memory-warning'), memoryWarning(entry));
       showDiskWarning(panel, entry);
       if (availability.state === 'downloading') {

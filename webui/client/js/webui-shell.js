@@ -19,7 +19,8 @@
     panelList.appendChild(item);
   }
 
-  // "All screens": the bar's screens in its order, then the screens it leaves out.
+  // "All screens": the bar's screens in its order, then the screens it leaves out,
+  // but not one opened from another screen (data-parent-screen).
   function buildPanelList() {
     var otherScreens = Array.from(document.querySelectorAll('[data-screen]'));
     screenLinks.forEach(function (link) {
@@ -27,7 +28,11 @@
       otherScreens.splice(otherScreens.indexOf(screen), 1);
       addPanelLink(screen, link.querySelector('use').getAttribute('href'));
     });
-    otherScreens.forEach(function (screen) { addPanelLink(screen, '#icon-settings'); });
+    otherScreens.forEach(function (screen) {
+      if (!screen.dataset.parentScreen) {
+        addPanelLink(screen, '#icon-settings');
+      }
+    });
   }
 
   function markCurrent(link, isCurrent) {
@@ -106,11 +111,12 @@
         screen.dataset.route = route.subPath.join('/');
       }
     });
+    var linkedName = document.querySelector('[data-screen="' + screenName + '"]').dataset.parentScreen || screenName;
     screenLinks.forEach(function (link) {
-      markCurrent(link, link.dataset.screenLink === screenName);
+      markCurrent(link, link.dataset.screenLink === linkedName);
     });
     panelList.querySelectorAll('a').forEach(function (link) {
-      markCurrent(link, link.hash === '#' + screenName);
+      markCurrent(link, link.hash === '#' + linkedName);
     });
     revealCurrentScreen();
     var heading = document.querySelector('[data-screen="' + screenName + '"] h1');

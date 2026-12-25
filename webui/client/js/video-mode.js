@@ -1,7 +1,7 @@
 /*
  * video-mode.js -- the Video mode of a screen with a Picture / Video switch
- * (#enlarge/video, #cutout/video): webui.createVideoMode(config). One MP4 or
- * MOV video is sent with POST /api/uploads/video as soon as it is chosen (the
+ * (#enlarge/video, #cutout/video, #detect/video): webui.createVideoMode(config). One MP4 or
+ * MOV video is sent with POST /api/uploads/video as soon as it is chosen (video-choice.js; the
  * server's facts come back: size, length, frames, sound), then config.endpoint
  * runs the screen's model on every frame. Results: GET /api/outputs/<kind>.
  * The limits come from "limits.video" of the screen's model in
@@ -16,10 +16,6 @@
 
   var VIDEO_ROUTE = 'video';
   var UPLOAD_PATH = '/api/uploads/video';
-  var WAIT_SENT_TEXT = 'Wait until the video has been sent.';
-  // A replaced video's request may still hold the server's one video slot for a moment.
-  var BUSY_RETRIES = 5;
-  var BUSY_RETRY_MS = 1000;
   var ANNOUNCE_EVERY_MS = 60 * 1000;
   // fcl-web's Content-Length is 32 bits: /files/ cannot send a larger file whole.
   var LARGEST_SAVED_BYTES = 2147483647;
@@ -47,10 +43,21 @@
     return (Math.round(value * 100) / 100) + ' frames a second';
   }
 
-  // config: screenName, prefix, task, kind, endpoint, resultSize(upload, limits), hasBackgrounds
-  // (Cut Out's colours and WebM), panelId (moved in from the picture mode) and words (docs/CLIENT.md).
+  // H.264 and VP9 take even sides: the server drops an odd last column or row. null: the size stays.
+  function evenSize(upload) {
+    var width = upload.width - upload.width % 2;
+    var height = upload.height - upload.height % 2;
+    return width !== upload.width || height !== upload.height ? { width: width, height: height } : null;
+  }
+
+  // config: screenName, prefix, task, kind, endpoint, resultSize(upload, limits) (default evenSize),
+  // hasBackgrounds (Cut Out's colours and WebM), extraFields, resultNote(output), namesFramePhase,
+  // panelId (moved in from the picture mode) and words (docs/CLIENT.md).
   function createVideoMode(config) {
     var words = config.words;
+    var resultSizeOf = config.resultSize || evenSize;
+    // The form values of the screen itself: {read(), write(values)}, saved and sent.
+    var extraFields = config.extraFields || { read: function () { return {}; }, write: function () {} };
     var prefix = config.prefix;
     var outerScreen = byId(config.screenName + '-screen');
     var pictureScreen = byId('screen-' + config.screenName);
@@ -69,11 +76,9 @@
     var panelNext = panel ? panel.nextSibling : null;
     var limits = null;              // "limits.video" of the model
     var entryLimits = null;         // "limits" of the model
-    var unavailableText = '';       // ffmpeg.video_unavailable_text of GET /api/system
     var seeThroughUnavailableText = '';  // ffmpeg.transparent_video_unavailable_text
     var taskScreen = null;
-    var sending = null;             // the AbortController of the video being sent
-    var announced = { jobId: null, ms: 0 };
+    var announced = { jobId: null, phase: '', ms: 0 };
 
     // ------------------------------------------------------------ the mode
 
@@ -111,45 +116,10 @@
       }
       if (screen.hidden) {
         player.pause();
-        // A video left behind is not kept on the server; a later Start sends the file again.
-        var item = choice.chosen();
-        if (item && !item.isReading && !(taskScreen && taskScreen.isBusy())) {
-          dropUpload(item);
+        if (!(taskScreen && taskScreen.isBusy())) {
+          choice.leave();
         }
       }
-    }
-
-    // ------------------------------------------------------------ uploads
-
-    function deleteUpload(id, isLeaving) {
-      var path = '/api/uploads/' + encodeURIComponent(id);
-      if (isLeaving) {
-        window.fetch(path, { method: 'DELETE', keepalive: true }).catch(function () {});
-      } else {
-        webui.api.del(path).catch(function () {});
-      }
-    }
-
-    // The item's upload, unless a started job took it, is deleted on the server (best effort).
-    function dropUpload(item, isLeaving) {
-      if (item && item.upload && !item.isUploadUsed && !item.isUploadDropped) {
-        item.isUploadDropped = true;
-        deleteUpload(item.upload.id, isLeaving);
-      }
-    }
-
-    // POST /api/uploads/video, again while the server still receives a replaced video.
-    function sendVideo(file, signal, retriesLeft) {
-      return webui.api.postFile(UPLOAD_PATH, file, { timeoutMs: 0, signal: signal }).catch(function (error) {
-        if (error && error.status === 429 && retriesLeft > 0 && !signal.aborted) {
-          return new Promise(function (resolve) {
-            window.setTimeout(resolve, BUSY_RETRY_MS);
-          }).then(function () {
-            return sendVideo(file, signal, retriesLeft - 1);
-          });
-        }
-        throw error;
-      });
     }
 
     // ------------------------------------------------------------ the video
@@ -159,7 +129,7 @@
       var parts = [sizeText(upload.width, upload.height), webui.taskScreen.clipDuration(upload.duration_seconds),
         framesText(upload.frame_count) + ' at ' + frameRateText(upload.frame_rate_value),
         upload.has_audio ? 'with sound' : 'no sound'];
-      var resultSize = config.resultSize(upload, entryLimits);
+      var resultSize = resultSizeOf(upload, entryLimits);
       if (resultSize) {
         parts.push('becomes ' + sizeText(resultSize.width, resultSize.height));
       }
@@ -212,118 +182,32 @@
       timeNote.hidden = !upload || Boolean(part.reason);
       if (!timeNote.hidden) {
         var isOneFrame = part.frameCount === 1;
+        var picture = 'one picture of ' + sizeText(upload.width, upload.height);
         webui.setTextIfChanged(timeNote, (isOneFrame ? 'The one frame of ' + (partRange.checked ? 'the part' : 'this video')
           : 'A video takes long: each of ' + (partRange.checked ? 'the part\'s ' : 'its ') + framesText(part.frameCount)) +
-          ' is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) + ', so it takes about ' +
-          (isOneFrame ? '' : part.frameCount + ' times ') + 'as long as ' + words.taker + ' takes for one such picture.');
+          ' is ' + (words.frameWork || words.done + ' as ' + picture) + ', so it takes about ' +
+          (isOneFrame ? '' : part.frameCount + ' times ') + 'as long as ' + words.taker + ' takes for ' +
+          (words.frameWork ? picture : 'one such picture') + '.');
       }
     }
 
-    // The item's fields: upload (the server's facts, sent once by its id) and uploadedMs (server clock), or problem.
-    var choice = webui.createFileChoice({
+    var choice = webui.createVideoChoice({
       prefix: prefix,
       screen: screen,
       uploadPath: UPLOAD_PATH,
+      uploadBytesMax: function () {
+        return limits && limits.upload_bytes_max;
+      },
+      submitLabel: words.submitLabel,
       // Locked with the Choose buttons while the start sends the file again.
       waitingButtons: [partFieldset],
-      words: {
-        waitRead: WAIT_SENT_TEXT,
-        reading: 'Sending the video…',
-        waitSent: WAIT_SENT_TEXT,
-        preparing: 'Sending the video…',
-        sending: 'Sending the video…'
-      },
-      isAccepting: function () {
-        return !unavailableText;
-      },
-      // The server reads the video: a refusal comes back as the file's problem.
-      // A new choice ends the sending of the one before.
-      read: function (file) {
-        if (sending) {
-          sending.abort();
-        }
-        if (limits && file.size > limits.upload_bytes_max) {
-          sending = null;
-          return Promise.resolve({ problem: 'This file is larger than ' + webui.formatBytes(limits.upload_bytes_max) +
-            '. Choose a shorter video, or cut this one first.' });
-        }
-        var controller = new window.AbortController();
-        sending = controller;
-        return sendVideo(file, controller.signal, BUSY_RETRIES).then(function (reply) {
-          return { upload: reply.upload, uploadedMs: reply.now_ms };
-        }, function (error) {
-          return { problem: (error && error.message) || 'This video could not be sent. Try again.' };
-        }).finally(function () {
-          if (sending === controller) {
-            sending = null;
-          }
-        });
-      },
-      take: function (item, details) {
-        item.upload = details.upload || null;
-        item.uploadedMs = details.uploadedMs;
-        item.problem = details.problem || '';
-        item.isUploadUsed = false;
-        item.isUploadDropped = false;
-        if (item.upload) {
-          resetPart(item.upload);
-        }
-      },
-      // A video that arrived after another choice, or a replaced one, goes from the server.
-      discard: function (details) {
-        if (details && details.upload) {
-          deleteUpload(details.upload.id, false);
-        }
-      },
-      forget: function (item) {
-        dropUpload(item);
-      },
-      renderChosen: function (item) {
-        byId(prefix + '-cancel-send').hidden = !(item && item.isReading);
-      },
-      unreadableText: function () {
-        return 'This video could not be sent. Try again.';
-      },
-      problemText: function () {
-        return '';
-      },
-      detailText: function (item) {
-        return item.upload ? factsText(item.upload) : '';
-      },
-      chosenText: function (item) {
-        return (item.name ? item.name + ': ' : '') + factsText(item.upload) + '.';
-      },
-      // The upload of the choice, until a started job took it (onStarted); then the file is sent again.
-      takeUpload: function (item) {
-        return item.upload && !item.isUploadUsed && !item.isUploadDropped ? item.upload.id : '';
-      },
-      // A file sent again becomes the choice's upload, deleted as the first one was
-      // and also when its start is refused (onRefused).
-      onUploaded: function (item, upload, uploadedMs) {
-        if (choice.chosen() !== item) {
-          deleteUpload(upload.id, false);
-          return;
-        }
-        item.upload = upload;
-        item.uploadedMs = uploadedMs;
-        item.isUploadUsed = false;
-        item.isUploadDropped = false;
-        item.isResent = true;
-      },
-      isConverted: function () {
-        return false;
-      },
-      fileToSend: function (item) {
-        return item.file;
-      },
+      factsText: factsText,
+      onSent: resetPart,
       onChange: function () {
         showPart(choice && choice.chosen());
         if (taskScreen) {
           taskScreen.validate();
         }
-      },
-      focusAfterChoice: function () {
-        return submitButton.disabled ? chooseOtherButton : submitButton;
       }
     });
 
@@ -428,6 +312,9 @@
         player.poster = output.poster_url || '';
         player.src = output.url;
       }
+      if (config.resultNote) {
+        webui.setTextIfChanged(byId(prefix + '-result-note'), config.resultNote(output));
+      }
       webui.setTextIfChanged(byId(prefix + '-result-name'), resultName(output));
       webui.setTextIfChanged(byId(prefix + '-result-detail'), resultDetailText(output));
     }
@@ -466,8 +353,8 @@
       kind: config.kind,
       endpoint: config.endpoint,
       submitLabel: words.submitLabel,
-      failureTitle: 'The video was not ' + words.done + '.',
-      doneAnnouncement: 'The ' + words.noun + ' is ready.',
+      failureTitle: words.failureTitle || 'The video was not ' + words.done + '.',
+      doneAnnouncement: words.doneAnnouncement || 'The ' + words.noun + ' is ready.',
       deleteTitle: 'Delete this ' + words.noun + '?',
       deleteText: function (output) {
         var source = outputSource(output);
@@ -477,60 +364,45 @@
       deletedAnnouncement: 'Video deleted.',
       deleteFailureTitle: 'The video was not deleted.',
       keptNoun: words.nouns,
-      keptNote: 'The videos you choose are not kept.',
+      keptNote: 'The videos you choose are not kept.' + (words.recentWarning ? ' ' + words.recentWarning : ''),
       fileName: fileName,
-      // "Reading the video", "Frame 12 of 72", "Finishing the video"; read out at the
-      // first frame, then at most once a minute (the end has its own announcement).
+      // "Reading the video", "Frame 12 of 72" (with namesFramePhase "Finding faces, frame 12 of 72"),
+      // "Finishing the video"; read out at the first frame seen of each phase, then at most once a minute.
       progressText: function (job) {
         var text = webui.taskScreen.jobDetailText(job);
         var now = Date.now();
-        if (/^Frame /.test(text) && !job.cancel_requested &&
-            (announced.jobId !== job.id || now - announced.ms >= ANNOUNCE_EVERY_MS)) {
-          webui.announce(announced.jobId === job.id ? text : words.doing + ': ' + text + '.');
-          announced = { jobId: job.id, ms: now };
+        var isFrame = /^Frame /.test(text);
+        var phase = isFrame && config.namesFramePhase ? (job.phases || []).slice(-1)[0] || '' : '';
+        if (phase) {
+          text = phase + ', ' + text.charAt(0).toLowerCase() + text.slice(1);
+        }
+        if (isFrame && !job.cancel_requested && (announced.jobId !== job.id || announced.phase !== phase ||
+            now - announced.ms >= ANNOUNCE_EVERY_MS)) {
+          webui.announce(announced.jobId === job.id || phase ? text : words.doing + ': ' + text + '.');
+          announced = { jobId: job.id, phase: phase, ms: now };
         }
         return text;
       },
-      // The chosen video went to this job: it is no longer the choice's to delete or send again.
-      onStarted: function (body) {
-        var item = choice.chosen();
-        if (item && item.upload && body && body.upload === item.upload.id) {
-          item.isUploadUsed = true;
-        }
-      },
-      // An upload the server lost is not named again: the next Start sends the file again.
-      onRefused: function (body, error) {
-        var item = choice.chosen();
-        if (!item || !item.upload || body.upload !== item.upload.id) {
-          return '';
-        }
-        var isLost = error.code === 'upload_unknown';
-        if (isLost || item.isResent) {
-          dropUpload(item);
-        }
-        return isLost ? 'The server no longer has this video. Press ' + words.submitLabel +
-          ' to send it again.' : '';
-      },
+      onStarted: choice.onStarted,
+      onRefused: choice.onRefused,
       stoppingText: 'Stopping… nothing of this video is kept.',
       readForm: function () {
         var background = backgroundChoice ? backgroundChoice.chosen().name : '';
-        return background ? { background: background } : {};
+        return Object.assign(background ? { background: background } : {}, extraFields.read());
       },
       writeForm: function (settings) {
         if (backgroundChoice && settings && settings.background) {
           backgroundChoice.select(settings.background);
         }
+        extraFields.write(settings || {});
       },
       validate: function () {
         var item = choice.chosen();
         return item ? choice.reason() || chosenPart(item.upload).reason : 'Choose a video first.';
       },
       requestBody: function (settings) {
-        // Read before the file is sent again; not part of the saved form, as it belongs to one video.
-        var fields = chosenPart(choice.chosen().upload).fields;
-        if (config.hasBackgrounds && settings && settings.background) {
-          fields.background = settings.background;
-        }
+        // The part is read before the file is sent again; it belongs to one video, so the saved form has none.
+        var fields = Object.assign(chosenPart(choice.chosen().upload).fields, settings);
         return choice.sourceBody().then(function (source) {
           return Object.assign(source, fields);
         });
@@ -584,46 +456,11 @@
       taskScreen.validate();
     });
 
-    // Without ffmpeg, ffprobe or the H.264 encoder no video can be chosen; the sentence says why.
     webui.onSystem(function (system) {
-      unavailableText = (system.ffmpeg && system.ffmpeg.video_unavailable_text) || '';
       seeThroughUnavailableText = (system.ffmpeg && system.ffmpeg.transparent_video_unavailable_text) || '';
-      [chooseButton, chooseOtherButton].forEach(function (button) {
-        webui.setDisabledReason(button, 'ffmpeg', unavailableText || null);
-      });
     });
 
-    webui.fileTargets[config.screenName + '/' + VIDEO_ROUTE] = {
-      // A new choice would end the sending of the video before it.
-      busyText: function () {
-        var item = choice.chosen();
-        return unavailableText || ((item && item.isReading) || choice.isUploading() ? WAIT_SENT_TEXT : '');
-      },
-      choose: choice.takeShown
-    };
-
-    byId(prefix + '-cancel-send').addEventListener('click', function () {
-      if (sending) {
-        sending.abort();
-      }
-      choice.clear();
-      webui.announce('Sending stopped.');
-      chooseButton.focus();
-    });
-
-    // A restarted server holds no upload of before: the next Start sends the file again.
-    // One it received before this page noticed the restart stays.
-    document.addEventListener('webui:server-restart', function () {
-      var item = choice.chosen();
-      if (item && item.uploadedMs < webui.system.started_ms) {
-        item.isUploadDropped = true;
-      }
-    });
-
-    // Leaving the page: the chosen video's upload goes too.
-    window.addEventListener('pagehide', function () {
-      dropUpload(choice.chosen(), true);
-    });
+    webui.fileTargets[config.screenName + '/' + VIDEO_ROUTE] = { busyText: choice.busyText, choose: choice.takeShown };
 
     document.addEventListener('webui:route', function (event) {
       applyRoute(event.detail.screenName === config.screenName ? event.detail.subPath : []);
