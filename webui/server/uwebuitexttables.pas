@@ -74,7 +74,8 @@ type
     function RowMessages(Engine: TChatEngine; const Text: string): TChatMessages;
     // Raises when the columns alone fill the context of the model.
     procedure CheckColumnsFit(Engine: TChatEngine);
-    // The values of Reply in column order, nil when it is not a row.
+    // The values of Reply in column order, nil when it is not a row; raises
+    // when it is not JSON.
     function ReadValues(const Reply: string): TJSONArray;
     function FillRow(Engine: TChatEngine; const RowOptions: TChatOptions;
       const Text: string): TWebUITextTableRow;
@@ -278,12 +279,7 @@ var
   ColumnPos: integer;
 begin
   Result := nil;
-  try
-    Parsed := GetJSON(Reply);
-  except
-    on EJSON do exit;
-    on EConvertError do exit;
-  end;
+  Parsed := GetJSON(Reply);
   try
     if not (Parsed is TJSONObject) then exit;
     Result := TJSONArray.Create;
@@ -314,6 +310,8 @@ begin
   Result.Problem := '';
   try
     Reply := Engine.ChatReply(RowMessages(Engine, Text), RowOptions);
+    if not Engine.ContextFull and (Engine.LastFinishReason <> 'length') then
+      Result.Values := ReadValues(Reply);
   except
     // The next text may still work, except after these three.
     on E: Exception do
@@ -333,11 +331,7 @@ begin
     if Engine.LastCompletionTokens < RowOptions.MaxNewTokens then
       Result.Problem := csProblemTooLong;
   end
-  else
-  begin
-    Result.Values := ReadValues(Reply);
-    if Result.Values = nil then Result.Problem := csProblemFailed;
-  end;
+  else if Result.Values = nil then Result.Problem := csProblemFailed;
 end;
 
 procedure TWebUITextTableJob.AddRow(const Row: TWebUITextTableRow);

@@ -29203,7 +29203,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   // weights are random, so only yes_no and choice columns give complete rows.
   procedure TextTablesChecks(const ClientDir: string);
   const
-    csTableRepos: array[0..1] of string = ('test/tiny-table', 'test/no-end');
+    csTableRepos: array[0..2] of string = ('test/tiny-table', 'test/no-end',
+      'test/no-brace');
     csTableEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
       ' "family": "chat-engine", "description": "d", "recommended": false,' +
       ' "size_bytes": 300000, "sources": [{"repo": "test/%0:s",' +
@@ -29395,6 +29396,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     WriteTextFile(HubLocalPath(csTableRepos[1], 'tokenizer.json'),
       StringReplace(StringReplace(Body, '<|im_end|>', '<|x|>', [rfReplaceAll]),
       '<|endoftext|>', '<|y|>', [rfReplaceAll]));
+    // A vocabulary that cannot spell the end of a JSON object.
+    WriteTextFile(HubLocalPath(csTableRepos[2], 'tokenizer.json'),
+      StringReplace(Body, '"}": 94', '"no brace": 94', []));
     // 20 columns of the 20 choices "#1" to "#20".
     Body := '"#1"';
     for ItemPos := 2 to 20 do Body := Body + Format(', "#%d"', [ItemPos]);
@@ -29414,6 +29418,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Catalogue.LoadFromJSONText(TestCatalogueText(
         Format(csTableEntry, ['tiny-table', 'Tiny Table']) +
         Format(csTableEntry, ['no-end', 'No End']) +
+        Format(csTableEntry, ['no-brace', 'No Brace']) +
         Format(csTableEntry, ['absent-table', 'Absent Table']), '', ''),
         'table-test.json');
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
@@ -29530,6 +29535,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' be used to make a table. Choose another chat model.'),
         'text-tables: a model that cannot follow a grammar fails the job: ' +
         Server.JobObject.Get('error', ''));
+
+      Check(RunTable(StringReplace(TableBody('["a", "b"]'), 'tiny-table',
+        'no-brace', []), 'done') and (Rows().Count = 2) and
+        (Rows().Objects[0].Get('problem', '') = 'failed') and
+        (Rows().Objects[1].Get('problem', '') = 'failed'),
+        'text-tables: a reply that is not JSON does not end the run');
 
       ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
       ProbeJob.WaitUntilFinishedForever();
