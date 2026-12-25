@@ -2021,9 +2021,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
-- [ ] Datasets, "Delete partial files": when another client finishes the same
-      download while the question is open, the confirmed `DELETE` removes the
-      finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
 - [ ] Check a Sound: the loudness in the text and in the picture can differ by
       0.1, because the text rounds twice (`webui/client/js/sound-check.js`
       rounds the two decimals that the server sends).
@@ -2178,10 +2175,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
-- [ ] Coder: a save that the server writes in place (a file with other hard links or
-      of another owner) can fail halfway. The card then says "Not saved" and offers
-      no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
-      `neuralcoder/ncagent.pas`). Read in the code.
 - [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
       real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
 - [ ] Find Objects, Video: for a part of a video, only faces found inside the part
@@ -2199,8 +2192,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] A hidden tab or a sleeping laptop during a server restart: `watchJob` (`webui/client/js/webui.js`) asks for its old
       job id when the tab shows again, and the restarted server numbers jobs from 1, so the page can follow another
       task. Fix: compare the server's start time. `waitForJob` (`checkpoints.js`) needs the same. Read in the code.
-- [ ] Datasets, "Delete partial files" can delete a dataset that another tab has just finished (`HandleChange`,
-      `uwebuidatasetcatalogue.pas`, removes both folders). Read in the code.
 - [ ] Translate: sections of a long recording that the user gave one name get the same title and file name, without
       "section 2 of 3" (`uwebuitranslate.pas`).
 - [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.

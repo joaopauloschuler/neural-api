@@ -1754,7 +1754,9 @@ adjusts filters that hide the row and focuses it after the dialog closes.
 A missing row sends focus to the heading. A failed list request offers **Try again**.
 A Text or Chat catalogue row with `partial_bytes` and no job shows **Continue
 download** with the bytes already on the server, and **Delete partial files**,
-which asks first and leaves the row under Available.
+which asks first and leaves the row under Available. When another client has
+finished or restarted the download meanwhile, the server deletes nothing; the
+page shows the reason and the row's current state.
 
 Add a dataset opens a dialog for a server path, a client folder or a
 public Hugging Face repository. Server folders stay in place. The client

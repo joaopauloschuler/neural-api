@@ -33,7 +33,7 @@ implementation
 
 uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
-  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  ncbackend, nccommand, ncoutput, ncprompt, ncfiles, ncreplace, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages,
   ncmemberstart, nclisten, ncrepl, neuralvolume, neuraldatasets, base64;
@@ -1919,10 +1919,33 @@ procedure TestFailedWrites(const Folder: string);
 const
   csLimitBytes = 4096;
 var
-  OldLimit, LowLimit: TRLimit;
-  OldHandler: SignalHandler;
-  OldText, Name: string;
-  IsAppend, IsRefused: boolean;
+  OldText, Name, Failure: string;
+  IsAppend, IsEdit: boolean;
+
+  function FailureAtLimit(const Name, Content: string; IsAppend, IsEdit: boolean): string;
+  var
+    OldLimit, LowLimit: TRLimit;
+    OldHandler: SignalHandler;
+  begin
+    Result := '';
+    FpGetRLimit(RLIMIT_FSIZE, @OldLimit);
+    LowLimit := OldLimit;
+    LowLimit.rlim_cur := csLimitBytes;
+    OldHandler := FpSignal(SIGXFSZ, SignalHandler(SIG_IGN));
+    FpSetRLimit(RLIMIT_FSIZE, @LowLimit);
+    try
+      if not IsEdit then exit(WriteFailure(Folder + Name, Content, IsAppend));
+      try
+        ReplaceFile(Folder + Name, Content);
+      except
+        on E: EEditError do Result := E.Message;
+      end;
+    finally
+      FpSetRLimit(RLIMIT_FSIZE, @OldLimit);
+      FpSignal(SIGXFSZ, OldHandler);
+    end;
+  end;
+
 begin
   OldText := StringOfChar('o', 1000);
   WriteTextFile(Folder + 'old', OldText, false);
@@ -1931,22 +1954,24 @@ begin
   for Name in TStringArray.Create('old', 'linked', 'new') do
     for IsAppend in boolean do
     begin
-      FpGetRLimit(RLIMIT_FSIZE, @OldLimit);
-      LowLimit := OldLimit;
-      LowLimit.rlim_cur := csLimitBytes;
-      OldHandler := FpSignal(SIGXFSZ, SignalHandler(SIG_IGN));
-      FpSetRLimit(RLIMIT_FSIZE, @LowLimit);
-      try
-        IsRefused := Pos(SysErrorMessage(ESysEFBIG), WriteFailure(Folder + Name,
-          StringOfChar('n', 2 * csLimitBytes), IsAppend)) > 0;
-      finally
-        FpSetRLimit(RLIMIT_FSIZE, @OldLimit);
-        FpSignal(SIGXFSZ, OldHandler);
-      end;
-      Check(IsRefused and (FileText(Folder + Name) = IfThen(Name = 'new', '(no file)',
+      Failure := FailureAtLimit(Name, StringOfChar('n', 2 * csLimitBytes), IsAppend,
+        {IsEdit=}false);
+      Check((Pos(SysErrorMessage(ESysEFBIG), Failure) > 0) and
+        (Pos('damaged', Failure) = 0) and (FileText(Folder + Name) = IfThen(Name = 'new', '(no file)',
         OldText)) and not FileExists(Folder + Name + '.bpsa-save.tmp'),
         'a failed write keeps the old bytes: ' + Name + IfThen(IsAppend, ', append'));
     end;
+  // Within the old size, the limit stops the write after it replaced old bytes.
+  OldText := StringOfChar('o', csLimitBytes) + StringOfChar('p', csLimitBytes);
+  WriteTextFile(Folder + 'linked', OldText, false);
+  for IsEdit in boolean do
+  begin
+    Failure := FailureAtLimit('linked', StringOfChar('n', 6000), {IsAppend=}false, IsEdit);
+    Check((Pos(SysErrorMessage(ESysEFBIG), Failure) > 0) and
+      (Pos('damaged', Failure) = 0) and (FileText(Folder + 'linked') = OldText) and
+      (FileText(Folder + 'other') = OldText), 'a write that fails halfway puts the old' +
+      ' bytes back' + IfThen(IsEdit, ', edit') + ': ' + Failure);
+  end;
 end;
 {$ENDIF}
 

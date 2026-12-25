@@ -3169,7 +3169,15 @@ or tokenization.
   partial folder and returns
   `deleted: true` and `now_ms`. The server refuses deletion during download
   and download of an installed entry with HTTP 409. A linked folder answers
-  409 `dataset_linked`. Both routes accept only catalogue text and chat ids.
+  409 `dataset_linked`.
+- `DELETE /api/dataset-catalogue/<id>/partial` removes only the partial folder
+  and returns `deleted: true` and `now_ms`, also when there is none. During a
+  download it answers 409 `dataset_busy`. Once the dataset is on the server it
+  answers 409 `dataset_present` and deletes nothing.
+
+These routes accept only catalogue text and chat ids; others answer 404
+`dataset_unknown`. A folder that cannot be deleted answers 500
+`dataset_delete_failed`.
 
 ### Image classification datasets
 

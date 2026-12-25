@@ -1620,7 +1620,8 @@ type
     function Start(const Kind: string): string;
     function Call(const Method, Path, RequestBody: string): string;
     // "<status> <error.code>" of a refused POST.
-    function Refusal(const Path, RequestBody: string): string;
+    function Refusal(const Path, RequestBody: string;
+      const Method: string = 'POST'): string;
     // The id of the job a POST started, else -1; the answer stays in Reply.
     function Submit(const Path, RequestBody: string): integer;
     // Polls until job Id is in State (true), in another final state or
@@ -1731,11 +1732,12 @@ begin
   Result := HttpCall(Method, BaseURL + Path, RequestBody, Code, Headers);
 end;
 
-function TGenerateTestServer.Refusal(const Path, RequestBody: string): string;
+function TGenerateTestServer.Refusal(const Path, RequestBody: string;
+  const Method: string): string;
 var
   RefusalReply: TJSONObject;
 begin
-  RefusalReply := ParseJSONObject(Call('POST', Path, RequestBody));
+  RefusalReply := ParseJSONObject(Call(Method, Path, RequestBody));
   Result := IntToStr(Code);
   if (RefusalReply <> nil) and (RefusalReply.Find('error') is TJSONObject) then
     Result := Result + ' ' + RefusalReply.Objects['error'].Get('code', '');
@@ -27281,6 +27283,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure CorpusResumeChecks();
     const
       csDownload = '/api/dataset-catalogue/cut-corpus/download';
+      csPartial = '/api/dataset-catalogue/cut-corpus/partial';
       csHalfBytes = csFakeHubCutBytes div 2;
     var
       Root, Installed, Partial, Stale, PartFile, Bytes: string;
@@ -27320,6 +27323,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
         'hub datasets: the next corpus download asks for the rest only and' +
         ' publishes the same bytes: ' + Trim(FakeHub.CutRanges.Text));
+      Check((Server.Refusal(csPartial, '', 'DELETE') = '409 dataset_present') and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: deleting partial files keeps a finished corpus');
       Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
       Check((Server.Code = 200) and not DirectoryExists(Installed),
         'hub datasets: DELETE removes the installed corpus');
@@ -27336,7 +27342,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           BytesDone := Server.JobObject.Get('bytes_done', int64(0));
       until (BytesDone > 5) or (GetTickCount64() - StartTick > 5000);
       Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
-      IsRight := Server.Code = 409;
+      IsRight := (Server.Code = 409) and
+        (Server.Refusal(csPartial, '', 'DELETE') = '409 dataset_busy');
       Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       FakeHub.CutGate.SetEvent;
       IsRight := IsRight and Server.WaitJob(JobId, 'cancelled', 10000);
@@ -27357,6 +27364,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Server.Code = 200) and not DirectoryExists(Partial) and
         (CorpusBytes(Server, 'partial_bytes') = -1),
         'hub datasets: DELETE removes the partial files of a corpus');
+      ForceDirectories(Partial);
+      SaveBytes(Partial + PathDelim + 'train-00000-of-00001.parquet', 'plain');
+      IsRight := CorpusBytes(Server, 'partial_bytes') = 5;
+      IsRight := IsRight and (Server.Refusal(csPartial, '', 'DELETE') = '200') and
+        not DirectoryExists(Partial);
+      Check(IsRight and (Server.Refusal(csPartial, '', 'DELETE') = '200') and
+        (Server.Refusal('/api/dataset-catalogue/none/partial', '', 'DELETE') =
+        '404 dataset_unknown'), 'hub datasets: the partial files alone are deleted,' +
+        ' also when nothing is left');
 
       // Finished files with a wrong size: too few bytes, too many, an empty one.
       IsRight := true;
@@ -27396,7 +27412,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       SaveBytes(Outside + csPlainName, 'plain');
       IsRight := fpSymlink(PChar(Outside), PChar(Partial)) = 0;
       IsRight := IsRight and (CorpusBytes(Server, 'partial_bytes') = -1) and
-        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked');
+        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked') and
+        (Server.Refusal(csPath + 'cut-corpus/partial', '', 'DELETE') = '409 dataset_linked');
       Server.Call('DELETE', csPath + 'cut-corpus', '');
       Check(IsRight and (Server.Code = 409) and IsSymbolicLink(Partial) and
         (ReadFileBytes(Outside + csPlainName) = 'plain'),

@@ -171,11 +171,11 @@
       text: 'Delete the partial files of ' + classifiers.quoted(entry.name) + '? The next download starts from the beginning.'
     }).then(function (accepted) {
       if (accepted && button.isConnected && !button.hidden && !button.disabled && !screen.hidden) {
-        perform(button, webui.api.del(path).then(function () {
+        perform(button, webui.api.del(path + '/partial').then(function () {
           webui.announce('Partial files of ' + classifiers.quoted(entry.name) + ' deleted.');
         })).then(function () {
           if (button.hidden && !screen.hidden) {
-            download.focus();
+            (download.getClientRects().length ? download : byId('datasets-heading')).focus();
           }
         });
       }
