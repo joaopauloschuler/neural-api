@@ -5043,6 +5043,7 @@ button.transcript-cue .transcript-cue-time {
   grid-template-columns: auto 1fr;
   gap: 0 0.6rem;
   align-items: center;
+  align-content: center;
   text-align: left;
   white-space: normal;
 }

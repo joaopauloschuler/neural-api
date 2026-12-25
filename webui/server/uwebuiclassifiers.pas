@@ -290,7 +290,7 @@ type
     // HeldOutAccuracyText of Accuracy on this training's held-out pictures.
     function AccuracyText(Accuracy: double): string;
     // {"kind": "ready_made" or "own", "layers"}: the record's and result's;
-    // one that reuses layers has its source's kind; a continued training's is its starting model's (null when it had none).
+    // reused layers keep their source's kind; a continued training's is its start's or null.
     function NetworkJSON(): TJSONData;
     // Reserves the listed trained model TrainedId against a removal; its folder,
     // and Name as it is now. Raises when it is gone: "..., so <Consequence>. ...".
@@ -2222,7 +2222,8 @@ var
   ErrorCode, ErrorText: string;
   Status: integer;
 begin
-  if not FindStart('start_from', PathRest, Entry, Facts, Status, ErrorCode, ErrorText) then
+  if not FindStart('start_from', PathRest, Entry, Facts, Status, ErrorCode,
+    ErrorText) then
   begin
     // FindStart's other sentences advise on a starting point.
     if Status = 404 then
@@ -2358,8 +2359,8 @@ begin
           ' "layers", or start from nothing.', 'layers_with_start_from');
         exit;
       end;
-      if not FindStart('start_from', Node.AsString, StartEntry, StartFacts, Status,
-        ErrorCode, ErrorText) then
+      if not FindStart('start_from', Node.AsString, StartEntry, StartFacts,
+        Status, ErrorCode, ErrorText) then
       begin
         SendError(AResponse, Status, ErrorText, ErrorCode);
         exit;

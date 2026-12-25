@@ -5917,8 +5917,11 @@ copies of the layer list in `TNNet.CreateLayer`.
 
 Open points:
 
-- [ ] The selftest `classifiers` fails now and then at "a failed save of a
-      better network": its training sometimes never improves.
+- [ ] The selftest `classifiers` can fail at "a failed save of a better
+      network" (`EarlyEndChecks`): the check needs an epoch with a higher
+      held-out accuracy than the first saved one, and the random start weights
+      decide when it comes. It is mostly epoch 2 to 8, but can be after epoch
+      200, so 300 epochs or the 60 s wait can end first.
 - [ ] With Adam or AdamW the first batch of a training changes only the
       biases: `TNeuralOptimizerAdam.Optimize` calls `ReSet`, which clears the
       weights' deltas of that batch (`InitAdam`), before `CalcAdamDelta`.
