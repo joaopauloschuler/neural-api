@@ -1963,6 +1963,27 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Sort Texts: user check of the sorting quality with a real chat model, by
+      default and with "More careful" (the test fixture has random weights).
+- [ ] Sort Texts: a model whose chat template the program does not recognise gets the ChatML prompt, as in Chat, even
+      when its tokenizer lacks the ChatML marks (`TChatEngine.LoadModel`, `neural/neuralchatengine.pas`).
+- [ ] Sort Texts (`webui/client/js/kept-table.js`): when the server refuses the only older table after a reload, the
+      focused button hides and the focus is lost. The note "Save it before you close the page" stays after the save.
+- [ ] Table from texts: each row takes one of the engine's saved conversation slots, so after a table of more than about
+      4 texts the next Chat reply reads its whole history again. `TChatEngine` (`neural/neuralchatengine.pas`) needs an
+      option that keeps a reply out of the slots. Read in the code.
+- [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
+      the CSV file; the hint of the type "Number" is not linked to its field for screen readers; when the server no
+      longer has a table at the end of its run (404), the visible rows cannot be saved.
+- [ ] The navigation bar takes three rows from 1200 to about 1235 px width with no task running (`webui/client/css/webui.css`).
+- [ ] Datasets: `WriteFileReplacing` does not flush to disk, so a power cut can leave `dataset.json` unreadable on some
+      file systems: the pictures stay, but the dataset leaves the list. Read in the code.
+- [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer
+      409 `dataset_changed` although nothing is wrong; a retry works (`uwebuidatasets.pas`).
+- [ ] Datasets, "Check with held-out pictures" (`webui/client/js/dataset-pictures.js`) names pictures by position, and
+      Classify fetches them later: after a change in between, a row can hold another picture of the same class.
+- [ ] Datasets, "Move or remove…" (`webui/client/js/dataset-picture-change.js`): a refusal that arrives after the class
+      or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
       200 tokens (4 CPU cores), so 5,000 characters take over a minute. Find what
       `DecodeSeq2SeqForcedPrefixCached` spends it on, such as the cross-attention
@@ -2021,9 +2042,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Classify, "Why this answer?" (`webui/client/js/classify-explanation.js`):
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
-- [ ] Datasets, "Delete partial files": when another client finishes the same
-      download while the question is open, the confirmed `DELETE` removes the
-      finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
 - [ ] Check a Sound: the loudness in the text and in the picture can differ by
       0.1, because the text rounds twice (`webui/client/js/sound-check.js`
       rounds the two decimals that the server sends).
@@ -2178,10 +2196,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pixels: small things and very long or narrow pictures can end with "Nothing
       in this image matches". Cropping first helps; reading the picture in square
       parts would remove the limit.
-- [ ] Coder: a save that the server writes in place (a file with other hard links or
-      of another owner) can fail halfway. The card then says "Not saved" and offers
-      no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
-      `neuralcoder/ncagent.pas`). Read in the code.
 - [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
       real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
 - [ ] Find Objects, Video: for a part of a video, only faces found inside the part
@@ -2190,17 +2204,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       check them first.
 - [ ] Add subtitles to a video: when another text is opened while the video is being
       sent again, the old video stays chosen. Read in the code.
-- [ ] Find Objects with RetinaFace lists only the 100 surest faces, so
-      "Hide selected" leaves the others of a large crowd visible
-      (`csWebUIDetectMaxObjects`, `uwebuidetect.pas`).
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 
 - [ ] A hidden tab or a sleeping laptop during a server restart: `watchJob` (`webui/client/js/webui.js`) asks for its old
       job id when the tab shows again, and the restarted server numbers jobs from 1, so the page can follow another
       task. Fix: compare the server's start time. `waitForJob` (`checkpoints.js`) needs the same. Read in the code.
-- [ ] Datasets, "Delete partial files" can delete a dataset that another tab has just finished (`HandleChange`,
-      `uwebuidatasetcatalogue.pas`, removes both folders). Read in the code.
 - [ ] Translate: sections of a long recording that the user gave one name get the same title and file name, without
       "section 2 of 3" (`uwebuitranslate.pas`).
 - [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.
@@ -2214,6 +2223,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       to a higher cap. Pad photos to a square for RetinaFace. Its StyleGAN2 and DFDNet parts are non-commercial.
 - [ ] Proposal: random zoom and shift, and a warm-up with cosine schedule, in Train (`MaxCropSize`,
       `TWarmupCosineLR`). Label smoothing, mixup and CutMix have no effect in `TNeuralImageLoadingFit`.
+- [ ] Erase opens its marking dialog for a too large result sent there right after a page reload, before the details
+      of its model are read (`onOutputChosen` in `webui/client/js/erase.js`); the refusal shows behind the dialog.
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
 - [ ] Proposal: search the pictures in Results by what they show, with CLIP.

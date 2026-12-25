@@ -63,6 +63,8 @@
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
   <symbol id="icon-results" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="3" y="14" width="6" height="6" rx="1"/><path d="M13 7h8"/><path d="M13 17h8"/></symbol>
   <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="icon-sort-texts" viewBox="0 0 24 24"><path d="M3 5h7"/><path d="M3 12h7"/><path d="M3 19h7"/><path d="M10 5h3l3 0"/><path d="M10 12h2l4-5"/><path d="M10 19h6"/><rect x="17" y="3" width="4" height="5" rx="1"/><rect x="17" y="16" width="4" height="5" rx="1"/></symbol>
+  <symbol id="icon-text-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M3 14.75h18"/><path d="M10 9.5V20"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
@@ -90,6 +92,8 @@
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
       <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
       <a href="#translate" data-screen-link="translate"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg><span>Translate</span></a>
+      <a href="#sort-texts" data-screen-link="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg><span>Sort</span></a>
+      <a href="#text-table" data-screen-link="text-table"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg><span>Table</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
@@ -255,6 +259,30 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Translate</span>
               <span class="home-tile-description">Translate a text between English and German, French or Spanish.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-sort-texts" href="#sort-texts" data-task="chat" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Sort Texts</span>
+              <span class="home-tile-description">Put each line of a list into one of your categories.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-text-table" href="#text-table" data-task="chat" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Make a Table from Texts</span>
+              <span class="home-tile-description">Get names, prices or dates out of each text of a list.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -3112,6 +3140,228 @@
       </div>
     </section>
 
+    <!-- ============================== Sort Texts ============================== -->
+    <section class="screen screen-task" id="screen-sort-texts" data-screen="sort-texts" data-screen-title="Sort Texts" data-screen-state="ready" aria-labelledby="sort-texts-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="sort-texts-heading" class="screen-heading">Sort Texts</h1>
+
+        <p id="sort-texts-no-model" hidden>Sort Texts needs a chat model. <a href="#checkpoints/chat">Choose one in Models</a>.</p>
+
+        <div class="task-layout">
+          <form class="task-form" id="sort-texts-form">
+            <div class="mb-3 text-list-source" id="sort-texts-source">
+              <div id="sort-texts-typed">
+                <label class="form-label" for="sort-texts-input">Texts, one per line</label>
+                <textarea class="form-control" id="sort-texts-input" rows="8" aria-describedby="sort-texts-count"></textarea>
+              </div>
+              <div id="sort-texts-from-file" hidden>
+                <div class="picture-several-head">
+                  <h2 class="picture-several-heading">Texts from a file</h2>
+                  <button type="button" class="text-button" id="sort-texts-type">Type texts instead</button>
+                </div>
+                <p class="result-caption" id="sort-texts-file-name"></p>
+                <div id="sort-texts-file-table">
+                  <label class="form-label" for="sort-texts-column">Column with the texts</label>
+                  <select class="form-select mb-2" id="sort-texts-column"></select>
+                  <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" id="sort-texts-header" autocomplete="off">
+                    <label class="form-check-label" for="sort-texts-header">The first line has the column names</label>
+                  </div>
+                </div>
+                <p class="form-text mb-1" id="sort-texts-preview-label">The first texts:</p>
+                <ul class="text-list-preview" id="sort-texts-preview" aria-labelledby="sort-texts-preview-label"></ul>
+                <p class="form-text mt-0 mb-0" id="sort-texts-file-note"></p>
+              </div>
+              <div class="text-list-foot">
+                <span class="form-text mt-0" id="sort-texts-count"></span>
+                <button type="button" class="text-button" id="sort-texts-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV or text file</button>
+              </div>
+              <input type="file" id="sort-texts-file" accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values" hidden>
+              <div class="form-error" id="sort-texts-file-error" role="alert"></div>
+            </div>
+
+            <div class="mb-3" role="group" aria-labelledby="sort-texts-categories-heading">
+              <h2 class="picture-several-heading mb-2" id="sort-texts-categories-heading">Categories</h2>
+              <ol class="text-job-entries" id="sort-texts-categories"></ol>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="sort-texts-add-category" aria-describedby="sort-texts-add-reason"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add category</button>
+              <div class="disabled-reason text-start" id="sort-texts-add-reason"></div>
+            </div>
+
+            <div class="mb-3 checkpoint-choice" id="sort-texts-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="sort-texts-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
+              </div>
+              <select class="form-select" id="sort-texts-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+
+            <div class="form-check mb-3">
+              <input class="form-check-input" type="checkbox" id="sort-texts-careful" aria-describedby="sort-texts-careful-hint" autocomplete="off">
+              <label class="form-check-label" for="sort-texts-careful">More careful</label>
+              <p class="form-text mt-0 mb-0" id="sort-texts-careful-hint"></p>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="sort-texts-submit" data-show-in="ready" disabled aria-describedby="sort-texts-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Sort texts
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="sort-texts-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="sort-texts-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="sort-texts-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="sort-texts-progress-text"></span><span id="sort-texts-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Sorting progress" aria-valuemin="0" aria-valuemax="100" id="sort-texts-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="sort-texts-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="sort-texts-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="sort-texts-result" data-show-in="ready">
+              <p class="empty-hint" id="sort-texts-empty">Your sorted texts appear here.</p>
+              <p id="sort-texts-stopped" hidden></p>
+              <div id="sort-texts-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="sort-texts-result-heading">Sorted texts</h2>
+                <p class="result-detail" id="sort-texts-result-detail"></p>
+                <p class="form-text" id="sort-texts-guess-note">These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right.</p>
+                <div class="sort-texts-filter">
+                  <div class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" id="sort-texts-unsure" aria-describedby="sort-texts-unsure-count" autocomplete="off">
+                    <label class="form-check-label" for="sort-texts-unsure">Show only unsure rows (below 50%)</label>
+                  </div>
+                  <span class="result-detail" id="sort-texts-unsure-count"></span>
+                </div>
+                <div class="classifiers-table-box text-job-table-box" tabindex="0" role="region" aria-labelledby="sort-texts-result-heading">
+                  <table class="table table-sm classifiers-table text-job-table sort-texts-table" aria-labelledby="sort-texts-result-heading">
+                    <thead><tr><th scope="col">Text</th><th scope="col">Category</th><th scope="col" class="text-end">Confidence</th></tr></thead>
+                    <tbody id="sort-texts-rows"></tbody>
+                  </table>
+                  <p class="empty-hint" id="sort-texts-no-unsure" role="status" hidden>No row is below 50%.</p>
+                </div>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-save" aria-describedby="sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-before" hidden>Show the table before</button>
+                </div>
+                <p class="result-note" id="sort-texts-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Make a Table from Texts ============================== -->
+    <section class="screen screen-task" id="screen-text-table" data-screen="text-table" data-screen-title="Make a Table from Texts" data-screen-state="ready" aria-labelledby="text-table-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="text-table-heading" class="screen-heading">Make a Table from Texts</h1>
+
+        <p id="text-table-no-model" hidden>This needs a chat model. <a href="#checkpoints/chat">Choose one in Models</a>.</p>
+
+        <div class="task-layout">
+          <form class="task-form" id="text-table-form">
+            <div class="mb-3 text-list-source" id="text-table-source">
+              <div id="text-table-typed">
+                <label class="form-label" for="text-table-input">Texts, one per line</label>
+                <textarea class="form-control" id="text-table-input" rows="8" aria-describedby="text-table-count"></textarea>
+              </div>
+              <div id="text-table-from-file" hidden>
+                <div class="picture-several-head">
+                  <h2 class="picture-several-heading">Texts from a file</h2>
+                  <button type="button" class="text-button" id="text-table-type">Type texts instead</button>
+                </div>
+                <p class="result-caption" id="text-table-file-name"></p>
+                <div id="text-table-file-table">
+                  <label class="form-label" for="text-table-column">Column with the texts</label>
+                  <select class="form-select mb-2" id="text-table-column"></select>
+                  <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" id="text-table-header" autocomplete="off">
+                    <label class="form-check-label" for="text-table-header">The first line has the column names</label>
+                  </div>
+                </div>
+                <p class="form-text mb-1" id="text-table-preview-label">The first texts:</p>
+                <ul class="text-list-preview" id="text-table-preview" aria-labelledby="text-table-preview-label"></ul>
+                <p class="form-text mt-0 mb-0" id="text-table-file-note"></p>
+              </div>
+              <div class="text-list-foot">
+                <span class="form-text mt-0" id="text-table-count"></span>
+                <button type="button" class="text-button" id="text-table-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV or text file</button>
+              </div>
+              <input type="file" id="text-table-file" accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values" hidden>
+              <div class="form-error" id="text-table-file-error" role="alert"></div>
+            </div>
+
+            <div class="mb-3" role="group" aria-labelledby="text-table-columns-heading">
+              <h2 class="picture-several-heading mb-2" id="text-table-columns-heading">Columns</h2>
+              <ol class="text-job-entries" id="text-table-columns"></ol>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="text-table-add-column" aria-describedby="text-table-add-reason"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add column</button>
+              <div class="disabled-reason text-start" id="text-table-add-reason"></div>
+            </div>
+
+            <div class="mb-3 checkpoint-choice" id="text-table-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="text-table-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
+              </div>
+              <select class="form-select" id="text-table-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="text-table-submit" data-show-in="ready" disabled aria-describedby="text-table-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Make table
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="text-table-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="text-table-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="text-table-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="text-table-progress-text"></span><span id="text-table-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Table progress" aria-valuemin="0" aria-valuemax="100" id="text-table-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="text-table-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="text-table-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="text-table-live" hidden>
+              <h2 class="picture-several-heading mb-2" id="text-table-live-heading">Rows so far</h2>
+              <div class="classifiers-table-box text-job-table-box" id="text-table-live-box" tabindex="0" role="region" aria-labelledby="text-table-live-heading">
+                <table class="table table-sm classifiers-table text-job-table text-table" id="text-table-live-rows" aria-labelledby="text-table-live-heading"></table>
+              </div>
+            </div>
+
+            <div class="result-panel" id="text-table-result" data-show-in="ready">
+              <p class="empty-hint" id="text-table-empty">Your table appears here.</p>
+              <p id="text-table-stopped" hidden></p>
+              <div id="text-table-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="text-table-result-heading">Table from texts</h2>
+                <p class="result-detail" id="text-table-result-detail"></p>
+                <p class="form-text" id="text-table-guess-note">These are guesses by the model. Check them. “–” means that the model found nothing for this column.</p>
+                <div class="classifiers-table-box text-job-table-box" id="text-table-box" tabindex="0" role="region" aria-labelledby="text-table-result-heading">
+                  <table class="table table-sm classifiers-table text-job-table text-table" id="text-table-rows" aria-labelledby="text-table-result-heading"></table>
+                </div>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="text-table-save" aria-describedby="text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="text-table-before" hidden>Show the table before</button>
+                </div>
+                <p class="result-note" id="text-table-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Add subtitles to a video ============================== -->
     <section class="screen screen-task" id="screen-subtitle-video" data-screen="subtitle-video" data-parent-screen="transcribe" data-screen-title="Add subtitles to a video" data-screen-state="ready" aria-labelledby="subtitle-video-heading" hidden>
       <div class="screen-wide">
@@ -5168,6 +5418,19 @@ end.</code></pre>
   </li>
 </template>
 
+<template id="tpl-use-in">
+  <div class="dropdown">
+    <button type="button" class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Put this picture in another screen"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Use in…</button>
+    <ul class="dropdown-menu">
+      <li><button type="button" class="dropdown-item" data-use-in="blur"><svg class="icon" aria-hidden="true"><use href="#icon-blur"/></svg> Blur Background</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg> Erase</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg> Colorize</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg> Describe Pictures</button></li>
+    </ul>
+  </div>
+</template>
+
 <template id="tpl-video-card">
   <li class="image-card" data-video-id="">
     <button type="button" class="image-card-open" data-action="open" aria-label="Show this video"><img data-field="thumbnail" alt="" loading="lazy"></button>
@@ -5576,6 +5839,7 @@ end.</code></pre>
           <p class="mt-3 mb-0" id="dataset-check-stopped" hidden>Check stopped. No result was kept.</p>
           <div class="mt-3" id="dataset-check-result" hidden>
             <h4 class="h6" id="dataset-check-result-heading" tabindex="-1">Result</h4>
+            <p class="text-warning-emphasis mb-2" id="dataset-check-outdated" hidden>The pictures changed after this check. Check again for new figures.</p>
             <p class="fw-semibold mb-2" id="dataset-check-summary"></p>
             <div class="classifiers-table-box" tabindex="0" role="region" aria-label="Accuracy per class">
               <table class="table table-sm classifiers-table" aria-label="Accuracy per class, lowest first">
@@ -5604,6 +5868,7 @@ end.</code></pre>
                   <label class="small" for="dataset-check-wrong-filter">Show</label>
                   <select class="form-select form-select-sm dataset-check-model" id="dataset-check-wrong-filter"></select>
                 </div>
+                <p class="disabled-reason text-start mb-2" id="dataset-check-change-reason" tabindex="-1"></p>
                 <ul class="dataset-pictures-grid" id="dataset-check-wrong-tiles" aria-labelledby="dataset-check-wrong-heading"></ul>
                 <ul class="small mb-0" id="dataset-check-wrong-files" aria-labelledby="dataset-check-wrong-heading"></ul>
                 <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
@@ -5624,6 +5889,7 @@ end.</code></pre>
             </div>
           </div>
           <p class="small text-body-secondary mb-2" id="dataset-pictures-classify-reason">Press a picture to classify it.</p>
+          <p class="disabled-reason text-start mb-2" id="dataset-pictures-change-reason" tabindex="-1"></p>
           <ul class="dataset-pictures-grid" id="dataset-pictures-grid" aria-labelledby="dataset-pictures-class"></ul>
           <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
             <p class="small text-body-secondary mb-0" id="dataset-pictures-count" role="status" tabindex="-1"></p>
@@ -5634,6 +5900,33 @@ end.</code></pre>
     </div>
   </div>
 </div>
+
+<template id="tpl-dataset-picture-change">
+  <li class="dataset-picture-change">
+    <div role="group" aria-labelledby="dataset-picture-change-title">
+      <p class="fw-semibold mb-2" id="dataset-picture-change-title" data-field="title"></p>
+      <div data-field="choice">
+        <label class="form-label mb-1" for="dataset-picture-change-class">Move to class</label>
+        <div class="d-flex flex-wrap gap-2">
+          <select class="form-select form-select-sm dataset-check-model" id="dataset-picture-change-class" data-field="class"></select>
+          <button class="btn btn-sm btn-primary" type="button" data-field="move">Move</button>
+          <button class="btn btn-sm btn-outline-danger" type="button" data-field="ask">Remove picture…</button>
+          <button class="btn btn-sm btn-outline-secondary" type="button" data-field="close">Close</button>
+        </div>
+        <p class="text-body-secondary mt-2 mb-0" data-field="held-out-note">Correct the training pictures too. If you correct only held-out pictures, later scores look better than they are.</p>
+      </div>
+      <div role="group" aria-labelledby="dataset-picture-change-question" data-field="question" hidden>
+        <p class="mb-2" id="dataset-picture-change-question">Remove this picture for good?</p>
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-sm btn-danger" type="button" data-field="remove">Remove picture</button>
+          <button class="btn btn-sm btn-outline-secondary" type="button" data-field="keep">Keep it</button>
+        </div>
+      </div>
+      <p class="text-body-secondary mb-0" role="status" data-field="status"></p>
+      <div class="alert alert-danger mt-2 mb-0" role="alert" data-field="error" hidden></div>
+    </div>
+  </li>
+</template>
 
 <template id="tpl-dataset-entry">
   <li class="checkpoint-row" tabindex="-1">
@@ -5800,6 +6093,35 @@ end.</code></pre>
   <label class="btn btn-outline-secondary" for=""><span class="size-shape" aria-hidden="true"></span><span data-field="name"></span><small data-field="pixels"></small></label>
 </template>
 
+<template id="tpl-sort-category">
+  <li class="text-job-entry">
+    <div class="text-job-entry-fields">
+      <input type="text" class="form-control" data-part="name" placeholder="Name" autocomplete="off">
+      <input type="text" class="form-control form-control-sm" data-part="description" placeholder="Description (optional)" autocomplete="off">
+    </div>
+    <button type="button" class="icon-button" data-action="remove"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  </li>
+</template>
+
+<template id="tpl-table-column">
+  <li class="text-job-entry">
+    <div class="text-job-entry-fields">
+      <div class="text-table-column-head">
+        <input type="text" class="form-control" data-part="name" placeholder="Name, such as Price" autocomplete="off">
+        <select class="form-select" data-part="type">
+          <option value="text">Text</option>
+          <option value="number">Number</option>
+          <option value="yes_no">Yes or no</option>
+          <option value="choice">Choice</option>
+        </select>
+      </div>
+      <p class="form-text m-0" data-part="number-hint" hidden>For amounts and counts. Use Text for ids and phone numbers.</p>
+      <textarea class="form-control form-control-sm" data-part="choices" rows="3" placeholder="Choices, one per line" hidden></textarea>
+    </div>
+    <button type="button" class="icon-button" data-action="remove"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  </li>
+</template>
+
 <template id="tpl-job-row">
   <li class="job-row" data-job-id="" data-kind="" data-state="queued">
     <div class="job-row-head">
@@ -5846,6 +6168,9 @@ end.</code></pre>
 <script src="js/transcript-texts.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/csv-file.js"></script>
+<script src="js/kept-table.js"></script>
+<script src="js/text-list.js"></script>
+<script src="js/text-job.js"></script>
 <script src="js/agent.js"></script>
 <script src="js/file-several.js"></script>
 <script src="js/picture-several.js"></script>
@@ -5870,6 +6195,8 @@ end.</code></pre>
 <script src="js/transcript-join.js"></script>
 <script src="js/transcript-edit.js"></script>
 <script src="js/translate.js"></script>
+<script src="js/sort-texts.js"></script>
+<script src="js/text-table.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-check.js"></script>
@@ -5882,6 +6209,7 @@ end.</code></pre>
 <script src="js/classify-batch.js"></script>
 <script src="js/classify-explanation.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-picture-change.js"></script>
 <script src="js/dataset-check.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>

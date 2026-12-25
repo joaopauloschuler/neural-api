@@ -67,7 +67,7 @@ function PlanReplacement(const Content: string;
 function TagReplaceRequest(const OldText, NewText: string): TNCReplaceRequest;
 // Writes a new file beside Target, gives it the owner and permissions of Target and
 // renames it to Target. Where that cannot be, or Target has other hard links, Target
-// itself is written. It keeps its content when a step fails.
+// itself is written. It keeps its content when a step fails, or the exception says so.
 procedure ReplaceFile(const Target, Content: string);
 // The changed lines with one character before each: '-' removed, '+' added, ' ' for
 // up to two lines before and behind them. A line with '\' is a note.
@@ -509,33 +509,13 @@ begin
 end;
 
 {$IFDEF UNIX}
-// Writes Content into the file itself, so that its links and owner stay. When that
-// fails, such as on a full disk, the file gets its old content back.
 procedure RewriteFile(const Target, Content: string);
-var
-  OldContent: string;
-  Stream: TFileStream;
-
-  procedure WriteWhole(const S: string);
-  begin
-    Stream.Position := 0;
-    if S <> '' then Stream.WriteBuffer(S[1], Length(S));
-    Stream.Size := Length(S);
-  end;
-
 begin
-  OldContent := ReadTextFile(Target);
-  Stream := TFileStream.Create(Target, fmOpenWrite or fmShareDenyNone);
   try
-    try
-      WriteWhole(Content);
-    except
-      // This writes only where the file had its bytes, which needs no space.
-      WriteWhole(OldContent);
-      raise;
-    end;
-  finally
-    Stream.Free;
+    WriteInPlace(Target, Content, {IsAppend=}false);
+  except
+    on E: EInOutError do
+      raise EEditError.CreateFmt('cannot write %s: %s', [Target, E.Message]);
   end;
 end;
 {$ENDIF}

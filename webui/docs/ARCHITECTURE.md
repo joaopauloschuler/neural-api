@@ -36,10 +36,10 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
 
 ## The model list while the server runs
 
@@ -1007,6 +1007,33 @@ which writes only the sidecar; `ReplaceItemFiles` would drop the picture. The se
 compares the texts of `tests/fixtures/tiny_blip.bin` with the library's own calls on new
 nets.
 
+**Sort Texts (`server/uwebuisorttexts.pas`)**: the [routes](API.md#sort-texts) submit a
+`TWebUISortTextsJob`, a `TWebUIChatEngineJob`, so it shares the loaded chat model with Chat.
+The categories are one `dqkChoice` question of `TAnyJevL0Scorer` (`neural/neuralanyjev.pas`).
+The scorer renders its prompt in the model's chat format; only a model without a chat template
+(`TChatEngine.ChatTemplate`, from the `.gguf` or `tokenizer_config.json`) gets a plain prompt. `PromptIds`
+encodes the texts and categories as ordinary text, so none of them can hold a control token.
+That scorer reads three content-free probes again for each text; the job creates it with
+`ajpNone`, reads the probes once (`ReadPrior`) and applies the prior itself, which gives the
+same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
+categories. The rows live in the job under their own lock, because HTTP threads read them while
+it runs and a job snapshot would copy them at every poll. The selftest compares the rows with
+`TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
+list of texts for this job and the next one.
+
+**Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
+[routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a
+`TWebUIChatEngineJob`. `TableRowSchema` makes the JSON Schema of a row from the column types
+of Chat's answer fields (`AnswerFieldTypeSchema`), each with `null` as another choice. The job
+compiles it into one grammar processor for all texts, because the processor decodes the whole
+vocabulary, and lends it to the engine as `TChatEngine.Grammar` until it ends. Each row is a
+greedy `ChatReply` with `PlainTextContent`, so a text cannot hold a control token. The
+instructions are the system turn, or the start of the user turn for a chat format without one
+(`InstructedChatMessages`, `neural/neuralchat.pas`). `MaxRowTokens` bounds a row, because a
+JSON Schema text has no length limit here. An error of one row is its `problem`; only Stop, a
+failed OpenCL call and too little memory end the job. As in Sort Texts, the rows live in the job
+under their own lock.
+
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
 routes and rules are in [`API.md`](API.md#datasets)). `TWebUIDatasetStore`
@@ -1016,10 +1043,15 @@ owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
 each other category held out by `ShuffledPositions` of the seed, folders
 renumbered, then `CheckStoredPictures` checks every folder
 against the kept categories). The store records the resolution across both
-splits. `Reserve` and `Unreserve` protect ready datasets from deletion while
+splits. `Reserve` and `Unreserve` protect ready datasets from deletion and changes while
 a training, transform or check job needs them. `ListPictures` verifies both splits
 in category order, including for registered server folders, which it checks
-with `ListExternalPictures`. `TWebUIDatasetsFeature` serves the routes; its picture
+with `ListExternalPictures`. `ChangePicture` moves one picture of a ready
+dataset to another category or removes it: `IsChanging` keeps `Reserve`,
+`Delete` and other changes out while `ApplyPictureChange` works outside the
+lock, and `SettlePendingChange` finishes or drops a change that a stopped
+server left (the steps are in [`API.md`](API.md#image-classification-datasets)).
+`TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
 of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
 `max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of

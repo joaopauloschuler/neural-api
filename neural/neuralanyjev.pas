@@ -100,6 +100,9 @@ type
     FPlainPrompt: boolean;
     FAppendClosedThinking: boolean;
     FLastDiagnostics: TAnyJevDiagnostics;
+    // The system prompt and UserMessage; one user turn for a chat format that
+    // refuses a system turn (gemma, mistral).
+    function PromptMessages(const UserMessage: string): TChatMessages;
   public
     // AEngine is loaded and not owned. AMaxRotations caps the choice shifts (0 = K).
     constructor Create(AEngine: TChatEngine; const AModelName: string;
@@ -110,6 +113,9 @@ type
     // The full prompt text for one user message: the chat template with the
     // generation prompt and thinking off, or AnyJevPlainPrompt without a template.
     function RenderPrompt(const UserMessage: string): string;
+    // The ids of RenderPrompt's text that the model reads; a control token
+    // spelled in UserMessage is ordinary text.
+    function PromptIds(const UserMessage: string): TNeuralIntegerArray;
     // False: every prompt is fed from an empty session (same probabilities).
     property SharePrefix: boolean read FSharePrefix write FSharePrefix;
     property LastDiagnostics: TAnyJevDiagnostics read FLastDiagnostics;
@@ -485,8 +491,6 @@ type
 
 constructor TAnyJevL0Scorer.Create(AEngine: TChatEngine; const AModelName: string;
   ALevel: TAnyJevLevel; APrior: TAnyJevPrior; AMaxRotations: integer);
-var
-  ConfigFile, TemplateText: string;
 begin
   inherited Create(AModelName);
   FEngine := AEngine;
@@ -494,31 +498,51 @@ begin
   FPrior := APrior;
   FMaxRotations := AMaxRotations;
   FSharePrefix := true;
-  TemplateText := '';
-  ConfigFile := IncludeTrailingPathDelimiter(AEngine.Opt.ModelDir) + 'tokenizer_config.json';
-  if FileExists(ConfigFile) then TemplateText := LoadChatTemplateString(ConfigFile);
   // AnyJev renders without a template only when the tokenizer has none; the
   // engine would fall back to ChatML there.
   FPlainPrompt := AEngine.RawMode or
-    ((AEngine.Opt.FormatName = '') and (Trim(TemplateText) = ''));
+    ((AEngine.Opt.FormatName = '') and (Trim(AEngine.ChatTemplate) = ''));
   // The Qwen3 template closes the thinking block itself under
   // enable_thinking=false; the plain ChatML renderers have no such switch.
   FAppendClosedThinking := (AEngine.ChatFormat in [cfChatML, cfQwen]) and
-    (Pos('enable_thinking', TemplateText) > 0) and
-    (Pos('<think>\n\n</think>\n\n', TemplateText) > 0);
+    (Pos('enable_thinking', AEngine.ChatTemplate) > 0) and
+    (Pos('<think>\n\n</think>\n\n', AEngine.ChatTemplate) > 0);
+end;
+
+function TAnyJevL0Scorer.PromptMessages(const UserMessage: string): TChatMessages;
+begin
+  Result := InstructedChatMessages(FEngine.ChatFormat, csAnyJevSystemPrompt,
+    UserMessage);
 end;
 
 function TAnyJevL0Scorer.RenderPrompt(const UserMessage: string): string;
-var
-  Msgs: array[0..1] of TChatMessage;
 begin
   if FPlainPrompt then
     Exit(AnyJevPlainPrompt(csAnyJevSystemPrompt, UserMessage));
-  Msgs[0] := ChatMessage('system', csAnyJevSystemPrompt);
-  Msgs[1] := ChatMessage('user', UserMessage);
-  Result := ApplyChatTemplate(FEngine.ChatFormat, Msgs,
+  Result := ApplyChatTemplate(FEngine.ChatFormat, PromptMessages(UserMessage),
     ChatTemplateOptions({AddGenerationPrompt=}true, {ContinueFinalMessage=}false, reOff));
   if FAppendClosedThinking then Result := Result + csQwenThinkClosed;
+end;
+
+function TAnyJevL0Scorer.PromptIds(const UserMessage: string): TNeuralIntegerArray;
+var
+  Prompt: string;
+  WholePrompt: TNeuralTextSpanArray;
+begin
+  if FPlainPrompt then
+  begin
+    Prompt := AnyJevPlainPrompt(csAnyJevSystemPrompt, UserMessage);
+    WholePrompt := nil;
+    SetLength(WholePrompt, 1);
+    WholePrompt[0].Start := 1;
+    WholePrompt[0].Len := Length(Prompt);
+    Exit(FEngine.Tokenizer.EncodeWithPlainSpans(Prompt, WholePrompt, []));
+  end;
+  Result := EncodeChat(FEngine.Tokenizer, FEngine.ChatFormat,
+    PromptMessages(UserMessage), ChatTemplateOptions({AddGenerationPrompt=}true,
+    {ContinueFinalMessage=}false, reOff, {PlainTextContent=}true));
+  if FAppendClosedThinking then
+    Result := Concat(Result, FEngine.Tokenizer.Encode(csQwenThinkClosed));
 end;
 
 procedure TAnyJevL0Scorer.Score(const Request: TDecisionRequest;
@@ -548,9 +572,9 @@ var
     Prompt.QuestionPos := AQuestionPos;
     Prompt.RotationPos := ARotationPos;
     Prompt.ProbePos := AProbePos;
-    Prompt.Ids := FEngine.Tokenizer.Encode(RenderPrompt(BuildAnyJevUserMessage(
+    Prompt.Ids := PromptIds(BuildAnyJevUserMessage(
       RewriteSpecialTokenStrings(AStateText), QuestionText, Question.Kind,
-      Options, Diagnostics.Rotations[ARotationPos], Diagnostics.Labels)));
+      Options, Diagnostics.Rotations[ARotationPos], Diagnostics.Labels));
     Prompt.PositionLabelIds := AnyJevPositionLabelIds(Question.Kind,
       Diagnostics.LabelIds, Diagnostics.Rotations[ARotationPos]);
     if Length(Prompt.Ids) > FEngine.SeqLen then

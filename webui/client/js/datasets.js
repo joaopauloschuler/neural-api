@@ -171,11 +171,11 @@
       text: 'Delete the partial files of ' + classifiers.quoted(entry.name) + '? The next download starts from the beginning.'
     }).then(function (accepted) {
       if (accepted && button.isConnected && !button.hidden && !button.disabled && !screen.hidden) {
-        perform(button, webui.api.del(path).then(function () {
+        perform(button, webui.api.del(path + '/partial').then(function () {
           webui.announce('Partial files of ' + classifiers.quoted(entry.name) + ' deleted.');
         })).then(function () {
           if (button.hidden && !screen.hidden) {
-            download.focus();
+            (download.getClientRects().length ? download : byId('datasets-heading')).focus();
           }
         });
       }
@@ -770,6 +770,14 @@
   search.addEventListener('change', filter);
   document.addEventListener('webui:route', open);
   document.addEventListener('webui:server-restart', open);
+  // View pictures moved or removed a picture.
+  document.addEventListener('webui:dataset-changed', function () {
+    if (!screen.hidden) {
+      refresh();
+    } else if (classifiers.isDatasetListShown()) {
+      classifiers.refreshList();
+    }
+  });
   webui.connection.subscribe(function (lost) {
     if (!lost && !screen.hidden) {
       refresh();

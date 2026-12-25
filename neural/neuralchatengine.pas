@@ -507,6 +507,8 @@ type
     Tokenizer: TNeuralHFTokenizer;
     Grammar: TChatGrammarProcessor;   // --grammar; nil without it
     ChatFormat: TNeuralChatFormat;
+    ChatTemplate: string;        // the checkpoint's own chat template, also
+                                 // under --format; '' when it has none
     RawMode: boolean;            // FormatName 'raw': no chat template at all
     GenCfg: TGenConfigDefaults;  // generation_config.json or GGUF metadata
     ReuseOK: boolean;            // KV-cache reuse sound for this architecture?
@@ -3471,6 +3473,22 @@ begin
   Notice(Format('Tokenizer loaded in %.1fs.',
     [(GetTickCount64() - LoadStart) / 1000]));
 
+  ChatTemplate := '';
+  if IsGGUF then ChatTemplate := GGUFSettings.ChatTemplate
+  else
+  begin
+    TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
+      'tokenizer_config.json';
+    if FileExists(TokenizerConfigFile) then
+    try
+      ChatTemplate := LoadChatTemplateString(TokenizerConfigFile);
+    except
+      // --format names the format, so it loads past a damaged file.
+      on E: Exception do
+        if Opt.FormatName = '' then raise;
+    end;
+  end;
+
   // 'raw' is a frontend-level mode, not a chat template, so it is
   // intercepted here and never reaches ChatFormatFromName (which returns
   // cfUnknown for it). ChatFormat stays cfUnknown in raw mode - that also
@@ -3499,15 +3517,7 @@ begin
   end
   else
   begin
-    if IsGGUF then
-      ChatFormat := DetectChatFormat(GGUFSettings.ChatTemplate)
-    else
-    begin
-      TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-        'tokenizer_config.json';
-      if FileExists(TokenizerConfigFile) then
-        ChatFormat := DetectChatFormatFromConfigFile(TokenizerConfigFile);
-    end;
+    ChatFormat := DetectChatFormat(ChatTemplate);
     if ChatFormat = cfUnknown then
     begin
       Notice('[no chat template detected - defaulting to ChatML; override' +

@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -40,6 +40,8 @@ folder.
 - [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
 - [Translate](#translate)
+- [Sort Texts](#sort-texts)
+- [Make a Table from Texts](#make-a-table-from-texts)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
@@ -375,7 +377,7 @@ uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
 | Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. "Changes", "Whole file" and "Show N unchanged lines" send nothing. A waiting card taller than the screen is scrolled to its first line |
 | Undo | `bindUndo` keeps the card of each saved file in `savedCards` under its approval id. "Undo this save" shows while `undo_ids` of the snapshot holds the id and is disabled during a turn. The `undone` event writes the outcome on the card, so a reload shows it too; a refusal or an `undo_problem` also shows on the card, not in `#coder-error` |
 | Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
-| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
+| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): Chat, the Coder, Sort Texts and Make a Table from Texts use the same model. During a turn it shows the model at work and is disabled |
 | Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
 
 ## Speed and memory
@@ -1190,7 +1192,7 @@ prefix; `enlarge.js`, `cutout.js`, `colorize.js`, `blur.js`, `detect.js`, `erase
 | Optional: `takesSeveral`, `isFileTarget` | True gives a screen without a picture action of its own (Describe Pictures) the list of several pictures, and `webui.fileTargets[prefix]` for a file from Home; the other screens but Classify have both |
 | Optional: `saveFile(output)` | Passed to the task screen |
 | Optional: `focusAfterChoice()` | The control that takes the focus after a choice, or null for the submit button (Erase: "Mark what to erase") |
-| Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows (Erase opens the marking dialog) |
+| Optional: `onOutputChosen()` | With it a result sent to the screen always goes to the drop area and starts no job; called then, once the screen shows and the picture is announced (Erase opens the marking dialog) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out, Colorize, Blur Background, Find Objects, Erase); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again", Erase's "Erase more"; the others have none) |
 | Optional: `renderAnswer(output)` | Fills the screen's own part of the result after the picture is shown (Classify, Find Objects, Describe Pictures; Blur Background closes "Change blur") |
@@ -1279,6 +1281,12 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 (`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
 `#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server.
+After it `wireResultActions` adds "Use in…" (`#<prefix>-use-in`, a copy of `tpl-use-in`) without the item of
+the screen itself. An item (`data-use-in`: the prefix of its screen) calls
+`webui.fileTargets[prefix].holdOutput(sourceKind, output, name)`, which every screen of `createPictureScreen` but
+Classify has: it refuses as `takeOutput` does while the screen sends or works through several, otherwise it puts the
+result in the drop area, announces the next step and starts no job. An open list of several pictures stays
+(`refuseOutput`). `takeOutput` calls it on a screen with `onOutputChosen`.
 `.createJpegSave(prefix, fileName, background)` wires "Save as JPEG" (`#<prefix>-save-jpeg`,
 `#<prefix>-jpeg-error`) for the picture screens and Image, which call its `show(output)` for each result shown.
 A press makes the file in the browser with `imageChoice.jpegOverBackground` from the output and the background of
@@ -1559,9 +1567,11 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify uses it too): `save(lines, fileName)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts and Make a Table from Texts use it too): `save(lines, fileName)` saves UTF-8 with a
 byte order mark and CRLF; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
-(`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted.
+(`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
+arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
+line has most often outside quotes; without one there, each line is one field.
 
 ## Transcribe
 
@@ -1692,6 +1702,65 @@ selects one on disk. While none is on disk and the screen shows, it pins one wit
 offers it. The catalogue does not tell a model's languages, so `modelsWithLanguage` reads the details of
 all translation models, only for a transcript. The user can then choose another model; the submit reason says when it does not fit.
 
+## Sort Texts
+
+`client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") has the categories, the rows and the CSV file; the
+rest is `webui.textJob` below. It is not a shared task screen, because the job stores no output. Routes:
+[`API.md`](API.md#sort-texts).
+
+- `categoriesProblem` gives the submit reason, with the lengths counted as the server counts them.
+- `percentOf` rounds down, so a row that counts as unsure (`UNSURE_BELOW`) never reads 50%.
+
+### Text list
+
+`client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
+`#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
+out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `problem(limits)`
+is the submit reason about the texts. The owner calls `update()` once at the start.
+
+### Text job
+
+`client/js/text-job.js`: `webui.textJob.create(prefix, options)` is the rest of a screen that sends such a list to a chat model
+(`store.selected('chat')`) and shows a table.
+
+- **Limits** come from `GET <path>` when the screen first shows; `onLimits(limits)` gets them.
+- **Submit** posts the model, the texts and `settings()`; its reason is the model's, the texts', then `settingsProblem(limits)`.
+- **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
+- **Tables**: `keptTable` holds them; `draw(reply)` draws one and returns its detail line. The screen calls
+  `keptTable.markSaved()` after a save.
+- `words` has the sentences that differ. `onRender(job, isRunning)` and `onRestart()` are optional.
+- `start()`: the screen calls it once, when its own fields are there.
+
+`webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
+least and the most.
+
+### Kept tables
+
+`client/js/kept-table.js`: `webui.keptTable.create({jobKind, path, isShown, draw, onChange})` keeps the finished tables of one
+kind of job whose rows only the job list of the server holds. The job snapshot needs `result.row_count`, and
+`GET <path>/<job id>` answers the table.
+
+- `readNewest()` reads the table of the newest ended job with rows, once, while `isShown()` is true, and shows it. The tables
+  from before stay on the page.
+- `step()` shows the table before the shown one, and after the oldest the newest; `nextStep()` tells the button which
+  (`'before'`, `'newest'` or `''`). A table this page does not hold, such as after a reload, is read from the server then.
+- `add(reply)` keeps and shows a table the page read itself and the server no longer has.
+- `onRestart()`: the screen calls it on `webui:server-restart`. Each `jobId` becomes 0, because the restarted program gives the
+  job ids again; the tables stay on the page.
+- `webui.askBeforeUnload` asks while a table without `markSaved()` is no longer in `webui.jobs`, so only on this page.
+
+## Make a Table from Texts
+
+`client/js/text-table.js` ([`DESIGN.md`](../DESIGN.md) "Make a Table from Texts",
+[`API.md`](API.md#make-a-table-from-texts)) has the columns, the rows and the CSV file on `webui.textJob`.
+
+- **Rows while the job runs**: `live` holds them. Each update of the jobs whose `row_count` is above the rows held reads
+  `?from=<rows held>`, one request at a time and only while the screen shows; an answer for an older `live` is dropped.
+- **At the end** `keptTable` reads the whole table, which takes the place of the live rows at the same scroll position. Until
+  then the live rows stay.
+- **Restart in the middle of a run**: `keepLiveRows` gives the live rows to `keptTable.add`, so they can still be saved.
+- `numberText` writes a number without an exponent.
+
 ## Subtitles into a video
 
 `client/js/subtitle-video.js` ([`DESIGN.md`](../DESIGN.md) "Add subtitles to a video") is the screen
@@ -1754,7 +1823,9 @@ adjusts filters that hide the row and focuses it after the dialog closes.
 A missing row sends focus to the heading. A failed list request offers **Try again**.
 A Text or Chat catalogue row with `partial_bytes` and no job shows **Continue
 download** with the bytes already on the server, and **Delete partial files**,
-which asks first and leaves the row under Available.
+which asks first and leaves the row under Available. When another client has
+finished or restarted the download meanwhile, the server deletes nothing; the
+page shows the reason and the row's current state.
 
 Add a dataset opens a dialog for a server path, a client folder or a
 public Hugging Face repository. Server folders stay in place. The client
@@ -1794,25 +1865,42 @@ For a successful download, `webui.jobScreenHash` adds the saved row id
 `client/js/dataset-pictures.js` reads the class counts from
 `GET /api/datasets/<id>`, drops replies for a dataset shown earlier and
 closes on a route change. Focus returns to `opener`, or to the screen heading
-when the row is gone. For a stored dataset it builds each [picture
-address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
-index and the counts in that reply. When pictures fail to load, one
-`GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
-picture. Errors of pictures no longer on the page are dropped.
+when the row is gone. For a stored dataset `showMore` reads the next 12 names of
+the chosen class and part from the [list
+route](API.md#get-apidatasetsidpicturesclasspartfromncountn) and addresses each
+picture by its file name. Another `revision` in that reply than the one of the
+tiles means that another tab changed pictures: the page then reads the dataset
+and the shown pictures again. `updateDataset` takes a newer dataset object and
+keeps the chosen class, the part and the tiles. The page reads the dataset again
+when a training, transform or check job starts or ends, and every 3 seconds
+while it is `in_use`.
 A press on a picture calls `webui.classifyView.takePicture`. “Check with
 held-out pictures” calls `.takeSample` with the pictures `heldOutSample` picks.
 `renderClassifyReason` runs at each `webui.checkpoints` change and disables
 these buttons while `onDisk('classify')` is empty.
 
+**Move or remove a picture.** `client/js/dataset-picture-change.js` gives
+`webui.datasetPictureChange`. `dataset-pictures.js` and `dataset-check.js` each
+make a group (`createGroup`) and add their tiles to it (`addTile`). The server
+never uses a file name twice, so `pictureAt(class, part, file)` returns one
+object for a picture under its old and new names: after a change every tile of
+that picture is drawn again, and “Undo” works in each. The object lasts until
+the dialog shows another dataset. `retryOnce` repeats a request once after 409
+`dataset_busy` or `dataset_changed`, which a request during another change can
+get. When an image fails to load, a second request tells by its `error.code` a
+moved or removed picture and a deleted dataset from an unreadable picture. Each
+change fires `webui:dataset-changed` on `document`, and `datasets.js` reads the
+lists again.
+
 **Full held-out check.** `client/js/dataset-check.js` gives
-`webui.datasetCheck` `{show(dataset, onPictureError), hide()}`; `dataset-pictures.js` calls
-them when the classes are shown and cleared. Its `render` reads everything from
+`webui.datasetCheck` `{show(dataset), update(dataset), hide()}`; `dataset-pictures.js` calls
+them when the classes are shown, changed and cleared. The result is marked as
+outdated when `dataset_revision` of the job is not the `revision` of the dataset. Its `render` reads everything from
 `webui.jobs`: the newest `classifier_check` job with this `result.dataset_id`,
 also one started in another tab. It has no poll of its own, so nothing late can
 arrive for another dataset. The counts are read only when the job is `done`.
 The result is built once per job, so a poll leaves the filter and the wrong
-pictures as they are. A failed picture goes to `onPictureError` of
-`dataset-pictures.js`.
+pictures as they are.
 While the dialog shows a running check, `webui.jobs.follow` leaves the
 announcement of its end to the dialog; `hide` gives it back to Activity.
 `starting_points` of `GET /api/classifier-training?dataset=<id>` suggests the

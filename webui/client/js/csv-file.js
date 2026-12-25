@@ -1,6 +1,6 @@
 /*
- * csv-file.js -- CSV files made in the page (webui.csvFile), shared by Describe Pictures (describe.js)
- * and Classify's several pictures (classify-batch.js).
+ * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
+ * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js) and Make a Table from Texts (text-table.js).
  */
 (function () {
   'use strict';
@@ -24,5 +24,78 @@
     webui.announce('CSV file saved.');
   }
 
-  webui.csvFile = { quotedText: quotedText, save: save };
+  // The separator the first line has most often outside quotes; '' when it has none, so that the commas of a
+  // file with one column stay in its texts.
+  function separatorOf(text) {
+    var counts = { ',': 0, ';': 0, '\t': 0 };
+    var isQuoted = false;
+    for (var charPos = 0; charPos < text.length; charPos++) {
+      var char = text[charPos];
+      if (char === '"' && isQuoted && text[charPos + 1] === '"') {
+        charPos++;
+      } else if (char === '"' && (isQuoted || charPos === 0 || text[charPos - 1] in counts)) {
+        isQuoted = !isQuoted;
+      } else if (!isQuoted && (char === '\r' || char === '\n')) {
+        break;
+      } else if (!isQuoted && char in counts) {
+        counts[char]++;
+      }
+    }
+    return Object.keys(counts).reduce(function (best, char) {
+      return counts[char] > (counts[best] || 0) ? char : best;
+    }, '');
+  }
+
+  // The rows of a CSV text, each an array of its fields; rows without a character are left out.
+  // null when a quoted field has no closing quote.
+  function parse(text) {
+    text = text.replace(/^\uFEFF/, '').replace(/^[\r\n]+/, '');
+    var separator = separatorOf(text);
+    var rows = [];
+    var row = [];
+    var field = '';
+    var isQuoted = false;
+
+    function endRow() {
+      row.push(field);
+      if (row.length > 1 || field) {
+        rows.push(row);
+      }
+      row = [];
+      field = '';
+    }
+
+    for (var charPos = 0; charPos < text.length; charPos++) {
+      var char = text[charPos];
+      if (isQuoted) {
+        if (char !== '"') {
+          field += char;
+        } else if (text[charPos + 1] === '"') {
+          field += '"';
+          charPos++;
+        } else {
+          isQuoted = false;
+        }
+      } else if (char === '"' && !field) {
+        isQuoted = true;
+      } else if (char === separator) {
+        row.push(field);
+        field = '';
+      } else if (char === '\r' || char === '\n') {
+        endRow();
+        if (char === '\r' && text[charPos + 1] === '\n') {
+          charPos++;
+        }
+      } else {
+        field += char;
+      }
+    }
+    if (isQuoted) {
+      return null;
+    }
+    endRow();
+    return rows;
+  }
+
+  webui.csvFile = { quotedText: quotedText, save: save, parse: parse };
 })();

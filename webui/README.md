@@ -85,6 +85,14 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
   (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video. It can be wrong, so check
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
+- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV or text file) into one
+  of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
+  clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
+  guesses, so check them. The table is lost when the program restarts.
+- **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
+  text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
+  while it works; save the table as a CSV file. The answers are guesses, so check them. The table is lost when the
+  program restarts.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
@@ -132,6 +140,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   file without see-through parts, for example for email.
 - **Ask in Chat** and **Classify** on a result of these picture screens put it in a new
   chat, or in Classify with a classifier you trained; nothing runs until you press Send or Classify there.
+- **Use in…** on such a result opens it in Blur Background, Erase, Find Objects, Colorize or Describe Pictures, where you start the work.
 - **Describe Pictures**: writes one short English sentence about a picture with BLIP (a 991 MB download), for
   example for an alt text. It can be wrong: you can correct the sentence, and restore the original. Copy it,
   put it in Image with **Use in Image**, or save the sentences of all pictures with **Save all as CSV**. On the
@@ -284,6 +293,8 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    **Check with held-out pictures**. Choose the model, then **Classify**.
    **Check all … held-out pictures** in the same dialog counts the correct
    answers per class over every held-out picture and shows the wrong ones.
+   **Move or remove…** under a picture there corrects a wrong class or removes
+   the picture.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

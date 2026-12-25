@@ -90,6 +90,9 @@ function TargetHasChanged(const Before, Now: TNCTargetInfo;
 // Raises an exception with the reason when it fails; a full disk keeps the old file.
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;
+// Writes into the file itself, so that its links and owner stay; returns its size. When
+// that fails it puts the old bytes back, or the EInOutError says that it could not.
+function WriteInPlace(const Target, Content: string; IsAppend: boolean): Int64;
 // Replaces the file at Target, a path of ResolveWriteTarget, by a new one. False
 // when Target has to be written in place; raises an exception when writing fails.
 function ReplaceByRename(const Target, Content: string;
@@ -568,13 +571,15 @@ begin
   end;
 end;
 
-// Opens a regular file for writing and keeps its bytes; does not wait for a pipe.
+// Opens a regular file and keeps its bytes; does not wait for a pipe. A file that
+// cannot be read is opened only for writing.
 function OpenInPlace(const Target: string; out IsCreated: boolean): THandle;
 var
   Info: TStat;
 begin
   IsCreated := false;
-  Result := FpOpen(Target, O_WRONLY or O_NONBLOCK);
+  Result := FpOpen(Target, O_RDWR or O_NONBLOCK);
+  if Result = feInvalidHandle then Result := FpOpen(Target, O_WRONLY or O_NONBLOCK);
   if (Result = feInvalidHandle) and (FpGetErrno() = ESysENOENT) then
   begin
     Result := CreateNewFile(Target);
@@ -628,11 +633,14 @@ begin
   end;
 end;
 
-// Opens a regular file for writing and keeps its bytes.
+// Opens a regular file and keeps its bytes. A file that cannot be read is opened
+// only for writing.
 function OpenInPlace(const Target: string; out IsCreated: boolean): THandle;
 begin
   IsCreated := false;
-  Result := FileOpen(Target, fmOpenWrite or fmShareDenyNone);
+  Result := FileOpen(Target, fmOpenReadWrite or fmShareDenyNone);
+  if Result = feInvalidHandle then
+    Result := FileOpen(Target, fmOpenWrite or fmShareDenyNone);
   if (Result = feInvalidHandle) and (GetLastOSError() = ERROR_FILE_NOT_FOUND) then
   begin
     Result := CreateNewFile(Target);
@@ -645,37 +653,104 @@ begin
 end;
 {$ENDIF}
 
+// The first ByteCount bytes of the file; false when they cannot all be read.
+function ReadFirstBytes(Handle: THandle; ByteCount: Int64; out Bytes: string): boolean;
+const
+  csMaxChunkBytes = 1 shl 30; // FileRead counts in 32 bits
+var
+  DoneBytes: Int64;
+  ChunkBytes: longint;
+begin
+  Bytes := '';
+  if FileSeek(Handle, Int64(0), fsFromBeginning) <> 0 then exit(false);
+  SetLength(Bytes, ByteCount);
+  DoneBytes := 0;
+  while DoneBytes < ByteCount do
+  begin
+    ChunkBytes := FileRead(Handle, Bytes[DoneBytes + 1],
+      Min(ByteCount - DoneBytes, csMaxChunkBytes));
+    if ChunkBytes <= 0 then exit(false);
+    Inc(DoneBytes, ChunkBytes);
+  end;
+  Result := true;
+end;
+
 // The bytes beyond the old size go first: a full disk mostly fails there, where
-// the old bytes can be kept.
+// nothing was overwritten yet.
 function WriteInPlace(const Target, Content: string; IsAppend: boolean): Int64;
 var
   Handle: THandle;
   OldSize, ReplacedBytes: Int64;
-  IsCreated, IsExtended: boolean;
+  OldBytes: string;
+  IsCreated, IsWritten, HasOldBytes, IsOverwriting, IsShortened: boolean;
+
+  // Only the overwritten bytes: writing more could fail for the same reason again.
+  function PutOldContentBack(): boolean;
+  var
+    OverwrittenBytes: Int64;
+  begin
+    OverwrittenBytes := 0;
+    if IsOverwriting then OverwrittenBytes := FileSeek(Handle, Int64(0), fsFromCurrent);
+    if IsShortened or (OverwrittenBytes < 0) or
+      ((OverwrittenBytes > 0) and not HasOldBytes) then exit(false);
+    // The added bytes go first: on a full disk that can free the space needed here.
+    Result := (FileSeek(Handle, Int64(0), fsFromEnd) = OldSize) or
+      FileTruncate(Handle, OldSize);
+    try
+      if OverwrittenBytes > 0 then
+      begin
+        if FileSeek(Handle, Int64(0), fsFromBeginning) <> 0 then exit(false);
+        WriteBytes(Handle, OldBytes, 1, Min(OverwrittenBytes, ReplacedBytes));
+      end;
+      FlushToDisk(Handle);
+    except
+      on E: EInOutError do Result := false;
+    end;
+  end;
+
 begin
   Handle := OpenInPlace(Target, IsCreated);
-  IsExtended := false;
+  IsWritten := false;
+  IsOverwriting := false;
+  IsShortened := false;
   try
     OldSize := FileSeek(Handle, Int64(0), fsFromEnd);
     if OldSize < 0 then RaiseSystemError();
     ReplacedBytes := 0;
     if not IsAppend then ReplacedBytes := Min(OldSize, Length(Content));
+    HasOldBytes := ReadFirstBytes(Handle, ReplacedBytes, OldBytes);
+    if FileSeek(Handle, OldSize, fsFromBeginning) <> OldSize then RaiseSystemError();
     try
       WriteBytes(Handle, Content, ReplacedBytes + 1, Length(Content));
       FlushToDisk(Handle);
-      IsExtended := true;
-    finally
-      if not IsExtended then FileTruncate(Handle, OldSize);
+      Result := Length(Content);
+      if IsAppend then Inc(Result, OldSize)
+      else
+      begin
+        if FileSeek(Handle, Int64(0), fsFromBeginning) <> 0 then RaiseSystemError();
+        IsOverwriting := true;
+        WriteBytes(Handle, Content, 1, ReplacedBytes);
+        // The bytes that the file loses next cannot be put back.
+        FlushToDisk(Handle);
+        if Result < OldSize then
+        begin
+          if not FileTruncate(Handle, Result) then RaiseSystemError();
+          IsShortened := true;
+          FlushToDisk(Handle);
+        end;
+      end;
+      IsWritten := true;
+    except
+      on E: EInOutError do
+      begin
+        if not IsCreated and not PutOldContentBack() then E.Message := E.Message +
+          '; the old content could not be put back, so the file may be damaged';
+        raise;
+      end;
     end;
-    if IsAppend then exit(OldSize + Length(Content));
-    Result := Length(Content);
-    if FileSeek(Handle, Int64(0), fsFromBeginning) <> 0 then RaiseSystemError();
-    WriteBytes(Handle, Content, 1, ReplacedBytes);
-    if (Result < OldSize) and not FileTruncate(Handle, Result) then RaiseSystemError();
-    FlushToDisk(Handle);
   finally
     FileClose(Handle);
-    if IsCreated and not IsExtended then SysUtils.DeleteFile(Target);
+    if IsCreated and not IsWritten then SysUtils.DeleteFile(Target);
   end;
 end;
 

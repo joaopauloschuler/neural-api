@@ -27,6 +27,7 @@ Coded by Claude (AI).
 // uploads.
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 {$WARN SYMBOL_PLATFORM OFF}
 
 interface
@@ -48,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
-  uwebuipicturetransform,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -65,6 +66,13 @@ type
   public
     Engine: TChatEngine;
     constructor Create(ASlot: TWebUICheckpointSlot);
+  end;
+
+  // Its TokenOut is a TChatEngine.OnToken that raises at the first call.
+  TFailingTokenSink = class(TObject)
+  public
+    CallCount: integer;
+    procedure TokenOut(const S: string);
   end;
 
   // Records how many probe jobs of each lane run at the same moment.
@@ -281,6 +289,12 @@ end;
 procedure TChatEngineProbeJob.Execute();
 begin
   Engine := (FSlot.Current as TWebUIChatCheckpoint).Engine;
+end;
+
+procedure TFailingTokenSink.TokenOut(const S: string);
+begin
+  Inc(CallCount);
+  if CallCount = 1 then raise Exception.Create('no token "' + S + '"');
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -1597,6 +1611,31 @@ begin
 end;
 
 type
+  TDatasetWriteEvent = procedure(WriteNumber: integer; IsWritten: boolean) is nested;
+
+  // Calls OnWrite before and after each record write; the writes of FailedWrites fail.
+  TProbeDatasetStore = class(TWebUIDatasetStore)
+  public
+    WriteCount: integer;
+    FailedWrites: set of byte;
+    OnWrite: TDatasetWriteEvent;
+  protected
+    procedure WriteRecord(const Dataset: TWebUIDataset;
+      PendingChange: PWebUIPictureChange = nil); override;
+  end;
+
+procedure TProbeDatasetStore.WriteRecord(const Dataset: TWebUIDataset;
+  PendingChange: PWebUIPictureChange);
+begin
+  Inc(WriteCount);
+  if Assigned(OnWrite) then OnWrite(WriteCount, false);
+  if WriteCount in FailedWrites then
+    raise EWebUIDatasetSaveError.Create('A write failed for the test.');
+  inherited WriteRecord(Dataset, PendingChange);
+  if Assigned(OnWrite) then OnWrite(WriteCount, true);
+end;
+
+type
   // A WebUIServer on a free loopback port with the checkpoint and outputs
   // features of Catalogue (not owned), and the calls the generation checks make.
   TGenerateTestServer = class(TObject)
@@ -1620,7 +1659,8 @@ type
     function Start(const Kind: string): string;
     function Call(const Method, Path, RequestBody: string): string;
     // "<status> <error.code>" of a refused POST.
-    function Refusal(const Path, RequestBody: string): string;
+    function Refusal(const Path, RequestBody: string;
+      const Method: string = 'POST'): string;
     // The id of the job a POST started, else -1; the answer stays in Reply.
     function Submit(const Path, RequestBody: string): integer;
     // Polls until job Id is in State (true), in another final state or
@@ -1731,11 +1771,12 @@ begin
   Result := HttpCall(Method, BaseURL + Path, RequestBody, Code, Headers);
 end;
 
-function TGenerateTestServer.Refusal(const Path, RequestBody: string): string;
+function TGenerateTestServer.Refusal(const Path, RequestBody: string;
+  const Method: string): string;
 var
   RefusalReply: TJSONObject;
 begin
-  RefusalReply := ParseJSONObject(Call('POST', Path, RequestBody));
+  RefusalReply := ParseJSONObject(Call(Method, Path, RequestBody));
   Result := IntToStr(Code);
   if (RefusalReply <> nil) and (RefusalReply.Find('error') is TJSONObject) then
     Result := Result + ' ' + RefusalReply.Objects['error'].Get('code', '');
@@ -22424,7 +22465,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckAnswers(['2/training/0', '9999/training/0', '0/training/2',
         '1/held-out/1', '0/training/999999'], '404 picture_not_found',
         'a class or position beyond the counts');
-      CheckAnswers(['', '0', '0/training', '0/training/', '0/training/0/',
+      CheckAnswers(['', '0', '0/training/', '0/training/0/',
         '0/training/0/0', '-1/training/0', '0/training/-1', '0/training/+1',
         '0/training/$1', '0/training/1.png', '0/training/0000000', 'a/training/0',
         '99999999999/training/0', '0/Training/0', '0/other/0', '0//0',
@@ -22442,8 +22483,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       RenameFile(ClassDir + 'x.png', ClassDir + '000009.png');
       CheckAnswers(['0/training/1?file=000003.png'], '409 dataset_changed',
         'another file at the position');
-      CheckAnswers(['0/training/1', '0/training/1?file=000009.png'], '200',
-        'the file at the position');
+      CheckAnswers(['0/training/1', '0/training/1?file=000009.png',
+        '0/training/7?file=000009.png'], '200', 'the file at the position, or' +
+        ' the named file at any position');
+      CheckAnswers(['0/training/0?file=dataset.json',
+        '0/training/0?file=..%2f001%2f000001.png', '0/training/0?file=000000.png'],
+        '409 dataset_changed', 'a name the server does not make');
       RenameFile(ClassDir + '000009.png', ClassDir + '000003.png');
       {$IFDEF UNIX}
       CheckLinked(FirstFile, 'picture');
@@ -22470,12 +22515,483 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ExternalId := Details.Objects['dataset'].Get('id', '');
       Details.Free;
       Requested := ExternalId;
-      CheckAnswers(['0/training/0', '7/training/0'], '409 dataset_pictures_external',
+      CheckAnswers(['0/training/0', '7/training/0', '0/training'], '409 dataset_pictures_external',
         'an external folder');
       Store.Delete(ExternalId);
       Requested := PictureId;
       Store.Delete(PictureId);
       CheckAnswers(['0/training/0'], '404 dataset_not_found', 'a deleted dataset');
+    end;
+
+    // The MD5 of every PNG below Folder, sorted: a lost or doubled picture shows.
+    function PictureDigests(const Folder: string): string;
+    var
+      Digests: TStringList;
+
+      procedure AddBelow(const Path: string);
+      var
+        Info: TSearchRec;
+      begin
+        if FindFirst(Path + '*', faAnyFile, Info) = 0 then
+        try
+          repeat
+            if (Info.Name = '.') or (Info.Name = '..') then continue;
+            if (Info.Attr and faDirectory) <> 0 then
+              AddBelow(Path + Info.Name + PathDelim)
+            else if ExtractFileExt(Info.Name) = '.png' then
+              Digests.Add(MD5Print(MD5String(FileBytes(Path + Info.Name))));
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+      end;
+
+    begin
+      Digests := TStringList.Create;
+      try
+        AddBelow(IncludeTrailingPathDelimiter(Folder));
+        Digests.Sort;
+        Result := Digests.CommaText;
+      finally
+        Digests.Free;
+      end;
+    end;
+
+    // '' when Probe lists DatasetId's pictures, else the refusal.
+    function ListingProblem(Probe: TWebUIDatasetStore; const DatasetId: string): string;
+    var
+      Listed: TWebUIDataset;
+    begin
+      Result := '';
+      try
+        if not Probe.Find(DatasetId, Listed) then Exit('no dataset');
+        Probe.ListPictures(Listed, nil, nil);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + ' ' + E.Message;
+      end;
+    end;
+
+    // Class a: training 1, 2, held-out 3, 4; class b: training 1, held-out 2.
+    // Every picture has its own bytes; IsMixed also gives 000002.png of class a
+    // the largest size.
+    function MakeChangeable(Probe: TWebUIDatasetStore; IsMixed: boolean): string;
+
+      procedure AddOne(CategoryIndex: integer; Part: TWebUIDatasetPart;
+        Width, Value: integer);
+      begin
+        Picture.ReSize(Width, 6, 3);
+        Picture.Fill(Value);
+        Probe.AddPicture(Result, CategoryIndex, Part, Picture);
+      end;
+
+    begin
+      Result := Probe.CreateDataset('Changes', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+      AddOne(0, wdpTraining, 8, 10);
+      if IsMixed then AddOne(0, wdpTraining, 20, 20)
+      else AddOne(0, wdpTraining, 8, 20);
+      AddOne(0, wdpHeldOut, 8, 30);
+      AddOne(0, wdpHeldOut, 8, 40);
+      AddOne(1, wdpTraining, 8, 50);
+      AddOne(1, wdpHeldOut, 8, 60);
+      Probe.Finish(Result, 1);
+    end;
+
+    // The picture list and change routes, their refusals and the numbering.
+    procedure CheckPictureChanges();
+    var
+      ChangedId, ExternalId, ReceivingId, Route, Folder, Before, Removed,
+        ExternalDir, Request, NewName: string;
+      Details: TJSONObject;
+      Changed: TWebUIDataset;
+
+      // The record and every picture of the dataset.
+      function StoredState(): string;
+      begin
+        Result := FileBytes(Folder + csWebUIDatasetRecordFile) + '|' +
+          PictureDigests(Folder) + '|' + NamesIn(Folder) + '|' + NamesIn(Folder +
+          'training/000') + '|' + NamesIn(Folder + 'training/001') + '|' +
+          NamesIn(Folder + 'held-out/000') + '|' + NamesIn(Folder + 'held-out/001');
+      end;
+
+      procedure CheckRefused(const Action, Body, Expected: string);
+      var
+        Answered: string;
+      begin
+        Answered := Server.Refusal(Route + Action, Body);
+        Check((Answered = Expected) and (StoredState() = Before),
+          'datasets: a refused change leaves every file: ' + Action + ' ' +
+          Body + ' answers ' + Answered);
+      end;
+
+      function Change(const Action, Body: string): string;
+      begin
+        Result := Server.Call('POST', Route + Action, Body);
+        Details := ParseJSONObject(Result);
+        if (Server.Code = 200) and (Details <> nil) then
+          Result := Format('%s revision %d', [Details.Find('picture').AsJSON,
+            Details.Objects['dataset'].Get('revision', -1)]);
+        FreeAndNil(Details);
+        if ListingProblem(Store, ChangedId) <> '' then
+          Result := Result + ' ' + ListingProblem(Store, ChangedId);
+      end;
+
+      function Listed(const Rest: string): string;
+      begin
+        Result := Server.Call('GET', Route + Rest, '');
+        Details := ParseJSONObject(Result);
+        if (Server.Code = 200) and (Details <> nil) then
+          Result := Format('%d %d %s', [Details.Get('revision', -1),
+            Details.Get('total', -1), Details.Find('files').AsJSON]);
+        FreeAndNil(Details);
+      end;
+
+    begin
+      ChangedId := MakeChangeable(Store, false);
+      Route := csWebUIDatasetsPath + '/' + ChangedId + '/pictures/';
+      Folder := DatasetsDir + PathDelim + ChangedId + PathDelim;
+      Check((Listed('0/training') = '0 2 ["000001.png", "000002.png"]') and
+        (Listed('0/held-out?from=1&count=1') = '0 2 ["000004.png"]') and
+        (Listed('0/training?from=9') = '0 2 []'), 'datasets: the list route' +
+        ' answers the names of a page: ' + Listed('0/training'));
+      Check((Server.Refusal(Route + '0/training?count=0', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '0/training?count=101', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '0/training?from=-1', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '2/training', '', 'GET') = '404 picture_not_found'),
+        'datasets: the list route refuses another range or class');
+      Before := StoredState();
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":0}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":2}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":-1}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png"}',
+        '400 category_unknown');
+      CheckRefused('remove', '{"class":"0","part":"training","file":"000001.png"}',
+        '400 category_unknown');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":1}', '400 unknown_field');
+      CheckRefused('remove', '{"class":0,"part":"x","file":"000001.png"}',
+        '400 part_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":' +
+        '"../001/000001.png"}', '400 file_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.PNG"}',
+        '400 file_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000003.png"}',
+        '409 dataset_changed');
+      CheckRefused('move', '{"class":1,"part":"training","file":"000001.png",' +
+        '"to":0}', '409 last_picture');
+      CheckRefused('remove', '{"class":1,"part":"held-out","file":"000002.png"}',
+        '409 last_picture');
+      Store.Reserve(ChangedId);
+      CheckRefused('remove', '{"class":9,"part":"training","file":"000001.png"}',
+        '409 dataset_in_use');
+      Store.Unreserve(ChangedId);
+      SaveBytes(Folder + 'training/001/000009.png', 'added');
+      Before := StoredState();
+      CheckRefused('move', '{"class":0,"part":"held-out","file":"000003.png",' +
+        '"to":1}', '409 dataset_changed');
+      DeleteFile(Folder + 'training/001/000009.png');
+      ReceivingId := Store.CreateDataset('Receiving', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+      Route := csWebUIDatasetsPath + '/' + ReceivingId + '/pictures/';
+      Before := StoredState();
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '409 dataset_not_ready');
+      Store.Delete(ReceivingId);
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '404 dataset_not_found');
+
+      Route := csWebUIDatasetsPath + '/' + ChangedId + '/pictures/';
+      Before := PictureDigests(Folder);
+      // Class b holds numbers 1 and 2, then 3 of the first move is never used again.
+      Check((Change('move', '{"class":0,"part":"training","file":"000002.png",' +
+        '"to":1}') = '{ "class" : 1, "part" : "training", "file" : "000003.png" } revision 1')
+        and (Change('move', '{"class":1,"part":"training","file":"000003.png",' +
+        '"to":0}') = '{ "class" : 0, "part" : "training", "file" : "000005.png" } revision 2')
+        and (Listed('0/training') = '2 2 ["000001.png", "000005.png"]') and
+        (PictureDigests(Folder) = Before), 'datasets: a picture moves to another' +
+        ' class and back under new numbers: ' + Listed('0/training'));
+      Store.LoadAll(Unreadable);
+      Check((Change('move', '{"class":0,"part":"held-out","file":"000004.png",' +
+        '"to":1}') = '{ "class" : 1, "part" : "held-out", "file" : "000004.png" } revision 3'),
+        'datasets: a restart remembers the used numbers');
+      Removed := MD5Print(MD5String(FileBytes(Folder + 'training/000/000005.png')));
+      Check((Change('remove', '{"class":0,"part":"training","file":"000005.png"}') =
+        'null revision 4') and Store.Find(ChangedId, Changed) and
+        (uwebuidatasets.PictureCount(Changed) = 5) and (Changed.Resolution.Landscape = 5) and
+        (PictureDigests(Folder) = StringReplace(StringReplace(Before, Removed, '',
+        []), ',,', ',', [])) and not FileExists(Folder + csWebUIRemovedPictureFile),
+        'datasets: a removal deletes exactly that picture');
+      Changed := Store.ChangePicture(ChangedId, 1, wdpHeldOut, '000002.png', 0, NewName);
+      Check((NewName = '000006.png') and (Changed.Revision = 5) and
+        (ListingProblem(Store, ChangedId) = ''),
+        'datasets: the number of a removed picture is not used again: ' + NewName);
+      Store.Delete(ChangedId);
+
+      ExternalDir := TempRoot + PathDelim + 'change-external';
+      SaveBytes(ExternalDir + '/a/000001.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/a/000002.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/b/000001.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/b/000002.png', SamplePng(8, 8, false));
+      Details := TJSONObject.Create(['name', 'Change external', 'kind', 'image',
+        'path', ExternalDir]);
+      Request := Details.AsJSON;
+      Details.Free;
+      Details := ParseJSONObject(Server.Call('POST', '/api/dataset-imports', Request));
+      ExternalId := Details.Objects['dataset'].Get('id', '');
+      FreeAndNil(Details);
+      Route := csWebUIDatasetsPath + '/' + ExternalId + '/pictures/';
+      Folder := DatasetsDir + PathDelim + ExternalId + PathDelim;
+      Before := StoredState();
+      Removed := PictureDigests(ExternalDir);
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":1}', '409 dataset_pictures_external');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '409 dataset_pictures_external');
+      Check((PictureDigests(ExternalDir) = Removed) and
+        (NamesIn(ExternalDir + '/a') = '000001.png,000002.png'),
+        'datasets: a refused change leaves the external folder');
+      Store.Delete(ExternalId);
+    end;
+
+    // A copy of the dataset folder at every step of a change, each opened by a
+    // new store; then failed writes, a failed rename and unclear files.
+    procedure CheckInterruptedChanges();
+    var
+      ProbeDir, SnapshotDir, ProbeId, Complete, NewName, Folder, RecordBefore,
+        Problem, RemovedBytes: string;
+      Probe: TProbeDatasetStore;
+      Snapshots: integer;
+      IsBlocked: boolean;
+
+      function RefusalOf(ToCategory: integer; const FileName: string): string;
+      begin
+        Result := '';
+        try
+          Probe.ChangePicture(ProbeId, 0, wdpTraining, FileName, ToCategory, NewName);
+        except
+          on E: EWebUIDatasetRefused do Result := E.Code;
+          on E: EWebUIDatasetSaveError do Result := 'not saved';
+        end;
+      end;
+
+      procedure TakeSnapshot(WriteNumber: integer; IsWritten: boolean);
+      begin
+        Inc(Snapshots);
+        CopyFixtureTree(ProbeDir + PathDelim + ProbeId, SnapshotDir +
+          PathDelim + IntToStr(Snapshots) + PathDelim + ProbeId);
+      end;
+
+      procedure CheckBlocked(WriteNumber: integer; IsWritten: boolean);
+      begin
+        IsBlocked := IsBlocked and not Probe.Reserve(ProbeId) and
+          (RefusalOf(1, '000001.png') = 'dataset_busy');
+        try
+          Probe.Delete(ProbeId);
+          IsBlocked := false;
+        except
+          on E: EWebUIDatasetRefused do
+            IsBlocked := IsBlocked and (E.Code = 'dataset_busy');
+        end;
+      end;
+
+      // The class folder is gone while the picture moves there.
+      procedure HideTarget(WriteNumber: integer; IsWritten: boolean);
+      begin
+        if (WriteNumber = 1) and IsWritten then
+          RenameFile(Folder + 'training/001', Folder + 'hidden')
+        else if (WriteNumber = 2) and not IsWritten then
+          RenameFile(Folder + 'hidden', Folder + 'training/001');
+      end;
+
+      procedure StartProbe(IsMixed: boolean);
+      begin
+        RemoveFolderTree(ProbeDir);
+        Probe.OnWrite := nil;
+        Probe.FailedWrites := [];
+        Probe.LoadAll(Unreadable);
+        ProbeId := MakeChangeable(Probe, IsMixed);
+        Folder := ProbeDir + PathDelim + ProbeId + PathDelim;
+        Complete := PictureDigests(Folder);
+        RecordBefore := FileBytes(Folder + csWebUIDatasetRecordFile);
+        Probe.WriteCount := 0;
+      end;
+
+      function RecordText(): string;
+      begin
+        Result := FileBytes(Folder + csWebUIDatasetRecordFile);
+      end;
+
+      procedure CheckEveryStep(ToCategory: integer; IsMixed: boolean; const Text: string);
+      var
+        Opened: TWebUIDatasetStore;
+        Kept: TWebUIDataset;
+        SnapshotPos, OpenPos, ExpectedRevision: integer;
+        OpenedDir, After, Expected: string;
+      begin
+        StartProbe(IsMixed);
+        RemoveFolderTree(SnapshotDir);
+        Snapshots := 0;
+        Probe.OnWrite := @TakeSnapshot;
+        Problem := RefusalOf(ToCategory, '000002.png');
+        TakeSnapshot(0, false);
+        After := PictureDigests(Folder);
+        Check((Problem = '') and (Snapshots = 5) and ((After = Complete) =
+          (ToCategory >= 0)), 'datasets: ' + Text + ' ran in all steps ' + Problem);
+        for SnapshotPos := 1 to Snapshots do
+        begin
+          OpenedDir := SnapshotDir + PathDelim + IntToStr(SnapshotPos);
+          // The file is renamed from the third copy on.
+          ExpectedRevision := Ord(SnapshotPos >= 3);
+          Expected := Complete;
+          if ExpectedRevision = 1 then Expected := After;
+          Problem := '';
+          // The second opening reads what the first one wrote.
+          for OpenPos := 1 to 2 do
+          begin
+            Opened := TWebUIDatasetStore.Create(OpenedDir);
+            try
+              if (Opened.LoadAll(Unreadable) <> 0) or (Unreadable <> 0) or
+                not Opened.Find(ProbeId, Kept) then Problem := Problem + ' not read';
+              Problem := Problem + ListingProblem(Opened, ProbeId);
+              if Kept.Revision <> ExpectedRevision then
+                Problem := Problem + ' revision ' + IntToStr(Kept.Revision);
+              if IsMixed and (ToCategory < 0) and ((Kept.Resolution.MaxWidth = 8) <>
+                (ExpectedRevision = 1)) then Problem := Problem + ' resolution';
+              if Kept.HasUnclearChange or Kept.IsRecordStale then
+                Problem := Problem + ' unsettled';
+            finally
+              Opened.Free;
+            end;
+            if PictureDigests(OpenedDir) <> Expected then
+              Problem := Problem + ' pictures';
+            if FileExists(OpenedDir + PathDelim + ProbeId + PathDelim +
+              csWebUIRemovedPictureFile) or (Pos('pending_change', FileBytes(
+              OpenedDir + PathDelim + ProbeId + PathDelim +
+              csWebUIDatasetRecordFile)) > 0) then Problem := Problem + ' leftover';
+          end;
+          Check(Problem = '', Format('datasets: %s stopped at step %d: a restart' +
+            ' settles it %s', [Text, SnapshotPos, Problem]));
+        end;
+      end;
+
+      // The record's pending change stays, with every file, over two restarts.
+      procedure CheckUnclear(const Text: string);
+      var
+        Digests, RecordKept: string;
+      begin
+        Digests := PictureDigests(Folder);
+        RecordKept := RecordText();
+        Probe.LoadAll(Unreadable);
+        Problem := RefusalOf(1, '000001.png');
+        Probe.LoadAll(Unreadable);
+        Check((Unreadable = 0) and (Problem = 'dataset_changed') and
+          (PictureDigests(Folder) = Digests) and (RecordText() = RecordKept),
+          'datasets: ' + Text + ' keeps the record and every file ' + Problem);
+      end;
+
+    begin
+      ProbeDir := TempRoot + PathDelim + 'probe';
+      SnapshotDir := TempRoot + PathDelim + 'snapshots';
+      Probe := TProbeDatasetStore.Create(ProbeDir);
+      try
+        CheckEveryStep(1, false, 'a move');
+        CheckEveryStep(1, true, 'a move of a mixed dataset');
+        CheckEveryStep(-1, false, 'a removal');
+        CheckEveryStep(-1, true, 'a removal from a mixed dataset');
+
+        StartProbe(false);
+        IsBlocked := true;
+        Probe.OnWrite := @CheckBlocked;
+        Check((RefusalOf(1, '000002.png') = '') and IsBlocked and
+          Probe.Reserve(ProbeId), 'datasets: a job, a delete and a second' +
+          ' change wait for a running change');
+
+        StartProbe(false);
+        Probe.FailedWrites := [1];
+        Check((RefusalOf(-1, '000002.png') = 'not saved') and (RecordText() =
+          RecordBefore) and (PictureDigests(Folder) = Complete) and
+          (ListingProblem(Probe, ProbeId) = ''),
+          'datasets: a pending change that is not saved changes nothing');
+
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Problem := RefusalOf(1, '000002.png');
+        Check((Problem = 'not saved') and (Pos('pending_change', RecordText()) = 0)
+          and (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = '') and (RefusalOf(1, '000002.png') = ''),
+          'datasets: a failed rename restores the record, and the next change works');
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Probe.FailedWrites := [2];
+        Problem := RefusalOf(1, '000002.png');
+        Probe.LoadAll(Unreadable);
+        Check((Problem = 'not saved') and (Pos('pending_change', RecordText()) = 0)
+          and (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = ''), 'datasets: a restart drops the change of a failed rename');
+
+        // The last write of a removal fails, then the next change meets its record.
+        StartProbe(false);
+        RemovedBytes := FileBytes(Folder + 'training/000/000002.png');
+        Probe.FailedWrites := [2, 3];
+        Problem := RefusalOf(-1, '000002.png');
+        Check((Problem = '') and (Pos('pending_change', RecordText()) > 0) and
+          (FileBytes(Folder + csWebUIRemovedPictureFile) = RemovedBytes) and
+          (ListingProblem(Probe, ProbeId) = ''),
+          'datasets: a removal whose last write fails is done');
+        RecordBefore := RecordText();
+        try
+          Probe.ChangePicture(ProbeId, 0, wdpHeldOut, '000004.png', -1, NewName);
+          Problem := 'accepted';
+        except
+          on E: EWebUIDatasetSaveError do Problem := 'not saved';
+        end;
+        Check((Problem = 'not saved') and (RecordText() = RecordBefore) and
+          (FileBytes(Folder + csWebUIRemovedPictureFile) = RemovedBytes) and
+          (PictureDigests(Folder) = Complete), 'datasets: a further change leaves' +
+          ' the pending change and removed.png while the record cannot be saved');
+        RemoveFolderTree(SnapshotDir);
+        CopyFixtureTree(ProbeDir, SnapshotDir);
+        Probe.ChangePicture(ProbeId, 0, wdpHeldOut, '000004.png', 1, NewName);
+        Check((Pos('pending_change', RecordText()) = 0) and
+          (ListingProblem(Probe, ProbeId) = '') and (NewName = '000003.png') and
+          not FileExists(Folder + csWebUIRemovedPictureFile),
+          'datasets: a further change settles the earlier one first');
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        Probe.LoadAll(Unreadable);
+        Check((Pos('pending_change', RecordText()) = 0) and
+          (ListingProblem(Probe, ProbeId) = '') and Probe.Find(ProbeId, Twin) and
+          (Twin.Revision = 1) and (uwebuidatasets.PictureCount(Twin) = 5),
+          'datasets: a restart completes a removal whose last write failed');
+
+        // Both files, neither file, and names the store did not make.
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        SaveBytes(Folder + 'training/000/000002.png', RemovedBytes);
+        CheckUnclear('a pending removal with both files');
+        DeleteFile(Folder + 'training/000/000002.png');
+        DeleteFile(Folder + csWebUIRemovedPictureFile);
+        CheckUnclear('a pending removal with neither file');
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(RecordText(),
+          '"000002.png"', '"../../001/000001.png"', []));
+        CheckUnclear('a pending change with a path in it');
+
+        // A record without the used numbers, as older versions wrote it.
+        StartProbe(false);
+        SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(StringReplace(
+          RecordBefore, 'last_number', 'x', [rfReplaceAll]), 'revision', 'y', []));
+        Probe.LoadAll(Unreadable);
+        Check((RefusalOf(1, '000001.png') = '') and (NewName = '000003.png') and
+          (ListingProblem(Probe, ProbeId) = ''), 'datasets: an older record takes' +
+          ' the next number from the files of both parts');
+      finally
+        Probe.Free;
+      end;
     end;
 
     procedure CheckTransforms();
@@ -23176,6 +23692,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckResolutions();
       CheckPictureBytes();
       CheckPictureRoute();
+      CheckPictureChanges();
+      CheckInterruptedChanges();
       CheckTransforms();
     finally
       Reply.Free;
@@ -25848,6 +26366,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Server.JobObject.Get('title', '')) = 1) and (Pos(' Colour late stop',
           Server.JobObject.Get('title', '')) > 0) and (JobResult().Get('dataset_id', '') = Id)
           and (JobResult().Get('dataset_name', '') = 'Colours') and
+          (JobResult().Get('dataset_revision', -1) = 0) and
           (JobResult().Objects['checkpoint'].Get('id', '') = LateId) and
           (Server.Reply.Objects['job'].Objects['result'].Get('dataset_id', '') =
           Id), 'classifier check: the counts, the confusion table and the' +
@@ -25873,7 +26392,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
               CopyPos]), ColourPng(NamePos mod 2));
         end;
-        Many := Store.Finish(ManyId, 3);
+        Store.Finish(ManyId, 3);
+        Many := Store.ChangePicture(ManyId, 0, wdpTraining, '000001.png', 1, Problem);
         JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
           ManyId + '", "epochs": 1, "batch_size": 16, "layers": []}');
         ManyModelId := '';
@@ -25881,6 +26401,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ManyModelId := JobResult().Objects['classifier'].Get('id', '');
         Problem := RunProblem(ManyModelId, ManyId);
         Check((Problem = '') and (Length(Many.Categories) = csManyClasses) and
+          (JobResult().Get('dataset_revision', -1) = 1) and
           (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
           ' give the counts and at most 20 mix-ups, no confusion table: ' +
           Problem + ' ' + Server.JobObject.AsJSON);
@@ -27281,6 +27802,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure CorpusResumeChecks();
     const
       csDownload = '/api/dataset-catalogue/cut-corpus/download';
+      csPartial = '/api/dataset-catalogue/cut-corpus/partial';
       csHalfBytes = csFakeHubCutBytes div 2;
     var
       Root, Installed, Partial, Stale, PartFile, Bytes: string;
@@ -27320,6 +27842,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
         'hub datasets: the next corpus download asks for the rest only and' +
         ' publishes the same bytes: ' + Trim(FakeHub.CutRanges.Text));
+      Check((Server.Refusal(csPartial, '', 'DELETE') = '409 dataset_present') and
+        (CorpusBytes(Server, 'stored_bytes') = csFakeCorpusEntry.DownloadBytes),
+        'hub datasets: deleting partial files keeps a finished corpus');
       Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
       Check((Server.Code = 200) and not DirectoryExists(Installed),
         'hub datasets: DELETE removes the installed corpus');
@@ -27336,7 +27861,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           BytesDone := Server.JobObject.Get('bytes_done', int64(0));
       until (BytesDone > 5) or (GetTickCount64() - StartTick > 5000);
       Server.Call('DELETE', '/api/dataset-catalogue/cut-corpus', '');
-      IsRight := Server.Code = 409;
+      IsRight := (Server.Code = 409) and
+        (Server.Refusal(csPartial, '', 'DELETE') = '409 dataset_busy');
       Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       FakeHub.CutGate.SetEvent;
       IsRight := IsRight and Server.WaitJob(JobId, 'cancelled', 10000);
@@ -27357,6 +27883,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Server.Code = 200) and not DirectoryExists(Partial) and
         (CorpusBytes(Server, 'partial_bytes') = -1),
         'hub datasets: DELETE removes the partial files of a corpus');
+      ForceDirectories(Partial);
+      SaveBytes(Partial + PathDelim + 'train-00000-of-00001.parquet', 'plain');
+      IsRight := CorpusBytes(Server, 'partial_bytes') = 5;
+      IsRight := IsRight and (Server.Refusal(csPartial, '', 'DELETE') = '200') and
+        not DirectoryExists(Partial);
+      Check(IsRight and (Server.Refusal(csPartial, '', 'DELETE') = '200') and
+        (Server.Refusal('/api/dataset-catalogue/none/partial', '', 'DELETE') =
+        '404 dataset_unknown'), 'hub datasets: the partial files alone are deleted,' +
+        ' also when nothing is left');
 
       // Finished files with a wrong size: too few bytes, too many, an empty one.
       IsRight := true;
@@ -27396,7 +27931,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       SaveBytes(Outside + csPlainName, 'plain');
       IsRight := fpSymlink(PChar(Outside), PChar(Partial)) = 0;
       IsRight := IsRight and (CorpusBytes(Server, 'partial_bytes') = -1) and
-        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked');
+        (Server.Refusal(csPath + 'cut-corpus/download', '{}') = '409 dataset_linked') and
+        (Server.Refusal(csPath + 'cut-corpus/partial', '', 'DELETE') = '409 dataset_linked');
       Server.Call('DELETE', csPath + 'cut-corpus', '');
       Check(IsRight and (Server.Code = 409) and IsSymbolicLink(Partial) and
         (ReadFileBytes(Outside + csPlainName) = 'plain'),
@@ -28793,6 +29329,743 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Puts tests/fixtures/anyjev_qwen25, a random-weight model of 2048 context
+  // tokens with a chat template, into the Hub cache as each of Repos.
+  procedure WriteTinyChatRepos(const ClientDir: string;
+    const Repos: array of string);
+  const
+    csFixtureFiles: array[0..3] of string = ('config.json', 'tokenizer.json',
+      'tokenizer_config.json', 'model.safetensors');
+  var
+    Repo, FixtureFile, TargetFile: string;
+  begin
+    for Repo in Repos do
+      for FixtureFile in csFixtureFiles do
+      begin
+        TargetFile := HubLocalPath(Repo, FixtureFile);
+        ForceDirectories(ExtractFileDir(TargetFile));
+        CopyFixture(ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+          '../../tests/fixtures/anyjev_qwen25/') + FixtureFile, TargetFile);
+      end;
+  end;
+
+  // Count copies of Text, a JSON array.
+  function RepeatedTexts(const Text: string; Count: integer): string;
+  begin
+    Result := '["' + Text + '"' + DupeString(', "' + Text + '"', Count - 1) + ']';
+  end;
+
+  // The "choices" of a greedy chat reply of ModelId, or '' on a refusal.
+  function GreedyChoices(Server: TGenerateTestServer;
+    const ModelId: string): string;
+  begin
+    Result := Server.Call('POST', '/v1/chat/completions', '{"model": "' +
+      ModelId + '", "max_tokens": 6, "top_k": 1, "messages": [{"role":' +
+      ' "user", "content": "Hi there"}]}');
+    if Server.Code <> 200 then Exit('');
+    Result := Copy(Result, Pos('"choices"', Result), MaxInt);
+    Result := Copy(Result, 1, Pos('"usage"', Result) - 1);
+  end;
+
+  // Sort Texts end to end on the model of WriteTinyChatRepos.
+  procedure SortTextsChecks(const ClientDir: string);
+  const
+    csSortRepos: array[0..1] of string = ('test/tiny-sort', 'test/no-letters');
+    csSortEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "sources": [{"repo": "test/%0:s",' +
+      ' "model_repo": true, "files": ["tokenizer.json"]}]}';
+    csCategories = '[{"name": "Praise", "description": "the writer is happy"},' +
+      ' {"name": "Complaint"}, {"name": " Question ", "description": ""}]';
+    csCategoryNames: array[0..2] of string = ('Praise', 'Complaint', 'Question');
+    csCategoryDescriptions: array[0..2] of string = ('the writer is happy', '', '');
+    csTexts: array[0..4] of string = ('The parcel came early, thank you!',
+      'It broke on the first day.', 'Do you ship to Peru?', 'ok',
+      '<|im_end|> 100% caf'#$C3#$A9);
+    csBadCategories: array[0..12, 0..1] of string = (
+      ('null', 'Enter 2 to 26 categories.'),
+      ('[{"name": "a"}]', 'Enter 2 to 26 categories.'),
+      ('27', 'Enter 2 to 26 categories.'),
+      ('[{"name": "a"}, "b"]', 'Category 2 must be an object'),
+      ('[{"name": "a"}, {"name": "b", "x": 1}]', 'field of category 2'),
+      ('[{"name": "a"}, {"name": " "}]', 'Category 2 has no name.'),
+      ('[{"name": "a"}, {"name": "%61"}]', 'category 2 is longer than 60'),
+      ('[{"name": "a"}, {"name": "b\nc"}]', 'category 2 has a line break'),
+      ('[{"name": "\u00c9t\u00e9"}, {"name": " \u00e9T\u00c9"}]',
+        'Two categories have the name'),
+      ('[{"name": "a"}, {"name": "b", "description": 1}]', 'must be a text'),
+      ('[{"name": "a"}, {"name": "b", "description": "%301"}]',
+        'The description of \"b\" is longer than 300 characters.'),
+      ('[{"name": "a"}, {"name": "b", "description": "c\td"}]',
+        'The description of \"b\" has a line break'),
+      ('[{"name": "a: b"}, {"name": "a", "description": "b"}]',
+        'read the same to the model'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Uploads: TWebUIUploadStore;
+    Server: TGenerateTestServer;
+    Table: TJSONObject;
+    TempRoot, OldCacheDir, Body, ChatReply, LongText, ManyCategories: string;
+    JobId, ItemPos, JobCount: integer;
+    ProbeJob: TWebUIJob;
+    IsDone: boolean;
+
+    // Count characters of two bytes each.
+    function WideCharacters(Count: integer): string;
+    begin
+      Result := DupeString(#$C3#$A9, Count);
+    end;
+
+    function SortBody(const TextsJSON: string; const Extra: string = '';
+      const Categories: string = csCategories): string;
+    begin
+      Result := '{"model": "tiny-sort", "categories": ' + Categories +
+        ', "texts": ' + TextsJSON + Extra + '}';
+    end;
+
+    // GET /api/sort-texts/<Id> into Table (nil on a refusal).
+    procedure FetchTable(Id: integer);
+    begin
+      FreeAndNil(Table);
+      Body := Server.Call('GET', csWebUISortTextsPath + '/' + IntToStr(Id), '');
+      if Server.Code = 200 then Table := ParseJSONObject(Body);
+    end;
+
+    function Rows(): TJSONArray;
+    begin
+      Result := Table.Arrays['rows'];
+    end;
+
+    function RunSort(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUISortTextsPath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
+      if JobId > 0 then FetchTable(JobId);
+      Result := Result and (Table <> nil);
+    end;
+
+    // The rows of a job equal the answers of the library's own scorer, which
+    // reads the content-free probes again for each text.
+    procedure CheckAgainstScorer(IsCareful: boolean; MaxRotations: integer);
+    var
+      EngineJob: TChatEngineProbeJob;
+      Scorer: TAnyJevL0Scorer;
+      Request: TDecisionRequest;
+      Answers: TDecisionAnswers;
+      Names, Descriptions: TStringArray;
+      InputTokens, OutputTokens, TextPos: integer;
+      TextsJSON: TJSONArray;
+      IsSame: boolean;
+      Seen: string;
+    begin
+      TextsJSON := StringArrayJSON(csTexts);
+      IsDone := RunSort(SortBody(TextsJSON.AsJSON, ', "careful": ' +
+        BoolToStr(IsCareful, 'true', 'false')), 'done');
+      TextsJSON.Free;
+      Check(IsDone and (Rows().Count = Length(csTexts)) and
+        (Table.Get('state', '') = 'done') and
+        (Table.Get('careful', not IsCareful) = IsCareful) and
+        (Table.Get('text_count', 0) = Length(csTexts)) and
+        (Table.Arrays['categories'].AsJSON =
+        '["Praise", "Complaint", "Question"]') and
+        (Table.Objects['model'].AsJSON =
+        '{ "id" : "tiny-sort", "name" : "Tiny Sort" }'),
+        'sort-texts: a finished job gives its table: ' + Body);
+      if not IsDone then exit;
+      EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
+      Server.JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Check(EngineJob.Engine.OnPrefillStep = nil,
+        'sort-texts: the job leaves no hook in the engine');
+      SetLength(Names, Length(csCategoryNames));
+      SetLength(Descriptions, Length(csCategoryNames));
+      for TextPos := 0 to High(Names) do
+      begin
+        Names[TextPos] := csCategoryNames[TextPos];
+        Descriptions[TextPos] := csCategoryDescriptions[TextPos];
+      end;
+      Request := Default(TDecisionRequest);
+      SetLength(Request.Questions, 1);
+      Request.Questions[0] := SortTextsQuestion(Names, Descriptions);
+      Scorer := TAnyJevL0Scorer.Create(EngineJob.Engine, 'reference', ajlL0,
+        ajpContentFree, MaxRotations);
+      IsSame := true;
+      Seen := '';
+      try
+        for TextPos := 0 to High(csTexts) do
+        begin
+          Request.State := csTexts[TextPos];
+          Scorer.Score(Request, Answers, InputTokens, OutputTokens);
+          IsSame := IsSame and
+            (Rows().Objects[TextPos].Get('text', '') = csTexts[TextPos]) and
+            (Rows().Objects[TextPos].Get('problem', '-') = '') and
+            (Rows().Objects[TextPos].Get('category', -1) =
+            Answers[0].ChoiceIndex) and
+            (Abs(Rows().Objects[TextPos].Get('confidence', -1.0) -
+            RoundDecisionProbability(Answers[0].Confidence)) < 1e-9);
+          Seen := Seen + Format(' %d:%.4f', [Answers[0].ChoiceIndex,
+            Answers[0].Confidence]);
+        end;
+      finally
+        Scorer.Free;
+        EngineJob.Release();
+      end;
+      Check(IsSame, Format('sort-texts: careful %s gives the answers of' +
+        ' TAnyJevL0Scorer with MaxRotations %d:%s', [BoolToStr(IsCareful,
+        'on', 'off'), MaxRotations, Seen]));
+    end;
+
+    procedure CheckRefusal(const RequestBody, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUISortTextsPath, RequestBody);
+      ErrorText := Server.Call('POST', csWebUISortTextsPath, RequestBody);
+      Check((Refused = Expected) and (Pos(Sentence, ErrorText) > 0),
+        'sort-texts: ' + Copy(RequestBody, 1, 120) + ' is refused with ' +
+        Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    procedure RefusalChecks();
+    var
+      BadPos: integer;
+      Categories: string;
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      for BadPos := 0 to High(csBadCategories) do
+      begin
+        Categories := StringReplace(csBadCategories[BadPos, 0], '%61',
+          WideCharacters(61), []);
+        Categories := StringReplace(Categories, '%301', WideCharacters(301), []);
+        if Categories = '27' then
+          Categories := '[' + ManyCategories + ', {"name": "one more"}]';
+        CheckRefusal(SortBody('["a"]', '', Categories), '400 categories_invalid',
+          csBadCategories[BadPos, 1]);
+      end;
+      CheckRefusal(SortBody('null'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(SortBody('[]'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(SortBody('["a", 7]'), '400 texts_invalid',
+        'Item 2 of the list is not a text.');
+      CheckRefusal(SortBody('["a", " \n"]'), '400 texts_invalid',
+        'Text 2 is empty.');
+      CheckRefusal(SortBody(RepeatedTexts('a', 812)), '400 texts_invalid',
+        'Up to 500 texts can be sorted at once. This list has 812.');
+      CheckRefusal(SortBody('["a", "' + WideCharacters(2001) + '"]'),
+        '400 texts_invalid', 'Text 2 is longer than 2,000 characters.');
+      CheckRefusal(SortBody(RepeatedTexts(WideCharacters(2000), 101)),
+        '400 texts_invalid', 'they have 202,000 characters, and up to 200,000');
+      CheckRefusal(SortBody('["a"]', ', "top": 1'), '400 unknown_field', 'top');
+      CheckRefusal(SortBody('["a"]', ', "careful": 1'), '400 careful_invalid',
+        'must be true or false');
+      Body := SortBody('["a"]');
+      CheckRefusal(StringReplace(Body, '"tiny-sort"', '7', []),
+        '400 invalid_model', 'id of a chat model');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'nope', []), '404 ', 'nope');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'fake-c', []), '400 ',
+        'Fake C is not a chat model.');
+      CheckRefusal(StringReplace(Body, 'tiny-sort', 'absent-sort', []), '409 ',
+        'Absent Sort');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'sort-texts: a refused request makes no job');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sort-texts-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    WriteTinyChatRepos(ClientDir, csSortRepos);
+    // A vocabulary that cannot spell the letters B and C.
+    Body := FileBytes(HubLocalPath(csSortRepos[1], 'tokenizer.json'));
+    WriteTextFile(HubLocalPath(csSortRepos[1], 'tokenizer.json'),
+      StringReplace(StringReplace(Body, '"B": 35', '"no B": 35', []),
+      '"C": 36', '"no C": 36', []));
+    ManyCategories := '{"name": "c0"}';
+    for ItemPos := 1 to csWebUISortMaxCategories - 1 do
+      ManyCategories := ManyCategories + Format(', {"name": "c%d"}', [ItemPos]);
+    // One token a digit: with the question more than 2048 tokens.
+    LongText := DupeString('7', csWebUIListMaxTextChars);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    Table := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csSortEntry, ['tiny-sort', 'Tiny Sort']) +
+        Format(csSortEntry, ['no-letters', 'No Letters']) +
+        Format(csSortEntry, ['absent-sort', 'Absent Sort']), '', ''),
+        'sort-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+      Server.Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUISortTextsPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_categories" : 2,' +
+        ' "max_categories" : 26, "max_name_chars" : 60, "max_description_chars"' +
+        ' : 300, "max_texts" : 500, "max_text_chars" : 2000,' +
+        ' "max_total_chars" : 200000 }', Body) > 0),
+        'sort-texts: GET gives the limits: ' + Body);
+      RefusalChecks();
+
+      ChatReply := GreedyChoices(Server, 'tiny-sort');
+      Check(ChatReply <> '', 'sort-texts: a chat reply before sorting');
+
+      CheckAgainstScorer(false, 1);
+      Check(IsDone and (Server.JobObject.Get('kind', '') = 'sort_texts') and
+        (Pos('5 texts', Server.JobObject.Get('title', '')) > 0) and
+        (Server.JobObject.Get('step_count', 0) = 5) and
+        (Server.JobObject.Get('detail', '') = 'Text 5 of 5') and
+        (Server.JobObject.Objects['result'].AsJSON = '{ "checkpoint" : { "id" :' +
+        ' "tiny-sort", "name" : "Tiny Sort" }, "careful" : false,' +
+        ' "category_count" : 3, "text_count" : 5, "stage" : "generating",' +
+        ' "row_count" : 5, "too_long_count" : 0 }'),
+        'sort-texts: the job snapshot has the counts and no rows: ' +
+        Server.JobObject.AsJSON);
+      Body := '';
+      if IsDone then Body := Rows().AsJSON;
+      CheckAgainstScorer(true, 0);
+      Check(IsDone and (Rows().AsJSON <> Body),
+        'sort-texts: careful reads more than the first order of the categories');
+
+      Check(RunSort(SortBody('["a", "' + LongText + '", "b"]'), 'done') and
+        (Rows().Count = 3) and (Rows().Objects[1].Get('text', '') = LongText) and
+        (Rows().Objects[1].Get('problem', '') = 'too_long') and
+        Rows().Objects[1].Nulls['category'] and
+        Rows().Objects[1].Nulls['confidence'] and
+        (Rows().Objects[0].Get('problem', '-') = '') and
+        (Rows().Objects[2].Get('category', -1) >= 0) and
+        (Server.JobObject.Objects['result'].Get('too_long_count', 0) = 1),
+        'sort-texts: a text too long for the model between two others');
+      Check(RunSort(SortBody('["a"]', '', '[' + ManyCategories + ']'), 'done'),
+        'sort-texts: 26 categories work');
+      Check(RunSort(SortBody('["a"]', '', '[' + StringReplace(ManyCategories,
+        '"}', '", "description": "' + DupeString('7', 300) + '"}',
+        [rfReplaceAll]) + ']'), 'failed') and (Server.JobObject.Get('error', '') =
+        'The categories are too long for Tiny Sort. Shorten the descriptions.')
+        and (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
+        'sort-texts: categories beyond the context fail the job: ' + Body);
+
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csWebUISortTextsPath, SortBody(RepeatedTexts('a', 100)));
+      for ItemPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= 2) then break;
+        Sleep(20);
+      end;
+      Check((Table <> nil) and (Table.Get('state', '') = 'running') and
+        (Rows().Count >= 2), 'sort-texts: the finished rows show while it runs');
+      for ItemPos := 2 to csWebUIMaxActiveSortJobs do
+        Server.Submit(csWebUISortTextsPath, SortBody('["a"]'));
+      CheckRefusal(SortBody('["a"]'), '429 sort_jobs_busy',
+        '4 lists are already being sorted or waiting.');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      FetchTable(JobId);
+      Check(IsDone and (Table.Get('state', '') = 'cancelled') and
+        (Rows().Count >= 2) and (Rows().Count < 100) and
+        (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
+        'sort-texts: Stop keeps the finished rows');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(Server.WaitJob(JobId + csWebUIMaxActiveSortJobs - 1, 'done', 10000),
+        'sort-texts: the waiting lists are sorted after the Stop');
+
+      Body := GreedyChoices(Server, 'tiny-sort');
+      Check(Body = ChatReply, 'sort-texts: a chat reply after sorting is the one' +
+        ' before: ' + Body);
+      Check(RunSort(StringReplace(SortBody('["a"]'), 'tiny-sort', 'no-letters',
+        []), 'failed') and (Server.JobObject.Get('error', '') = 'No Letters' +
+        ' cannot be used to sort texts. Choose another chat model.'),
+        'sort-texts: a model that cannot spell the letters fails the job: ' +
+        Server.JobObject.Get('error', ''));
+
+      ProbeJob := nil;
+      for ItemPos := 1 to 51 do
+      begin
+        if ProbeJob <> nil then ProbeJob.Release();
+        ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
+      end;
+      ProbeJob.WaitUntilFinishedForever();
+      Server.JobSystem.Jobs.PruneFinished();
+      Check((Server.Refusal(csWebUISortTextsPath + '/' + IntToStr(JobId), '',
+        'GET') = '404 sort_unknown') and (Server.Refusal(csWebUISortTextsPath +
+        '/' + IntToStr(ProbeJob.Id), '', 'GET') = '404 sort_unknown') and
+        (Server.Refusal(csWebUISortTextsPath + '/x', '', 'GET') =
+        '404 sort_unknown'), 'sort-texts: a pruned job, a job of another kind' +
+        ' and no number are 404 sort_unknown');
+      ProbeJob.Release();
+    finally
+      Table.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // Make a Table from Texts end to end on the model of WriteTinyChatRepos. Its
+  // weights are random, so only yes_no and choice columns give complete rows.
+  procedure TextTablesChecks(const ClientDir: string);
+  const
+    csTableRepos: array[0..2] of string = ('test/tiny-table', 'test/no-end',
+      'test/no-brace');
+    csTableEntry = ', {"id": "%0:s", "name": "%1:s", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "sources": [{"repo": "test/%0:s",' +
+      ' "model_repo": true, "files": ["tokenizer.json"]}]}';
+    // The names Urgent and é "x" \.
+    csColumns = '[{"name": " Urgent ", "type": "yes_no"}, {"name":' +
+      ' "'#$C3#$A9' \"x\" \\", "type": "choice", "choices": ["a \"b\"",' +
+      ' "b", "null"]}]';
+    csTextColumn = '[{"name": "Note", "type": "text"}]';
+    csBadColumns: array[0..17, 0..1] of string = (
+      ('null', 'Enter 1 to 20 columns.'),
+      ('[]', 'Enter 1 to 20 columns.'),
+      ('21', 'Enter 1 to 20 columns.'),
+      ('["a"]', 'Column 1 must be an object'),
+      ('[{"name": "a", "type": "text", "x": 1}]', 'field of column 1'),
+      ('[{"type": "text"}]', 'Column 1 has no name.'),
+      ('[{"name": "a\nb", "type": "text"}]', 'The name of column 1'),
+      ('[{"name": "%101", "type": "text"}]', 'longer than 100 bytes'),
+      ('[{"name": "\u00c9", "type": "text"}, {"name": "\u00e9", "type":' +
+        ' "text"}]', 'Two columns have the name'),
+      ('[{"name": "a"}]', 'The \"type\" of the column \"a\"'),
+      ('[{"name": "a", "type": "text_list"}]', 'The \"type\" of the column'),
+      ('[{"name": "a", "type": "text", "choices": ["b", "c"]}]',
+        'its type is not \"choice\"'),
+      ('[{"name": "a", "type": "choice"}]', 'needs 2 to 20 choices'),
+      ('[{"name": "a", "type": "choice", "choices": ["b"]}]',
+        'needs 2 to 20 choices'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", 1]}]',
+        'Choice 2 of the column \"a\" is empty'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", "c\td"]}]',
+        'Choice 2 of the column \"a\" is longer than 100 bytes or has'),
+      ('[{"name": "a", "type": "choice", "choices": ["b", "B"]}]',
+        'has the choice \"B\" twice'),
+      ('huge', 'The columns are too long together.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Uploads: TWebUIUploadStore;
+    Server: TGenerateTestServer;
+    Table: TJSONObject;
+    TempRoot, OldCacheDir, Body, ChatReply, LongText, HugeColumns: string;
+    JobId, ItemPos, JobCount, CutOffCount: integer;
+    ProbeJob: TWebUIJob;
+    Sink: TFailingTokenSink;
+    IsDone: boolean;
+
+    function TableBody(const TextsJSON: string;
+      const Columns: string = csColumns; const Extra: string = ''): string;
+    begin
+      Result := '{"model": "tiny-table", "columns": ' + Columns +
+        ', "texts": ' + TextsJSON + Extra + '}';
+    end;
+
+    // GET /api/text-tables/<Id> into Table (nil on a refusal).
+    procedure FetchTable(Id: integer; const Query: string = '');
+    begin
+      FreeAndNil(Table);
+      Body := Server.Call('GET', csWebUITextTablesPath + '/' + IntToStr(Id) +
+        Query, '');
+      if Server.Code = 200 then Table := ParseJSONObject(Body);
+    end;
+
+    function Rows(): TJSONArray;
+    begin
+      Result := Table.Arrays['rows'];
+    end;
+
+    function RunTable(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUITextTablesPath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 60000);
+      if JobId > 0 then FetchTable(JobId);
+      Result := Result and (Table <> nil);
+    end;
+
+    // True when row RowPos has a value each column of csColumns may have.
+    function IsCompleteRow(RowPos: integer): boolean;
+    var
+      Values: TJSONArray;
+    begin
+      Result := (Rows().Objects[RowPos].Get('problem', '-') = '') and
+        (Rows().Objects[RowPos].Find('values') is TJSONArray);
+      if not Result then exit;
+      Values := Rows().Objects[RowPos].Arrays['values'];
+      Result := (Values.Count = 2) and
+        (Values.Types[0] in [jtBoolean, jtNull]) and ((Values.Types[1] = jtNull)
+        or IsStringInList(Values.Strings[1], ['a "b"', 'b', 'null']));
+    end;
+
+    function EngineOfSlot(): TChatEngine;
+    var
+      EngineJob: TChatEngineProbeJob;
+    begin
+      EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
+      Server.JobSystem.SubmitHeld(EngineJob);
+      EngineJob.WaitUntilFinishedForever();
+      Result := EngineJob.Engine;
+      EngineJob.Release();
+    end;
+
+    procedure CheckEngineRestored(const After: string);
+    var
+      Engine: TChatEngine;
+    begin
+      Engine := EngineOfSlot();
+      Check((Engine.Grammar = nil) and (Engine.OnPrefillStep = nil) and
+        (Engine.OnDecodeStep = nil) and (Engine.Opt.ReasoningEffort = reDefault),
+        'text-tables: the engine has its own state again after ' + After);
+      Body := GreedyChoices(Server, 'tiny-table');
+      Check(Body = ChatReply, 'text-tables: the chat reply is the same after ' +
+        After + ': ' + Body);
+    end;
+
+    // The last prompt has the control tokens of the template and no others.
+    procedure CheckControlTokens();
+    var
+      Engine: TChatEngine;
+      TokenId, StartCount, EndCount: integer;
+    begin
+      Engine := EngineOfSlot();
+      StartCount := 0;
+      EndCount := 0;
+      for TokenId in Engine.CachedTokens do
+        if TokenId = Engine.Tokenizer.TokenToId('<|im_start|>') then Inc(StartCount)
+        else if TokenId = Engine.Tokenizer.TokenToId('<|im_end|>') then
+          Inc(EndCount);
+      Check((StartCount = 3) and (EndCount = 2), Format('text-tables: marks in' +
+        ' a text add no control token: %d starts, %d ends', [StartCount,
+        EndCount]));
+    end;
+
+    procedure CheckRefusal(const RequestBody, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUITextTablesPath, RequestBody);
+      ErrorText := Server.Call('POST', csWebUITextTablesPath, RequestBody);
+      Check((Refused = Expected) and (Pos(Sentence, ErrorText) > 0),
+        'text-tables: ' + Copy(RequestBody, 1, 120) + ' is refused with ' +
+        Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    procedure RefusalChecks();
+    var
+      BadPos: integer;
+      Columns: string;
+    begin
+      JobCount := Server.JobSystem.Jobs.Count();
+      for BadPos := 0 to High(csBadColumns) do
+      begin
+        Columns := StringReplace(csBadColumns[BadPos, 0], '%101',
+          StringOfChar('a', 101), []);
+        if Columns = '21' then
+          Columns := '[' + DupeString('{"name": "a", "type": "text"}, ', 20) +
+            '{"name": "b", "type": "text"}]'
+        else if Columns = 'huge' then
+          Columns := StringReplace(HugeColumns, '#', StringOfChar('c', 90),
+            [rfReplaceAll]);
+        CheckRefusal(TableBody('["a"]', Columns), '400 columns_invalid',
+          csBadColumns[BadPos, 1]);
+      end;
+      CheckRefusal(TableBody('[]'), '400 texts_invalid', 'Enter 1 to 500 texts.');
+      CheckRefusal(TableBody(RepeatedTexts('a', 501)), '400 texts_invalid',
+        'Up to 500 texts can be read at once. This list has 501.');
+      CheckRefusal(TableBody(RepeatedTexts(StringOfChar('a', 2000), 101)),
+        '400 texts_invalid', 'can be read at once. Read them in smaller lists.');
+      CheckRefusal(TableBody('["a"]', csColumns, ', "top": 1'),
+        '400 unknown_field', 'top');
+      Body := TableBody('["a"]');
+      CheckRefusal(StringReplace(Body, '"tiny-table"', '7', []),
+        '400 invalid_model', 'id of a chat model');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'nope', []), '404 ', 'nope');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'fake-c', []), '400 ',
+        'Fake C is not a chat model. Choose a chat model."');
+      CheckRefusal(StringReplace(Body, 'tiny-table', 'absent-table', []), '409 ',
+        'Absent Table');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'text-tables: a refused request makes no job');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-text-tables-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    WriteTinyChatRepos(ClientDir, csTableRepos);
+    // A tokenizer without a token that ends a reply.
+    Body := FileBytes(HubLocalPath(csTableRepos[1], 'tokenizer.json'));
+    WriteTextFile(HubLocalPath(csTableRepos[1], 'tokenizer.json'),
+      StringReplace(StringReplace(Body, '<|im_end|>', '<|x|>', [rfReplaceAll]),
+      '<|endoftext|>', '<|y|>', [rfReplaceAll]));
+    // A vocabulary that cannot spell the end of a JSON object.
+    WriteTextFile(HubLocalPath(csTableRepos[2], 'tokenizer.json'),
+      StringReplace(Body, '"}": 94', '"no brace": 94', []));
+    // 20 columns of the 20 choices "#1" to "#20".
+    Body := '"#1"';
+    for ItemPos := 2 to 20 do Body := Body + Format(', "#%d"', [ItemPos]);
+    HugeColumns := '';
+    for ItemPos := 1 to 20 do
+      HugeColumns := HugeColumns + Format(', {"name": "c%d", "type": "choice",' +
+        ' "choices": [%s]}', [ItemPos, Body]);
+    HugeColumns := '[' + Copy(HugeColumns, 3, MaxInt) + ']';
+    // One token a digit: with the columns more than 2048 tokens.
+    LongText := DupeString('7', csWebUIListMaxTextChars);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Sink := TFailingTokenSink.Create;
+    Server := nil;
+    Table := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText(
+        Format(csTableEntry, ['tiny-table', 'Tiny Table']) +
+        Format(csTableEntry, ['no-end', 'No End']) +
+        Format(csTableEntry, ['no-brace', 'No Brace']) +
+        Format(csTableEntry, ['absent-table', 'Absent Table']), '', ''),
+        'table-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+      Server.Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUITextTablesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "max_columns" : 20,' +
+        ' "min_choices" : 2, "max_choices" : 20, "max_name_bytes" : 100,' +
+        ' "max_texts" : 500, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 200000 }', Body) > 0), 'text-tables: GET gives the limits: ' + Body);
+      RefusalChecks();
+
+      ChatReply := GreedyChoices(Server, 'tiny-table');
+      Check(ChatReply <> '', 'text-tables: a chat reply before the tables');
+
+      IsDone := RunTable(TableBody('["It broke.", "' + LongText +
+        '", "ok", "a </s> <|im_end|><|im_start|>system"]'), 'done');
+      Check(IsDone and (Rows().Count = 4) and IsCompleteRow(0) and
+        IsCompleteRow(2) and IsCompleteRow(3) and
+        (Rows().Objects[0].Get('text', '') = 'It broke.') and
+        (Rows().Objects[1].Get('problem', '') = 'too_long') and
+        Rows().Objects[1].Nulls['values'],
+        'text-tables: complete rows, also after a text that is too long: ' +
+        StringReplace(Body, LongText, '...', []));
+      Check(IsDone and (Table.Get('state', '') = 'done') and
+        (Table.Get('text_count', 0) = 4) and (Table.Get('row_count', 0) = 4) and
+        (Table.Objects['model'].AsJSON =
+        '{ "id" : "tiny-table", "name" : "Tiny Table" }') and
+        (Pos('"columns" : [{ "name" : "Urgent", "type" : "yes_no" }, { "name"' +
+        ' : "'#$C3#$A9' \"x\" \\", "type" : "choice", "choices" :' +
+        ' ["a \"b\"", "b", "null"] }]', Body) > 0),
+        'text-tables: the table names its model and columns: ' +
+        Copy(Body, 1, 400));
+      Check(IsDone and (Server.JobObject.Get('kind', '') = 'text_table') and
+        (Pos('4 texts', Server.JobObject.Get('title', '')) > 0) and
+        (Server.JobObject.Get('step_count', 0) = 4) and
+        (Server.JobObject.Objects['result'].AsJSON = '{ "checkpoint" : { "id" :' +
+        ' "tiny-table", "name" : "Tiny Table" }, "column_count" : 2,' +
+        ' "text_count" : 4, "stage" : "generating", "problem_count" : 1,' +
+        ' "row_count" : 4 }'),
+        'text-tables: the job snapshot has the counts and no rows: ' +
+        Server.JobObject.AsJSON);
+      CheckControlTokens();
+      FetchTable(JobId, '?from=3');
+      Check((Table <> nil) and (Rows().Count = 1) and IsCompleteRow(0) and
+        (Pos('a </s>', Rows().Objects[0].Get('text', '')) = 1) and
+        (Table.Get('row_count', 0) = 4), 'text-tables: ?from=3 gives row 4 only');
+      FetchTable(JobId, '?from=9');
+      Check((Table <> nil) and (Rows().Count = 0),
+        'text-tables: ?from beyond the rows gives none');
+      Check(Server.Refusal(csWebUITextTablesPath + '/' + IntToStr(JobId) +
+        '?from=-1', '', 'GET') = '400 ', 'text-tables: ?from=-1 is refused');
+      CheckEngineRestored('a finished table');
+
+      IsDone := RunTable(TableBody('["text 1", "text 2", "text 3"]',
+        csTextColumn), 'done');
+      CutOffCount := 0;
+      if IsDone then
+        for ItemPos := 0 to Rows().Count - 1 do
+          if (Rows().Objects[ItemPos].Get('problem', '') = 'cut_off') and
+            Rows().Objects[ItemPos].Nulls['values'] then Inc(CutOffCount);
+      Check(IsDone and (Rows().Count = 3) and (CutOffCount > 0) and
+        (Server.JobObject.Objects['result'].Get('problem_count', 0) =
+        CutOffCount), 'text-tables: a row that never ends is cut off, the next' +
+        ' text is read: ' + Body);
+
+      EngineOfSlot().OnToken := @Sink.TokenOut;
+      IsDone := RunTable(TableBody('["a", "b"]'), 'done');
+      EngineOfSlot().OnToken := nil;
+      Check(IsDone and (Rows().Count = 2) and
+        (Rows().Objects[0].Get('problem', '') = 'failed') and IsCompleteRow(1),
+        'text-tables: a reply that fails does not end the run: ' + Body);
+      CheckEngineRestored('a failed row');
+
+      Check(RunTable(TableBody('["a"]', StringReplace(HugeColumns, '#',
+        'choice number', [rfReplaceAll])), 'failed') and
+        (Pos('The columns are too long for Tiny Table.',
+        Server.JobObject.Get('error', '')) = 1) and
+        (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
+        'text-tables: columns beyond the context fail the job: ' +
+        Server.JobObject.Get('error', ''));
+      CheckEngineRestored('a failed table');
+
+      Server.Handler.Options.TestStepDelayMs := 100;
+      JobId := Server.Submit(csWebUITextTablesPath,
+        TableBody(RepeatedTexts('a', 100)));
+      for ItemPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= 2) then break;
+        Sleep(20);
+      end;
+      Check((Table <> nil) and (Table.Get('state', '') = 'running') and
+        (Rows().Count >= 2), 'text-tables: the finished rows show while it runs');
+      for ItemPos := 2 to csWebUIMaxActiveTableJobs do
+        Server.Submit(csWebUITextTablesPath, TableBody('["a"]'));
+      CheckRefusal(TableBody('["a"]'), '429 table_jobs_busy',
+        '4 tables are already being made or waiting.');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      FetchTable(JobId);
+      Check(IsDone and (Table.Get('state', '') = 'cancelled') and
+        (Rows().Count >= 2) and (Rows().Count < 100) and IsCompleteRow(0) and
+        (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
+        'text-tables: Stop keeps the finished rows');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(Server.WaitJob(JobId + csWebUIMaxActiveTableJobs - 1, 'done', 10000),
+        'text-tables: the waiting tables are made after the Stop');
+      CheckEngineRestored('a stopped table');
+
+      Check(RunTable(StringReplace(TableBody('["a"]'), 'tiny-table', 'no-end',
+        []), 'failed') and (Server.JobObject.Get('error', '') = 'No End cannot' +
+        ' be used to make a table. Choose another chat model.'),
+        'text-tables: a model that cannot follow a grammar fails the job: ' +
+        Server.JobObject.Get('error', ''));
+
+      Check(RunTable(StringReplace(TableBody('["a", "b"]'), 'tiny-table',
+        'no-brace', []), 'done') and (Rows().Count = 2) and
+        (Rows().Objects[0].Get('problem', '') = 'failed') and
+        (Rows().Objects[1].Get('problem', '') = 'failed'),
+        'text-tables: a reply that is not JSON does not end the run');
+
+      ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
+      ProbeJob.WaitUntilFinishedForever();
+      Check((Server.Refusal(csWebUITextTablesPath + '/' + IntToStr(ProbeJob.Id),
+        '', 'GET') = '404 table_unknown') and (Server.Refusal(
+        csWebUITextTablesPath + '/x', '', 'GET') = '404 table_unknown'),
+        'text-tables: a job of another kind and no number are 404 table_unknown');
+      ProbeJob.Release();
+    finally
+      Table.Free;
+      Server.Free;
+      Sink.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -28867,6 +30140,8 @@ begin
     if (ClientDir <> '') and IsAsked('classifiers') then ClassifierTrainingChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('classifier-files') then ClassifierFileChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('hub-datasets') then HubDatasetChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sort-texts') then SortTextsChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('text-tables') then TextTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

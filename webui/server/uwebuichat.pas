@@ -279,6 +279,12 @@ function AnswerFormatGrammar(AnswerFormat: TWebUIAnswerFormat;
 // "response_format", into the grammar of the reply.
 function ReadAnswerFormat(RequestObject: TJSONObject;
   out GBNFText, ErrorCode, ErrMsg: string): boolean;
+// Whether Text may be a choice or a field name. The grammar needs one line of
+// text; the display check trims first.
+function IsAnswerChoiceText(const Text: string): boolean;
+// The JSON Schema of the answer field type "text", "number", "yes_no" or
+// "text_list"; '' for another name.
+function AnswerFieldTypeSchema(const TypeName: string): string;
 
 implementation
 
@@ -674,13 +680,22 @@ begin
   end;
 end;
 
-// Whether Text may be a choice or a field name. The grammar needs one line of
-// text; the display check trims first.
 function IsAnswerChoiceText(const Text: string): boolean;
 begin
   Result := (Length(Text) <= csWebUIChatMaxAnswerChoiceBytes) and
     (Text = Trim(Text)) and
     IsWebUIDisplayText(Text, csWebUIChatMaxAnswerChoiceBytes);
+end;
+
+function AnswerFieldTypeSchema(const TypeName: string): string;
+var
+  TypePos: integer;
+begin
+  Result := '';
+  for TypePos := 0 to High(csAnswerFieldTypes) do
+    if TypeName = csAnswerFieldTypes[TypePos].Name then
+      Exit(Format(csAnswerFieldTypes[TypePos].Schema,
+        [csWebUIChatMaxListItems]));
 end;
 
 // Reads "answer_fields" into the JSON Schema of the reply; '' in ErrorCode
@@ -689,7 +704,7 @@ procedure ReadAnswerFields(FieldsNode: TJSONData;
   out SchemaText, ErrorCode, ErrMsg: string);
 var
   FieldNode, NameNode, TypeNode, RequiredNode: TJSONData;
-  FieldPos, TypePos: integer;
+  FieldPos: integer;
   FieldName, FieldSchema, NameJSON, PropertiesText, RequiredText: string;
   FieldNames: TStringArray;
 
@@ -737,10 +752,7 @@ begin
     end;
     FieldSchema := '';
     if TypeNode is TJSONString then
-      for TypePos := 0 to High(csAnswerFieldTypes) do
-        if TypeNode.AsString = csAnswerFieldTypes[TypePos].Name then
-          FieldSchema := Format(csAnswerFieldTypes[TypePos].Schema,
-            [csWebUIChatMaxListItems]);
+      FieldSchema := AnswerFieldTypeSchema(TypeNode.AsString);
     if FieldSchema = '' then
     begin
       Refuse('answer_field_invalid', Format('The "type" of field %d must be' +
@@ -1359,7 +1371,7 @@ begin
   if not IsWebUIChatEntry(Entry) then
   begin
     SendError(AResponse, 400, Format('%s is not a chat model. Choose a chat' +
-      ' model in the list above the conversation.', [Entry.Name]));
+      ' model.', [Entry.Name]));
     exit;
   end;
   if not Catalogue.ResolveLocal(Entry.Id, Local, ErrorText) then

@@ -30,7 +30,9 @@ Coded by Claude (AI).
 //   TWebUIDatasetsFeature GET/POST /api/datasets, GET/DELETE
 //                         /api/datasets/<id>, POST /api/datasets/<id>/finish,
 //                         POST /api/datasets/<id>/transform,
-//                         GET /api/datasets/<id>/pictures/<class>/<part>/<position>,
+//                         GET /api/datasets/<id>/pictures/<class>/<part> and
+//                         .../<position>, POST /api/datasets/<id>/pictures/move
+//                         and .../remove,
 //                         POST /api/datasets/pictures/<id>/<category>.
 // "Category" is the code's word for what the page calls a class (a picture
 // category), so it never reads as a Pascal class.
@@ -50,6 +52,12 @@ const
   csWebUIDatasetsPath = '/api/datasets';
   csWebUIDatasetPicturesPath = '/api/datasets/pictures/';
   csWebUIDatasetRecordFile = 'dataset.json';
+  // Holds a removed picture until the record no longer counts it.
+  csWebUIRemovedPictureFile = 'removed.png';
+  // Picture file names have six digits, and a number is never used twice.
+  csWebUIMaxPictureNumber = 999999;
+  // File names in one answer of the picture list route.
+  csWebUIMaxListedPictures = 100;
   // Datasets the store keeps, unfinished ones included: the Datasets list
   // stays one screen, and each may hold csWebUIMaxDatasetBytes.
   csWebUIMaxDatasets = 20;
@@ -127,8 +135,19 @@ type
     Name: string;
     PictureCounts: array[TWebUIDatasetPart] of integer;
     Resolution: TWebUIDatasetResolution;   // both parts, while receiving
-    LastPictureNumber: integer;   // the picture files of both parts, numbered from 1
+    // Largest number a picture file of either part ever had, from 1; 0 in an
+    // older ready record until ChangePicture reads the file names.
+    LastPictureNumber: integer;
   end;
+
+  // One picture on its way to another category, or out of the dataset.
+  TWebUIPictureChange = record
+    FromCategory: integer;
+    ToCategory: integer;          // -1: remove the picture
+    Part: TWebUIDatasetPart;
+    FileName, NewFileName: string;   // without folders; NewFileName '' for a removal
+  end;
+  PWebUIPictureChange = ^TWebUIPictureChange;
 
   // A category Finish left out, with the pictures it had and why.
   TWebUIDatasetLeftOut = record
@@ -152,6 +171,13 @@ type
     WritingCount: integer;        // pictures being written now
     WritingBytes: int64;          // the most those pictures can take
     IsFinishing: boolean;         // Finish is moving its files
+    Revision: integer;            // picture changes since Finish
+    IsChanging: boolean;          // ChangePicture is moving a file
+    // The record on disk may still hold a pending change that these fields
+    // already settle: write them before anything else.
+    IsRecordStale: boolean;
+    // The files fit neither side of the record's pending change: keep both.
+    HasUnclearChange: boolean;
     Writer: TObject;              // only this job can access the unfinished dataset
     ReservationCount: integer;    // jobs that read it (Reserve)
   end;
@@ -181,15 +207,42 @@ type
     procedure RefuseUnlessReceiving(Index: integer);
     // 500 datasets_folder_linked when LoadAll found a linked datasets folder.
     procedure RefuseIfFolderLinked();
-    procedure WriteRecord(const Dataset: TWebUIDataset);
+    // IgnoredFile is counted, but neither read nor part of the result.
     function CheckStoredPictures(const Dataset: TWebUIDataset;
       Training, HeldOut: TFileNameList;
-      OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDatasetResolution;
+      OnPicture: TWebUIDatasetPictureEvent = nil;
+      const IgnoredFile: string = ''): TWebUIDatasetResolution;
     procedure ScanPictures(var Dataset: TWebUIDataset;
       Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
     // Moves pictures to held-out/, removes left-out categories, renumbers the
     // folders and checks the result; outside the lock. Raises on any failure.
     procedure SplitPictures(var Dataset: TWebUIDataset; Seed: int64);
+    function CategoryFolder(const Id: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart): string;
+    // Whether a folder on the way to the category's pictures is a link.
+    function IsCategoryFolderLinked(const Id: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart): boolean;
+    // The sorted file names of a category's part; nil when the folder does not
+    // match the record.
+    function StoredPictureNames(const Dataset: TWebUIDataset;
+      CategoryIndex: integer; Part: TWebUIDatasetPart): TStringList;
+    // A ready dataset whose pictures the server stores; else raises the refusal.
+    function FindShownDataset(const Id: string; CategoryIndex: integer): TWebUIDataset;
+    // Raises why a folder or file read for Id does not match its record.
+    procedure RefuseChangedPictures(const Id: string);
+    procedure ChangedPicturePaths(const Id: string;
+      const Change: TWebUIPictureChange; out Source, Target: string);
+    // ChangePicture's file work, outside the lock. After an exception Dataset
+    // still describes the files.
+    procedure ApplyPictureChange(var Dataset: TWebUIDataset;
+      var Change: TWebUIPictureChange);
+    // Settles the pending change a stopped server left in the record, in memory only.
+    procedure SettlePendingChange(var Dataset: TWebUIDataset;
+      const Change: TWebUIPictureChange);
+  protected
+    // PendingChange: noted beside the state Dataset has before that change.
+    procedure WriteRecord(const Dataset: TWebUIDataset;
+      PendingChange: PWebUIPictureChange = nil); virtual;
   public
     constructor Create(const ADatasetsDir: string;
       AMaxDatasets: integer = csWebUIMaxDatasets;
@@ -223,20 +276,29 @@ type
     // Reserve the dataset before calling this outside the store.
     procedure ListPictures(const Dataset: TWebUIDataset;
       Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
-    // The picture at Position (from 0) of a class's sorted files in Part, checked
-    // without a reservation. Raises EWebUIDatasetRefused, also when ExpectedName
-    // is given and the file has another name.
+    // Moves a ready dataset's picture to ToCategory in the same part under a new
+    // number, or removes it for good (ToCategory -1). NewFileName '' after a removal.
+    function ChangePicture(const Id: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart; const FileName: string; ToCategory: integer;
+      out NewFileName: string): TWebUIDataset;
+    // At most Count names from position First (from 0) of a class's sorted files
+    // in Part, with the revision and the total they belong to.
+    function ListPictureNames(const Id: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart; First, Count: integer;
+      out Revision, Total: integer): TStringArray;
+    // The picture ExpectedName of a class in Part, or without a name the one at
+    // Position (from 0) of the sorted files. Raises EWebUIDatasetRefused.
     function StoredPictureFile(const Id: string; CategoryIndex: integer;
       Part: TWebUIDatasetPart; Position: integer;
       const ExpectedName: string = ''): string;
     // Deletes the dataset's files; false when there is none. Raises 409 while
-    // a job reserved it or a picture or Finish is being written.
+    // a job reserved it or its files are being written, finished or changed.
     // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
     // download cleaning up a dataset another request may have finished.
     function Delete(const Id: string; IsOnlyReceiving: boolean = false;
       Writer: TObject = nil): boolean;
     // For a job that reads a ready dataset: Delete refuses until Unreserve.
-    // False when there is no such ready dataset.
+    // False when there is no such ready dataset, or a picture of it is moving.
     function Reserve(const Id: string): boolean;
     procedure Unreserve(const Id: string);
     // Deletes the receiving datasets that got no request for the idle time.
@@ -272,11 +334,13 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    // Rest: pictures/<class>/<part>/<position>.
+    // Rest: pictures/<class>/<part>, then /<position> for one picture.
     procedure SendPicture(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const Id, Rest: string);
     procedure HandleAction(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandlePictureChange(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const Id: string; IsMove: boolean);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleAddPicture(ARequest: TFPHTTPConnectionRequest;
@@ -334,6 +398,8 @@ const
     ' used. Delete it, then send the pictures again.';
   csDatasetChangedText = 'The dataset folders or pictures changed.' +
     ' Check the original files before using this dataset.';
+  csDatasetChangingText = 'A picture of this dataset is being moved or removed.' +
+    ' Wait a moment, then try again.';
   csPictureNotFoundText = 'There is no such picture in this dataset.';
 
 type
@@ -448,6 +514,15 @@ begin
   Result := Format('%.6d', [PictureNumber]) + csPictureExtension;
 end;
 
+// The number of a picture file name the server makes; 0 for any other name.
+function PictureNumberOf(const FileName: string): integer;
+begin
+  Result := 0;
+  if IsDecimalDigits(Copy(FileName, 1, 6), 6) then
+    Result := StrToInt(Copy(FileName, 1, 6));
+  if FileName <> PictureFileName(Result) then Result := 0;
+end;
+
 function PictureCount(const Dataset: TWebUIDataset): integer;
 var
   CategoryPos: integer;
@@ -554,7 +629,8 @@ begin
     'resolution', Dataset.Resolution.AsJSON(),
     'external', Dataset.SourceKind = csWebUIDatasetSourceServer,
     'stored_bytes', TJSONInt64Number.Create(Dataset.StoredBytes),
-    'in_use', Dataset.ReservationCount > 0]);
+    'in_use', Dataset.ReservationCount > 0,
+    'revision', Dataset.Revision]);
   if Dataset.State = wdsReady then
   begin
     Result.Add('finished_ms', Dataset.FinishedMs);
@@ -834,9 +910,10 @@ begin
     PathDelim;
 end;
 
-procedure TWebUIDatasetStore.WriteRecord(const Dataset: TWebUIDataset);
+procedure TWebUIDatasetStore.WriteRecord(const Dataset: TWebUIDataset;
+  PendingChange: PWebUIPictureChange);
 var
-  Root, Source: TJSONObject;
+  Root, Source, Pending: TJSONObject;
   Categories, LeftOut: TJSONArray;
   CategoryPos: integer;
   IsSaved: boolean;
@@ -846,10 +923,15 @@ begin
   Source.Add('address', Dataset.SourceAddress);
   Categories := TJSONArray.Create;
   for CategoryPos := 0 to High(Dataset.Categories) do
+  begin
     Categories.Add(TJSONObject.Create([
       'name', Dataset.Categories[CategoryPos].Name,
       'training', Dataset.Categories[CategoryPos].PictureCounts[wdpTraining],
       'held_out', Dataset.Categories[CategoryPos].PictureCounts[wdpHeldOut]]));
+    if Dataset.Categories[CategoryPos].LastPictureNumber > 0 then
+      Categories.Objects[CategoryPos].Add('last_number',
+        Dataset.Categories[CategoryPos].LastPictureNumber);
+  end;
   LeftOut := TJSONArray.Create;
   for CategoryPos := 0 to High(Dataset.LeftOut) do
     LeftOut.Add(TJSONObject.Create(['name', Dataset.LeftOut[CategoryPos].Name,
@@ -867,7 +949,21 @@ begin
     'stored_bytes', TJSONInt64Number.Create(Dataset.StoredBytes),
     'resolution', Dataset.Resolution.AsJSON(),
     'categories', Categories,
-    'left_out', LeftOut]);
+    'left_out', LeftOut,
+    'revision', Dataset.Revision]);
+  if PendingChange <> nil then
+  begin
+    Pending := TJSONObject.Create(['from', PendingChange^.FromCategory,
+      'to', PendingChange^.ToCategory,
+      'part', csWebUIDatasetPartFolders[PendingChange^.Part],
+      'file', PendingChange^.FileName, 'new_file', PendingChange^.NewFileName]);
+    if PendingChange^.ToCategory < 0 then
+    begin
+      Pending.Nulls['to'] := true;
+      Pending.Nulls['new_file'] := true;
+    end;
+    Root.Add('pending_change', Pending);
+  end;
   if Dataset.ExternalFingerprint <> '' then
     Root.Add('external_fingerprint', Dataset.ExternalFingerprint);
   try
@@ -925,10 +1021,44 @@ begin
   end;
 end;
 
+// The record's pending change, with FromCategory -1 when it is not one that
+// WriteRecord made for Dataset: the names become paths.
+function ReadPendingChange(Node: TJSONData;
+  const Dataset: TWebUIDataset): TWebUIPictureChange;
+var
+  Change: TWebUIPictureChange;
+  Item: TJSONObject;
+  PartIndex: integer;
+begin
+  Result := Default(TWebUIPictureChange);
+  Result.FromCategory := -1;
+  if not (Node is TJSONObject) then exit;
+  Item := TJSONObject(Node);
+  PartIndex := AnsiIndexStr(Item.Get('part', ''), csWebUIDatasetPartFolders);
+  Change.FromCategory := Item.Get('from', -1);
+  Change.ToCategory := Item.Get('to', -1);
+  Change.FileName := Item.Get('file', '');
+  Change.NewFileName := Item.Get('new_file', '');
+  if (PartIndex < 0) or (PictureNumberOf(Change.FileName) = 0) or
+    not InRange(Change.FromCategory, 0, High(Dataset.Categories)) or
+    (Change.ToCategory = Change.FromCategory) then exit;
+  Change.Part := TWebUIDatasetPart(PartIndex);
+  if Dataset.Categories[Change.FromCategory].PictureCounts[Change.Part] < 2 then exit;
+  if Item.Find('to') is TJSONNull then
+  begin
+    if not (Item.Find('new_file') is TJSONNull) then exit;
+  end
+  else if not InRange(Change.ToCategory, 0, High(Dataset.Categories)) or
+    (PictureNumberOf(Change.NewFileName) = 0) then exit;
+  Result := Change;
+end;
+
 // The record of the dataset folder Id: drrReady with Dataset; drrUnfinished
 // when there is none or it is receiving or broken; else drrUnreadable.
+// HasUnclearChange tells that PendingChange holds a change to settle.
 function ReadDatasetRecord(const FileName, Id: string;
-  out Dataset: TWebUIDataset): TDatasetRecordReading;
+  out Dataset: TWebUIDataset;
+  out PendingChange: TWebUIPictureChange): TDatasetRecordReading;
 var
   Lines: TStringList;
   Parsed: TJSONData;
@@ -938,6 +1068,7 @@ var
   StateName: string;
 begin
   Dataset := Default(TWebUIDataset);
+  PendingChange := Default(TWebUIPictureChange);
   if IsSymbolicLink(FileName) then Exit(drrUnreadable);
   if not FileExists(FileName) then Exit(drrUnfinished);
   if not IsRegularFile(FileName) then Exit(drrUnreadable);
@@ -994,8 +1125,14 @@ begin
         if not InRange(Item.Get('training', int64(0)), 1, csWebUIMaxDatasetPictures)
           or not InRange(Item.Get('held_out', int64(0)), 1, csWebUIMaxDatasetPictures)
           then exit;
+        Dataset.Categories[ItemPos].LastPictureNumber := EnsureRange(
+          Item.Get('last_number', 0), 0, csWebUIMaxPictureNumber);
       end;
       if PictureCount(Dataset) > csWebUIMaxDatasetPictures then exit;
+      Dataset.Revision := Root.Get('revision', 0);
+      Dataset.HasUnclearChange := Root.Find('pending_change') <> nil;
+      if Dataset.HasUnclearChange then
+        PendingChange := ReadPendingChange(Root.Find('pending_change'), Dataset);
       ReadResolution(Root, Dataset);
       if Root.Find('left_out') is TJSONArray then
       begin
@@ -1030,6 +1167,7 @@ var
   NamePos: integer;
   Folder: string;
   Dataset: TWebUIDataset;
+  PendingChange: TWebUIPictureChange;
 begin
   Result := 0;
   UnreadableCount := 0;
@@ -1056,9 +1194,11 @@ begin
     begin
       Folder := FDatasetsDir + Names[NamePos];
       case ReadDatasetRecord(Folder + PathDelim + csWebUIDatasetRecordFile,
-        Names[NamePos], Dataset) of
+        Names[NamePos], Dataset, PendingChange) of
         drrReady:
           begin
+            if Dataset.HasUnclearChange then
+              SettlePendingChange(Dataset, PendingChange);
             if not Dataset.Resolution.IsKnown() or
               ((Dataset.SourceKind = csWebUIDatasetSourceServer) and
                (Dataset.ExternalFingerprint = '')) then
@@ -1069,6 +1209,16 @@ begin
               on E: EWebUIDatasetRefused do
                 Dataset.Resolution := Default(TWebUIDatasetResolution);
             end;
+            if Dataset.IsRecordStale then
+            try
+              WriteRecord(Dataset);
+              Dataset.IsRecordStale := false;
+            except
+              // The pending change stays on disk for the next start.
+              on E: EWebUIDatasetSaveError do ;
+            end;
+            if not Dataset.IsRecordStale and not Dataset.HasUnclearChange then
+              DeleteFile(Folder + PathDelim + csWebUIRemovedPictureFile);
             Insert(Dataset, FDatasets, Length(FDatasets));
           end;
         // No record (a create or delete that stopped half way), receiving
@@ -1321,14 +1471,14 @@ begin
 end;
 
 function TWebUIDatasetStore.CheckStoredPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList;
-  OnPicture: TWebUIDatasetPictureEvent): TWebUIDatasetResolution;
+  Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent;
+  const IgnoredFile: string): TWebUIDatasetResolution;
 var
   Part: TWebUIDatasetPart;
   PartDir, CategoryDir, FileName: string;
   Names: TStringList;
   List: TFileNameList;
-  CategoryPos, FilePos, Width, Height, PictureNumber: integer;
+  CategoryPos, FilePos, Width, Height: integer;
   FolderBytes, TotalBytes: int64;
 
   procedure RequireLayout(IsValid: boolean);
@@ -1371,9 +1521,8 @@ begin
         for FilePos := 0 to Names.Count - 1 do
         begin
           FileName := CategoryDir + Names[FilePos];
-          PictureNumber := StrToIntDef(Copy(Names[FilePos], 1, 6), 0);
-          RequireLayout((PictureNumber > 0) and
-            (Names[FilePos] = PictureFileName(PictureNumber)));
+          RequireLayout(PictureNumberOf(Names[FilePos]) > 0);
+          if FileName = IgnoredFile then continue;
           // Finish already counted pixels for every successful write.
           if Dataset.State = wdsReady then
           begin
@@ -1428,66 +1577,346 @@ begin
   if HeldOut <> nil then HeldOut.ClassCount := Length(Dataset.Categories);
 end;
 
+function TWebUIDatasetStore.CategoryFolder(const Id: string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart): string;
+begin
+  Result := PartFolder(Id, Part) + CategoryFolderName(CategoryIndex) + PathDelim;
+end;
+
+function TWebUIDatasetStore.IsCategoryFolderLinked(const Id: string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart): boolean;
+begin
+  Result := not IsWebUITimeId(Id) or
+    IsSymbolicLink(ExcludeTrailingPathDelimiter(FDatasetsDir)) or
+    IsSymbolicLink(FDatasetsDir + Id) or
+    IsSymbolicLink(ExcludeTrailingPathDelimiter(PartFolder(Id, Part))) or
+    IsSymbolicLink(ExcludeTrailingPathDelimiter(CategoryFolder(Id,
+      CategoryIndex, Part)));
+end;
+
+function TWebUIDatasetStore.StoredPictureNames(const Dataset: TWebUIDataset;
+  CategoryIndex: integer; Part: TWebUIDatasetPart): TStringList;
+var
+  FilePos: integer;
+  FolderBytes: int64;
+  IsMatching: boolean;
+begin
+  if IsCategoryFolderLinked(Dataset.Id, CategoryIndex, Part) then Exit(nil);
+  Result := NamesIn(CategoryFolder(Dataset.Id, CategoryIndex, Part), false,
+    FolderBytes);
+  IsMatching := Result.Count =
+    Dataset.Categories[CategoryIndex].PictureCounts[Part];
+  // Any other name would shift the positions of the pictures after it.
+  for FilePos := 0 to Result.Count - 1 do
+    IsMatching := IsMatching and (PictureNumberOf(Result[FilePos]) > 0);
+  if not IsMatching then FreeAndNil(Result);
+end;
+
+// Raises the refusal of a dataset that has no finished pictures.
+procedure RefuseUnlessReady(const Dataset: TWebUIDataset; const Consequence: string);
+begin
+  if Dataset.State = wdsBroken then
+    Refuse(409, 'dataset_broken', csDatasetBrokenText);
+  if Dataset.State <> wdsReady then
+    Refuse(409, 'dataset_not_ready', 'This dataset is not finished, so its' +
+      ' pictures cannot be ' + Consequence + ' yet.');
+end;
+
+function TWebUIDatasetStore.FindShownDataset(const Id: string;
+  CategoryIndex: integer): TWebUIDataset;
+begin
+  if not Find(Id, Result) then
+    Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
+  RefuseUnlessReady(Result, 'shown');
+  if Result.SourceKind = csWebUIDatasetSourceServer then
+    Refuse(409, 'dataset_pictures_external', 'The pictures of this dataset' +
+      ' stay in their own folder on the server, so this program does not show them.');
+  if (CategoryIndex < 0) or (CategoryIndex > High(Result.Categories)) then
+    Refuse(404, 'picture_not_found', csPictureNotFoundText);
+end;
+
+procedure TWebUIDatasetStore.RefuseChangedPictures(const Id: string);
+var
+  Current: TWebUIDataset;
+begin
+  // Delete takes the dataset off the list before it removes the files.
+  if not Find(Id, Current) then
+    Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
+  if Current.IsChanging then
+    Refuse(409, 'dataset_busy', csDatasetChangingText);
+  Refuse(409, 'dataset_changed', csDatasetChangedText);
+end;
+
+function TWebUIDatasetStore.ListPictureNames(const Id: string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart; First, Count: integer;
+  out Revision, Total: integer): TStringArray;
+var
+  Dataset: TWebUIDataset;
+  Names: TStringList;
+  NamePos: integer;
+begin
+  Result := nil;
+  Dataset := FindShownDataset(Id, CategoryIndex);
+  Names := StoredPictureNames(Dataset, CategoryIndex, Part);
+  if Names = nil then RefuseChangedPictures(Id);
+  try
+    Revision := Dataset.Revision;
+    Total := Names.Count;
+    SetLength(Result, EnsureRange(Total - First, 0, Count));
+    for NamePos := 0 to High(Result) do Result[NamePos] := Names[First + NamePos];
+  finally
+    Names.Free;
+  end;
+end;
+
 function TWebUIDatasetStore.StoredPictureFile(const Id: string;
   CategoryIndex: integer; Part: TWebUIDatasetPart; Position: integer;
   const ExpectedName: string): string;
 var
   Dataset: TWebUIDataset;
-  PartDir, CategoryDir: string;
   Names: TStringList;
-  FilePos, PictureNumber: integer;
-  FolderBytes: int64;
-
-  procedure RequireUnchanged(IsUnchanged: boolean);
-  var
-    Current: TWebUIDataset;
+begin
+  Dataset := FindShownDataset(Id, CategoryIndex);
+  Result := CategoryFolder(Id, CategoryIndex, Part);
+  if ExpectedName <> '' then
   begin
-    if IsUnchanged then exit;
-    // Delete takes the dataset off the list before it removes the files.
-    if not Find(Id, Current) then
-      Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
-    Refuse(409, 'dataset_changed', csDatasetChangedText);
+    // Only a name the server makes reaches the path.
+    if IsCategoryFolderLinked(Id, CategoryIndex, Part) or
+      (PictureNumberOf(ExpectedName) = 0) then RefuseChangedPictures(Id);
+    Result := Result + ExpectedName;
+  end
+  else
+  begin
+    if (Position < 0) or
+      (Position >= Dataset.Categories[CategoryIndex].PictureCounts[Part]) then
+      Refuse(404, 'picture_not_found', csPictureNotFoundText);
+    Names := StoredPictureNames(Dataset, CategoryIndex, Part);
+    if Names = nil then RefuseChangedPictures(Id);
+    Result := Result + Names[Position];
+    Names.Free;
+  end;
+  if not IsRegularFile(Result) then RefuseChangedPictures(Id);
+end;
+
+procedure TWebUIDatasetStore.ChangedPicturePaths(const Id: string;
+  const Change: TWebUIPictureChange; out Source, Target: string);
+begin
+  Source := CategoryFolder(Id, Change.FromCategory, Change.Part) + Change.FileName;
+  if Change.ToCategory < 0 then
+    Target := FDatasetsDir + Id + PathDelim + csWebUIRemovedPictureFile
+  else Target := CategoryFolder(Id, Change.ToCategory, Change.Part) +
+    Change.NewFileName;
+end;
+
+type
+  // Where the picture of a change is; pplUnclear also when the disk cannot tell.
+  TPicturePlace = (pplSource, pplTarget, pplUnclear);
+
+function PicturePlace(const Source, Target: string): TPicturePlace;
+begin
+  if IsRegularFile(Source) and IsFileMissing(Target) then Result := pplSource
+  else if IsRegularFile(Target) and IsFileMissing(Source) then Result := pplTarget
+  else Result := pplUnclear;
+end;
+
+// Dataset once Change is done. PictureBytes: the size of the picture. A removal
+// from mixed pictures leaves the resolution unknown: only a scan can tell it.
+function DatasetAfterChange(const Dataset: TWebUIDataset;
+  const Change: TWebUIPictureChange; PictureBytes: int64): TWebUIDataset;
+begin
+  Result := Dataset;
+  Result.Categories := Copy(Dataset.Categories);
+  Inc(Result.Revision);
+  Dec(Result.Categories[Change.FromCategory].PictureCounts[Change.Part]);
+  if Change.ToCategory >= 0 then
+  begin
+    Inc(Result.Categories[Change.ToCategory].PictureCounts[Change.Part]);
+    Result.Categories[Change.ToCategory].LastPictureNumber :=
+      Max(Result.Categories[Change.ToCategory].LastPictureNumber,
+      PictureNumberOf(Change.NewFileName));
+    exit;
+  end;
+  Dec(Result.StoredBytes, PictureBytes);
+  if not Result.Resolution.IsUniform() then
+    Result.Resolution := Default(TWebUIDatasetResolution)
+  else if Result.Resolution.Landscape > 0 then Dec(Result.Resolution.Landscape)
+  else if Result.Resolution.Portrait > 0 then Dec(Result.Resolution.Portrait)
+  else Dec(Result.Resolution.Square);
+end;
+
+procedure TWebUIDatasetStore.SettlePendingChange(var Dataset: TWebUIDataset;
+  const Change: TWebUIPictureChange);
+var
+  Source, Target: string;
+begin
+  if Change.FromCategory < 0 then exit;
+  ChangedPicturePaths(Dataset.Id, Change, Source, Target);
+  case PicturePlace(Source, Target) of
+    pplUnclear: exit;
+    pplTarget:
+      Dataset := DatasetAfterChange(Dataset, Change, StoredFileBytes(Target));
+  end;
+  Dataset.HasUnclearChange := false;
+  Dataset.IsRecordStale := true;
+end;
+
+procedure TWebUIDatasetStore.ApplyPictureChange(var Dataset: TWebUIDataset;
+  var Change: TWebUIPictureChange);
+var
+  Source, Target, RemovedFile: string;
+  Changed: TWebUIDataset;
+
+  // Checks both parts of the category, whose files share one numbering.
+  procedure ReadLastNumber(CategoryIndex: integer);
+  var
+    Part: TWebUIDatasetPart;
+    Names: TStringList;
+  begin
+    for Part := Low(Part) to High(Part) do
+    begin
+      Names := StoredPictureNames(Dataset, CategoryIndex, Part);
+      if Names = nil then Refuse(409, 'dataset_changed', csDatasetChangedText);
+      Dataset.Categories[CategoryIndex].LastPictureNumber :=
+        Max(Dataset.Categories[CategoryIndex].LastPictureNumber,
+        PictureNumberOf(Names[Names.Count - 1]));
+      Names.Free;
+    end;
+  end;
+
+  procedure SaveSettledRecord();
+  begin
+    WriteRecord(Dataset);
+    Dataset.IsRecordStale := false;
+  end;
+
+  procedure FailPictureChange();
+  begin
+    raise EWebUIDatasetSaveError.Create('The picture ' + Change.FileName +
+      ' could not be moved or removed in ' + FDatasetsDir + Dataset.Id +
+      '. Check the folder''s rights, then try again.');
   end;
 
 begin
-  if not Find(Id, Dataset) then
-    Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
-  if Dataset.State = wdsBroken then
-    Refuse(409, 'dataset_broken', csDatasetBrokenText);
-  if Dataset.State <> wdsReady then
-    Refuse(409, 'dataset_not_ready', 'This dataset is not finished, so its' +
-      ' pictures cannot be shown yet.');
-  if Dataset.SourceKind = csWebUIDatasetSourceServer then
-    Refuse(409, 'dataset_pictures_external', 'The pictures of this dataset' +
-      ' stay in their own folder on the server, so this program does not show them.');
-  if (CategoryIndex < 0) or (CategoryIndex > High(Dataset.Categories)) or
-    (Position < 0) or
-    (Position >= Dataset.Categories[CategoryIndex].PictureCounts[Part]) then
-    Refuse(404, 'picture_not_found', csPictureNotFoundText);
-  PartDir := PartFolder(Id, Part);
-  CategoryDir := PartDir + CategoryFolderName(CategoryIndex) + PathDelim;
-  RequireUnchanged(IsWebUITimeId(Id) and
-    not IsSymbolicLink(ExcludeTrailingPathDelimiter(FDatasetsDir)) and
-    not IsSymbolicLink(FDatasetsDir + Id) and
-    not IsSymbolicLink(ExcludeTrailingPathDelimiter(PartDir)) and
-    not IsSymbolicLink(ExcludeTrailingPathDelimiter(CategoryDir)));
-  Names := NamesIn(CategoryDir, false, FolderBytes);
-  try
-    RequireUnchanged(Names.Count =
-      Dataset.Categories[CategoryIndex].PictureCounts[Part]);
-    // Any other name would shift the positions of the pictures after it.
-    for FilePos := 0 to Names.Count - 1 do
-    begin
-      PictureNumber := StrToIntDef(Copy(Names[FilePos], 1, 6), 0);
-      RequireUnchanged((PictureNumber > 0) and
-        (Names[FilePos] = PictureFileName(PictureNumber)));
-    end;
-    RequireUnchanged((ExpectedName = '') or (Names[Position] = ExpectedName));
-    Result := CategoryDir + Names[Position];
-  finally
-    Names.Free;
+  if Dataset.HasUnclearChange then
+    Refuse(409, 'dataset_changed', 'An earlier change of a picture in this' +
+      ' dataset stopped half way, and its files do not show how it ended. Check' +
+      ' the folder ' + FDatasetsDir + Dataset.Id + ', then restart the server.');
+  ReadLastNumber(Change.FromCategory);
+  if Change.ToCategory >= 0 then
+  begin
+    ReadLastNumber(Change.ToCategory);
+    Change.NewFileName := PictureFileName(
+      Dataset.Categories[Change.ToCategory].LastPictureNumber + 1);
   end;
-  RequireUnchanged(IsRegularFile(Result));
+  ChangedPicturePaths(Dataset.Id, Change, Source, Target);
+  if not IsRegularFile(Source) then
+    Refuse(409, 'dataset_changed', 'This picture was already moved or removed.' +
+      ' Reload the pictures, then try again.');
+  if Dataset.Categories[Change.FromCategory].PictureCounts[Change.Part] < 2 then
+    Refuse(409, 'last_picture', Format('This is the only %s picture of class' +
+      ' "%s". Each class needs at least one, so it stays there.',
+      [csWebUIDatasetPartFolders[Change.Part],
+      Dataset.Categories[Change.FromCategory].Name]));
+  if (Change.ToCategory >= 0) and (Dataset.Categories[
+    Change.ToCategory].LastPictureNumber >= csWebUIMaxPictureNumber) then
+    Refuse(409, 'dataset_full', Format('Class "%s" has used all its picture' +
+      ' numbers, so no picture can be moved to it.',
+      [Dataset.Categories[Change.ToCategory].Name]));
+  Changed := DatasetAfterChange(Dataset, Change, StoredFileBytes(Source));
+  // Reads the other pictures first, so an unreadable one stops the change here.
+  if not Changed.Resolution.IsKnown() and (Change.ToCategory < 0) then
+    Changed.Resolution := CheckStoredPictures(Dataset, nil, nil, nil, Source);
+  // An earlier change is settled on disk before its record or file is replaced.
+  if Dataset.IsRecordStale then SaveSettledRecord();
+  RemovedFile := FDatasetsDir + Dataset.Id + PathDelim + csWebUIRemovedPictureFile;
+  DeleteFile(RemovedFile);
+  // On Unix RenameFile would replace a file at Target.
+  if PicturePlace(Source, Target) <> pplSource then FailPictureChange();
+  Dataset.IsRecordStale := true;
+  WriteRecord(Dataset, @Change);
+  RenameFile(Source, Target);
+  case PicturePlace(Source, Target) of
+    pplSource:
+      begin
+        try
+          SaveSettledRecord();
+        except
+          // The next change or the next start drops the pending change.
+          on E: EWebUIDatasetSaveError do ;
+        end;
+        FailPictureChange();
+      end;
+    pplUnclear:
+      begin
+        Dataset.HasUnclearChange := true;
+        FailPictureChange();
+      end;
+  end;
+  Changed.IsRecordStale := true;
+  Dataset := Changed;
+  try
+    SaveSettledRecord();
+    DeleteFile(RemovedFile);
+  except
+    // The change is done. The pending change on disk completes it at the next start.
+    on E: Exception do ;
+  end;
+end;
+
+function TWebUIDatasetStore.ChangePicture(const Id: string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart; const FileName: string;
+  ToCategory: integer; out NewFileName: string): TWebUIDataset;
+var
+  Index: integer;
+  Change: TWebUIPictureChange;
+begin
+  if PictureNumberOf(FileName) = 0 then
+    Refuse(400, 'file_invalid', '"file" must be the name of a picture in the' +
+      ' list, such as 000012.png. Reload the page, then try again.');
+  FLock.Enter;
+  try
+    Index := IndexOrRefuse(Id);
+    RefuseUnlessReady(FDatasets[Index], 'changed');
+    if FDatasets[Index].SourceKind = csWebUIDatasetSourceServer then
+      Refuse(409, 'dataset_pictures_external', 'The pictures of this dataset' +
+        ' stay in their own folder on the server. This program does not change' +
+        ' the original pictures.');
+    if FDatasets[Index].ReservationCount > 0 then
+      Refuse(409, 'dataset_in_use', 'A running or queued job uses this' +
+        ' dataset. Wait for the job to finish or cancel it, then change the picture.');
+    if FDatasets[Index].IsChanging then
+      Refuse(409, 'dataset_busy', csDatasetChangingText);
+    if not InRange(CategoryIndex, 0, High(FDatasets[Index].Categories)) or
+      not InRange(ToCategory, -1, High(FDatasets[Index].Categories)) or
+      (ToCategory = CategoryIndex) then
+      Refuse(400, 'category_unknown', 'Choose another class of this dataset' +
+        ' for the picture. Reload the page if the class is not in the list.');
+    FDatasets[Index].IsChanging := true;
+    Result := CopyAt(Index);
+  finally
+    FLock.Leave;
+  end;
+  Change := Default(TWebUIPictureChange);
+  Change.FromCategory := CategoryIndex;
+  Change.ToCategory := ToCategory;
+  Change.Part := Part;
+  Change.FileName := FileName;
+  try
+    ApplyPictureChange(Result, Change);
+  finally
+    FLock.Enter;
+    try
+      // Delete refuses while IsChanging, so the list still holds Id.
+      Index := IndexOf(Id);
+      Result.IsChanging := false;
+      Result.LastRequestMs := WebUIUnixMs();
+      FDatasets[Index] := Result;
+      Result := CopyAt(Index);
+    finally
+      FLock.Leave;
+    end;
+  end;
+  NewFileName := Change.NewFileName;
 end;
 
 procedure TWebUIDatasetStore.SplitPictures(var Dataset: TWebUIDataset;
@@ -1738,6 +2167,8 @@ begin
     if FDatasets[Index].ReservationCount > 0 then
       Refuse(409, 'dataset_in_use', 'A running or queued job uses this' +
         ' dataset. Wait for the job to finish or cancel it, then delete the dataset.');
+    if FDatasets[Index].IsChanging then
+      Refuse(409, 'dataset_busy', csDatasetChangingText);
     if (FDatasets[Index].WritingCount > 0) or FDatasets[Index].IsFinishing then
       Refuse(409, 'dataset_busy', 'Pictures are being saved into this dataset.' +
         ' Wait a moment, then delete it again.');
@@ -1758,7 +2189,8 @@ begin
   FLock.Enter;
   try
     Index := IndexOf(Id);
-    Result := (Index >= 0) and (FDatasets[Index].State = wdsReady);
+    Result := (Index >= 0) and (FDatasets[Index].State = wdsReady) and
+      not FDatasets[Index].IsChanging;
     if Result then Inc(FDatasets[Index].ReservationCount);
   finally
     FLock.Leave;
@@ -1958,7 +2390,10 @@ begin
   SendError(AResponse, 404, 'No such address: ' + ARequest.Method + ' ' +
     RequestPath(ARequest) + '. The dataset routes are ' + csWebUIDatasetsPath +
     '/<id>, ' + csWebUIDatasetsPath + '/<id>/finish, ' + csWebUIDatasetsPath +
-    '/<id>/transform and ' + csWebUIDatasetsPath +
+    '/<id>/transform, ' + csWebUIDatasetsPath + '/<id>/pictures/move, ' +
+    csWebUIDatasetsPath + '/<id>/pictures/remove, ' + csWebUIDatasetsPath +
+    '/<id>/pictures/<class number>/<training or held-out> and ' +
+    csWebUIDatasetsPath +
     '/<id>/pictures/<class number>/<training or held-out>/<position>.');
 end;
 
@@ -1967,19 +2402,53 @@ procedure TWebUIDatasetsFeature.SendPicture(ARequest: TFPHTTPConnectionRequest;
 var
   Segments: TStringArray;
   PartIndex: integer;
+
+  procedure SendPictureNames();
+  var
+    FirstText, CountText, FileName: string;
+    Revision, Total: integer;
+    Reply: TJSONObject;
+    Files: TJSONArray;
+    FileNames: TStringArray;
+  begin
+    FirstText := ARequest.QueryFields.Values['from'];
+    if FirstText = '' then FirstText := '0';
+    CountText := ARequest.QueryFields.Values['count'];
+    if CountText = '' then CountText := IntToStr(csWebUIMaxListedPictures);
+    if not IsDecimalDigits(FirstText, 6) or not IsDecimalDigits(CountText, 3) or
+      not InRange(StrToInt(CountText), 1, csWebUIMaxListedPictures) then
+    begin
+      SendError(AResponse, 400, Format('"from" must be a whole number from 0,' +
+        ' and "count" one from 1 to %d. Reload the page, then try again.',
+        [csWebUIMaxListedPictures]), 'range_invalid');
+      exit;
+    end;
+    FileNames := FStore.ListPictureNames(Id, StrToInt(Segments[1]),
+      TWebUIDatasetPart(PartIndex), StrToInt(FirstText), StrToInt(CountText),
+      Revision, Total);
+    Files := TJSONArray.Create;
+    for FileName in FileNames do Files.Add(FileName);
+    Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'revision', Revision,
+      'total', Total]);
+    Reply.Add('files', Files);
+    SendJSON(AResponse, 200, Reply);
+  end;
+
 begin
   Segments := Rest.Split('/');
   PartIndex := -1;
-  if Length(Segments) = 4 then
+  if InRange(Length(Segments), 3, 4) then
     PartIndex := AnsiIndexStr(Segments[2], csWebUIDatasetPartFolders);
   if (PartIndex < 0) or (Segments[0] <> 'pictures') or
-    not IsDecimalDigits(Segments[1], 4) or not IsDecimalDigits(Segments[3], 6) then
+    not IsDecimalDigits(Segments[1], 4) or ((Length(Segments) = 4) and
+    not IsDecimalDigits(Segments[3], 6)) then
   begin
     SendNoSuchDatasetAddress(ARequest, AResponse);
     exit;
   end;
   try
-    ServeResolvedFile(FStore.StoredPictureFile(Id, StrToInt(Segments[1]),
+    if Length(Segments) = 3 then SendPictureNames()
+    else ServeResolvedFile(FStore.StoredPictureFile(Id, StrToInt(Segments[1]),
       TWebUIDatasetPart(PartIndex), StrToInt(Segments[3]),
       ARequest.QueryFields.Values['file']), ARequest, AResponse);
   except
@@ -1988,6 +2457,75 @@ begin
     on E: EFOpenError do
       SendError(AResponse, 404, csPictureNotFoundText, 'picture_not_found');
   end;
+end;
+
+procedure TWebUIDatasetsFeature.HandlePictureChange(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const Id: string; IsMove: boolean);
+var
+  RequestObject, Reply: TJSONObject;
+  Dataset: TWebUIDataset;
+  FieldName, FileName, NewFileName: string;
+  PartIndex, CategoryIndex, ToCategory: integer;
+
+  // -2, which is no class and no removal, for anything but a whole number.
+  function CategoryOf(const Name: string): integer;
+  begin
+    Result := -2;
+    if (RequestObject.Find(Name) is TJSONIntegerNumber) and
+      (RequestObject.Integers[Name] >= 0) then
+      Result := RequestObject.Integers[Name];
+  end;
+
+begin
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    FieldName := FirstUnknownField(RequestObject, ['class', 'part', 'file', 'to']);
+    if (FieldName = '') and not IsMove and (RequestObject.Find('to') <> nil) then
+      FieldName := 'to';
+    if FieldName <> '' then
+    begin
+      SendError(AResponse, 400, Format('"%s" is not a field of this request.' +
+        ' Leave it out.', [FieldName]), 'unknown_field');
+      exit;
+    end;
+    PartIndex := AnsiIndexStr(RequestObject.Get('part', ''),
+      csWebUIDatasetPartFolders);
+    if PartIndex < 0 then
+    begin
+      SendError(AResponse, 400, '"part" must be "training" or "held-out".' +
+        ' Reload the page, then try again.', 'part_invalid');
+      exit;
+    end;
+    CategoryIndex := CategoryOf('class');
+    if IsMove then ToCategory := CategoryOf('to') else ToCategory := -1;
+    FileName := RequestObject.Get('file', '');
+  finally
+    RequestObject.Free;
+  end;
+  try
+    Dataset := FStore.ChangePicture(Id, CategoryIndex,
+      TWebUIDatasetPart(PartIndex), FileName, ToCategory, NewFileName);
+  except
+    on E: EWebUIDatasetRefused do
+    begin
+      SendRefusal(AResponse, E);
+      exit;
+    end;
+    on E: EWebUIDatasetSaveError do
+    begin
+      SendError(AResponse, 500, E.Message, 'dataset_not_saved');
+      exit;
+    end;
+  end;
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
+  Reply.Add('dataset', DatasetJSON(Dataset, true));
+  if IsMove then
+    Reply.Add('picture', TJSONObject.Create(['class', ToCategory,
+      'part', csWebUIDatasetPartFolders[TWebUIDatasetPart(PartIndex)],
+      'file', NewFileName]))
+  else Reply.Add('picture', TJSONNull.Create);
+  SendJSON(AResponse, 200, Reply);
 end;
 
 procedure TWebUIDatasetsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
@@ -2021,6 +2559,11 @@ begin
   if Rest = 'transform' then
   begin
     HandleDatasetTransform(Handler, FStore, FCatalogue, Id, ARequest, AResponse);
+    exit;
+  end;
+  if (Rest = 'pictures/move') or (Rest = 'pictures/remove') then
+  begin
+    HandlePictureChange(ARequest, AResponse, Id, Rest = 'pictures/move');
     exit;
   end;
   if Rest <> 'finish' then

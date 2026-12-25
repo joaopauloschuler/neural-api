@@ -27,14 +27,14 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
 | `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
-| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, moving or removing a picture, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -44,7 +44,11 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/picture-marking.js` | The marking of the chosen picture on the Image screen and Erase: its buttons and its upload; see `docs/CLIENT.md` "Picture marking" |
 | `client/js/erase.js` | The Erase screen; see "Erase" |
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
+| `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
+| `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
+| `client/js/kept-table.js` | The finished tables a screen keeps until they are saved, used by `text-job.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts and Make a Table from Texts, and read in the page, for the last two; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -114,6 +118,8 @@ The item id goes in the attribute named in the table.
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list`, `#translate-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
+| `tpl-sort-category` | `#sort-texts-categories` | none |
+| `tpl-table-column` | `#text-table-columns` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -133,7 +139,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -284,7 +290,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -296,8 +302,8 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
-Speak, Transcribe, Translate; Music, Image, Cut Out, Colorize; Blur Background,
-Find Objects, Erase, Describe Pictures; Check a Sound, Train Image Classifiers, Models, Datasets; System Dependencies). From 1200 px the Home container
+Speak, Transcribe, Translate; Sort Texts, Make a Table from Texts, Music, Image; Cut Out, Colorize,
+Blur Background, Find Objects; Erase, Describe Pictures, Check a Sound, Train Image Classifiers; Models, Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -1359,6 +1365,49 @@ and the model in memory are as on the other task screens.
 | `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
 | `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe, the start of the translation, "English to German" |
 
+## Sort Texts (`#screen-sort-texts`)
+
+A chat model puts each text of a list into one of the user's categories
+([`docs/API.md`](docs/API.md#sort-texts)). Navigation link "Sort" after "Translate"; Home tile
+`#home-tile-sort-texts` ("Put each line of a list into one of your categories."), which has the state of Chat.
+The screen state is `ready` or `generating`; without a chat model `#sort-texts-no-model` links to Models.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
+| `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out, and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again."; the texts from before stay |
+| `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
+| `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
+| `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
+| `#sort-texts-submit`, `#sort-texts-submit-reason` | "Sort texts"; reasons: the model ("Download a chat model first."), then the texts ("Up to 500 texts can be sorted at once. This list has 812."), then the categories ("Two categories have the name …"). Nothing is cut to fit |
+| `#sort-texts-progress-text`, `#sort-texts-stop` | "Loading <name>", "Text 12 of 340"; Stop keeps the finished rows: "Stopped after 40 of 340 texts." |
+| `#sort-texts-rows` | Text, Category, Confidence in whole percent, rounded down. Below 50% the number is bold in the warning colour. A text the model could not read: "Too long for this model" and "–" |
+| `#sort-texts-guess-note` | "These are guesses by the model. Check them before you use them. Confidence shows how clearly the model preferred one category, not how likely it is to be right." |
+| `#sort-texts-unsure` | "Show only unsure rows (below 50%)" with "23 of 340"; too long rows count as unsure |
+| `#sort-texts-save`, `#sort-texts-keep-note` | "Save CSV": always every row, with the columns Text, Category, Confidence (%) and Unsure (Yes or No). "Save the tables you want to keep. The program forgets them when it restarts."; when only the open page still has the table, such as after a restart, the note says to save it, and the browser asks before the page closes with such a table unsaved |
+| `#sort-texts-before` | "Show the table before", and at the oldest table "Show the newest table"; hidden when there is one table |
+| `#sort-texts-result-heading` | "Sorted texts"; "Sorted texts from before" when the newest run made no row, and for a table from before the newest |
+
+## Make a Table from Texts (`#screen-text-table`)
+
+A chat model fills one row of the user's columns per text
+([`docs/API.md`](docs/API.md#make-a-table-from-texts)). Navigation link "Table" after "Sort"; Home tile
+`#home-tile-text-table` ("Get names, prices or dates out of each text of a list."), which has the state of Chat.
+The texts, the model, Stop, the error and the tables from before work as in [Sort Texts](#sort-texts-screen-sort-texts),
+with the prefix `text-table`.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#text-table-columns` | Rows of a name and a type: "Text", "Number", "Yes or no", "Choice". Number adds "For amounts and counts. Use Text for ids and phone numbers.", Choice a box "Choices, one per line". "Remove" (a cross) shows from two rows on; "Add column" stops at the most the server takes |
+| `#text-table-submit`, `#text-table-submit-reason` | "Make table"; reasons: the model, the texts, then the first problem of the columns ("Column 2 has no name. Type one, or remove the column.") |
+| `#text-table-live` | "Rows so far": the finished rows while the job runs |
+| `#text-table-rows` | Text, then the columns; numbers at the right. An empty cell is "–". A text without values has one wide cell in the warning colour: "Too long for this model", "The answer was cut off" or "No usable answer". Many columns scroll sideways inside the table |
+| `#text-table-result-detail` | "340 texts · Qwen2.5 0.5B Instruct · 3 texts without an answer" |
+| `#text-table-guess-note` | "These are guesses by the model. Check them. “–” means that the model found nothing for this column." |
+| `#text-table-save` | "Save CSV": Text, the columns and Problem; Yes or No, an empty field for an empty cell |
+| `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the rows read so far stay as a table that only the page has |
+
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
 Puts a text of Transcribe, or its translation, into the video it was made from, without a model. It is opened from Transcribe, Translate,
@@ -1619,7 +1668,7 @@ Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Erase
 Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
 (on a card the text button; the other actions are icon buttons), on Erase "Erase more"; a cut-out
 has Enlarge and Edit only. After them the large view, not the cards, has "Ask in
-Chat" and "Classify" (below). Enlarge and Cut out send `{"output": {"kind",
+Chat", "Classify" and "Use in…" (below). Enlarge and Cut out send `{"output": {"kind",
 "id"}}` to their screen and switch to it:
 
 - The target's model is on disk: the job starts at once and shows there (the
@@ -1660,6 +1709,21 @@ blurred result, also while "Change blur" shows the original.
   last. Without a trained classifier it is disabled: "Train a classifier first on the Train
   Image Classifiers screen." (`#<prefix>-classify-reason`). While Classify sends a picture or
   works through several, the page stays and the sentence shows under the buttons.
+
+"Use in…" (`#<prefix>-use-in`, the same prefixes) is a menu after "Classify": Blur Background, Erase,
+Find Objects, Colorize and Describe Pictures, without the result's own screen (Erase has "Erase more"). An
+item opens its screen with the picture in the drop area and starts nothing, also with the model on disk;
+Erase opens its marking dialog, as "Erase more" does. On Blur Background it sends the blurred result, also
+while "Change blur" shows the original.
+
+- Announced: "The image is in the drop area." and the first that applies: why the picture cannot be used,
+  what to do about the missing model, what a field still needs, or "Press Blur background.", which ends in
+  "when the running task finishes." while one runs there.
+- Items are never disabled: the target says why a picture is too large, and offers the missing model.
+- The target is sending or works through several: the page stays, the sentence of Enlarge and Cut out shows
+  under the buttons and the focus returns to "Use in…".
+- Several pictures are chosen in the target: it opens, keeps its list and says "This image was not added,
+  because 2 images are already chosen. Clear the list first."
 
 "Save as JPEG" (`#<prefix>-save-jpeg`), after "Save image" in the large view, not on the cards,
 saves a smaller file, named as the PNG but ending in `.jpg`; "Save image" stays the PNG. See-through
@@ -1758,7 +1822,9 @@ first class. Choosing a class name in the table changes the class, and
 “Training” / “Held out” changes the part. The dialog shows 12 pictures;
 “Show more” adds 12 and goes when all are shown. A line gives the number
 shown, such as “12 of 90 pictures”. A picture that fails to load reads “This
-picture could not be read.”
+picture could not be read.”, or “This picture was moved or removed.” when it is
+no longer there. When the server refuses the list of pictures, its sentence
+takes the place of that line, with “Try again”.
 
 Each picture is a button, “Classify this picture”. A press opens the
 [Classify view](#classifiers-screen-classifiers) with the picture chosen,
@@ -1768,6 +1834,29 @@ reads “Press a picture to classify it.” The buttons are disabled while it re
 “Reading the list of models…” or “Train a classifier first to classify these
 pictures.” While Classify still sends an image, the dialog stays open and the
 line reads “Wait until the image has been sent.”
+
+**Move or remove a picture.** Below each picture “Move or remove…” opens one
+panel (`tpl-dataset-picture-change`) under that row of pictures, in View
+pictures and under the wrong answers of the held-out check. An external folder
+has no such button.
+
+- “Move to class” with “Move”: the picture keeps its part (training or held
+  out). Under a wrong answer the classifier's answer is chosen at first,
+  elsewhere “Choose a class”.
+- “Remove picture…” asks inside the panel: “Remove this picture for good?”,
+  “Remove picture”, “Keep it”. `webui.confirm` would open a dialog over a dialog.
+- For a held-out picture: “Correct the training pictures too. If you correct
+  only held-out pictures, later scores look better than they are.”
+- **After a move** the tile stays, paler, with “Moved to "dog".” and “Undo”.
+  A removed one reads “Removed.” The counts and the imbalance sentence change;
+  the chosen class, the part and the other tiles stay. A refusal shows the
+  server's sentence in the panel, or in the tile after “Undo”.
+- **Disabled** while a job or a transform preview uses the dataset: “A training
+  run, transform or check uses this dataset. Wait until it ends to move or
+  remove pictures.”
+- **Focus**: from the button to the select; after a move to “Undo”; after a
+  removal to the button of the next picture. Escape closes the panel first,
+  then the dialog.
 
 “Check with held-out pictures” (`#dataset-pictures-check`), under the table,
 opens Classify with up to 50 held-out pictures as a [table of several
@@ -1796,7 +1885,9 @@ these pictures.”
   classes or fewer a second table counts each answer (rows: dataset class,
   columns: answer); a box and bold digits mark the correct ones. With more
   classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
-  note says how long the result stays.
+  note says how long the result stays. When pictures were moved or removed
+  since, the figures stay and a line above them says “The pictures changed
+  after this check. Check again for new figures.”
 - **Wrong answers**: “The 60 most confident of 214 wrong answers.” or “All 7
   wrong answers.” The select “Show” has “All” and each mistake in the list,
   “cat, answered dog (5)”, most frequent first. The pictures come 12 at a time

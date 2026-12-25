@@ -61,7 +61,7 @@ type
 implementation
 
 uses
-  neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets,
+  StrUtils, neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets,
   uwebuidatasets, uwebuiaddedmodels, uwebuidatasetimports;
 
 const
@@ -454,8 +454,12 @@ var
   Job: TWebUIJob;
   Folder, Stage, Suffix: string;
   Snapshot: TJSONObject;
+  IsPartialOnly: boolean;
 begin
-  if ARequest.Method = 'POST' then Suffix := '/download' else Suffix := '';
+  IsPartialOnly := (ARequest.Method = 'DELETE') and AnsiEndsStr('/partial', PathRest);
+  if ARequest.Method = 'POST' then Suffix := '/download'
+  else if IsPartialOnly then Suffix := '/partial'
+  else Suffix := '';
   Index := High(FEntries);
   while (Index >= 0) and (FEntries[Index].Id + Suffix <> PathRest) do Dec(Index);
   if (Index < 0) or (FEntries[Index].Kind = 'image') then
@@ -476,9 +480,14 @@ begin
     Job := FDownloadJobs.Active(FEntries[Index].Id, false);
     if ARequest.Method = 'DELETE' then
     begin
-      if Job <> nil then SendError(AResponse, 409,
-        'Cancel the download before deleting this dataset.', 'dataset_busy')
-      else if not RemoveFolderTree(Folder) or not RemoveFolderTree(Stage) then
+      if Job <> nil then SendError(AResponse, 409, IfThen(IsPartialOnly,
+        'Cancel the download before deleting its partial files.',
+        'Cancel the download before deleting this dataset.'), 'dataset_busy')
+      else if IsPartialOnly and DirectoryExists(Folder) then
+        SendError(AResponse, 409, 'This dataset has finished downloading. ' +
+          'Nothing was deleted.', 'dataset_present')
+      else if not (IsPartialOnly or RemoveFolderTree(Folder)) or
+        not RemoveFolderTree(Stage) then
         SendError(AResponse, 500, 'Cannot delete the dataset folder.', 'dataset_delete_failed')
       else SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
       exit;
