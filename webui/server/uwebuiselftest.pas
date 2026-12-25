@@ -48,7 +48,7 @@ uses
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
   uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
@@ -73,6 +73,8 @@ type
   public
     CallCount: integer;
     procedure TokenOut(const S: string);
+    // A TChatEngine.OnPrefillStep that always fails.
+    procedure RunOutOfMemory();
   end;
 
   // Records how many probe jobs of each lane run at the same moment.
@@ -295,6 +297,11 @@ procedure TFailingTokenSink.TokenOut(const S: string);
 begin
   Inc(CallCount);
   if CallCount = 1 then raise Exception.Create('no token "' + S + '"');
+end;
+
+procedure TFailingTokenSink.RunOutOfMemory();
+begin
+  raise EOutOfMemory.Create('no memory left');
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -29367,6 +29374,123 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Result := Copy(Result, 1, Pos('"usage"', Result) - 1);
   end;
 
+  // The chat engine in the slot; use it only while no job uses it.
+  function EngineOfSlot(Server: TGenerateTestServer): TChatEngine;
+  var
+    EngineJob: TChatEngineProbeJob;
+  begin
+    EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
+    Server.JobSystem.SubmitHeld(EngineJob);
+    EngineJob.WaitUntilFinishedForever();
+    Result := EngineJob.Engine;
+    EngineJob.Release();
+  end;
+
+  // The number of outputs GET /api/outputs/<Kind> counts.
+  function OutputCount(Server: TGenerateTestServer; const Kind: string): integer;
+  var
+    Reply: TJSONObject;
+  begin
+    Reply := ParseJSONObject(Server.Call('GET', '/api/outputs/' + Kind, ''));
+    try
+      Result := Reply.Get('total', -1);
+    finally
+      Reply.Free;
+    end;
+  end;
+
+  // The saved table of the job of Server.WaitJob has the rows of Table, its
+  // job route's answer. Returns the saved file (the caller frees it).
+  function CheckSavedTable(Server: TGenerateTestServer; Table: TJSONObject;
+    const Kind, CaseText: string): TJSONObject;
+  var
+    Output: TJSONObject;
+    FileText: string;
+    IsSaved: boolean;
+  begin
+    Result := nil;
+    Output := Server.OutputOfJob();
+    if Output <> nil then
+    begin
+      FileText := Server.Call('GET', Output.Get('url', ''), '');
+      if Server.Code = 200 then Result := ParseJSONObject(FileText);
+    end;
+    IsSaved := (Result <> nil) and (Table <> nil) and
+      (Output.Get('kind', '') = Kind) and
+      (Output.Get('file', '') = Output.Get('id', '') + '.table.json') and
+      (Output.Objects['checkpoint'].AsJSON = Table.Objects['model'].AsJSON) and
+      (Output.Objects['info'].Get('text_count', -1) =
+      Table.Get('text_count', 0)) and
+      (Output.Objects['info'].Get('row_count', -1) =
+      Table.Arrays['rows'].Count) and
+      (Result.Get('version', 0) = 1) and
+      (Result.Objects['model'].AsJSON = Table.Objects['model'].AsJSON) and
+      (Result.Get('text_count', -1) = Table.Get('text_count', 0)) and
+      (Result.Arrays['rows'].AsJSON = Table.Arrays['rows'].AsJSON);
+    Check(IsSaved, Kind + ': the table of ' + CaseText + ' is saved: ' +
+      Server.JobObject.AsJSON);
+  end;
+
+  // Output Id is there for a new store, and takes a name, Keep and Delete.
+  procedure CheckSavedTableActions(Server: TGenerateTestServer;
+    const Kind, Id: string);
+  var
+    NewStore: TWebUIOutputStore;
+    Item: TJSONObject;
+    Path, Body: string;
+  begin
+    NewStore := TWebUIOutputStore.Create(Server.Store.OutputsDir);
+    try
+      Item := nil;
+      if NewStore.RemoveStaleTempFiles() + NewStore.RemoveOrphanFiles() = 0 then
+        Item := NewStore.ItemJSON(Kind, Id);
+      Check((Item <> nil) and FileExists(NewStore.ItemFileName(Kind, Id,
+        csWebUISavedTableExtension)), Kind + ': a new store has the table');
+      Item.Free;
+    finally
+      NewStore.Free;
+    end;
+    Path := '/api/outputs/' + Kind + '/' + Id;
+    Body := Server.Call('POST', Path + '/name', '{"name": "March"}');
+    Check((Server.Code = 200) and (Pos('"name_by_user" : "March"', Body) > 0),
+      Kind + ': a table can be renamed: ' + Body);
+    Body := Server.Call('POST', Path + '/keep', '{"keep": true}');
+    Check((Server.Code = 200) and (Pos('"kept_by_user" : true', Body) > 0),
+      Kind + ': a table can be kept: ' + Body);
+    Body := Server.Call('DELETE', Path, '');
+    Check((Server.Code = 200) and not FileExists(Server.Store.ItemFileName(Kind,
+      Id, csWebUISavedTableExtension)) and (Server.Refusal(Path, '', 'GET') =
+      '404 '), Kind + ': a table can be deleted: ' + Body);
+  end;
+
+  // Runs RequestBody while a file stands where the folder of Kind belongs: the
+  // job is done and has save_error instead of an output.
+  procedure CheckUnwritableTableFolder(Server: TGenerateTestServer;
+    const Path, Kind, RequestBody: string);
+  var
+    Folder, AwayFolder: string;
+    JobId: integer;
+    IsDone: boolean;
+    JobResult: TJSONObject;
+  begin
+    Folder := ExcludeTrailingPathDelimiter(Server.Store.KindDir(Kind));
+    AwayFolder := Folder + '-away';
+    Check(RenameFile(Folder, AwayFolder), Kind + ': the folder is moved away');
+    WriteTextFile(Folder, 'x');
+    JobId := Server.Submit(Path, RequestBody);
+    IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000);
+    DeleteFile(Folder);
+    RenameFile(AwayFolder, Folder);
+    JobResult := Server.JobObject.Objects['result'];
+    Check(IsDone and (Server.OutputOfJob() = nil) and
+      (JobResult.Get('save_error', '') = WebUIOutputWriteFailureText(Folder)) and
+      (JobResult.Get('row_count', 0) > 0), Kind + ': a folder that cannot be' +
+      ' written gives save_error and the job is done: ' +
+      Server.JobObject.AsJSON);
+    Server.Call('GET', Path + '/' + IntToStr(JobId), '');
+    Check(Server.Code = 200, Kind + ': the rows stay in the job without a file');
+  end;
+
   // Sort Texts end to end on the model of WriteTinyChatRepos.
   procedure SortTextsChecks(const ClientDir: string);
   const
@@ -29404,9 +29528,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Uploads: TWebUIUploadStore;
     Server: TGenerateTestServer;
-    Table: TJSONObject;
+    Table, Saved: TJSONObject;
+    Engine: TChatEngine;
+    Sink: TFailingTokenSink;
+    NewStore: TWebUIOutputStore;
+    Items: TJSONArray;
     TempRoot, OldCacheDir, Body, ChatReply, LongText, ManyCategories: string;
-    JobId, ItemPos, JobCount: integer;
+    JobId, ItemPos, JobCount, SavedCount: integer;
     ProbeJob: TWebUIJob;
     IsDone: boolean;
 
@@ -29442,6 +29570,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
       if JobId > 0 then FetchTable(JobId);
       Result := Result and (Table <> nil);
+    end;
+
+    // Waits until job JobId has MinRows rows; Table is then its table.
+    procedure WaitForRows(MinRows: integer);
+    var
+      TryPos: integer;
+    begin
+      for TryPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= MinRows) then break;
+        Sleep(20);
+      end;
     end;
 
     // The rows of a job equal the answers of the library's own scorer, which
@@ -29588,6 +29729,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     LongText := DupeString('7', csWebUIListMaxTextChars);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Sink := TFailingTokenSink.Create;
     Server := nil;
     Table := nil;
     try
@@ -29598,7 +29740,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'sort-test.json');
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
       Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
-      Server.Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue));
+      Server.Handler.AddFeature(TWebUISortTextsFeature.Create(Catalogue,
+        Server.Store));
       Server.Start('speech');
       Body := Server.Call('GET', csWebUISortTextsPath, '');
       Check((Server.Code = 200) and (Pos('"limits" : { "min_categories" : 2,' +
@@ -29612,6 +29755,22 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(ChatReply <> '', 'sort-texts: a chat reply before sorting');
 
       CheckAgainstScorer(false, 1);
+      Saved := CheckSavedTable(Server, Table, 'sort_texts', 'a finished job');
+      Check((Saved <> nil) and (Saved.Get('careful', true) = false) and
+        (Saved.Arrays['categories'].AsJSON =
+        '["Praise", "Complaint", "Question"]') and
+        (Saved.Arrays['descriptions'].AsJSON =
+        '["the writer is happy", "", ""]') and
+        (Server.OutputOfJob().Objects['settings'].AsJSON = '{ "careful" : false,' +
+        ' "categories" : [{ "name" : "Praise", "description" : "the writer is' +
+        ' happy" }, { "name" : "Complaint", "description" : "" }, { "name" :' +
+        ' "Question", "description" : "" }] }') and
+        (Server.OutputOfJob().Objects['info'].AsJSON = '{ "text_count" : 5,' +
+        ' "row_count" : 5, "too_long_count" : 0, "preview" : "' + csTexts[0] +
+        '" }'), 'sort-texts: the saved table has the categories: ' +
+        Server.JobObject.AsJSON);
+      FreeAndNil(Saved);
+      if IsDone then Server.JobObject.Objects['result'].Delete('output');
       Check(IsDone and (Server.JobObject.Get('kind', '') = 'sort_texts') and
         (Pos('5 texts', Server.JobObject.Get('title', '')) > 0) and
         (Server.JobObject.Get('step_count', 0) = 5) and
@@ -29643,17 +29802,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '"}', '", "description": "' + DupeString('7', 300) + '"}',
         [rfReplaceAll]) + ']'), 'failed') and (Server.JobObject.Get('error', '') =
         'The categories are too long for Tiny Sort. Shorten the descriptions.')
-        and (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
+        and (Server.OutputOfJob() = nil) and
+        (OutputCount(Server, 'sort_texts') = 4) and (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
         'sort-texts: categories beyond the context fail the job: ' + Body);
 
       Server.Handler.Options.TestStepDelayMs := 100;
       JobId := Server.Submit(csWebUISortTextsPath, SortBody(RepeatedTexts('a', 100)));
-      for ItemPos := 1 to 200 do
-      begin
-        FetchTable(JobId);
-        if (Table <> nil) and (Rows().Count >= 2) then break;
-        Sleep(20);
-      end;
+      WaitForRows(2);
       Check((Table <> nil) and (Table.Get('state', '') = 'running') and
         (Rows().Count >= 2), 'sort-texts: the finished rows show while it runs');
       for ItemPos := 2 to csWebUIMaxActiveSortJobs do
@@ -29667,9 +29822,29 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Rows().Count >= 2) and (Rows().Count < 100) and
         (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
         'sort-texts: Stop keeps the finished rows');
+      CheckSavedTable(Server, Table, 'sort_texts', 'a stopped job').Free;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(Server.WaitJob(JobId + csWebUIMaxActiveSortJobs - 1, 'done', 10000),
         'sort-texts: the waiting lists are sorted after the Stop');
+
+      SavedCount := OutputCount(Server, 'sort_texts');
+      Engine := EngineOfSlot(Server);
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUISortTextsPath, SortBody('["a", "b", "c"]'));
+      WaitForRows(1);
+      // The job is in its delay before the next text now.
+      Engine.OnPrefillStep := @Sink.RunOutOfMemory;
+      IsDone := Server.WaitJob(JobId, 'failed', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      FetchTable(JobId);
+      Check(IsDone and (Pos('The server ran out of memory while sorting',
+        Server.JobObject.Get('error', '')) = 1) and (Rows().Count in [1, 2]) and
+        (OutputCount(Server, 'sort_texts') = SavedCount + 1),
+        'sort-texts: a job that fails after a row keeps its error: ' +
+        Server.JobObject.AsJSON);
+      CheckSavedTable(Server, Table, 'sort_texts', 'a failed job').Free;
+      CheckUnwritableTableFolder(Server, csWebUISortTextsPath, 'sort_texts',
+        SortBody('["a"]'));
 
       Body := GreedyChoices(Server, 'tiny-sort');
       Check(Body = ChatReply, 'sort-texts: a chat reply after sorting is the one' +
@@ -29680,6 +29855,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'sort-texts: a model that cannot spell the letters fails the job: ' +
         Server.JobObject.Get('error', ''));
 
+      Check(RunSort(SortBody('["a", "b"]'), 'done') and
+        (Server.OutputOfJob() <> nil), 'sort-texts: a table to outlive its job');
       ProbeJob := nil;
       for ItemPos := 1 to 51 do
       begin
@@ -29695,9 +29872,30 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '404 sort_unknown'), 'sort-texts: a pruned job, a job of another kind' +
         ' and no number are 404 sort_unknown');
       ProbeJob.Release();
+      if Server.OutputOfJob() <> nil then
+        CheckSavedTableActions(Server, 'sort_texts',
+          Server.OutputOfJob().Get('id', ''));
+
+      // The program stops while a list is being sorted.
+      Server.Handler.Options.TestStepDelayMs := 100;
+      SavedCount := OutputCount(Server, 'sort_texts');
+      JobId := Server.Submit(csWebUISortTextsPath, SortBody(RepeatedTexts('z', 100)));
+      WaitForRows(1);
+      FreeAndNil(Server);
+      NewStore := TWebUIOutputStore.Create(TempRoot + '/data/' +
+        csWebUIOutputsFolder);
+      Items := NewStore.ListJSON('sort_texts', 0, 1, ItemPos);
+      Check((ItemPos = SavedCount + 1) and
+        (Items.Objects[0].Objects['info'].Get('preview', '') = 'z') and
+        (Items.Objects[0].Objects['info'].Get('row_count', 0) in [1..99]),
+        'sort-texts: a stop of the program saves the finished rows: ' +
+        Items.AsJSON);
+      Items.Free;
+      NewStore.Free;
     finally
       Table.Free;
       Server.Free;
+      Sink.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -29749,9 +29947,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Uploads: TWebUIUploadStore;
     Server: TGenerateTestServer;
-    Table: TJSONObject;
+    Table, Saved: TJSONObject;
+    Engine: TChatEngine;
     TempRoot, OldCacheDir, Body, ChatReply, LongText, HugeColumns: string;
-    JobId, ItemPos, JobCount, CutOffCount: integer;
+    JobId, ItemPos, JobCount, CutOffCount, SavedCount: integer;
     ProbeJob: TWebUIJob;
     Sink: TFailingTokenSink;
     IsDone: boolean;
@@ -29785,6 +29984,19 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := Result and (Table <> nil);
     end;
 
+    // Waits until job JobId has MinRows rows; Table is then its table.
+    procedure WaitForRows(MinRows: integer);
+    var
+      TryPos: integer;
+    begin
+      for TryPos := 1 to 200 do
+      begin
+        FetchTable(JobId);
+        if (Table <> nil) and (Rows().Count >= MinRows) then break;
+        Sleep(20);
+      end;
+    end;
+
     // True when row RowPos has a value each column of csColumns may have.
     function IsCompleteRow(RowPos: integer): boolean;
     var
@@ -29799,22 +30011,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         or IsStringInList(Values.Strings[1], ['a "b"', 'b', 'null']));
     end;
 
-    function EngineOfSlot(): TChatEngine;
-    var
-      EngineJob: TChatEngineProbeJob;
-    begin
-      EngineJob := TChatEngineProbeJob.Create(Server.JobSystem.CheckpointSlot);
-      Server.JobSystem.SubmitHeld(EngineJob);
-      EngineJob.WaitUntilFinishedForever();
-      Result := EngineJob.Engine;
-      EngineJob.Release();
-    end;
-
     procedure CheckEngineRestored(const After: string);
     var
       Engine: TChatEngine;
     begin
-      Engine := EngineOfSlot();
+      Engine := EngineOfSlot(Server);
       Check((Engine.Grammar = nil) and (Engine.OnPrefillStep = nil) and
         (Engine.OnDecodeStep = nil) and (Engine.Opt.ReasoningEffort = reDefault),
         'text-tables: the engine has its own state again after ' + After);
@@ -29829,7 +30030,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Engine: TChatEngine;
       TokenId, StartCount, EndCount: integer;
     begin
-      Engine := EngineOfSlot();
+      Engine := EngineOfSlot(Server);
       StartCount := 0;
       EndCount := 0;
       for TokenId in Engine.CachedTokens do
@@ -29929,7 +30130,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'table-test.json');
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
       Server.Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
-      Server.Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue));
+      Server.Handler.AddFeature(TWebUITextTablesFeature.Create(Catalogue,
+        Server.Store));
       Server.Start('speech');
       Body := Server.Call('GET', csWebUITextTablesPath, '');
       Check((Server.Code = 200) and (Pos('"limits" : { "max_columns" : 20,' +
@@ -29959,6 +30161,17 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' ["a \"b\"", "b", "null"] }]', Body) > 0),
         'text-tables: the table names its model and columns: ' +
         Copy(Body, 1, 400));
+      Saved := CheckSavedTable(Server, Table, 'text_table', 'a finished job');
+      Check((Saved <> nil) and (Saved.Arrays['columns'].AsJSON =
+        Table.Arrays['columns'].AsJSON) and
+        (Server.OutputOfJob().Objects['settings'].AsJSON = '{ "columns" : ' +
+        Table.Arrays['columns'].AsJSON + ' }') and
+        (Server.OutputOfJob().Objects['info'].AsJSON = '{ "text_count" : 4,' +
+        ' "row_count" : 4, "problem_count" : 1, "preview" : "It broke." }'),
+        'text-tables: the saved table has the columns: ' +
+        Server.JobObject.AsJSON);
+      FreeAndNil(Saved);
+      if IsDone then Server.JobObject.Objects['result'].Delete('output');
       Check(IsDone and (Server.JobObject.Get('kind', '') = 'text_table') and
         (Pos('4 texts', Server.JobObject.Get('title', '')) > 0) and
         (Server.JobObject.Get('step_count', 0) = 4) and
@@ -29992,9 +30205,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         CutOffCount), 'text-tables: a row that never ends is cut off, the next' +
         ' text is read: ' + Body);
 
-      EngineOfSlot().OnToken := @Sink.TokenOut;
+      EngineOfSlot(Server).OnToken := @Sink.TokenOut;
       IsDone := RunTable(TableBody('["a", "b"]'), 'done');
-      EngineOfSlot().OnToken := nil;
+      EngineOfSlot(Server).OnToken := nil;
       Check(IsDone and (Rows().Count = 2) and
         (Rows().Objects[0].Get('problem', '') = 'failed') and IsCompleteRow(1),
         'text-tables: a reply that fails does not end the run: ' + Body);
@@ -30004,20 +30217,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'choice number', [rfReplaceAll])), 'failed') and
         (Pos('The columns are too long for Tiny Table.',
         Server.JobObject.Get('error', '')) = 1) and
-        (Table.Get('state', '') = 'failed') and (Rows().Count = 0),
-        'text-tables: columns beyond the context fail the job: ' +
+        (Table.Get('state', '') = 'failed') and (Rows().Count = 0) and
+        (Server.OutputOfJob() = nil) and
+        (OutputCount(Server, 'text_table') = 3), 'text-tables: columns beyond the context fail the job: ' +
         Server.JobObject.Get('error', ''));
       CheckEngineRestored('a failed table');
 
       Server.Handler.Options.TestStepDelayMs := 100;
       JobId := Server.Submit(csWebUITextTablesPath,
         TableBody(RepeatedTexts('a', 100)));
-      for ItemPos := 1 to 200 do
-      begin
-        FetchTable(JobId);
-        if (Table <> nil) and (Rows().Count >= 2) then break;
-        Sleep(20);
-      end;
+      WaitForRows(2);
       Check((Table <> nil) and (Table.Get('state', '') = 'running') and
         (Rows().Count >= 2), 'text-tables: the finished rows show while it runs');
       for ItemPos := 2 to csWebUIMaxActiveTableJobs do
@@ -30031,10 +30240,33 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Rows().Count >= 2) and (Rows().Count < 100) and IsCompleteRow(0) and
         (Server.JobObject.Objects['result'].Get('row_count', 0) = Rows().Count),
         'text-tables: Stop keeps the finished rows');
+      CheckSavedTable(Server, Table, 'text_table', 'a stopped job').Free;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(Server.WaitJob(JobId + csWebUIMaxActiveTableJobs - 1, 'done', 10000),
         'text-tables: the waiting tables are made after the Stop');
       CheckEngineRestored('a stopped table');
+
+      SavedCount := OutputCount(Server, 'text_table');
+      Engine := EngineOfSlot(Server);
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUITextTablesPath, TableBody('["a", "b", "c"]'));
+      WaitForRows(1);
+      // The job is in its delay before the next text now.
+      Engine.OnPrefillStep := @Sink.RunOutOfMemory;
+      IsDone := Server.WaitJob(JobId, 'failed', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      FetchTable(JobId);
+      Check(IsDone and (Pos('The server ran out of memory while making',
+        Server.JobObject.Get('error', '')) = 1) and (Rows().Count in [1, 2]) and
+        (OutputCount(Server, 'text_table') = SavedCount + 1),
+        'text-tables: a job that fails after a row keeps its error: ' +
+        Server.JobObject.AsJSON);
+      CheckSavedTable(Server, Table, 'text_table', 'a failed job').Free;
+      if Server.OutputOfJob() <> nil then
+        CheckSavedTableActions(Server, 'text_table',
+          Server.OutputOfJob().Get('id', ''));
+      CheckUnwritableTableFolder(Server, csWebUITextTablesPath, 'text_table',
+        TableBody('["a"]'));
 
       Check(RunTable(StringReplace(TableBody('["a"]'), 'tiny-table', 'no-end',
         []), 'failed') and (Server.JobObject.Get('error', '') = 'No End cannot' +

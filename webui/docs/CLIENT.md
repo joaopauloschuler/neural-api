@@ -1705,7 +1705,7 @@ all translation models, only for a transcript. The user can then choose another 
 ## Sort Texts
 
 `client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") has the categories, the rows and the CSV file; the
-rest is `webui.textJob` below. It is not a shared task screen, because the job stores no output. Routes:
+rest is `webui.textJob` below. It is not a shared task screen, because a stopped job also has an output. Routes:
 [`API.md`](API.md#sort-texts).
 
 - `categoriesProblem` gives the submit reason, with the lengths counted as the server counts them.

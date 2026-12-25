@@ -23,8 +23,8 @@ Coded by Claude (AI).
 
 // uwebuitexttables -- the routes of Make a Table from Texts: a compute job
 // fills one row of the user's columns per text with a chat model. A grammar
-// holds each reply to one JSON object with every column. The rows live in the
-// job, so they go when the job list drops the job or the program ends.
+// holds each reply to one JSON object with every column. The finished
+// rows become an output (uwebuisavedtables).
 //   POST /api/text-tables              {"model", "columns", "texts"}
 //   GET  /api/text-tables              the limits of a request
 //   GET  /api/text-tables/<id>?from=N  the finished rows of job id from row N on
@@ -35,7 +35,8 @@ interface
 
 uses
   SysUtils, SyncObjs, fpjson, fphttpserver, neuralchat, neuralchatengine,
-  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat, uwebuitextlists;
+  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat,
+  uwebuioutputs, uwebuisavedtables, uwebuitextlists;
 
 const
   csWebUITextTablesPath = '/api/text-tables';
@@ -61,15 +62,12 @@ type
   end;
 
   // Fills one row of Columns per text, in order.
-  TWebUITextTableJob = class(TWebUIChatEngineJob)
+  TWebUITextTableJob = class(TWebUISavedTableJob)
   private
     FColumns: TWebUITableColumns;
-    FTexts: TStringArray;
     FMaxRowTokens: integer;
     FStepDelayMs: integer;
-    FRowsLock: TCriticalSection;          // guards FRows and FRowCount
     FRows: array of TWebUITextTableRow;   // one per text
-    FRowCount: integer;                   // finished rows
     FProblemCount: integer;
     function RowMessages(Engine: TChatEngine; const Text: string): TChatMessages;
     // Raises when the columns alone fill the context of the model.
@@ -81,22 +79,28 @@ type
       const Text: string): TWebUITextTableRow;
     procedure AddRow(const Row: TWebUITextTableRow);
     procedure FillRows(Engine: TChatEngine);
+    function ColumnsJSON(): TJSONArray;
   protected
+    procedure AddRowFields(Row: TJSONObject; RowPos: integer); override;
+    procedure FillSavedTable(Table, Settings, Info: TJSONObject); override;
     procedure Execute(); override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
-      AEngineSettings: TWebUIEngineSettings; const AColumns: TWebUITableColumns;
-      const ATexts: TStringArray; AStepDelayMs: integer);
+      AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
+      const AColumns: TWebUITableColumns; const ATexts: TStringArray;
+      AStepDelayMs: integer);
     destructor Destroy; override;
     // The answer of GET /api/text-tables/<id> from row FirstRow on; any thread.
     function TableJSON(FirstRow: integer): TJSONObject;
   end;
 
-  // The routes of Make a Table from Texts; the catalogue is not owned.
+  // The routes of Make a Table from Texts; the catalogue and the store are not
+  // owned.
   TWebUITextTablesFeature = class(TWebUIFeature)
   private
     FCatalogue: TWebUICheckpointCatalogue;
+    FStore: TWebUIOutputStore;
     FSubmitLock: TCriticalSection;   // counts the active jobs and adds one
     procedure HandleLimits(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -105,7 +109,8 @@ type
     procedure HandleMake(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(ACatalogue: TWebUICheckpointCatalogue);
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
   end;
@@ -116,7 +121,7 @@ function TableRowSchema(const Columns: TWebUITableColumns): string;
 implementation
 
 uses
-  Math, LazUTF8, neuraldecode, neuralchathttp, uwebuioutputs;
+  Math, LazUTF8, neuraldecode, neuralchathttp;
 
 const
   csColumnTypeNames: array[TWebUITableColumnType] of string = ('text', 'number',
@@ -225,23 +230,17 @@ end;
 
 constructor TWebUITextTableJob.Create(ACatalogue: TWebUICheckpointCatalogue;
   ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
-  AEngineSettings: TWebUIEngineSettings; const AColumns: TWebUITableColumns;
-  const ATexts: TStringArray; AStepDelayMs: integer);
-var
-  CountedTexts: string;
+  AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
+  const AColumns: TWebUITableColumns; const ATexts: TStringArray;
+  AStepDelayMs: integer);
 begin
-  CountedTexts := '1 text';
-  if Length(ATexts) > 1 then CountedTexts := Format('%d texts', [Length(ATexts)]);
-  inherited Create(csWebUITextTableJobKind, WebUIJobTitle('Table', CountedTexts),
-    ACatalogue, ASlot, AEntry, AEngineSettings);
-  FRowsLock := TCriticalSection.Create;
+  inherited Create(csWebUITextTableJobKind, 'Table', ACatalogue, ASlot, AEntry,
+    AEngineSettings, AStore, ATexts);
   FColumns := Copy(AColumns);
-  FTexts := Copy(ATexts);
   FMaxRowTokens := MaxRowTokens(FColumns);
   FStepDelayMs := AStepDelayMs;
   SetLength(FRows, Length(FTexts));
-  SetResultValue('checkpoint', TJSONObject.Create(['id', AEntry.Id, 'name',
-    AEntry.Name]));
+  SetResultValue('checkpoint', ModelJSON());
   SetResultValue('column_count', TJSONIntegerNumber.Create(Length(FColumns)));
   SetResultValue('text_count', TJSONIntegerNumber.Create(Length(FTexts)));
   SetResultValue('row_count', TJSONIntegerNumber.Create(0));
@@ -253,7 +252,6 @@ var
   RowPos: integer;
 begin
   for RowPos := 0 to FRowCount - 1 do FRows[RowPos].Values.Free;
-  FRowsLock.Free;
   inherited Destroy;
 end;
 
@@ -385,78 +383,89 @@ begin
   LaunchGrammar := Engine.Grammar;
   try
     try
-      CheckColumnsFit(Engine);
-      RowGrammar := Engine.CreateGrammarProcessor(CompileJSONSchemaToGBNF(
-        TableRowSchema(FColumns)));
-      Engine.Grammar := RowGrammar;
-      // Stops inside a long text and inside a long row.
-      Engine.OnPrefillStep := @CheckCancelled;
-      Engine.OnDecodeStep := @CheckCancelled;
-      FillRows(Engine);
-    except
-      on ENeuralChatError do
-        raise EWebUIOutputError.Create(Format('%s cannot be used to make a' +
-          ' table. Choose another chat model.', [FEntry.Name]));
-      on EOutOfMemory do
-        raise EWebUIOutputError.Create('The server ran out of memory while' +
-          ' making the table. Free some memory or choose a smaller model.');
+      try
+        CheckColumnsFit(Engine);
+        RowGrammar := Engine.CreateGrammarProcessor(CompileJSONSchemaToGBNF(
+          TableRowSchema(FColumns)));
+        Engine.Grammar := RowGrammar;
+        // Stops inside a long text and inside a long row.
+        Engine.OnPrefillStep := @CheckCancelled;
+        Engine.OnDecodeStep := @CheckCancelled;
+        FillRows(Engine);
+      except
+        on ENeuralChatError do
+          raise EWebUIOutputError.Create(Format('%s cannot be used to make a' +
+            ' table. Choose another chat model.', [FEntry.Name]));
+        on EOutOfMemory do
+          raise EWebUIOutputError.Create('The server ran out of memory while' +
+            ' making the table. Free some memory or choose a smaller model.');
+      end;
+    finally
+      // The engine outlives the job.
+      Engine.OnPrefillStep := nil;
+      Engine.OnDecodeStep := nil;
+      Engine.Grammar := LaunchGrammar;
+      RowGrammar.Free;
     end;
+    // Every text has its row, so a Stop from here on changes nothing.
+    EndCancel();
   finally
-    // The engine outlives the job.
-    Engine.OnPrefillStep := nil;
-    Engine.OnDecodeStep := nil;
-    Engine.Grammar := LaunchGrammar;
-    RowGrammar.Free;
+    SaveTable();
   end;
-  // Every text has its row, so a Stop from here on changes nothing.
-  EndCancel();
 end;
 
-function TWebUITextTableJob.TableJSON(FirstRow: integer): TJSONObject;
+function TWebUITextTableJob.ColumnsJSON(): TJSONArray;
 var
-  Columns, Rows: TJSONArray;
-  Column, Row: TJSONObject;
-  ColumnPos, RowPos: integer;
+  Column: TJSONObject;
+  ColumnPos: integer;
 begin
-  // The state first: a finished job adds no rows after it was read.
-  Result := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'state',
-    csWebUIJobStateNames[State], 'model', TJSONObject.Create(['id', FEntry.Id,
-    'name', FEntry.Name])]);
-  Columns := TJSONArray.Create;
-  Result.Add('columns', Columns);
+  Result := TJSONArray.Create;
   for ColumnPos := 0 to High(FColumns) do
   begin
     Column := TJSONObject.Create(['name', FColumns[ColumnPos].Name, 'type',
       csColumnTypeNames[FColumns[ColumnPos].ColumnType]]);
-    Columns.Add(Column);
+    Result.Add(Column);
     if FColumns[ColumnPos].ColumnType = wtcChoice then
       Column.Add('choices', StringArrayJSON(FColumns[ColumnPos].Choices));
   end;
-  Result.Add('text_count', Length(FTexts));
-  Rows := TJSONArray.Create;
-  FRowsLock.Enter;
-  try
-    Result.Add('row_count', FRowCount);
-    Result.Add('rows', Rows);
-    for RowPos := FirstRow to FRowCount - 1 do
-    begin
-      Row := TJSONObject.Create(['text', FTexts[RowPos]]);
-      Rows.Add(Row);
-      if FRows[RowPos].Values = nil then Row.Add('values', TJSONNull.Create)
-      else Row.Add('values', FRows[RowPos].Values.Clone);
-      Row.Add('problem', FRows[RowPos].Problem);
-    end;
-  finally
-    FRowsLock.Leave;
-  end;
+end;
+
+function TWebUITextTableJob.TableJSON(FirstRow: integer): TJSONObject;
+var
+  Rows: TJSONArray;
+  RowCount: integer;
+begin
+  // The state first: a finished job adds no rows after it was read.
+  Result := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'state',
+    csWebUIJobStateNames[State], 'model', ModelJSON(), 'columns', ColumnsJSON(),
+    'text_count', Length(FTexts)]);
+  Rows := RowsJSON(FirstRow, RowCount);
+  Result.Add('row_count', RowCount);
+  Result.Add('rows', Rows);
+end;
+
+procedure TWebUITextTableJob.AddRowFields(Row: TJSONObject; RowPos: integer);
+begin
+  if FRows[RowPos].Values = nil then Row.Add('values', TJSONNull.Create)
+  else Row.Add('values', FRows[RowPos].Values.Clone);
+  Row.Add('problem', FRows[RowPos].Problem);
+end;
+
+procedure TWebUITextTableJob.FillSavedTable(Table, Settings, Info: TJSONObject);
+begin
+  Table.Add('columns', ColumnsJSON());
+  Settings.Add('columns', ColumnsJSON());
+  Info.Add('problem_count', FProblemCount);
 end;
 
 { TWebUITextTablesFeature }
 
-constructor TWebUITextTablesFeature.Create(ACatalogue: TWebUICheckpointCatalogue);
+constructor TWebUITextTablesFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore);
 begin
   inherited Create;
   FCatalogue := ACatalogue;
+  FStore := AStore;
   FSubmitLock := TCriticalSection.Create;
 end;
 
@@ -686,7 +695,7 @@ begin
       csWebUIMaxActiveTableJobs then
       Job := Handler.JobSystem.SubmitHeld(TWebUITextTableJob.Create(FCatalogue,
         Handler.JobSystem.CheckpointSlot, Entry, Handler.EngineSettings,
-        Columns, Texts, Handler.Options.TestStepDelayMs));
+        FStore, Columns, Texts, Handler.Options.TestStepDelayMs));
   finally
     FSubmitLock.Leave;
   end;

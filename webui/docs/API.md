@@ -985,7 +985,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`) has no
 `checkpoint`.
 
 ```json
@@ -3083,7 +3083,7 @@ about, counted from 1. Lengths are in characters, not bytes:
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `careful`, `category_count`,
 `text_count`, `row_count` (finished rows), `too_long_count` and `stage`, but no
-rows. [Stop](#jobs) also works inside a long text. Failures (job `error`):
+rows, and at the end `output` or `save_error` ([Saved table](#saved-table)). [Stop](#jobs) also works inside a long text. Failures (job `error`):
 "<Model> cannot be used to sort texts. Choose another chat model." (its
 tokenizer cannot write the letters); "The categories are too long for <Model>.
 Shorten the descriptions."; numbers that are not valid; too little memory; and
@@ -3111,10 +3111,41 @@ one choice, for any number of categories; it is not the chance that the
 category is right. A text that does not fit into the model's context with the
 categories has `category` and `confidence` `null` and `problem` `"too_long"`.
 
-The rows are kept in memory with the job: they go when 50 newer jobs have
-finished or the program ends. Then, and for a job of another kind, the answer
-is 404 `sort_unknown`: "This table is no longer on the server. Sort the texts
-again."
+The job keeps its rows in memory until 50 newer jobs have finished or the
+program ends. Then, and for a job of another kind, the answer is 404
+`sort_unknown`: "This table is no longer on the server. Sort the texts again."
+The saved table stays.
+
+### Saved table
+
+When a job of Sort Texts or Make a Table from Texts ends with at least one
+finished row, also after Stop, after a failure and at a clean stop of the
+program, it saves the finished rows as an [output](#outputs) of the kind
+`sort_texts` or `text_table` and puts the item in `result.output`. A job without
+rows saves nothing. A program that is killed loses the table it was making.
+
+The main file is `<id>.table.json`, at the item's `url`:
+
+```json
+{"version": 1, "model": {"id": "qwen2.5-0.5b-instruct", "name": "Qwen2.5 0.5B Instruct"},
+ "text_count": 2, "careful": false, "categories": ["Praise", "Complaint"],
+ "descriptions": ["the writer is happy", ""],
+ "rows": [{"text": "It broke on the first day.", "category": 1, "confidence": 0.6021, "problem": ""}]}
+```
+
+`rows` are those of `GET /api/sort-texts/<job id>`. A `text_table` has `columns`
+instead of `careful`, `categories` and `descriptions`; its `columns` and `rows`
+are those of `GET /api/text-tables/<job id>`.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `sort_texts`: `careful` and `categories` (`[{name, description}]`); `text_table`: `columns` |
+| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), and `preview`, the first text on one line, cut after 200 bytes |
+
+When the table cannot be saved, the job has `result.save_error` instead of
+`output`: "The output could not be written to <folder>. Free some disk space or
+check the folder's rights, then try again." Its state and `error` do not change,
+and its rows stay readable at the job's route.
 
 ## Make a Table from Texts
 
@@ -3149,7 +3180,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `column_count`, `text_count`,
 `row_count` (finished rows), `problem_count` (those without values) and `stage`,
-but no rows. [Stop](#jobs) also works inside a row. Failures (job `error`):
+but no rows, and at the end `output` or `save_error` ([Saved table](#saved-table)). [Stop](#jobs) also works inside a row. Failures (job `error`):
 "<Model> cannot be used to make a table. Choose another chat model." (its
 tokenizer has no single token that ends a reply); "The columns are too long for
 <Model>. Use fewer columns, fewer choices or shorter names."; too little memory;
@@ -3184,8 +3215,8 @@ failure. `row_count` counts all finished rows. `values` follow the order of
 | `cut_off` | The model wrote more than a row may have |
 | `failed` | The model gave no usable answer |
 
-A `from` that is not a whole number is refused with 400. The rows are kept as
-long as those of Sort Texts; then, and for a job of another kind, the answer is
+A `from` that is not a whole number is refused with 400. The job keeps its rows
+as long as a job of Sort Texts; then, and for a job of another kind, the answer is
 404 `table_unknown`: "This table is no longer on the server. Make the table
 again."
 

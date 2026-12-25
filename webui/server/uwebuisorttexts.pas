@@ -24,8 +24,7 @@ Coded by Claude (AI).
 // uwebuisorttexts -- the Sort Texts routes: a compute job puts each text of a
 // list into one of the user's categories with a chat model. It generates
 // nothing: TAnyJevL0Scorer reads the model's next-token probabilities of the
-// category letters. The rows live in the job, so they go when the job list
-// drops the job or the program ends.
+// category letters. The finished rows become an output (uwebuisavedtables).
 //   POST /api/sort-texts       {"model", "categories", "texts", "careful"}
 //   GET  /api/sort-texts       the limits of a request
 //   GET  /api/sort-texts/<id>  the finished rows of job id
@@ -36,7 +35,8 @@ interface
 
 uses
   SysUtils, SyncObjs, fpjson, fphttpserver, neuralchatengine, neuraldecision, neuralanyjev,
-  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat, uwebuitextlists;
+  uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuisettings, uwebuichat,
+  uwebuioutputs, uwebuisavedtables, uwebuitextlists;
 
 const
   csWebUISortTextsPath = '/api/sort-texts';
@@ -56,15 +56,12 @@ type
   end;
 
   // Sorts Texts into the options of one dqkChoice question, in order.
-  TWebUISortTextsJob = class(TWebUIChatEngineJob)
+  TWebUISortTextsJob = class(TWebUISavedTableJob)
   private
     FQuestion: TDecisionQuestion;
-    FTexts: TStringArray;
     FIsCareful: boolean;
     FStepDelayMs: integer;
-    FRowsLock: TCriticalSection;        // guards FRows and FRowCount
     FRows: array of TWebUISortedText;   // one per text
-    FRowCount: integer;                 // finished rows
     FTooLongCount: integer;
     // The probabilities of the letters per rotation when the model reads Text.
     function RawByRotation(Scorer: TAnyJevL0Scorer;
@@ -76,21 +73,24 @@ type
     procedure AddRow(const Row: TWebUISortedText);
     procedure SortTexts(Engine: TChatEngine);
   protected
+    procedure AddRowFields(Row: TJSONObject; RowPos: integer); override;
+    procedure FillSavedTable(Table, Settings, Info: TJSONObject); override;
     procedure Execute(); override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
-      AEngineSettings: TWebUIEngineSettings; const AQuestion: TDecisionQuestion;
-      const ATexts: TStringArray; AIsCareful: boolean; AStepDelayMs: integer);
-    destructor Destroy; override;
+      AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
+      const AQuestion: TDecisionQuestion; const ATexts: TStringArray;
+      AIsCareful: boolean; AStepDelayMs: integer);
     // The answer of GET /api/sort-texts/<id>; any thread.
     function TableJSON(): TJSONObject;
   end;
 
-  // The Sort Texts routes; the catalogue is not owned.
+  // The Sort Texts routes; the catalogue and the store are not owned.
   TWebUISortTextsFeature = class(TWebUIFeature)
   private
     FCatalogue: TWebUICheckpointCatalogue;
+    FStore: TWebUIOutputStore;
     FSubmitLock: TCriticalSection;   // counts the active jobs and adds one
     procedure HandleLimits(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -99,7 +99,8 @@ type
     procedure HandleSort(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(ACatalogue: TWebUICheckpointCatalogue);
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
   end;
@@ -111,7 +112,7 @@ function SortTextsQuestion(const Names,
 implementation
 
 uses
-  Math, LazUTF8, neuralchathttp, neuralhftokenizer, uwebuioutputs;
+  Math, LazUTF8, neuralchathttp, neuralhftokenizer;
 
 const
   csSortQuestionText = 'Which category fits this text best?';
@@ -135,35 +136,23 @@ end;
 
 constructor TWebUISortTextsJob.Create(ACatalogue: TWebUICheckpointCatalogue;
   ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
-  AEngineSettings: TWebUIEngineSettings; const AQuestion: TDecisionQuestion;
-  const ATexts: TStringArray; AIsCareful: boolean; AStepDelayMs: integer);
-var
-  CountedTexts: string;
+  AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
+  const AQuestion: TDecisionQuestion; const ATexts: TStringArray;
+  AIsCareful: boolean; AStepDelayMs: integer);
 begin
-  CountedTexts := '1 text';
-  if Length(ATexts) > 1 then CountedTexts := Format('%d texts', [Length(ATexts)]);
-  inherited Create(csWebUISortTextsJobKind, WebUIJobTitle('Sort', CountedTexts),
-    ACatalogue, ASlot, AEntry, AEngineSettings);
-  FRowsLock := TCriticalSection.Create;
+  inherited Create(csWebUISortTextsJobKind, 'Sort', ACatalogue, ASlot, AEntry,
+    AEngineSettings, AStore, ATexts);
   FQuestion := AQuestion;
-  FTexts := Copy(ATexts);
   FIsCareful := AIsCareful;
   FStepDelayMs := AStepDelayMs;
   SetLength(FRows, Length(FTexts));
-  SetResultValue('checkpoint', TJSONObject.Create(['id', AEntry.Id, 'name',
-    AEntry.Name]));
+  SetResultValue('checkpoint', ModelJSON());
   SetResultValue('careful', TJSONBoolean.Create(FIsCareful));
   SetResultValue('category_count', TJSONIntegerNumber.Create(
     Length(FQuestion.OptionNames)));
   SetResultValue('text_count', TJSONIntegerNumber.Create(Length(FTexts)));
   SetResultValue('row_count', TJSONIntegerNumber.Create(0));
   SetResultValue('too_long_count', TJSONIntegerNumber.Create(0));
-end;
-
-destructor TWebUISortTextsJob.Destroy;
-begin
-  FRowsLock.Free;
-  inherited Destroy;
 end;
 
 function TWebUISortTextsJob.RawByRotation(Scorer: TAnyJevL0Scorer;
@@ -288,70 +277,85 @@ begin
   Engine := EnsureEngine();
   CheckCancelled();
   SetResultValue('stage', TJSONString.Create('generating'));
-  // Stops inside a long text, between two prefill windows.
-  Engine.OnPrefillStep := @CheckCancelled;
   try
+    // Stops inside a long text, between two prefill windows.
+    Engine.OnPrefillStep := @CheckCancelled;
     try
-      SortTexts(Engine);
-    except
-      on EOutOfMemory do
-        raise EWebUIOutputError.Create('The server ran out of memory while' +
-          ' sorting the texts. Free some memory or choose a smaller model.');
-      on EMathError do
-        raise EWebUIOutputError.Create(Format('%s answers with numbers that are' +
-          ' not valid. Choose another chat model.', [FEntry.Name]));
+      try
+        SortTexts(Engine);
+      except
+        on EOutOfMemory do
+          raise EWebUIOutputError.Create('The server ran out of memory while' +
+            ' sorting the texts. Free some memory or choose a smaller model.');
+        on EMathError do
+          raise EWebUIOutputError.Create(Format('%s answers with numbers that are' +
+            ' not valid. Choose another chat model.', [FEntry.Name]));
+      end;
+    finally
+      // The engine outlives the job.
+      Engine.OnPrefillStep := nil;
     end;
+    // Every text has its row, so a Stop from here on changes nothing.
+    EndCancel();
   finally
-    // The engine outlives the job.
-    Engine.OnPrefillStep := nil;
+    SaveTable();
   end;
-  // Every text has its row, so a Stop from here on changes nothing.
-  EndCancel();
 end;
 
 function TWebUISortTextsJob.TableJSON(): TJSONObject;
 var
-  Rows: TJSONArray;
-  Row: TJSONObject;
-  RowPos: integer;
+  RowCount: integer;
 begin
   // The state first: a finished job adds no rows after it was read.
   Result := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'state',
-    csWebUIJobStateNames[State], 'model', TJSONObject.Create(['id', FEntry.Id,
-    'name', FEntry.Name]), 'careful', FIsCareful, 'categories',
-    StringArrayJSON(FQuestion.OptionNames), 'text_count', Length(FTexts)]);
-  Rows := TJSONArray.Create;
-  Result.Add('rows', Rows);
-  FRowsLock.Enter;
-  try
-    for RowPos := 0 to FRowCount - 1 do
-    begin
-      Row := TJSONObject.Create(['text', FTexts[RowPos]]);
-      Rows.Add(Row);
-      if FRows[RowPos].CategoryPos < 0 then
-      begin
-        Row.Add('category', TJSONNull.Create);
-        Row.Add('confidence', TJSONNull.Create);
-        Row.Add('problem', 'too_long');
-      end
-      else
-      begin
-        Row.Add('category', FRows[RowPos].CategoryPos);
-        Row.Add('confidence', RoundedNumberJSON(FRows[RowPos].Confidence, 4));
-        Row.Add('problem', '');
-      end;
-    end;
-  finally
-    FRowsLock.Leave;
+    csWebUIJobStateNames[State], 'model', ModelJSON(), 'careful', FIsCareful,
+    'categories', StringArrayJSON(FQuestion.OptionNames), 'text_count',
+    Length(FTexts)]);
+  Result.Add('rows', RowsJSON(0, RowCount));
+end;
+
+procedure TWebUISortTextsJob.AddRowFields(Row: TJSONObject; RowPos: integer);
+begin
+  if FRows[RowPos].CategoryPos < 0 then
+  begin
+    Row.Add('category', TJSONNull.Create);
+    Row.Add('confidence', TJSONNull.Create);
+    Row.Add('problem', 'too_long');
+  end
+  else
+  begin
+    Row.Add('category', FRows[RowPos].CategoryPos);
+    Row.Add('confidence', RoundedNumberJSON(FRows[RowPos].Confidence, 4));
+    Row.Add('problem', '');
   end;
+end;
+
+procedure TWebUISortTextsJob.FillSavedTable(Table, Settings, Info: TJSONObject);
+var
+  Categories: TJSONArray;
+  CategoryPos: integer;
+begin
+  Table.Add('careful', FIsCareful);
+  Table.Add('categories', StringArrayJSON(FQuestion.OptionNames));
+  Table.Add('descriptions', StringArrayJSON(FQuestion.OptionDescriptions));
+  Settings.Add('careful', FIsCareful);
+  Categories := TJSONArray.Create;
+  Settings.Add('categories', Categories);
+  for CategoryPos := 0 to High(FQuestion.OptionNames) do
+    Categories.Add(TJSONObject.Create(['name',
+      FQuestion.OptionNames[CategoryPos], 'description',
+      FQuestion.OptionDescriptions[CategoryPos]]));
+  Info.Add('too_long_count', FTooLongCount);
 end;
 
 { TWebUISortTextsFeature }
 
-constructor TWebUISortTextsFeature.Create(ACatalogue: TWebUICheckpointCatalogue);
+constructor TWebUISortTextsFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore);
 begin
   inherited Create;
   FCatalogue := ACatalogue;
+  FStore := AStore;
   FSubmitLock := TCriticalSection.Create;
 end;
 
@@ -551,7 +555,7 @@ begin
       csWebUIMaxActiveSortJobs then
       Job := Handler.JobSystem.SubmitHeld(TWebUISortTextsJob.Create(FCatalogue,
         Handler.JobSystem.CheckpointSlot, Entry, Handler.EngineSettings,
-        Question, Texts, IsCareful, Handler.Options.TestStepDelayMs));
+        FStore, Question, Texts, IsCareful, Handler.Options.TestStepDelayMs));
   finally
     FSubmitLock.Leave;
   end;
