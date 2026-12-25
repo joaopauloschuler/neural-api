@@ -3335,6 +3335,8 @@ size. `<class>` is the index in `categories`, `<part>` is `training` or
 `held-out`, and `<position>` is the place in the sorted files of that class
 and part. Both numbers are decimal and start at 0; the counts in `categories`
 give the range. File numbers can have gaps, so a position is not a file number.
+The optional query field `file` names the file expected there, such as the
+`file` of a [check's](#post-apiclassifier-check) wrong picture.
 Another address shape is 404. The request does not reserve the dataset.
 
 | Status, `error.code` | When |
@@ -3343,7 +3345,7 @@ Another address shape is 404. The request does not reserve the dataset.
 | 404 `picture_not_found` | The class or position is beyond the counts, or the file cannot be opened |
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder |
-| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link |
+| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link, or the file at the position is not `file` |
 
 ### `POST /api/datasets/<id>/transform`
 
@@ -4350,7 +4352,7 @@ and `step_count`. The job writes no file. Its `result`:
 | `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |
 | `confusion` | Only with 20 classes or fewer: one row per dataset class, one column per answer |
 | `wrong_count` | Held-out pictures answered as another class |
-| `wrong_pictures` | At most 60 `{class, position, answer, probability}`, the most probable answers first, equal ones in dataset order. `class` and `answer` are class indexes from 0, `position` fits the [picture address](#get-apidatasetsidpicturesclasspartposition) with the part `held-out`, `probability` is that of the answer with 4 decimals. For a registered server folder also `file`, the file name without its folder |
+| `wrong_pictures` | At most 60 `{class, position, answer, probability, file}`, the most probable answers first, equal ones in dataset order. `class` and `answer` are class indexes from 0, `position` fits the [picture address](#get-apidatasetsidpicturesclasspartposition) with the part `held-out`, `probability` is that of the answer with 4 decimals, `file` is the file name without its folder |
 
 The counts appear only when the job ends `done`. A stopped or failed check
 has none. An unreadable picture fails the job with a sentence naming its file.

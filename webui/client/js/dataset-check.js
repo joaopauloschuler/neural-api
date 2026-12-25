@@ -137,7 +137,9 @@
     picture.onerror = shown.onPictureError.bind(null, holder);
     holder.appendChild(picture);
     tile.append(holder, caption);
-    picture.src = classifiers.datasetPath(shown.dataset.id) + '/pictures/' + wrong.class + '/held-out/' + wrong.position;
+    // With the file name the server refuses another picture that took this position.
+    picture.src = classifiers.datasetPath(shown.dataset.id) + '/pictures/' + wrong.class + '/held-out/' + wrong.position +
+      '?file=' + encodeURIComponent(wrong.file);
     return tile;
   }
 

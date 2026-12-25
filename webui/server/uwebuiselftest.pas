@@ -21644,7 +21644,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       RenameFile(ClassDir + '000003.png', ClassDir + 'x.png');
       CheckAnswers(['0/training/0', '0/training/1'], '409 dataset_changed',
         'a renamed file');
-      RenameFile(ClassDir + 'x.png', ClassDir + '000003.png');
+      // The same count under valid names: only the expected name tells the swap.
+      RenameFile(ClassDir + 'x.png', ClassDir + '000009.png');
+      CheckAnswers(['0/training/1?file=000003.png'], '409 dataset_changed',
+        'another file at the position');
+      CheckAnswers(['0/training/1', '0/training/1?file=000009.png'], '200',
+        'the file at the position');
+      RenameFile(ClassDir + '000009.png', ClassDir + '000003.png');
       {$IFDEF UNIX}
       CheckLinked(FirstFile, 'picture');
       CheckLinked(ExcludeTrailingPathDelimiter(ClassDir), 'class folder');
@@ -24589,10 +24595,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           WrongPictures: TJSONArray;
           Wrong: TJSONObject;
           WrongPos, PicturePos, Expected, WrongCount: integer;
-          IsServerFolder: boolean;
         begin
           Result := '';
-          IsServerFolder := Checked.SourceKind = csWebUIDatasetSourceServer;
           WrongCount := 0;
           for PicturePos := 0 to HeldOut.Count - 1 do
             if WrongProbabilities[PicturePos] >= 0 then Inc(WrongCount);
@@ -24614,11 +24618,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
               (Abs(Wrong.Get('probability', -1.0) -
               WrongProbabilities[Expected]) > 0.0001) then
               Exit('wrong_pictures ' + IntToStr(WrongPos));
-            if IsServerFolder and (Wrong.Get('file', '') <>
-              ExtractFileName(HeldOut[Expected])) then Exit('wrong file');
-            if not IsServerFolder and ((Wrong.Find('file') <> nil) or
+            if Wrong.Get('file', '') <> ExtractFileName(HeldOut[Expected]) then
+              Exit('wrong file');
+            if (Checked.SourceKind <> csWebUIDatasetSourceServer) and
               (Store.StoredPictureFile(DatasetId, Wrong.Get('class', -1),
-              wdpHeldOut, Wrong.Get('position', -1)) <> HeldOut[Expected])) then
+              wdpHeldOut, Wrong.Get('position', -1)) <> HeldOut[Expected]) then
               Exit('wrong position');
             WrongProbabilities[Expected] := -1;
           end;
@@ -24780,9 +24784,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         WrongPicture := JobResult().Arrays['wrong_pictures'].Objects[0];
         WrongPictureFile := Store.StoredPictureFile(ManyId, WrongPicture.Get(
           'class', -1), wdpHeldOut, WrongPicture.Get('position', -1));
-        Problem := Server.Call('GET', Format('%s/%s/pictures/%d/held-out/%d',
-          [csWebUIDatasetsPath, ManyId, WrongPicture.Get('class', -1),
-          WrongPicture.Get('position', -1)]), '');
+        Problem := Server.Call('GET', Format('%s/%s/pictures/%d/held-out/%d' +
+          '?file=%s', [csWebUIDatasetsPath, ManyId, WrongPicture.Get('class', -1),
+          WrongPicture.Get('position', -1), WrongPicture.Get('file', '')]), '');
         Check((JobResult().Arrays['wrong_pictures'].Count =
           csWebUIMaxWrongPictures) and (JobResult().Get('wrong_count', 0) >
           csWebUIMaxWrongPictures) and (Server.Code = 200) and

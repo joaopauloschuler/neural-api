@@ -92,7 +92,6 @@ type
     function LoadClassifier(): TWebUIImageClassifier;
     function CountAnswers(Classifier: TWebUIImageClassifier;
       Pictures: TFileNameList; out WrongPictures: TWrongPictures): TAnswerCounts;
-    function WrongPicturesJSON(const WrongPictures: TWrongPictures): TJSONArray;
     procedure PublishCounts(const Counts: TAnswerCounts;
       const WrongPictures: TWrongPictures);
   protected
@@ -150,6 +149,19 @@ begin
   Insert(Wrong, WrongPictures, WrongPos);
   if Length(WrongPictures) > csWebUIMaxWrongPictures then
     SetLength(WrongPictures, csWebUIMaxWrongPictures);
+end;
+
+function WrongPicturesJSON(const WrongPictures: TWrongPictures): TJSONArray;
+var
+  WrongPos: integer;
+begin
+  Result := TJSONArray.Create;
+  for WrongPos := 0 to High(WrongPictures) do
+    Result.Add(TJSONObject.Create(['class', WrongPictures[WrongPos].CategoryPos,
+      'position', WrongPictures[WrongPos].Position,
+      'answer', WrongPictures[WrongPos].AnswerPos,
+      'probability', RoundedNumberJSON(WrongPictures[WrongPos].Probability, 4),
+      'file', ExtractFileName(WrongPictures[WrongPos].FileName)]));
 end;
 
 { TWebUIClassifierCheckJob }
@@ -273,26 +285,6 @@ begin
   finally
     Probabilities.Free;
     Picture.Free;
-  end;
-end;
-
-function TWebUIClassifierCheckJob.WrongPicturesJSON(
-  const WrongPictures: TWrongPictures): TJSONArray;
-var
-  WrongPos: integer;
-  Item: TJSONObject;
-begin
-  Result := TJSONArray.Create;
-  for WrongPos := 0 to High(WrongPictures) do
-  begin
-    Item := TJSONObject.Create(['class', WrongPictures[WrongPos].CategoryPos,
-      'position', WrongPictures[WrongPos].Position,
-      'answer', WrongPictures[WrongPos].AnswerPos,
-      'probability', RoundedNumberJSON(WrongPictures[WrongPos].Probability, 4)]);
-    // The server does not send the pictures of a server folder.
-    if FDataset.SourceKind = csWebUIDatasetSourceServer then
-      Item.Add('file', ExtractFileName(WrongPictures[WrongPos].FileName));
-    Result.Add(Item);
   end;
 end;
 
