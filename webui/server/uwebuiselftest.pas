@@ -1436,6 +1436,28 @@ begin
   end;
 end;
 
+// The frames of VideoFile, through WorkFile, as raw bytes of PixelFormat ('rgb24',
+// 'rgba'); Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
+function DecodedVideoFrames(Ffmpeg: TWebUIFfmpeg; const WorkFile, VideoFile,
+  Demuxer, Decoder, PixelFormat: string; out ErrorText: string): string;
+var
+  Run: TWebUIFfmpegRun;
+  DecoderArguments: TStringArray;
+begin
+  DecoderArguments := nil;
+  if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v', Decoder);
+  Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
+    FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
+    'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
+    'file:' + WorkFile)), 60000);
+  try
+    Result := '';
+    if Run.Execute('decode', '', ErrorText) then Result := FileBytes(WorkFile);
+  finally
+    Run.Free;
+  end;
+end;
+
 function ParseJSONObject(const Text: string): TJSONObject;
 var
   Parsed: TJSONData;
@@ -17824,28 +17846,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' (max |diff| %g): %s', [MaxDiff, Phases]));
     end;
 
-    // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
-    // Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
     function DecodedFrames(const VideoFile, Demuxer, Decoder,
       PixelFormat: string): string;
-    var
-      Run: TWebUIFfmpegRun;
-      DecoderArguments: TStringArray;
     begin
-      DecoderArguments := nil;
-      if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v',
-        Decoder);
-      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
-        FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
-        'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
-        'file:' + TempRoot + '/frames.raw')), 60000);
-      try
-        Result := '';
-        if Run.Execute('decode', '', ErrorText) then
-          Result := FileBytes(TempRoot + '/frames.raw');
-      finally
-        Run.Free;
-      end;
+      Result := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw', VideoFile,
+        Demuxer, Decoder, PixelFormat, ErrorText);
     end;
 
     // Video Cut Out of 5-frame clips with sound: facts, pixels, the
@@ -18708,6 +18713,131 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // FacesToCover, the rule of the areas in one frame of a video, on made-up faces.
+  procedure FacesToCoverChecks();
+  const
+    csWidth = 400;
+    csHeight = 300;
+    csWindow = 5;
+  var
+    Frames: TWebUIFramesObjects;
+    Areas: TWebUIFoundObjects;
+    FacePos, FramePos, StepPos: integer;
+    IsKept: boolean;
+
+    procedure AddFace(AFramePos, X, Y, Width, Height: integer);
+    var
+      Face: TWebUIFoundObject;
+    begin
+      Face := Default(TWebUIFoundObject);
+      Face.X := X;
+      Face.Y := Y;
+      Face.Width := Width;
+      Face.Height := Height;
+      SetLength(Frames[AFramePos], Length(Frames[AFramePos]) + 1);
+      Frames[AFramePos][High(Frames[AFramePos])] := Face;
+    end;
+
+    procedure StartFrames(FrameCount: integer);
+    begin
+      Frames := nil;
+      SetLength(Frames, FrameCount);
+    end;
+
+    function AreasText(AFramePos: integer): string;
+    var
+      AreaPos: integer;
+    begin
+      Areas := FacesToCover(Frames, AFramePos, csWindow, csWidth, csHeight);
+      Result := '';
+      for AreaPos := 0 to High(Areas) do
+        with Areas[AreaPos] do
+          Result := Result + Format('(%d,%d %dx%d)', [X, Y, Width, Height]);
+    end;
+
+    // Every face within csWindow of each frame lies in one area of that frame,
+    // and every area lies in the picture.
+    function AreAllCovered(): boolean;
+    var
+      AFramePos, NearPos, AFacePos, AreaPos: integer;
+      IsInside: boolean;
+    begin
+      Result := true;
+      for AFramePos := 0 to High(Frames) do
+      begin
+        Areas := FacesToCover(Frames, AFramePos, csWindow, csWidth, csHeight);
+        for AreaPos := 0 to High(Areas) do
+          with Areas[AreaPos] do
+            Result := Result and (X >= 0) and (Y >= 0) and (Width > 0) and
+              (Height > 0) and (X + Width <= csWidth) and (Y + Height <= csHeight);
+        for NearPos := Max(0, AFramePos - csWindow) to Min(High(Frames),
+          AFramePos + csWindow) do
+          for AFacePos := 0 to High(Frames[NearPos]) do
+          begin
+            IsInside := false;
+            for AreaPos := 0 to High(Areas) do
+              IsInside := IsInside or ((Areas[AreaPos].X <=
+                Frames[NearPos][AFacePos].X) and (Areas[AreaPos].Y <=
+                Frames[NearPos][AFacePos].Y) and (Areas[AreaPos].X +
+                Areas[AreaPos].Width >= Frames[NearPos][AFacePos].X +
+                Frames[NearPos][AFacePos].Width) and (Areas[AreaPos].Y +
+                Areas[AreaPos].Height >= Frames[NearPos][AFacePos].Y +
+                Frames[NearPos][AFacePos].Height));
+            Result := Result and IsInside;
+          end;
+      end;
+    end;
+
+  begin
+    // A face in frames 6 and 9 of 20 only: 15% more, 15% more per frame away.
+    StartFrames(20);
+    AddFace(6, 100, 100, 40, 60);
+    AddFace(9, 100, 100, 40, 60);
+    IsKept := AreAllCovered();
+    Check(IsKept and (AreasText(0) = '') and (AreasText(15) = '') and
+      (AreasText(6) = '(94,91 52x78)') and (AreasText(7) = '(88,82 64x96)') and
+      (AreasText(1) = '(64,46 112x168)') and (AreasText(14) = AreasText(1)),
+      'detect: faces of a video: a face found in two frames is covered in the' +
+      ' gap, 5 frames before and 5 after, wider the farther: ' + AreasText(1) +
+      AreasText(6) + AreasText(7));
+    // Two neighbours, one of them found in one frame only, overlapping the other.
+    StartFrames(5);
+    for FramePos := 0 to 4 do AddFace(FramePos, 100, 100, 40, 60);
+    AddFace(2, 118, 100, 40, 60);
+    Check(AreAllCovered() and (AreasText(0) = '(94,91 52x78)(112,91 52x78)'),
+      'detect: faces of a video: a face that overlaps the covered one of its' +
+      ' neighbour is covered too: ' + AreasText(0));
+    // A still face needs one area; a fast one is covered all along its way.
+    StartFrames(5);
+    for FramePos := 0 to 4 do AddFace(FramePos, 100 + FramePos, 100, 40, 60);
+    IsKept := AreAllCovered() and (AreasText(2) = '(96,91 52x78)');
+    StartFrames(12);
+    for FramePos := 0 to 11 do AddFace(FramePos, 30 * FramePos, 100, 40, 60);
+    Check(IsKept and AreAllCovered(), 'detect: faces of a video: one area for' +
+      ' a face that hardly moves; a fast one never leaves the areas');
+    // More than 100 faces, some at the edges and in the corners.
+    StartFrames(3);
+    for FacePos := 0 to 129 do
+      AddFace(1, (FacePos mod 13) * 30, (FacePos div 13) * 29, 15, 15);
+    AddFace(1, 399, 299, 1, 1);
+    Areas := FacesToCover(Frames, 1, csWindow, csWidth, csHeight);
+    Check((Length(Areas) = 131) and AreAllCovered(), Format('detect: faces of' +
+      ' a video: %d areas for 131 faces, all inside the picture',
+      [Length(Areas)]));
+    // Made-up faces that come, go and move anywhere.
+    IsKept := true;
+    for StepPos := 1 to 20 do
+    begin
+      StartFrames(15);
+      for FacePos := 1 to 40 do
+        AddFace(Random(15), Random(350), Random(250), 1 + Random(50),
+          1 + Random(50));
+      IsKept := IsKept and AreAllCovered();
+    end;
+    Check(IsKept, 'detect: faces of a video: no face of a nearby frame is left' +
+      ' uncovered, for 20 random videos of 40 faces');
+  end;
+
   // POST /api/detect with the pico RT-DETR, OWL-ViT and RetinaFace fixtures:
   // limits, refusals, boxes, words, a high min_confidence, Stop, hiding objects.
   procedure DetectChecks(const ClientDir: string);
@@ -18731,6 +18861,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Entry: TWebUICheckpointEntry;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
+    Ffmpeg: TWebUIFfmpeg;
+    Prober: TWebUIVideoProber;
     FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, DetectDir, Body,
       ErrorText, UploadId, FirstId, Phases: string;
     JobId: integer;
@@ -19266,10 +19398,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Body := Server.Call('GET', '/api/checkpoints/pico-retinaface', '');
       Check((Pos('"min_confidence" : { "min" : 10, "max" : 90, "step" : 5,' +
-        ' "default" : 50 }', Body) > 0) and (Pos('"takes_words" : false', Body)
-        > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
-        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages,' +
-        ' takes no words, and the catalogue reply names its family');
+        ' "default" : 50 }', Body) > 0) and (Pos('"video" : {' +
+        ' "upload_bytes_max" : 536870912,', Body) > 0) and
+        (Pos('"takes_video" : true', Body) > 0) and
+        (Pos('"takes_words" : false', Body) > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
+        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages' +
+        ' and video limits, takes videos and no words, and the catalogue reply names its family');
       CheckFaces(640, 200, false);
       CheckFaces(900, 300, true);
       CheckFaces(300, 900, true);
@@ -19283,6 +19417,204 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('Wrong RetinaFace could not be loaded', Phases) > 0)
         and UploadGone(UploadId), 'detect: the file of another model fails the' +
         ' load of RetinaFace with its sentence: ' + Phases);
+    end;
+
+    // POST /api/detect/video of 5-frame clips with the pico RetinaFace: the
+    // covered pixels, facts, a part, refusals, the shared bound, Stop.
+    procedure VideoHideFacesChecks();
+    const
+      csFrames = 5;
+    var
+      ClipFile, VideoDir, KeptFiles, ResultFile, StopText: string;
+      ProbedInfo: TWebUIVideoInfo;
+      BusyJobIds: array[0..1] of integer;
+      StartTick: QWord;
+      BrightInFaces: integer;
+
+      function PostClip(const FileName: string): string;
+      begin
+        Result := Server.PostUpload(FileBytes(FileName), csWebUIVideoUploadsPath);
+      end;
+
+      function IsUploadHere(const Id: string): boolean;
+      begin
+        Result := FileExists(Uploads.UploadsDir + Id + '.mp4');
+      end;
+
+      // BrightInFaces: the brightest value of ResultFile in the faces a new detector
+      // finds in any of the frames of AClipFile (Width x Height, made even).
+      procedure ReadCoveredPixels(const AClipFile: string; Width,
+        Height: integer; out FaceCount: integer);
+      var
+        Detector: TWebUIRetinaFaceDetector;
+        SourceBytes, ResultBytes: string;
+        Frame, EvenFrame: TNNetVolume;
+        Faces: TWebUIFoundObjects;
+        IsFace: array of boolean;
+        FramePos, FacePos, ValuePos, X, Y, EvenWidth, EvenHeight: integer;
+      begin
+        BrightInFaces := 999;
+        FaceCount := 0;
+        EvenWidth := Width and not 1;
+        EvenHeight := Height and not 1;
+        SourceBytes := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw',
+          AClipFile, 'mov', '', 'rgb24', ErrorText);
+        ResultBytes := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw',
+          ResultFile, 'mov', '', 'rgb24', ErrorText);
+        if (Length(SourceBytes) <> Width * Height * 3 * csFrames) or
+          (Length(ResultBytes) <> EvenWidth * EvenHeight * 3 * csFrames) then
+          exit;
+        IsFace := nil;
+        SetLength(IsFace, EvenWidth * EvenHeight);
+        Frame := TNNetVolume.Create(Width, Height, 3);
+        EvenFrame := TNNetVolume.Create;
+        Detector := TWebUIRetinaFaceDetector.Create(ExtractFilePath(HubLocalPath(
+          'test/pico-retinaface', csWebUIRetinaFaceWeightsFile)),
+          Default(TWebUIOpenCLChoice));
+        try
+          Detector.MaxObjects := 0;
+          for FramePos := 0 to csFrames - 1 do
+          begin
+            for ValuePos := 0 to Frame.Size - 1 do
+              Frame.FData[ValuePos] := Ord(SourceBytes[FramePos * Frame.Size +
+                ValuePos + 1]);
+            EvenFrame.CopyCropping(Frame, 0, 0, EvenWidth, EvenHeight);
+            Faces := Detector.FindObjects(EvenFrame,
+              csWebUIVideoFaceMinConfidence / 100);
+            FaceCount := Max(FaceCount, Length(Faces));
+            for FacePos := 0 to High(Faces) do
+              for Y := Faces[FacePos].Y to Faces[FacePos].Y +
+                Faces[FacePos].Height - 1 do
+                for X := Faces[FacePos].X to Faces[FacePos].X +
+                  Faces[FacePos].Width - 1 do IsFace[Y * EvenWidth + X] := true;
+          end;
+          BrightInFaces := 0;
+          for ValuePos := 0 to Length(ResultBytes) - 1 do
+            if IsFace[ValuePos div 3 mod (EvenWidth * EvenHeight)] then
+              BrightInFaces := Max(BrightInFaces, Ord(ResultBytes[ValuePos + 1]));
+        finally
+          Detector.Free;
+          EvenFrame.Free;
+          Frame.Free;
+        end;
+      end;
+
+      // Hides the faces of a clip of Size with Fields; the facts of the result.
+      function HideFacts(const Size, PixelFormat, Fields: string): string;
+      begin
+        Result := '';
+        ResultFile := '';
+        ClipFile := TempRoot + '/clip' + Size + '.mp4';
+        if not MakeTestClip(Ffmpeg, ClipFile, true, Result, Size,
+          PixelFormat) then exit;
+        UploadId := PostClip(ClipFile);
+        if not RunJob(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "name": "clip.mp4"' + Fields + '}', 'done') then Exit(Phases);
+        Info := Output.Objects['info'];
+        ResultFile := VideoDir + Output.Get('file', '');
+        Prober.Probe(ResultFile, ProbedInfo);
+        Result := Format('%d %dx%d %s %s %d %dx%d %s', [Info.Get('frames', 0),
+          Info.Get('width', 0), Info.Get('height', 0), Info.Get('sound', ''),
+          Info.Get('style', ''), ProbedInfo.FrameCount, ProbedInfo.Width,
+          ProbedInfo.Height, ProbedInfo.AudioCodec]);
+        if IsUploadHere(UploadId) or (Output.Get('poster_url', '') = '') or
+          (FilesIn(VideoDir, '.tmp') <> '') then
+          Result := Result + ' upload, poster or temporary file';
+      end;
+
+    var
+      Facts: string;
+      FaceCount: integer;
+    begin
+      VideoDir := Server.Store.KindDir(csWebUIVideoHideFacesKind);
+      Facts := HideFacts('320x240', 'yuv420p', '');
+      if ResultFile <> '' then
+        ReadCoveredPixels(ClipFile, 320, 240, FaceCount);
+      Check((Facts = '5 320x240 copied solid 5 320x240 aac') and
+        (Info.Get('frames_with_faces', 0) = csFrames) and
+        (Info.Get('faces_max', 0) = FaceCount) and (FaceCount > 100) and
+        (BrightInFaces <= 24) and
+        (Pos('"Finding faces"', Phases) < Pos('"Covering faces"', Phases)) and
+        (Pos('"Finding faces"', Phases) > 0) and
+        (Pos('Hide faces · clip.mp4', Phases) > 0), Format('detect: hiding the' +
+        ' faces of a 5-frame clip keeps its size, frames and sound; what the' +
+        ' model finds in any frame (up to %d faces) is black in all of them' +
+        ' (brightest value %d): %s %s', [FaceCount, BrightInFaces, Facts,
+        Phases]));
+      Facts := HideFacts('321x241', 'yuv444p',
+        ', "style": "pixels", "start_seconds": 0.08');
+      Check((Facts = '3 320x240 aac pixels 3 320x240 aac') and
+        (Output.Objects['settings'].Get('style', '') = 'pixels'), 'detect:' +
+        ' hiding faces in a part of an odd-sized clip in coarse pixels: ' + Facts);
+      Facts := HideFacts('321x241', 'yuv444p', '');
+      if ResultFile <> '' then
+        ReadCoveredPixels(ClipFile, 321, 241, FaceCount);
+      Check((Facts = '5 320x240 copied solid 5 320x240 aac') and
+        (FaceCount > 0) and (BrightInFaces <= 24), Format('detect: the faces of' +
+        ' an odd-sized clip are black (brightest value %d): %s', [BrightInFaces,
+        Facts]));
+
+      UploadId := PostClip(ClipFile);
+      ErrorText := Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' +
+          UploadId + '", "style": "blur"}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "style": 1}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "start_seconds": 9}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "nope"}');
+      Body := Server.Call('POST', csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '", "model": "pico-rtdetr"}');
+      Check((ErrorText = '400 style_invalid|400 style_invalid|400' +
+        ' start_seconds_out_of_range|404 upload_unknown') and
+        (Server.Code = 400) and (Pos('wrong_model', Body) > 0) and
+        (Pos('Pico RT-DETR can search images, not videos. Choose Pico' +
+        ' RetinaFace.', Body) > 0) and IsUploadHere(UploadId), 'detect: hiding' +
+        ' faces in a video refuses another style, a part after the end, an' +
+        ' unknown upload and a model for pictures, the upload stays: ' +
+        ErrorText + ' ' + Body);
+
+      // Stop at frame 2 of the first reading; a third video waits meanwhile.
+      KeptFiles := FilesIn(VideoDir, '');
+      Server.Handler.Options.TestStepDelayMs := 300;
+      BusyJobIds[0] := Server.Submit(csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '"}');
+      BusyJobIds[1] := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' +
+        PostClip(ClipFile) + '"}');
+      UploadId := PostClip(ClipFile);
+      ErrorText := Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(50);
+        StopText := Server.Call('GET', '/api/jobs/' + IntToStr(BusyJobIds[0]), '');
+      until (Pos('Frame 2 of 5', StopText) > 0) or
+        (GetTickCount64() - StartTick > 20000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[0]) + '/cancel', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[1]) + '/cancel', '');
+      IsDone := Server.WaitJob(BusyJobIds[0], 'cancelled', 20000) and
+        Server.WaitJob(BusyJobIds[1], 'cancelled', 20000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (ErrorText = '429 video_jobs_busy') and
+        IsUploadHere(UploadId), 'detect: with a video of Find Objects and one' +
+        ' of Image Enlarge under way a third start is 429, its upload kept: ' +
+        ErrorText);
+      DeleteFile(Uploads.UploadsDir + UploadId + '.mp4');
+      Check(IsDone and (Pos('Frame 2 of 5', StopText) > 0) and
+        (Pos('Finding faces', StopText) > 0) and
+        (Pos('Covering faces', StopText) = 0) and
+        (FilesIn(VideoDir, '') = KeptFiles) and
+        (FilesIn(Uploads.UploadsDir, '.mp4') = ''), 'detect: Stop while the' +
+        ' faces of a video are searched keeps no output, temporary file or' +
+        ' upload');
+
+      // The kept session is back at the limit of a picture.
+      UploadId := Server.PostUpload(SamplePng(640, 200, false, 16));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "pico-retinaface", "min_confidence": 1}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count =
+        csWebUIDetectMaxObjects) and (Pos('Loading', Phases) = 0), 'detect: a' +
+        ' picture after a video, with the same loaded model, still gives at' +
+        ' most 100 faces: ' + Phases);
     end;
 
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
@@ -19555,17 +19887,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ['wrong-retinaface', 'Wrong RetinaFace']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
     Server := nil;
     try
       Catalogue.LoadFromFile(CatDir + 'detect-test.json');
       Uploads.RemoveAllFiles();
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
-      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
       Server.Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue,
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIDetectHideFeature.Create(Server.Store));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoHideFacesFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       DetectDir := Server.Store.KindDir('detect');
       Server.Start('detect');
       Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
@@ -19660,8 +19998,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       OwlViTChecks();
       RetinaFaceChecks();
       HideChecks(FirstId);
+      if Prober.UnavailableText() <> '' then
+        Skip('detect: hiding the faces of a 5-frame clip, its pixels, refusals' +
+          ' and Stop', 'no ffmpeg with ffprobe, libx264 and aac on the PATH: ' +
+          Prober.UnavailableText())
+      else VideoHideFacesChecks();
     finally
       Server.Free;
+      Prober.Free;
+      Ffmpeg.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -26529,6 +26874,7 @@ begin
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
+    if IsAsked('detect') then FacesToCoverChecks();
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);

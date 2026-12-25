@@ -292,6 +292,8 @@ begin
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIVideoHideFacesFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
   CoderFeature := TWebUICoderFeature.Create(Catalogue, Opt.CoderFolder);
   Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);

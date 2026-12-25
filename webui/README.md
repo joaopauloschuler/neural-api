@@ -552,7 +552,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
-| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge, Cut Out and Find Objects (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
 | `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
@@ -616,7 +616,7 @@ another address on a network you do not trust. The details are in
   styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
-- A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10
+- A video sent to Image Enlarge, Cut Out or Find Objects may have frames of that size, at most 10
   minutes, 36,000 frames and 512 MB, at a fixed rate of 1 to 120 frames a
   second. Each frame takes as long as one picture of its size.
 - The memory figures on the page are estimates. The program never refuses a

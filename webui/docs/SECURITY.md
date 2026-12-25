@@ -685,7 +685,7 @@ another origin (scheme, host or port), the client of `HubCreateClient`
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
 It runs twice at start (`-version`, `-encoders`), once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM and for hiding faces, which runs the frame reader twice (below);
 `ffprobe` from the same folder runs once at start (`-version`) and on each
 video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
@@ -825,6 +825,7 @@ MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<o
 WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
 
+The `style` of hiding faces is one of two fixed words and never in an argument.
 The background colour of Video Cut Out is a name from a fixed list
 (`csWebUICutoutBackgrounds`; another value is refused) and is never in an
 argument: the server composites the frames itself.

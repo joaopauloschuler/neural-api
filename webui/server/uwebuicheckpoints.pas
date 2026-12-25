@@ -733,7 +733,7 @@ function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
 function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry the video features (uwebuivideo) load: Image Enlarge's
-// models and Robust Video Matting; "takes_video" of the catalogue reply.
+// models, Robust Video Matting and RetinaFace; "takes_video" of the catalogue reply.
 function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for an entry that needs the request's "words", which name what to cut
 // out or to find; "takes_words" of the catalogue reply.
@@ -1253,7 +1253,8 @@ function IsWebUIVideoEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
   Result := (Entry <> nil) and
     ((Entry.Family = csWebUICAISuperResolutionFamily) or
-    (Entry.Family = csWebUIRVMFamily));
+    (Entry.Family = csWebUIRVMFamily) or
+    (Entry.Family = csWebUIRetinaFaceFamily));
 end;
 
 function IsWebUIWordsEntry(Entry: TWebUICheckpointEntry): boolean;

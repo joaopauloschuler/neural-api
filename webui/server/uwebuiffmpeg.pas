@@ -985,15 +985,15 @@ function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
     Exit('ffmpeg:            cannot be used; Save as MP3 and the videos of' +
-      ' Image Enlarge and Cut Out are off. ' + FUnavailableText);
+      ' Image Enlarge, Cut Out and Find Objects are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName
   else Result := Result + '; Save as MP3 is off. ' + FMp3UnavailableText;
   if FVideoUnavailableText = '' then Result := Result + ', H.264 encoder ' +
     csWebUIH264EncoderName + ', ffprobe ' + FProbePath
-  else Result := Result + '; the videos of Image Enlarge and Cut Out are off. '
-    + FVideoUnavailableText;
+  else Result := Result + '; the videos of Image Enlarge, Cut Out and Find' +
+    ' Objects are off. ' + FVideoUnavailableText;
   if FTransparentVideoUnavailableText = '' then Result := Result +
     ', VP9 encoder ' + csWebUIVp9EncoderName + ', Opus encoder ' +
     csWebUIOpusEncoderName

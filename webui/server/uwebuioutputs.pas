@@ -58,9 +58,9 @@ const
   // The most characters of a request's "words".
   csWebUIMaxWordsChars = 200;
   csWebUISynthRenderKind = 'synth_render';
-  csWebUIOutputKinds: array[0..17] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..18] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'colorize', 'blur', 'detect', 'erase',
-    csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind,
+    csWebUIDescribeTask, 'classify', 'video_upscale', 'video_cutout', 'video_detect', 'synth', 'synth_sound', csWebUISynthRenderKind,
     'sound_check');
   // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
