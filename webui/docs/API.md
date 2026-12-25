@@ -105,7 +105,7 @@ line), `path` (the program used; null when none), `mp3_encoder` (its
 be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
 or no `libmp3lame`); both are null when nothing is missing. The page shows
 `mp3_unavailable_text` under its disabled "Save as MP3". The videos of
-Image Enlarge, Cut Out and Find Objects need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
+Image Enlarge, Cut Out, Find Objects and Transcribe need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
 too) and `ffprobe_path` (the `ffprobe` in the folder of the ffmpeg used,
 answering `-version` with "ffprobe version "; null when it does not);
 `video_unavailable_text` is the sentence when any of the three is missing

@@ -1017,7 +1017,7 @@ function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
     Exit('ffmpeg:            cannot be used; Save as MP3 and the videos of' +
-      ' Image Enlarge, Cut Out and Find Objects are off. ' + FUnavailableText);
+      ' Image Enlarge, Cut Out, Find Objects and Transcribe are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName

@@ -188,6 +188,13 @@
     }
   });
 
+  // Transcribe drew its list again: a section of a running recording is ready, or a text was corrected or deleted.
+  document.addEventListener('webui:outputs', function (event) {
+    if (event.detail.kind === 'transcript' && !screen.hidden) {
+      readText();
+    }
+  });
+
   function validate() {
     return textReason() || (choice.chosen() ? choice.reason() : 'Choose a video first.');
   }

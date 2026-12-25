@@ -1324,7 +1324,7 @@ and `#screen-enlarge-video`. The script shows the part of the route on
 drops and pastes only while its part is not hidden). The video part is a
 task screen (`createTaskScreen`, prefix `enlarge-video`, task `upscale`, kind
 `video_upscale`, `POST /api/upscale/video`) with a [video choice](#video-choice-clientjsvideo-choicejs)
-whose `read` sends the file at once to
+that sends the file at once to
 `POST /api/uploads/video` (no local preview: no `blob:` URL) and keeps the
 server's facts, or its refusal sentence as the file's problem; a file above
 `limits.video.upload_bytes_max` is refused before sending. A new choice
@@ -1683,7 +1683,8 @@ that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe c
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
 The saved form holds the text's id and the choice "Whole recording" or "This section", so both survive a
-reload. `readText` reads the list of texts when the screen shows and again at Start; the server takes the
+reload. `readText` reads the list of texts when the screen shows, at each `webui:outputs` of Transcribe (a
+section of a running recording is ready, a text is gone) and at Start; the server takes the
 lines with their corrections. `chosenTranscripts` gives the ids: `transcriptJoin.entriesOf` without the
 missing sections and those with an empty `info.preview`. The upload limit is a constant of the script, as no
 route reports it; WebM and MKV files are refused by their name before they are sent.

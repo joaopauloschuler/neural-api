@@ -77,7 +77,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   their times; pressing a line plays the sound from there. **Correct text** changes
   the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
   of a long recording can be saved as one file. **Add to a video…** puts them into the MP4 or MOV video they were
-  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe). A chosen
+  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe and libx264). A chosen
   sound can be played and a recording saved.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
@@ -554,7 +554,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
-| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge, Cut Out and Find Objects (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge, Cut Out, Find Objects and Transcribe (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
 | `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
