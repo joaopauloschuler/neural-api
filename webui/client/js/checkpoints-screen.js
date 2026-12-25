@@ -305,7 +305,7 @@
 
   // ---------------------------------------------------------------- rows
 
-  // "0.5B to 3B": the labels of the smallest and the largest download.
+  // "0.5B to 3B": the labels of the smallest and the largest download; "6 language pairs" of Translate.
   function variantRangeText(variants) {
     var labels = variants.slice().sort(function (entryA, entryB) {
       return entryA.size_bytes - entryB.size_bytes;
@@ -314,6 +314,9 @@
     }).filter(Boolean);
     if (labels.length < 2) {
       return labels[0] || '';
+    }
+    if (variants[0].task === 'translate') {
+      return labels.length + ' language pairs';
     }
     return labels[0] + ' to ' + labels[labels.length - 1];
   }
