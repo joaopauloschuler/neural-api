@@ -5338,6 +5338,22 @@
               <h5 class="h6">Largest mix-ups</h5>
               <ol class="mb-0" id="dataset-check-mix-ups-list"></ol>
             </div>
+            <div class="mt-3">
+              <h5 class="h6" id="dataset-check-wrong-heading">Wrong answers</h5>
+              <p class="mb-2" id="dataset-check-wrong-count"></p>
+              <div id="dataset-check-wrong-list">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                  <label class="small" for="dataset-check-wrong-filter">Show</label>
+                  <select class="form-select form-select-sm dataset-check-model" id="dataset-check-wrong-filter"></select>
+                </div>
+                <ul class="dataset-pictures-grid" id="dataset-check-wrong-tiles" aria-labelledby="dataset-check-wrong-heading"></ul>
+                <ul class="small mb-0" id="dataset-check-wrong-files" aria-labelledby="dataset-check-wrong-heading"></ul>
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                  <p class="small text-body-secondary mb-0" id="dataset-check-wrong-shown" role="status" tabindex="-1"></p>
+                  <button class="btn btn-sm btn-outline-secondary" type="button" id="dataset-check-wrong-more">Show more</button>
+                </div>
+              </div>
+            </div>
             <p class="small text-body-secondary mt-2 mb-0">This result stays until the program restarts or newer jobs replace it.</p>
           </div>
         </section>

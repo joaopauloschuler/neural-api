@@ -4349,6 +4349,8 @@ and `step_count`. The job writes no file. Its `result`:
 | `class_counts`, `class_correct` | The same two counts per class, in dataset order |
 | `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |
 | `confusion` | Only with 20 classes or fewer: one row per dataset class, one column per answer |
+| `wrong_count` | Held-out pictures answered as another class |
+| `wrong_pictures` | At most 60 `{class, position, answer, probability}`, the most probable answers first, equal ones in dataset order. `class` and `answer` are class indexes from 0, `position` fits the [picture address](#get-apidatasetsidpicturesclasspartposition) with the part `held-out`, `probability` is that of the answer with 4 decimals. For a registered server folder also `file`, the file name without its folder |
 
 The counts appear only when the job ends `done`. A stopped or failed check
 has none. An unreadable picture fails the job with a sentence naming its file.

@@ -36,6 +36,8 @@ const
   // The result holds the whole confusion table up to this many classes.
   csWebUIConfusionMaxClasses = 20;
   csWebUIMaxMixUps = 20;
+  // The result lists this many wrong pictures, the most probable answers first.
+  csWebUIMaxWrongPictures = 60;
 
 type
   // The check route; the catalogue and the dataset store are not owned.
@@ -65,6 +67,15 @@ type
   // Counts[C, A]: held-out pictures of dataset class C answered as class A.
   TAnswerCounts = array of array of integer;
 
+  // A held-out picture answered as another class. Position counts the held-out
+  // pictures of its class before it, as TWebUIDatasetStore.StoredPictureFile.
+  TWrongPicture = record
+    CategoryPos, Position, AnswerPos: integer;
+    Probability: TNeuralFloat;
+    FileName: string;
+  end;
+  TWrongPictures = array of TWrongPicture;
+
   TWebUIClassifierCheckJob = class(TWebUIJob)
   private
     FCatalogue: TWebUICheckpointCatalogue;
@@ -80,8 +91,10 @@ type
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
     function LoadClassifier(): TWebUIImageClassifier;
     function CountAnswers(Classifier: TWebUIImageClassifier;
-      Pictures: TFileNameList): TAnswerCounts;
-    procedure PublishCounts(const Counts: TAnswerCounts);
+      Pictures: TFileNameList; out WrongPictures: TWrongPictures): TAnswerCounts;
+    function WrongPicturesJSON(const WrongPictures: TWrongPictures): TJSONArray;
+    procedure PublishCounts(const Counts: TAnswerCounts;
+      const WrongPictures: TWrongPictures);
   protected
     procedure Execute(); override;
     procedure Finished(); override;
@@ -121,6 +134,22 @@ begin
         Counts[CategoryPos, AnswerPos]]));
       if Result.Count > csWebUIMaxMixUps then Result.Delete(csWebUIMaxMixUps);
     end;
+end;
+
+// Keeps the csWebUIMaxWrongPictures most probable answers, largest first, equal
+// ones in the order they came.
+procedure AddWrongPicture(var WrongPictures: TWrongPictures;
+  const Wrong: TWrongPicture);
+var
+  WrongPos: integer;
+begin
+  WrongPos := Length(WrongPictures);
+  while (WrongPos > 0) and
+    (WrongPictures[WrongPos - 1].Probability < Wrong.Probability) do Dec(WrongPos);
+  if WrongPos = csWebUIMaxWrongPictures then exit;
+  Insert(Wrong, WrongPictures, WrongPos);
+  if Length(WrongPictures) > csWebUIMaxWrongPictures then
+    SetLength(WrongPictures, csWebUIMaxWrongPictures);
 end;
 
 { TWebUIClassifierCheckJob }
@@ -210,12 +239,15 @@ begin
 end;
 
 function TWebUIClassifierCheckJob.CountAnswers(
-  Classifier: TWebUIImageClassifier; Pictures: TFileNameList): TAnswerCounts;
+  Classifier: TWebUIImageClassifier; Pictures: TFileNameList;
+  out WrongPictures: TWrongPictures): TAnswerCounts;
 var
   Picture, Probabilities: TNNetVolume;
   PicturePos: integer;
+  Answered: TWrongPicture;
 begin
   Result := nil;
+  WrongPictures := nil;
   SetLength(Result, Length(FDataset.Categories), Length(FDataset.Categories));
   Picture := TNNetVolume.Create;
   Probabilities := TNNetVolume.Create;
@@ -228,8 +260,14 @@ begin
       ReadDatasetPictureFile(Pictures[PicturePos], Picture);
       Classifier.Classify(Picture, Probabilities);
       RequireValidNumbers(Probabilities, FEntry);
-      Inc(Result[Pictures.Integers[PicturePos],
-        Classifier.BestCategoryPos(Probabilities)]);
+      Answered.CategoryPos := Pictures.Integers[PicturePos];
+      Answered.Position := SumInt(Result[Answered.CategoryPos]);
+      Answered.AnswerPos := Classifier.BestCategoryPos(Probabilities);
+      Answered.Probability := Probabilities.FData[Answered.AnswerPos];
+      Answered.FileName := Pictures[PicturePos];
+      Inc(Result[Answered.CategoryPos, Answered.AnswerPos]);
+      if Answered.AnswerPos <> Answered.CategoryPos then
+        AddWrongPicture(WrongPictures, Answered);
       if FStepDelayMs > 0 then Sleep(FStepDelayMs);
     end;
   finally
@@ -238,7 +276,28 @@ begin
   end;
 end;
 
-procedure TWebUIClassifierCheckJob.PublishCounts(const Counts: TAnswerCounts);
+function TWebUIClassifierCheckJob.WrongPicturesJSON(
+  const WrongPictures: TWrongPictures): TJSONArray;
+var
+  WrongPos: integer;
+  Item: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+  for WrongPos := 0 to High(WrongPictures) do
+  begin
+    Item := TJSONObject.Create(['class', WrongPictures[WrongPos].CategoryPos,
+      'position', WrongPictures[WrongPos].Position,
+      'answer', WrongPictures[WrongPos].AnswerPos,
+      'probability', RoundedNumberJSON(WrongPictures[WrongPos].Probability, 4)]);
+    // The server does not send the pictures of a server folder.
+    if FDataset.SourceKind = csWebUIDatasetSourceServer then
+      Item.Add('file', ExtractFileName(WrongPictures[WrongPos].FileName));
+    Result.Add(Item);
+  end;
+end;
+
+procedure TWebUIClassifierCheckJob.PublishCounts(const Counts: TAnswerCounts;
+  const WrongPictures: TWrongPictures);
 var
   ClassCounts, ClassCorrect: array of integer;
   Confusion: TJSONArray;
@@ -260,6 +319,9 @@ begin
   SetResultValue('class_counts', IntegerArrayJSON(ClassCounts));
   SetResultValue('class_correct', IntegerArrayJSON(ClassCorrect));
   SetResultValue('mix_ups', MixUpsJSON(Counts));
+  SetResultValue('wrong_count', TJSONIntegerNumber.Create(PictureTotal -
+    CorrectTotal));
+  SetResultValue('wrong_pictures', WrongPicturesJSON(WrongPictures));
   if Length(Counts) > csWebUIConfusionMaxClasses then exit;
   Confusion := TJSONArray.Create;
   for CategoryPos := 0 to High(Counts) do
@@ -271,6 +333,7 @@ procedure TWebUIClassifierCheckJob.Execute();
 var
   Training, HeldOut: TFileNameList;
   Counts: TAnswerCounts;
+  WrongPictures: TWrongPictures;
 begin
   Training := TFileNameList.Create;
   HeldOut := TFileNameList.Create;
@@ -278,7 +341,7 @@ begin
     try
       ReportProgress(-1, 0, 0, 'Checking the dataset');
       FDatasets.ListPictures(FDataset, Training, HeldOut, @DatasetPictureListed);
-      Counts := CountAnswers(LoadClassifier(), HeldOut);
+      Counts := CountAnswers(LoadClassifier(), HeldOut, WrongPictures);
     except
       on E: EOutOfMemory do
         raise EWebUIOutputError.Create('The server ran out of memory while' +
@@ -286,7 +349,7 @@ begin
     end;
     // A Stop accepted before this keeps no counts; a later one is refused.
     EndCancel(true);
-    PublishCounts(Counts);
+    PublishCounts(Counts, WrongPictures);
   finally
     HeldOut.Free;
     Training.Free;

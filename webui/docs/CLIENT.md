@@ -1778,18 +1778,21 @@ when the row is gone. For a stored dataset it builds each [picture
 address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
 index and the counts in that reply. When pictures fail to load, one
 `GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
-picture. Errors of a class or part shown earlier are dropped.
+picture. Errors of pictures no longer on the page are dropped.
 A press on a picture calls `webui.classifyView.takePicture`. “Check with
 held-out pictures” calls `.takeSample` with the pictures `heldOutSample` picks.
 `renderClassifyReason` runs at each `webui.checkpoints` change and disables
 these buttons while `onDisk('classify')` is empty.
 
 **Full held-out check.** `client/js/dataset-check.js` gives
-`webui.datasetCheck` `{show(dataset), hide()}`; `dataset-pictures.js` calls
+`webui.datasetCheck` `{show(dataset, onPictureError), hide()}`; `dataset-pictures.js` calls
 them when the classes are shown and cleared. Its `render` reads everything from
 `webui.jobs`: the newest `classifier_check` job with this `result.dataset_id`,
 also one started in another tab. It has no poll of its own, so nothing late can
 arrive for another dataset. The counts are read only when the job is `done`.
+The result is built once per job, so a poll leaves the filter and the wrong
+pictures as they are. A failed picture goes to `onPictureError` of
+`dataset-pictures.js`.
 While the dialog shows a running check, `webui.jobs.follow` leaves the
 announcement of its end to the dialog; `hide` gives it back to Activity.
 `starting_points` of `GET /api/classifier-training?dataset=<id>` suggests the

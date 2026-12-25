@@ -4795,7 +4795,8 @@ button.transcript-cue .transcript-cue-time {
   list-style: none;
 }
 
-.dataset-pictures-grid li {
+.dataset-pictures-grid li:not(.is-captioned),
+.dataset-pictures-grid .is-captioned > :first-child {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4829,6 +4830,13 @@ button.transcript-cue .transcript-cue-time {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+/* The caption stands below the square of the picture. */
+.dataset-pictures-grid .is-captioned {
+  min-width: 0;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 .classifiers-row-state {

@@ -33,8 +33,6 @@
   var part = 'training';
   var openerButton = null;
   var requestSerial = 0;
-  // Changes with the class, the part and the dataset, so late picture errors are dropped.
-  var gridSerial = 0;
   var deletionCheck = null;
 
   function showError(text) {
@@ -64,7 +62,6 @@
   }
 
   function clearGrid() {
-    gridSerial++;
     grid.textContent = countLine.textContent = '';
     more.hidden = true;
   }
@@ -103,22 +100,23 @@
     return deletionCheck;
   }
 
-  function onPictureError(tile, serial) {
-    if (serial !== gridSerial) {
+  // holder: the element around the picture. The late error of one no longer shown is dropped.
+  function onPictureError(holder) {
+    if (!holder.isConnected) {
       return;
     }
     checkDeleted().then(function (isDeleted) {
-      if (serial !== gridSerial) {
+      if (!holder.isConnected) {
         return;
       }
       if (isDeleted) {
         showDeleted();
       } else {
-        if (tile.contains(document.activeElement)) {
+        if (holder.contains(document.activeElement)) {
           // The focused button goes, so the dialog keeps the focus.
           element.focus();
         }
-        tile.textContent = 'This picture could not be read.';
+        holder.textContent = 'This picture could not be read.';
       }
     });
   }
@@ -213,7 +211,6 @@
   };
 
   function showMore() {
-    var serial = gridSerial;
     var total = partCount();
     var shownCount = Math.min(grid.children.length + PICTURES_PER_STEP, total);
     for (var position = grid.children.length; position < shownCount; position++) {
@@ -223,7 +220,7 @@
       var stored = storedPicture(classIndex, part, position);
       picture.loading = 'lazy';
       picture.alt = 'Picture ' + (position + 1).toLocaleString('en-US');
-      picture.onerror = onPictureError.bind(null, tile, serial);
+      picture.onerror = onPictureError.bind(null, tile);
       button.type = 'button';
       button.title = 'Classify this picture';
       button.setAttribute('aria-label', button.title + ': ' + picture.alt);
@@ -282,7 +279,7 @@
     // Shown before it is filled, so a screen reader speaks the sentence.
     warning.hidden = !imbalance;
     warning.textContent = imbalance;
-    webui.datasetCheck.show(dataset);
+    webui.datasetCheck.show(dataset, onPictureError);
     if (!dataset.external) {
       checkButton.hidden = false;
       Array.prototype.forEach.call(body.rows, addClassButton);

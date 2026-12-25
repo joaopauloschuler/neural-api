@@ -24536,7 +24536,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       csManyClasses = 30;
     var
       ManyId, ManyModelId, ExternalId, SwappedId, Refusals, ErrorMessage,
-        Problem, HeldOutFile: string;
+        Problem, HeldOutFile, WrongPictureFile: string;
+      WrongPicture: TJSONObject;
       Names: array of string;
       Many: TWebUIDataset;
       SmallPicture: TNNetVolume;
@@ -24576,8 +24577,53 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Checked: TWebUIDataset;
         Counts: array of array of integer;
         Fields, MixUp: TJSONArray;
+        // Per held-out picture: its position in its class, its answer and the
+        // probability of a wrong answer, -1 once listed or for a correct one.
+        Positions, Answers: array of integer;
+        WrongProbabilities: array of TNeuralFloat;
         Row, Column, Correct, RowSum, MixUpCount, Listed, LastCount,
           LastPlace: integer;
+
+        function WrongPicturesProblem(): string;
+        var
+          WrongPictures: TJSONArray;
+          Wrong: TJSONObject;
+          WrongPos, PicturePos, Expected, WrongCount: integer;
+          IsServerFolder: boolean;
+        begin
+          Result := '';
+          IsServerFolder := Checked.SourceKind = csWebUIDatasetSourceServer;
+          WrongCount := 0;
+          for PicturePos := 0 to HeldOut.Count - 1 do
+            if WrongProbabilities[PicturePos] >= 0 then Inc(WrongCount);
+          WrongPictures := JobResult().Arrays['wrong_pictures'];
+          if (JobResult().Get('wrong_count', -1) <> WrongCount) or
+            (WrongPictures.Count <> Min(WrongCount, csWebUIMaxWrongPictures)) then
+            Exit('wrong_count');
+          for WrongPos := 0 to WrongPictures.Count - 1 do
+          begin
+            Wrong := WrongPictures.Objects[WrongPos];
+            // The first of the largest left.
+            Expected := 0;
+            for PicturePos := 1 to HeldOut.Count - 1 do
+              if WrongProbabilities[PicturePos] > WrongProbabilities[Expected] then
+                Expected := PicturePos;
+            if (Wrong.Get('class', -1) <> HeldOut.Integers[Expected]) or
+              (Wrong.Get('position', -1) <> Positions[Expected]) or
+              (Wrong.Get('answer', -1) <> Answers[Expected]) or
+              (Abs(Wrong.Get('probability', -1.0) -
+              WrongProbabilities[Expected]) > 0.0001) then
+              Exit('wrong_pictures ' + IntToStr(WrongPos));
+            if IsServerFolder and (Wrong.Get('file', '') <>
+              ExtractFileName(HeldOut[Expected])) then Exit('wrong file');
+            if not IsServerFolder and ((Wrong.Find('file') <> nil) or
+              (Store.StoredPictureFile(DatasetId, Wrong.Get('class', -1),
+              wdpHeldOut, Wrong.Get('position', -1)) <> HeldOut[Expected])) then
+              Exit('wrong position');
+            WrongProbabilities[Expected] := -1;
+          end;
+        end;
+
       begin
         Result := '';
         Fields := nil;
@@ -24593,6 +24639,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           SnapshotDir(0), Default(TWebUIOpenCLChoice));
         try
           Store.ListPictures(Checked, Training, HeldOut);
+          SetLength(Positions, HeldOut.Count);
+          SetLength(Answers, HeldOut.Count);
+          SetLength(WrongProbabilities, HeldOut.Count);
           for Row := 0 to HeldOut.Count - 1 do
           begin
             ReadDatasetPictureFile(HeldOut[Row], Source);
@@ -24601,8 +24650,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             for Correct := 1 to High(Counts) do
               if Probabilities.FData[Correct] > Probabilities.FData[Column] then
                 Column := Correct;
+            Positions[Row] := SumInt(Counts[HeldOut.Integers[Row]]);
+            Answers[Row] := Column;
+            WrongProbabilities[Row] := -1;
+            if Column <> HeldOut.Integers[Row] then
+              WrongProbabilities[Row] := Probabilities.FData[Column];
             Inc(Counts[HeldOut.Integers[Row], Column]);
           end;
+          Result := WrongPicturesProblem();
+          if Result <> '' then exit;
           if (HeldOut.Count < Length(Counts)) or
             (JobResult().Get('picture_count', -1) <> HeldOut.Count) then
             Result := 'picture_count';
@@ -24703,6 +24759,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             SmallPicture.Fill(NamePos * 8);
             SmallPicture[CopyPos, 0, 0] := 255;
             Store.AddPicture(ManyId, NamePos, wdpTraining, SmallPicture);
+            SmallPicture[CopyPos, 1, 0] := 255;
+            Store.AddPicture(ManyId, NamePos, wdpHeldOut, SmallPicture);
           end;
           for CopyPos := 1 to 2 do
             SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
@@ -24719,6 +24777,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
           ' give the counts and at most 20 mix-ups, no confusion table: ' +
           Problem + ' ' + Server.JobObject.AsJSON);
+        WrongPicture := JobResult().Arrays['wrong_pictures'].Objects[0];
+        WrongPictureFile := Store.StoredPictureFile(ManyId, WrongPicture.Get(
+          'class', -1), wdpHeldOut, WrongPicture.Get('position', -1));
+        Problem := Server.Call('GET', Format('%s/%s/pictures/%d/held-out/%d',
+          [csWebUIDatasetsPath, ManyId, WrongPicture.Get('class', -1),
+          WrongPicture.Get('position', -1)]), '');
+        Check((JobResult().Arrays['wrong_pictures'].Count =
+          csWebUIMaxWrongPictures) and (JobResult().Get('wrong_count', 0) >
+          csWebUIMaxWrongPictures) and (Server.Code = 200) and
+          (Problem = ReadFileBytes(WrongPictureFile)), 'classifier check: the' +
+          ' result lists at most 60 of the wrong pictures, and the picture' +
+          ' address of the first gives its file');
         ExternalId := RegisterFolder('Many outside', TempRoot + '/many');
         Problem := RunProblem(ManyModelId, ExternalId);
         Check((ExternalId <> '') and (Problem = ''), 'classifier check: a server' +
@@ -24782,7 +24852,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
         Server.WaitJob(JobId, 'cancelled', 10000);
         Check((Server.JobObject.Get('state', '') = 'cancelled') and
-          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          (JobResult().Find('picture_count') = nil) and
+          (JobResult().Find('wrong_count') = nil) and
+          (JobResult().Find('wrong_pictures') = nil) and not IsInUse(ManyId),
           'classifier check: Stop while running keeps no counts and releases the' +
           ' dataset: ' + Server.JobObject.AsJSON);
         Server.Handler.Options.TestStepDelayMs := 0;

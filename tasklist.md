@@ -2198,9 +2198,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Features to add in `webui/`
 
-- [ ] Proposal: "Check all held-out pictures" shows the pictures that the
-      classifier got wrong (`TWebUIClassifierCheckJob.CountAnswers`,
-      `webui/client/js/dataset-check.js`).
 - [ ] Proposal: click a thing to mark it in Erase and in Image "Change only a
       part", with SAM (`TSAMPredictor`; needs the SAM fix above).
 - [ ] Proposal: search the pictures in Results by what they show, with CLIP.

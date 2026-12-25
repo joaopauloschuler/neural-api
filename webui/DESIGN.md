@@ -1770,6 +1770,12 @@ these pictures.”
   columns: answer); a box and bold digits mark the correct ones. With more
   classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
   note says how long the result stays.
+- **Wrong answers**: “The 60 most confident of 214 wrong answers.” or “All 7
+  wrong answers.” The select “Show” has “All” and each mistake in the list,
+  “cat, answered dog (5)”, most frequent first. The pictures come 12 at a time
+  with “Show more”; the caption reads “cat, answered dog (93%)”. An external
+  folder gives rows with the file name in place of pictures. Without mistakes:
+  “Every held-out picture was answered correctly.”
 - **Focus**: from the start button to “Stop”; from “Stop” to the heading
   “Result”, or back to the start button when there is no result.
 
