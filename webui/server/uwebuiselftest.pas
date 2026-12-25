@@ -45,8 +45,8 @@ uses
   neuralchat, neuralchatengine, neuralmusicgensession, neuralimageresize, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   neuralaudio, neuralg2p, uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuidescribe, uwebuidatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, neuralsafetensors,
   uwebuipicturetransform,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
@@ -1436,6 +1436,28 @@ begin
   end;
 end;
 
+// The frames of VideoFile, through WorkFile, as raw bytes of PixelFormat ('rgb24',
+// 'rgba'); Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
+function DecodedVideoFrames(Ffmpeg: TWebUIFfmpeg; const WorkFile, VideoFile,
+  Demuxer, Decoder, PixelFormat: string; out ErrorText: string): string;
+var
+  Run: TWebUIFfmpegRun;
+  DecoderArguments: TStringArray;
+begin
+  DecoderArguments := nil;
+  if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v', Decoder);
+  Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
+    FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
+    'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
+    'file:' + WorkFile)), 60000);
+  try
+    Result := '';
+    if Run.Execute('decode', '', ErrorText) then Result := FileBytes(WorkFile);
+  finally
+    Run.Free;
+  end;
+end;
+
 function ParseJSONObject(const Text: string): TJSONObject;
 var
   Parsed: TJSONData;
@@ -1804,8 +1826,10 @@ begin
     LE32(SampleRate * Channels * 2) + LE16(Channels * 2) + LE16(16);
 end;
 
-// A WAV file of 16-bit PCM: Frames frames of a 440 Hz tone per channel.
-function SampleWav(SampleRate, Channels, Frames: integer): string;
+// A WAV file of 16-bit PCM: Frames frames of a tone per channel, cut off at
+// full scale when Amplitude is above it.
+function SampleWav(SampleRate, Channels, Frames: integer; Hz: double = 440;
+  Amplitude: double = 8000): string;
 var
   Data: string;
   FramePos, ChannelPos: integer;
@@ -1814,7 +1838,8 @@ begin
   SetLength(Data, Frames * Channels * 2);
   for FramePos := 0 to Frames - 1 do
   begin
-    Sample := Round(8000 * Sin(2 * Pi * 440 * FramePos / SampleRate));
+    Sample := Round(EnsureRange(Amplitude * Sin(2 * Pi * Hz * FramePos /
+      SampleRate), -32767, 32767));
     for ChannelPos := 0 to Channels - 1 do
       Move(Sample, Data[1 + (FramePos * Channels + ChannelPos) * 2], 2);
   end;
@@ -6182,7 +6207,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Reply.Objects['attachment_limits'].Get('sound_seconds_max', 0) =
         csWebUIChatMaxSoundSeconds) and
         (Pos('"picture" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0),
+        ' "upload_bytes_max" : 33554432 }, "sound" : { "upload_bytes_max" :' +
+        ' 115343360 }', Body) > 0),
         'chat: GET /api/chat/defaults gives the "attachment_limits" of a model' +
         ' that reads pictures and sounds: ' + Body);
       FreeAndNil(Reply);
@@ -15920,8 +15946,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech
-  // and the limit of IsDigitalSilence.
+  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech,
+  // MustForgetWhisperLanguage and the limit of IsDigitalSilence.
   procedure InventedTextChecks();
 
     // The tokens of Text, one letter each, after TrimRepeatedTokens.
@@ -15984,6 +16010,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       not IsWhisperPartWithoutSpeech(0.61, -1) and
       not IsWhisperPartWithoutSpeech(0.59, -0.99),
       'transcribe: a part has no speech only above 0.6 and below -1 together');
+    Check(MustForgetWhisperLanguage(true, true, 'you') and
+      MustForgetWhisperLanguage(true, true, '') and
+      MustForgetWhisperLanguage(true, false, '') and
+      not MustForgetWhisperLanguage(true, false, 'you') and
+      not MustForgetWhisperLanguage(false, true, 'you') and
+      not MustForgetWhisperLanguage(false, true, '') and
+      not MustForgetWhisperLanguage(false, false, '') and
+      not MustForgetWhisperLanguage(false, false, 'you'),
+      'transcribe: only a language just detected from a part that is left out' +
+      ' or has no text is forgotten');
   end;
 
   // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
@@ -16201,6 +16237,141 @@ function RunWebUISelfTest(const Sections: array of string): integer;
 
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
+  procedure SoundCheckChecks(const ClientDir: string);
+  const
+    csPath = '/api/sound-check';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Info: TJSONObject;
+    TempRoot, Texts, Phases, UploadId, Body: string;
+    JobId, Port: integer;
+    StartTick: QWord;
+    IsDone: boolean;
+    Picture: TNNetVolume;
+
+    // Checks Wav (Fields: more of the request) until the job ends in State:
+    // Output, Info and Phases.
+    function CheckSound(const Wav, Fields, State: string): boolean;
+    begin
+      UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
+      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+        '}', State, JobId, Output, Phases);
+      Info := nil;
+      if Output <> nil then Info := Output.Objects['info'];
+    end;
+
+    function IsNear(const Name: string; Expected, Tolerance: double): boolean;
+    begin
+      Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
+        (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-sound-check-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/uploads');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    Picture := TNNetVolume.Create;
+    try
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUISoundCheckFeature.Create(Server.Store,
+        Uploads));
+      Server.Start('sound_check');
+      // 997 Hz at -20 dBFS on both sides: -20 LUFS (EBU Tech 3341).
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7),
+        ', "name": "tone.wav"', 'done');
+      Texts := '';
+      if IsDone then Texts := Output.AsJSON;
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1) and IsNear('clipped_runs', 0, 0) and
+        IsNear('voice_share', 1, 0.01) and IsNear('bass_share', 0, 0.01) and
+        (Info.Arrays['loud_voice_ranges'].Count = 0) and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 44100, 0) and
+        IsNear('channels', 2, 0), 'sound check: a stereo tone of 997 Hz at -20' +
+        ' dBFS has -20 LUFS, a true peak of -20 dBTP, no clipping and all its' +
+        ' sound in the voice range: ' + Texts + Phases);
+      Check(IsDone and (Output.Get('kind', '') = 'sound_check') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "level_db" : 0, "source" : {' +
+        ' "kind" : "upload", "name" : "tone.wav" } }') and
+        Server.LoadPicture(Output.Get('url', ''), Picture) and
+        IsNear('width', Picture.SizeX, 0) and IsNear('height', Picture.SizeY, 0) and
+        (Picture.SizeX >= 800) and (Uploads.WaitingCount() = 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: the picture is served, at least 800 wide, without a' +
+        ' model or the file''s place, and the upload is deleted: ' + Texts);
+      IsDone := CheckSound(SampleWav(44100, 2, 220500, 997, 3276.7 / 2),
+        ', "level_db": 6.0206', 'done');
+      Check(IsDone and IsNear('loudness_lufs', -20, 0.1) and
+        IsNear('true_peak_dbtp', -20, 0.1), 'sound check: the same tone sent' +
+        ' 6 dB lower with level_db 6.0206 has the same loudness and peak');
+      IsDone := CheckSound(SampleWav(48000, 1, 240000, 440), '', 'done');
+      Check(IsDone and (Info.Arrays['loud_voice_ranges'].AsJSON =
+        '[{ "start_seconds" : 0, "end_seconds" : 5 }]') and
+        IsNear('channels', 1, 0), 'sound check: a mono tone of 440 Hz is loud' +
+        ' in the voice range for its 5 seconds, joined to one range: ' + Phases);
+      IsDone := CheckSound(SampleWav(48000, 1, 48000, 100, 32767), '', 'done') and
+        IsNear('clipped_runs', 0, 0);
+      Check(IsDone and CheckSound(SampleWav(48000, 1, 48000, 100, 40000), '',
+        'done') and IsNear('clipped_runs', 200, 0), 'sound check: a tone of' +
+        ' 100 Hz that just reaches full scale is not clipped, one cut off there' +
+        ' is clipped in 200 places');
+      IsDone := CheckSound(SampleWav(8000, 1, 1600), '', 'done');
+      Check(IsDone and (Info.Find('loudness_lufs') is TJSONNull) and
+        (Info.Find('loud_voice_ranges') is TJSONNull) and
+        (Info.Find('highs_db') is TJSONNull) and IsNear('voice_share', 1, 0.01),
+        'sound check: 0.2 seconds have no loudness, so no loud ranges either;' +
+        ' 8,000 samples a second have no highs');
+      IsDone := CheckSound(SampleWav(48000, 2, 48000, 440, 0), '', 'failed');
+      Check(IsDone and (Pos('This sound is silent, so there is nothing to' +
+        ' measure. Choose another file.', Phases) > 0) and
+        (Uploads.WaitingCount() = 0), 'sound check: a silent sound fails with' +
+        ' a sentence: ' + Phases);
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(csPath, '{"upload": "' + UploadId + '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Measuring the sound', Body) > 0) or
+        (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Pos('Measuring the sound', Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+        'sound check: Stop between two measures ends the job and deletes the upload');
+      UploadId := Server.PostUpload(SampleWav(8000, 1, 1600), csWebUIAudioUploadsPath);
+      Texts := Server.Refusal(csPath, '{"upload": "' + UploadId +
+        '", "level_db": 41}') + ', ' + Server.Refusal(csPath, '{"upload": "' +
+        UploadId + '", "level_db": "6"}') + ', ' + Server.Refusal(csPath, '{}');
+      Check((Texts = '400 level_db_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound check:' +
+        ' refuses a level_db of 41 or as text and a request without a sound,' +
+        ' and leaves the upload waiting: ' + Texts);
+      Port := StrToInt(Copy(Server.BaseURL, RPos(':', Server.BaseURL) + 1, 10));
+      Body := RawHttpExchange(Port, 'POST ' + csWebUIAudioUploadsPath +
+        ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: audio/wav'#13#10 + Format('Content-Length: %d'#13#10#13#10,
+        [csWebUIMaxUploadAudioBytes + 1]));
+      Check((RawStatusCode(Body) = 413) and (Pos('larger than 110 MB', Body) > 0) and
+        (csWebUIMaxUploadAudioBytes > 44 + int64(csWebUIMaxUploadAudioSeconds) *
+        csWebUIMaxUploadSampleRate * csWebUIMaxUploadChannels * 2),
+        'sound check: a sound upload above 110 MiB is refused unread; the' +
+        ' longest sound accepted fits');
+    finally
+      Picture.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure TranscribeChecks(const ClientDir: string);
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -16676,10 +16847,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     procedure InventedTextJobChecks();
     var
       OldLimits: TWebUIWhisperLimits;
+      LanguageFacts: string;   // the languages of the last ResultOf
 
       // The counts, the text and the subtitles of a job of 1 second with ModelId;
-      // the sound starts with SilentFrames frames of digital silence.
-      function ResultOf(const ModelId: string; SilentFrames: integer = 0): string;
+      // the sound starts with SilentFrames frames of digital silence. MoreJSON ends
+      // the request.
+      function ResultOf(const ModelId: string; SilentFrames: integer = 0;
+        const MoreJSON: string = ''): string;
       const
         csHeaderBytes = 44;
         csFrameBytes = 4;
@@ -16692,9 +16866,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           FillChar(Wav[1 + csHeaderBytes], SilentFrames * csFrameBytes, 0);
         UploadId := UploadIdOf(PostAudio(Wav, 'audio/wav'));
         if not RunTranscribe('{"upload": "' + UploadId + '", "model": "' +
-          ModelId + '"}', 'done') then Exit('failed ' + Phases);
+          ModelId + '"' + MoreJSON + '}', 'done') then Exit('failed ' + Phases);
         Item := Server.OutputOfJob();
         ItemInfo := Item.Objects['info'];
+        LanguageFacts := ItemInfo.Find('language').AsJSON + ' ' +
+          ItemInfo.Find('language_name').AsJSON + ' ' +
+          ItemInfo.Find('is_language_detected').AsJSON;
         Result := Format('parts %d, left out %d, repeated %d, cut %d, tokens' +
           ' %d, preview "%s", text "%s", subtitles %s', [
           ItemInfo.Get('part_count', -1), ItemInfo.Get('left_out_part_count', -1),
@@ -16718,10 +16895,41 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('text ""', Answer) = 0) and EndsStr('subtitles yes', Answer),
         'transcribe: the parts after digital silence keep their text: ' + Answer);
       Plain := ResultOf('nospeech-whisper');
+      Answer := ResultOf('multilingual-whisper');
+      Check((Pos('parts 4, left out 0,', Answer) = 1) and
+        (Pos('text ""', Answer) = 0) and
+        (LanguageFacts = '"en" "English" true'), 'transcribe: a multilingual' +
+        ' model detects the language: ' + LanguageFacts + ' ' + Answer);
       OldLimits := WebUIWhisperLimits;
       try
         WebUIWhisperLimits.NoSpeechProbabilityAbove := 0;
         WebUIWhisperLimits.MeanLogProbabilityBelow := 0;
+        Answer := ResultOf('multilingual-whisper');
+        Check((Pos('parts 4, left out 4,', Answer) = 1) and
+          (LanguageFacts = 'null null false'), 'transcribe: no language is' +
+          ' detected when every part is without speech: ' + LanguageFacts +
+          ' ' + Answer);
+        Answer := ResultOf('multilingual-whisper', 0, ', "language": "en"');
+        Check((Pos('parts 4, left out 4,', Answer) = 1) and
+          (LanguageFacts = '"en" "English" false'), 'transcribe: a chosen' +
+          ' language stays when every part is without speech: ' +
+          LanguageFacts + ' ' + Answer);
+        PublishSection('rec-parts', 'pt', 'Bom dia');
+        Answer := ResultOf('multilingual-whisper', 0, ', "recording": {"id":' +
+          ' "rec-parts", "part": 2, "part_count": 2, "seconds": 2}');
+        Check((Pos('parts 4, left out 4,', Answer) = 1) and
+          (LanguageFacts = '"pt" "Portuguese" true'), 'transcribe: the' +
+          ' language of an earlier section stays when every part is without' +
+          ' speech: ' + LanguageFacts + ' ' + Answer);
+        // The no-speech probability is 1.61e-6 in the first part, at most 1.41e-6 later.
+        WebUIWhisperLimits.NoSpeechProbabilityAbove := 1.5e-6;
+        Answer := ResultOf('multilingual-whisper');
+        Check((Pos('parts 4, left out 1,', Answer) = 1) and
+          (Pos('text ""', Answer) = 0) and EndsStr('subtitles yes', Answer) and
+          (LanguageFacts = '"pt" "Portuguese" true'), 'transcribe: the part' +
+          ' after one without speech picks the language again: ' +
+          LanguageFacts + ' ' + Answer);
+        WebUIWhisperLimits.NoSpeechProbabilityAbove := 0;
         Answer := ResultOf('nospeech-whisper');
         Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
           ' preview "", text "", subtitles no', 'transcribe: a sound whose' +
@@ -16757,6 +16965,64 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if WeightsFile <> '' then
         CopyFixture(FixtureDir + WeightsFile, Dir + 'model.safetensors')
       else WriteTextFile(Dir + 'model.safetensors', 'not a safetensors file');
+    end;
+
+    // The pico Whisper with the vocabulary size of a multilingual model (its 31 token
+    // rows repeated, so it decodes the same tokens), a no-speech token, English and
+    // Portuguese. The first part of SampleWav is English to it, the second Portuguese.
+    procedure PutMultilingualWhisper(const Repo: string);
+    const
+      csTokenRows = 'model.decoder.embed_tokens.weight';
+      csAddedTokens = '"added_tokens": [';
+    var
+      Dir, Name: string;
+      Reader: TNNetSafeTensorsReader;
+      Writer: TNNetSafeTensorsWriter;
+      Tensor, Rows: TNNetVolume;
+      Shape: array of Int64;
+      TensorPos, DimPos, ElementPos: integer;
+    begin
+      PutPicoWhisper(Repo, '');
+      Dir := ExtractFilePath(HubLocalPath(Repo, 'config.json'));
+      WriteTextFile(Dir + 'config.json', StringReplace(ReadTextFile(Dir +
+        'config.json'), '"vocab_size": 31', '"vocab_size": ' +
+        IntToStr(csWebUIWhisperMultilingualVocab), []));
+      // Token 35 has the weights of token 4.
+      WriteTextFile(Dir + 'tokenizer.json', StringReplace(StringReplace(
+        StringReplace(ReadTextFile(Dir + 'tokenizer.json'), '[MASK]',
+        '<|nospeech|>', [rfReplaceAll]), '[SEP]', '<|en|>', [rfReplaceAll]),
+        csAddedTokens, csAddedTokens +
+        '{"id": 35, "content": "<|pt|>", "special": true},', []));
+      Writer := nil;
+      Tensor := TNNetVolume.Create;
+      Rows := TNNetVolume.Create;
+      Reader := TNNetSafeTensorsReader.Create(FixtureDir + 'tiny_whisper.safetensors');
+      try
+        Writer := TNNetSafeTensorsWriter.Create(Dir + 'model.safetensors');
+        for TensorPos := 0 to Reader.Count - 1 do
+        begin
+          Name := Reader.TensorName(TensorPos);
+          Reader.LoadTensorFlat(Name, Tensor);
+          SetLength(Shape, Reader.DimCount(Name));
+          for DimPos := 0 to High(Shape) do
+            Shape[DimPos] := Reader.DimSize(Name, DimPos);
+          if Name = csTokenRows then
+          begin
+            Shape[0] := csWebUIWhisperMultilingualVocab;
+            Rows.ReSize(Shape[0] * Shape[1], 1, 1);
+            for ElementPos := 0 to Rows.Size - 1 do
+              Rows.FData[ElementPos] := Tensor.FData[ElementPos mod Tensor.Size];
+            Writer.AddTensorFlat(Name, Shape, Rows);
+          end
+          else Writer.AddTensorFlat(Name, Shape, Tensor);
+        end;
+        Writer.SaveToFile();
+      finally
+        Writer.Free;
+        Reader.Free;
+        Rows.Free;
+        Tensor.Free;
+      end;
     end;
 
   begin
@@ -16842,6 +17108,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Body := HubLocalPath('test/nospeech-whisper', 'tokenizer.json');
     WriteTextFile(Body, StringReplace(ReadTextFile(Body), '[MASK]',
       '<|nospeech|>', [rfReplaceAll]));
+    PutMultilingualWhisper('test/multilingual-whisper');
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
@@ -16870,6 +17137,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
         ' 3, "sources": [{"repo": "test/nospeech-whisper", "files":' +
         ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "multilingual-whisper", "name": "Multilingual Whisper",' +
+        ' "task": "transcribe", "family": "whisper", "description": "d",' +
+        ' "size_bytes": 3, "sources": [{"repo": "test/multilingual-whisper",' +
+        ' "files": ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
         '{"id": "broken-whisper", "name": "Broken Whisper", "task":' +
         ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
         ' 3, "sources": [{"repo": "test/broken-whisper", "files": ["config.json",' +
@@ -16888,7 +17159,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(Server.Code = 200, 'transcribe: GET /api/outputs/transcript answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
       Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
-        ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
+        ' 115343360, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
         ' "channels_max" : 2, "can_translate" : false, "languages" :' +
         ' [{ "code" : "en", "name" : "English" }, { "code" : "zh"', Body) > 0) and
         (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
@@ -17575,28 +17846,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' (max |diff| %g): %s', [MaxDiff, Phases]));
     end;
 
-    // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
-    // Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
     function DecodedFrames(const VideoFile, Demuxer, Decoder,
       PixelFormat: string): string;
-    var
-      Run: TWebUIFfmpegRun;
-      DecoderArguments: TStringArray;
     begin
-      DecoderArguments := nil;
-      if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v',
-        Decoder);
-      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
-        FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
-        'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
-        'file:' + TempRoot + '/frames.raw')), 60000);
-      try
-        Result := '';
-        if Run.Execute('decode', '', ErrorText) then
-          Result := FileBytes(TempRoot + '/frames.raw');
-      finally
-        Run.Free;
-      end;
+      Result := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw', VideoFile,
+        Demuxer, Decoder, PixelFormat, ErrorText);
     end;
 
     // Video Cut Out of 5-frame clips with sound: facts, pixels, the
@@ -18459,6 +18713,143 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // FacesToCover, the rule of the areas in one frame of a video, on made-up faces.
+  procedure FacesToCoverChecks();
+  const
+    csWidth = 400;
+    csHeight = 300;
+    csWindow = 5;
+  var
+    Frames: TWebUIFramesObjects;
+    Areas: TWebUIFoundObjects;
+    FacePos, FramePos, StepPos: integer;
+    IsKept: boolean;
+
+    procedure AddFace(AFramePos, X, Y, Width, Height: integer);
+    var
+      Face: TWebUIFoundObject;
+    begin
+      Face := Default(TWebUIFoundObject);
+      Face.X := X;
+      Face.Y := Y;
+      Face.Width := Width;
+      Face.Height := Height;
+      SetLength(Frames[AFramePos], Length(Frames[AFramePos]) + 1);
+      Frames[AFramePos][High(Frames[AFramePos])] := Face;
+    end;
+
+    procedure StartFrames(FrameCount: integer);
+    begin
+      Frames := nil;
+      SetLength(Frames, FrameCount);
+    end;
+
+    function AreasText(AFramePos: integer): string;
+    var
+      AreaPos: integer;
+    begin
+      Areas := FacesToCover(Frames, AFramePos, csWindow, csWidth, csHeight);
+      Result := '';
+      for AreaPos := 0 to High(Areas) do
+        with Areas[AreaPos] do
+          Result := Result + Format('(%d,%d %dx%d)', [X, Y, Width, Height]);
+    end;
+
+    // Every face within csWindow of each frame lies in one area of that frame,
+    // and every area lies in the picture.
+    function AreAllCovered(): boolean;
+    var
+      AFramePos, NearPos, AFacePos, AreaPos: integer;
+      IsInside: boolean;
+    begin
+      Result := true;
+      for AFramePos := 0 to High(Frames) do
+      begin
+        Areas := FacesToCover(Frames, AFramePos, csWindow, csWidth, csHeight);
+        for AreaPos := 0 to High(Areas) do
+          with Areas[AreaPos] do
+            Result := Result and (X >= 0) and (Y >= 0) and (Width > 0) and
+              (Height > 0) and (X + Width <= csWidth) and (Y + Height <= csHeight);
+        for NearPos := Max(0, AFramePos - csWindow) to Min(High(Frames),
+          AFramePos + csWindow) do
+          for AFacePos := 0 to High(Frames[NearPos]) do
+          begin
+            IsInside := false;
+            for AreaPos := 0 to High(Areas) do
+              IsInside := IsInside or ((Areas[AreaPos].X <=
+                Frames[NearPos][AFacePos].X) and (Areas[AreaPos].Y <=
+                Frames[NearPos][AFacePos].Y) and (Areas[AreaPos].X +
+                Areas[AreaPos].Width >= Frames[NearPos][AFacePos].X +
+                Frames[NearPos][AFacePos].Width) and (Areas[AreaPos].Y +
+                Areas[AreaPos].Height >= Frames[NearPos][AFacePos].Y +
+                Frames[NearPos][AFacePos].Height));
+            Result := Result and IsInside;
+          end;
+      end;
+    end;
+
+  begin
+    // A face in frames 6 and 9 of 20 only: 15% more, 15% more per frame away.
+    StartFrames(20);
+    AddFace(6, 100, 100, 40, 60);
+    AddFace(9, 100, 100, 40, 60);
+    IsKept := AreAllCovered();
+    Check(IsKept and (AreasText(0) = '') and (AreasText(15) = '') and
+      (AreasText(6) = '(94,91 52x78)') and (AreasText(7) = '(88,82 64x96)') and
+      (AreasText(1) = '(64,46 112x168)') and (AreasText(14) = AreasText(1)),
+      'detect: faces of a video: a face found in two frames is covered in the' +
+      ' gap, 5 frames before and 5 after, wider the farther: ' + AreasText(1) +
+      AreasText(6) + AreasText(7));
+    // Two neighbours, one of them found in one frame only, overlapping the other.
+    StartFrames(5);
+    for FramePos := 0 to 4 do AddFace(FramePos, 100, 100, 40, 60);
+    AddFace(2, 118, 100, 40, 60);
+    Check(AreAllCovered() and (AreasText(0) = '(94,91 52x78)(112,91 52x78)'),
+      'detect: faces of a video: a face that overlaps the covered one of its' +
+      ' neighbour is covered too: ' + AreasText(0));
+    // A still face needs one area; a fast one is covered all along its way.
+    StartFrames(5);
+    for FramePos := 0 to 4 do AddFace(FramePos, 100 + FramePos, 100, 40, 60);
+    IsKept := AreAllCovered() and (AreasText(2) = '(96,91 52x78)');
+    StartFrames(12);
+    for FramePos := 0 to 11 do AddFace(FramePos, 30 * FramePos, 100, 40, 60);
+    Check(IsKept and AreAllCovered(), 'detect: faces of a video: one area for' +
+      ' a face that hardly moves; a fast one never leaves the areas');
+    // More than 100 faces, some at the edges and in the corners.
+    StartFrames(3);
+    for FacePos := 0 to 129 do
+      AddFace(1, (FacePos mod 13) * 30, (FacePos div 13) * 29, 15, 15);
+    AddFace(1, 399, 299, 1, 1);
+    Areas := FacesToCover(Frames, 1, csWindow, csWidth, csHeight);
+    Check((Length(Areas) = 131) and AreAllCovered(), Format('detect: faces of' +
+      ' a video: %d areas for 131 faces, all inside the picture',
+      [Length(Areas)]));
+    // Two boxes of one face, a face half behind it, one far away, surest first.
+    StartFrames(2);
+    AddFace(0, 100, 100, 40, 60);
+    AddFace(0, 95, 96, 42, 66);
+    AddFace(0, 114, 100, 40, 60);
+    AddFace(0, 300, 100, 40, 60);
+    Frames[1] := JoinedFaces(Frames[0], csWidth, csHeight);
+    IsKept := (Length(Frames[1]) = 3) and (DistinctFaceCount(Frames[1]) = 2);
+    // The areas of frame 1, which has the joined boxes, hold the boxes of frame 0.
+    Check(IsKept and (AreasText(1) = '(88,86 59x86)(108,91 52x78)(294,91 52x78)')
+      and AreAllCovered(), 'detect: faces of a video: two boxes of one face are' +
+      ' joined, the face half behind it stays: ' + AreasText(1));
+    // Made-up faces that come, go and move anywhere.
+    IsKept := true;
+    for StepPos := 1 to 20 do
+    begin
+      StartFrames(15);
+      for FacePos := 1 to 40 do
+        AddFace(Random(15), Random(350), Random(250), 1 + Random(50),
+          1 + Random(50));
+      IsKept := IsKept and AreAllCovered();
+    end;
+    Check(IsKept, 'detect: faces of a video: no face of a nearby frame is left' +
+      ' uncovered, for 20 random videos of 40 faces');
+  end;
+
   // POST /api/detect with the pico RT-DETR, OWL-ViT and RetinaFace fixtures:
   // limits, refusals, boxes, words, a high min_confidence, Stop, hiding objects.
   procedure DetectChecks(const ClientDir: string);
@@ -18482,6 +18873,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Entry: TWebUICheckpointEntry;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
+    Ffmpeg: TWebUIFfmpeg;
+    Prober: TWebUIVideoProber;
     FixturesDir, BundledFile, TempRoot, OldCacheDir, CatDir, DetectDir, Body,
       ErrorText, UploadId, FirstId, Phases: string;
     JobId: integer;
@@ -19017,10 +19410,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     begin
       Body := Server.Call('GET', '/api/checkpoints/pico-retinaface', '');
       Check((Pos('"min_confidence" : { "min" : 10, "max" : 90, "step" : 5,' +
-        ' "default" : 50 }', Body) > 0) and (Pos('"takes_words" : false', Body)
-        > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
-        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages,' +
-        ' takes no words, and the catalogue reply names its family');
+        ' "default" : 50 }', Body) > 0) and (Pos('"video" : {' +
+        ' "upload_bytes_max" : 536870912,', Body) > 0) and
+        (Pos('"takes_video" : true', Body) > 0) and
+        (Pos('"takes_words" : false', Body) > 0) and (Pos('"family":"retinaface"', Server.Call('GET',
+        '/api/catalogue', '')) > 0), 'detect: RetinaFace has its percentages' +
+        ' and video limits, takes videos and no words, and the catalogue reply names its family');
       CheckFaces(640, 200, false);
       CheckFaces(900, 300, true);
       CheckFaces(300, 900, true);
@@ -19034,6 +19429,205 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('Wrong RetinaFace could not be loaded', Phases) > 0)
         and UploadGone(UploadId), 'detect: the file of another model fails the' +
         ' load of RetinaFace with its sentence: ' + Phases);
+    end;
+
+    // POST /api/detect/video of 5-frame clips with the pico RetinaFace: the
+    // covered pixels, facts, a part, refusals, the shared bound, Stop.
+    procedure VideoHideFacesChecks();
+    const
+      csFrames = 5;
+    var
+      ClipFile, VideoDir, KeptFiles, ResultFile, StopText: string;
+      ProbedInfo: TWebUIVideoInfo;
+      BusyJobIds: array[0..1] of integer;
+      StartTick: QWord;
+      BrightInFaces: integer;
+
+      function PostClip(const FileName: string): string;
+      begin
+        Result := Server.PostUpload(FileBytes(FileName), csWebUIVideoUploadsPath);
+      end;
+
+      function IsUploadHere(const Id: string): boolean;
+      begin
+        Result := FileExists(Uploads.UploadsDir + Id + '.mp4');
+      end;
+
+      // BrightInFaces: the brightest value of ResultFile in the faces a new detector
+      // finds in any of the frames of AClipFile (Width x Height, made even).
+      procedure ReadCoveredPixels(const AClipFile: string; Width,
+        Height: integer; out FaceCount: integer);
+      var
+        Detector: TWebUIRetinaFaceDetector;
+        SourceBytes, ResultBytes: string;
+        Frame, EvenFrame: TNNetVolume;
+        Faces: TWebUIFoundObjects;
+        IsFace: array of boolean;
+        FramePos, FacePos, ValuePos, X, Y, EvenWidth, EvenHeight: integer;
+      begin
+        BrightInFaces := 999;
+        FaceCount := 0;
+        EvenWidth := Width and not 1;
+        EvenHeight := Height and not 1;
+        SourceBytes := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw',
+          AClipFile, 'mov', '', 'rgb24', ErrorText);
+        ResultBytes := DecodedVideoFrames(Ffmpeg, TempRoot + '/frames.raw',
+          ResultFile, 'mov', '', 'rgb24', ErrorText);
+        if (Length(SourceBytes) <> Width * Height * 3 * csFrames) or
+          (Length(ResultBytes) <> EvenWidth * EvenHeight * 3 * csFrames) then
+          exit;
+        IsFace := nil;
+        SetLength(IsFace, EvenWidth * EvenHeight);
+        Frame := TNNetVolume.Create(Width, Height, 3);
+        EvenFrame := TNNetVolume.Create;
+        Detector := TWebUIRetinaFaceDetector.Create(ExtractFilePath(HubLocalPath(
+          'test/pico-retinaface', csWebUIRetinaFaceWeightsFile)),
+          Default(TWebUIOpenCLChoice));
+        try
+          Detector.IsForHiding := true;
+          for FramePos := 0 to csFrames - 1 do
+          begin
+            for ValuePos := 0 to Frame.Size - 1 do
+              Frame.FData[ValuePos] := Ord(SourceBytes[FramePos * Frame.Size +
+                ValuePos + 1]);
+            EvenFrame.CopyCropping(Frame, 0, 0, EvenWidth, EvenHeight);
+            Faces := Detector.FindObjects(EvenFrame,
+              csWebUIVideoFaceMinConfidence / 100);
+            FaceCount := Max(FaceCount, DistinctFaceCount(JoinedFaces(Faces,
+              EvenWidth, EvenHeight)));
+            for FacePos := 0 to High(Faces) do
+              for Y := Faces[FacePos].Y to Faces[FacePos].Y +
+                Faces[FacePos].Height - 1 do
+                for X := Faces[FacePos].X to Faces[FacePos].X +
+                  Faces[FacePos].Width - 1 do IsFace[Y * EvenWidth + X] := true;
+          end;
+          BrightInFaces := 0;
+          for ValuePos := 0 to Length(ResultBytes) - 1 do
+            if IsFace[ValuePos div 3 mod (EvenWidth * EvenHeight)] then
+              BrightInFaces := Max(BrightInFaces, Ord(ResultBytes[ValuePos + 1]));
+        finally
+          Detector.Free;
+          EvenFrame.Free;
+          Frame.Free;
+        end;
+      end;
+
+      // Hides the faces of a clip of Size with Fields; the facts of the result.
+      function HideFacts(const Size, PixelFormat, Fields: string): string;
+      begin
+        Result := '';
+        ResultFile := '';
+        ClipFile := TempRoot + '/clip' + Size + '.mp4';
+        if not MakeTestClip(Ffmpeg, ClipFile, true, Result, Size,
+          PixelFormat) then exit;
+        UploadId := PostClip(ClipFile);
+        if not RunJob(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "name": "clip.mp4"' + Fields + '}', 'done') then Exit(Phases);
+        Info := Output.Objects['info'];
+        ResultFile := VideoDir + Output.Get('file', '');
+        Prober.Probe(ResultFile, ProbedInfo);
+        Result := Format('%d %dx%d %s %s %d %dx%d %s', [Info.Get('frames', 0),
+          Info.Get('width', 0), Info.Get('height', 0), Info.Get('sound', ''),
+          Info.Get('style', ''), ProbedInfo.FrameCount, ProbedInfo.Width,
+          ProbedInfo.Height, ProbedInfo.AudioCodec]);
+        if IsUploadHere(UploadId) or (Output.Get('poster_url', '') = '') or
+          (FilesIn(VideoDir, '.tmp') <> '') then
+          Result := Result + ' upload, poster or temporary file';
+      end;
+
+    var
+      Facts: string;
+      FaceCount: integer;
+    begin
+      VideoDir := Server.Store.KindDir(csWebUIVideoHideFacesKind);
+      Facts := HideFacts('320x240', 'yuv420p', '');
+      if ResultFile <> '' then
+        ReadCoveredPixels(ClipFile, 320, 240, FaceCount);
+      Check((Facts = '5 320x240 copied solid 5 320x240 aac') and
+        (Info.Get('frames_with_faces', 0) = csFrames) and
+        (Info.Get('faces_max', 0) = FaceCount) and (FaceCount > 100) and
+        (BrightInFaces <= 24) and
+        (Pos('"Finding faces"', Phases) < Pos('"Covering faces"', Phases)) and
+        (Pos('"Finding faces"', Phases) > 0) and
+        (Pos('Hide faces · clip.mp4', Phases) > 0), Format('detect: hiding the' +
+        ' faces of a 5-frame clip keeps its size, frames and sound; what the' +
+        ' model finds in any frame (up to %d faces) is black in all of them' +
+        ' (brightest value %d): %s %s', [FaceCount, BrightInFaces, Facts,
+        Phases]));
+      Facts := HideFacts('321x241', 'yuv444p',
+        ', "style": "pixels", "start_seconds": 0.08');
+      Check((Facts = '3 320x240 aac pixels 3 320x240 aac') and
+        (Output.Objects['settings'].Get('style', '') = 'pixels'), 'detect:' +
+        ' hiding faces in a part of an odd-sized clip in coarse pixels: ' + Facts);
+      Facts := HideFacts('321x241', 'yuv444p', '');
+      if ResultFile <> '' then
+        ReadCoveredPixels(ClipFile, 321, 241, FaceCount);
+      Check((Facts = '5 320x240 copied solid 5 320x240 aac') and
+        (FaceCount > 0) and (BrightInFaces <= 24), Format('detect: the faces of' +
+        ' an odd-sized clip are black (brightest value %d): %s', [BrightInFaces,
+        Facts]));
+
+      UploadId := PostClip(ClipFile);
+      ErrorText := Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' +
+          UploadId + '", "style": "blur"}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "style": 1}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' + UploadId +
+          '", "start_seconds": 9}') + '|' +
+        Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "nope"}');
+      Body := Server.Call('POST', csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '", "model": "pico-rtdetr"}');
+      Check((ErrorText = '400 style_invalid|400 style_invalid|400' +
+        ' start_seconds_out_of_range|404 upload_unknown') and
+        (Server.Code = 400) and (Pos('wrong_model', Body) > 0) and
+        (Pos('Pico RT-DETR can search images, not videos. Choose Pico' +
+        ' RetinaFace.', Body) > 0) and IsUploadHere(UploadId), 'detect: hiding' +
+        ' faces in a video refuses another style, a part after the end, an' +
+        ' unknown upload and a model for pictures, the upload stays: ' +
+        ErrorText + ' ' + Body);
+
+      // Stop at frame 2 of the first reading; a third video waits meanwhile.
+      KeptFiles := FilesIn(VideoDir, '');
+      Server.Handler.Options.TestStepDelayMs := 300;
+      BusyJobIds[0] := Server.Submit(csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '"}');
+      BusyJobIds[1] := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' +
+        PostClip(ClipFile) + '"}');
+      UploadId := PostClip(ClipFile);
+      ErrorText := Server.Refusal(csWebUIVideoHideFacesPath, '{"upload": "' +
+        UploadId + '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(50);
+        StopText := Server.Call('GET', '/api/jobs/' + IntToStr(BusyJobIds[0]), '');
+      until (Pos('Frame 2 of 5', StopText) > 0) or
+        (GetTickCount64() - StartTick > 20000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[0]) + '/cancel', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[1]) + '/cancel', '');
+      IsDone := Server.WaitJob(BusyJobIds[0], 'cancelled', 20000) and
+        Server.WaitJob(BusyJobIds[1], 'cancelled', 20000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (ErrorText = '429 video_jobs_busy') and
+        IsUploadHere(UploadId), 'detect: with a video of Find Objects and one' +
+        ' of Image Enlarge under way a third start is 429, its upload kept: ' +
+        ErrorText);
+      DeleteFile(Uploads.UploadsDir + UploadId + '.mp4');
+      Check(IsDone and (Pos('Frame 2 of 5', StopText) > 0) and
+        (Pos('Finding faces', StopText) > 0) and
+        (Pos('Covering faces', StopText) = 0) and
+        (FilesIn(VideoDir, '') = KeptFiles) and
+        (FilesIn(Uploads.UploadsDir, '.mp4') = ''), 'detect: Stop while the' +
+        ' faces of a video are searched keeps no output, temporary file or' +
+        ' upload');
+
+      // The kept session is back at the limit of a picture.
+      UploadId := Server.PostUpload(SamplePng(640, 200, false, 16));
+      IsDone := RunJob(csWebUIDetectPath, '{"upload": "' + UploadId +
+        '", "model": "pico-retinaface", "min_confidence": 1}', 'done');
+      Check(IsDone and (Output.Objects['info'].Arrays['detections'].Count =
+        csWebUIDetectMaxObjects) and (Pos('Loading', Phases) = 0), 'detect: a' +
+        ' picture after a video, with the same loaded model, still gives at' +
+        ' most 100 faces: ' + Phases);
     end;
 
     // POST /api/detect/hide of MarkedId (300 x 260, see-through corner) after its
@@ -19306,17 +19900,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ['wrong-retinaface', 'Wrong RetinaFace']), '', ''));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
     Server := nil;
     try
       Catalogue.LoadFromFile(CatDir + 'detect-test.json');
       Uploads.RemoveAllFiles();
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
-      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
       Server.Handler.AddFeature(TWebUIDetectFeature.Create(Catalogue,
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
       Server.Handler.AddFeature(TWebUIDetectHideFeature.Create(Server.Store));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoHideFacesFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       DetectDir := Server.Store.KindDir('detect');
       Server.Start('detect');
       Check(Server.Code = 200, 'detect: GET /api/outputs/detect answers');
@@ -19411,8 +20011,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       OwlViTChecks();
       RetinaFaceChecks();
       HideChecks(FirstId);
+      if Prober.UnavailableText() <> '' then
+        Skip('detect: hiding the faces of a 5-frame clip, its pixels, refusals' +
+          ' and Stop', 'no ffmpeg with ffprobe, libx264 and aac on the PATH: ' +
+          Prober.UnavailableText())
+      else VideoHideFacesChecks();
     finally
       Server.Free;
+      Prober.Free;
+      Ffmpeg.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
@@ -26219,6 +26826,295 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // POST /api/subtitle-video: a 3.5 s phone-like clip (turned, no fixed frame rate,
+  // its picture starts late) and a MOV with a PCM sound that starts late.
+  procedure SubtitleVideoChecks(const ClientDir: string);
+  const
+    csPath = csWebUISubtitleVideoPath;
+    csVtt = 'WEBVTT'#10#10;
+    csWordJoiner = #$E2#$81#$A0;
+    csExpectedArguments = '-protocol_whitelist file -f mov -i file:/d/a.mp4' +
+      ' -c:s text -keep_ass_markup 1 -protocol_whitelist file -f srt -i' +
+      ' file:/d/b.srt.tmp -map 0:2 -c:v copy -tag:v hvc1 -map' +
+      ' 0:1 -c:a aac -b:a 192k -map 1:0 -c:s mov_text' +
+      ' -disposition:s:0 default -map_metadata -1 -map_chapters -1 -movflags' +
+      ' +faststart -f mp4 -y file:/d/c.mp4.tmp';
+    csLines = csVtt + '00:00.100 --> 00:00.600'#10'A <foo> & '#$C3#$A9' {x} ' +
+      csWordJoiner + '\' + csWordJoiner + 'N {' + csWordJoiner + '\' +
+      csWordJoiner + 'b1}'#10'42'#10#10'00:01.000 --> 00:02.000'#10'corrected'#10#10 +
+      '00:02.000 --> 00:02.500'#10'part two'#10'same time'#10#10 +
+      '00:03.200 --> 00:03.500'#10'last';
+  var
+    Ffmpeg: TWebUIFfmpeg;
+    Prober, CopyProber: TWebUIVideoProber;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Output, Item: TJSONObject;
+    Files: TWebUICorrectedFiles;
+    Info: TWebUIVideoInfo;
+    TempRoot, Clip, LateSoundClip, OtherClip, Bytes, Dir, ResultFile, FirstId,
+      PartId, FarId, BareId, UploadId, OtherUploadId, Phases, ErrorText,
+      Ids: string;
+    JobId, OtherJobId, UploadCode, PartPos: integer;
+    IsDone, IsLimit: boolean;
+
+    // The output of ffmpeg with Arguments, or its failure into ErrorText.
+    function FfmpegOutput(const Arguments: array of string): string;
+    var
+      Run: TWebUIFfmpegRun;
+    begin
+      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Arguments, 60000);
+      try
+        Result := '';
+        if Run.Execute('test', '', ErrorText) then Result := Run.Output;
+      finally
+        Run.Free;
+      end;
+    end;
+
+    // The packets of Stream ("v:0") with their times.
+    function Packets(const FileName, Stream: string): string;
+    begin
+      Result := FfmpegOutput(['-copyts', '-i', FileName, '-map', '0:' + Stream,
+        '-c', 'copy', '-f', 'framemd5', 'pipe:1']);
+    end;
+
+    function Subtitles(const FileName: string): string;
+    begin
+      Result := FfmpegOutput(['-i', FileName, '-map', '0:s:0', '-f', 'webvtt',
+        'pipe:1']);
+    end;
+
+    // A stored transcript with the subtitles Vtt ('': none); its id.
+    function PublishTranscript(const Vtt: string; PartStart: double): string;
+    var
+      Companions: TWebUIOutputCompanions;
+      ItemSettings, ItemInfo: TJSONObject;
+    begin
+      Result := Server.Store.AllocateId('transcript');
+      WriteTextFile(Server.Store.TempFileName('transcript', Result, 'txt'), 'text');
+      Companions := nil;
+      if Vtt <> '' then
+      begin
+        SaveTextFile(Server.Store.TempFileName('transcript', Result, 'vtt'), Vtt);
+        SetLength(Companions, 1);
+        Companions[0].Name := 'vtt';
+        Companions[0].Extension := 'vtt';
+      end;
+      ItemSettings := TJSONObject.Create;
+      if PartStart > 0 then ItemSettings.Add('part_start_seconds', PartStart);
+      ItemInfo := TJSONObject.Create;
+      try
+        Server.Store.Publish('transcript', Result, 'txt', '', '', ItemSettings,
+          ItemInfo, Companions).Free;
+      finally
+        ItemInfo.Free;
+        ItemSettings.Free;
+      end;
+    end;
+
+    function PostVideo(const FileName: string): string;
+    begin
+      Result := Server.PostUpload(FileBytes(FileName),
+        csWebUISubtitleVideoUploadsPath);
+    end;
+
+    function Body(const AUploadId, IdList: string): string;
+    begin
+      Result := '{"upload": "' + AUploadId + '", "name": "clip.mp4",' +
+        ' "transcripts": [' + IdList + ']}';
+    end;
+
+    function IsUploadHere(const Id: string): boolean;
+    begin
+      Result := FileExists(Uploads.UploadsDir + Id + '.mp4');
+    end;
+
+  begin
+    ErrorText := string.Join(' ', FfmpegSubtitleVideoArguments('/d/a.mp4',
+      '/d/b.srt.tmp', 2, 1, true, false, '/d/c.mp4.tmp'));
+    Check(ErrorText = csExpectedArguments, 'video: the subtitle run reads two' +
+      ' files with fixed demuxers and copies the picture: ' + ErrorText);
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
+    CopyProber := TWebUIVideoProber.Create(Ffmpeg, true);
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-subtitle-video-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      if Prober.UnavailableText() <> '' then
+      begin
+        Skip('video: subtitles into a video', Prober.UnavailableText());
+        exit;
+      end;
+      Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober,
+        CopyProber));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUISubtitleVideoFeature.Create(Server.Store,
+        Uploads, Ffmpeg));
+      Server.Start(csWebUISubtitleVideoKind);
+      Dir := Server.Store.KindDir(csWebUISubtitleVideoKind);
+      ForceDirectories(TempRoot);
+      Clip := TempRoot + '/clip.mp4';
+      LateSoundClip := TempRoot + '/late-sound.mov';
+      OtherClip := TempRoot + '/mjpeg.mov';
+      ErrorText := '';
+      FfmpegOutput(['-itsoffset', '0.5', '-f', 'lavfi', '-i',
+        'testsrc=size=48x32:rate=10:duration=3', '-f', 'lavfi', '-i',
+        'sine=duration=3.2', '-vf', 'select=not(eq(mod(n\,7)\,3))', '-vsync', 'vfr', '-c:v',
+        'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-metadata',
+        'title=secret place', '-f', 'mp4', '-y', Clip]);
+      if ErrorText = '' then
+        FfmpegOutput(['-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=10:duration=2',
+          '-itsoffset', '0.5', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v',
+          'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', '-f', 'mov',
+          '-y', LateSoundClip]);
+      if ErrorText = '' then
+        FfmpegOutput(['-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=10:duration=2',
+          '-c:v', 'mjpeg', '-f', 'mov', '-y', OtherClip]);
+      Check(ErrorText = '', 'video: ffmpeg makes the clips for subtitles: ' +
+        ErrorText);
+      if ErrorText <> '' then exit;
+      // A quarter turn in the matrix of the first track, as phones write it.
+      Bytes := FileBytes(Clip);
+      PartPos := Pos('tkhd', Bytes) + 44;
+      Move(PChar(#0#0#0#0 + #0#1#0#0 + #0#0#0#0 + #$FF#$FF#0#0 + #0#0#0#0)^,
+        Bytes[PartPos], 20);
+      SaveTextFile(Clip, Bytes);
+
+      FirstId := PublishTranscript(csVtt + '00:00:00.100 --> 00:00:00.600'#10 +
+        'A &lt;foo&gt; &amp; '#$C3#$A9' {x} \N {\b1}'#10#10 +
+        '00:00:00.100 --> 00:00:00.300'#10'42'#10#10 +
+        '00:00:01.000 --> 00:00:02.100'#10'heard'#10#10'00:00:02.000 --> 00:00:02.200'#10 +
+        'same time'#10#10, 0);
+      PartId := PublishTranscript(csVtt + '00:00:00.000 --> 00:00:00.500'#10 +
+        'part two'#10#10'00:00:01.200 --> 00:00:03.000'#10'last'#10#10 +
+        '00:00:03.000 --> 00:00:04.000'#10'after the end'#10#10, 2);
+      FarId := PublishTranscript(csVtt + '00:00:00.000 --> 00:00:00.500'#10 +
+        'far'#10#10, 1e300);
+      BareId := PublishTranscript('', 0);
+      SetLength(Files, 2);
+      Files[0].Name := '';
+      Files[0].Extension := 'txt';
+      Files[0].Text := 'text';
+      Files[1].Name := 'vtt';
+      Files[1].Extension := 'vtt';
+      Files[1].Text := StringReplace(ReadFileBytes(Server.Store.KindDir(
+        'transcript') + FirstId + '.vtt'), 'heard', 'corrected', []);
+      Server.Store.ReplaceItemFiles('transcript', FirstId, 0, Files, 'text',
+        Item, IsLimit);
+      FreeAndNil(Item);
+      // The later part first: the lines are sorted by time.
+      Ids := '"' + PartId + '", "' + FirstId + '"';
+
+      ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIVideoUploadsPath, FileBytes(Clip),
+        ['Content-Type: application/octet-stream'], UploadCode, Phases)).Free;
+      UploadId := PostVideo(Clip);
+      OtherUploadId := Server.PostUpload(FileBytes(LateSoundClip),
+        csWebUIVideoUploadsPath);
+      ErrorText := IntToStr(UploadCode) + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, Body(UploadId, Ids)) + '|' +
+        Server.Refusal(csPath, Body(OtherUploadId, Ids));
+      Check((ErrorText = '400|404 upload_unknown|404 upload_unknown') and
+        IsUploadHere(UploadId) and IsUploadHere(OtherUploadId), 'video: a clip' +
+        ' without a fixed frame rate is taken only for subtitles; no frame job' +
+        ' takes that upload, and subtitles take no other: ' + ErrorText);
+      Uploads.Discard(OtherUploadId);
+
+      OtherUploadId := PostVideo(OtherClip);
+      ErrorText := Server.Refusal(csPath, Body(UploadId, '')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, Ids + ', "' + FirstId + '"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '1')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"../transcript"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + BareId + '"')) + '|' +
+        Server.Refusal(csPath, Body(UploadId, '"' + FarId + '"')) + '|' +
+        Server.Refusal(csPath, Body(OtherUploadId, Ids));
+      Check((ErrorText = '400 transcripts_invalid|400 transcripts_invalid|400' +
+        ' transcripts_invalid|404 unknown_output|409' +
+        ' transcript_without_subtitles|400 subtitles_outside_video|400' +
+        ' video_codec_not_supported') and IsUploadHere(UploadId), 'video:' +
+        ' subtitles: each refusal keeps the upload: ' + ErrorText);
+      Uploads.Discard(OtherUploadId);
+
+      IsDone := Server.RunJob(csPath, Body(UploadId, Ids), 'done', JobId, Output,
+        Phases);
+      Check(IsDone, 'video: subtitles go into the clip: ' + Phases);
+      if not IsDone then exit;
+      ResultFile := Dir + Output.Get('file', '');
+      CopyProber.Probe(ResultFile, Info);
+      ErrorText := Output.Objects['info'].AsJSON;
+      Check((Pos('"cue_count" : 6, "left_out_cue_count" : 1, "duration_seconds"' +
+        ' : 3.5', ErrorText) > 0) and (Pos('"width" : 32, "height" : 48,' +
+        ' "sound" : "copied"', ErrorText) > 0) and (Abs(Info.Rotation) = 90) and
+        (Pos('secret', FileBytes(ResultFile)) = 0) and
+        not IsUploadHere(UploadId) and (FilesIn(Dir, '.tmp') = ''), 'video:' +
+        ' the video with subtitles keeps its turn, not its title; upload and' +
+        Format(' temporary files are gone: %d degrees, %s', [Info.Rotation,
+        ErrorText]));
+      ErrorText := '';
+      Check((Packets(Clip, 'v:0') <> '') and (Packets(Clip, 'v:0') =
+        Packets(ResultFile, 'v:0')) and (Packets(Clip, 'a:0') <> '') and
+        (Packets(Clip, 'a:0') = Packets(ResultFile, 'a:0')), 'video: picture' +
+        ' and sound are the same packets at the same times, the picture from' +
+        ' 0.5 s: ' + ErrorText);
+      Phases := Subtitles(ResultFile);
+      Check(Trim(Phases) = csLines, 'video: the lines of two parts, one corrected,' +
+        ' are word for word at their times, each ended by the next one or the' +
+        ' end of the video: ' + Phases);
+
+      UploadId := PostVideo(LateSoundClip);
+      IsDone := Server.RunJob(csPath, Body(UploadId, '"' + FirstId + '"'),
+        'done', JobId, Output, Phases);
+      if IsDone then
+        Phases := Output.Objects['info'].Get('sound', '') + ' ' +
+          Subtitles(Dir + Output.Get('file', ''));
+      Check(IsDone and (Pos('aac ' + csVtt + '00:00.600 -->', Phases) = 1) and
+        (Pos('00:01.500 --> 00:02.000'#10'corrected', Phases) > 0) and
+        (Pos('same', Phases) = 0), 'video: PCM sound becomes AAC, and the' +
+        ' lines start as late as the sound they were made from: ' + Phases);
+
+      // A file damaged after its check: the job fails and leaves nothing.
+      ResultFile := FilesIn(Dir, '');
+      UploadId := PostVideo(Clip);
+      SaveTextFile(Uploads.UploadsDir + UploadId + '.mp4', 'no video');
+      IsDone := Server.RunJob(csPath, Body(UploadId, Ids), 'failed', JobId,
+        Output, Phases);
+      Check(IsDone and (FilesIn(Dir, '') = ResultFile) and
+        not IsUploadHere(UploadId), 'video: a failed subtitle job leaves no' +
+        ' file: ' + Phases);
+
+      Server.Handler.Options.TestStepDelayMs := 1500;
+      UploadId := PostVideo(Clip);
+      JobId := Server.Submit(csPath, Body(UploadId, Ids));
+      OtherUploadId := PostVideo(Clip);
+      OtherJobId := Server.Submit(csPath, Body(OtherUploadId, Ids));
+      ErrorText := Server.Refusal(csPath, Body(PostVideo(Clip), Ids));
+      Server.Call('POST', '/api/jobs/' + IntToStr(OtherJobId) + '/cancel', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 20000) and
+        Server.WaitJob(OtherJobId, 'cancelled', 20000);
+      Check(IsDone and (ErrorText = '429 video_jobs_busy') and
+        (FilesIn(Dir, '') = ResultFile) and not IsUploadHere(UploadId) and
+        not IsUploadHere(OtherUploadId), 'video: a third video waits, and Stop' +
+        ' leaves no file of a running or a waiting subtitle job: ' + ErrorText);
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      CopyProber.Free;
+      Prober.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -26267,6 +27163,7 @@ begin
     if (ClientDir <> '') and IsAsked('studio') then SynthStudioChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('ffmpeg') then FfmpegChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('video') then VideoChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('video') then SubtitleVideoChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image') then ImageChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('image-styles') then ImageStyleChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('uploads') then UploadChecks(ClientDir);
@@ -26276,9 +27173,11 @@ begin
     if IsAsked('whisper-parts') then InventedTextChecks();
     if IsAsked('subtitles') then SubtitleTextChecks();
     if (ClientDir <> '') and IsAsked('transcribe') then TranscribeChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('sound-check') then SoundCheckChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('cutout') then CutoutChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('colorize') then ColorizeChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('blur') then BlurChecks(ClientDir);
+    if IsAsked('detect') then FacesToCoverChecks();
     if (ClientDir <> '') and IsAsked('detect') then DetectChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('erase') then EraseChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('describe') then DescribeChecks(ClientDir);

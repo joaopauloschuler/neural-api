@@ -258,6 +258,10 @@ function IsDigitalSilence(Samples: TNNetVolume): boolean;
 // likely and the decoder was unsure of its own tokens.
 function IsWhisperPartWithoutSpeech(NoSpeechProbability,
   MeanLogProbability: double): boolean;
+// True when the language that DetectLanguage just took from a part must not count for
+// the next parts: the part gave no text.
+function MustForgetWhisperLanguage(IsJustDetected, IsLeftOut: boolean;
+  const PartText: string): boolean;
 // Keeps one copy of tokens that repeat up to the end of Tokens (the last copy may be
 // unfinished); false when they repeat too little and all stay.
 function TrimRepeatedTokens(var Tokens: TNeuralIntegerArray): boolean;
@@ -383,7 +387,7 @@ begin
       'name', csWebUIWhisperLanguages[LanguagePos].Name]));
   Result := TJSONObject.Create([
     'seconds_max', csWebUIMaxUploadAudioSeconds,
-    'upload_bytes_max', csWebUIMaxUploadBytes,
+    'upload_bytes_max', csWebUIMaxUploadAudioBytes,
     'sample_rate_min', csWebUIMinUploadSampleRate,
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,
@@ -452,6 +456,12 @@ function IsWhisperPartWithoutSpeech(NoSpeechProbability,
 begin
   Result := (NoSpeechProbability > WebUIWhisperLimits.NoSpeechProbabilityAbove) and
     (MeanLogProbability < WebUIWhisperLimits.MeanLogProbabilityBelow);
+end;
+
+function MustForgetWhisperLanguage(IsJustDetected, IsLeftOut: boolean;
+  const PartText: string): boolean;
+begin
+  Result := IsJustDetected and (IsLeftOut or (PartText = ''));
 end;
 
 function TrimRepeatedTokens(var Tokens: TNeuralIntegerArray): boolean;
@@ -1126,6 +1136,7 @@ var
   Generated: TNeuralIntegerArray;
   LanguageCode, PartText, Text: string;
   IsTranslating, IsDetected, IsCut, IsTrimmed, HasSubtitles: boolean;
+  IsJustDetected, IsLeftOut: boolean;
   StartTick: QWord;
   Words: TWebUITimedTexts;
 
@@ -1241,16 +1252,21 @@ begin
         continue;
       end;
       Model.EncodePart(PartSamples);
+      IsJustDetected := false;
       if Prologue = nil then
       begin
-        // The first part with sound also picks the language, unless an earlier section of
-        // the recording did; the prologue is then the same for every part.
+        // The first part with speech picks the language, unless an earlier section of
+        // the recording did; the prologue is then the same for every later part.
         if (LanguagePos < 0) and (Model.Config.VocabSize >= csWebUIWhisperMultilingualVocab) then
         begin
           if Settings.Find('recording') <> nil then
             LanguagePos := FindRecordingLanguage(FTranscripts,
               Settings.Objects['recording'].Get('id', ''));
-          if LanguagePos < 0 then LanguagePos := Model.DetectLanguage();
+          if LanguagePos < 0 then
+          begin
+            LanguagePos := Model.DetectLanguage();
+            IsJustDetected := LanguagePos >= 0;
+          end;
           IsDetected := LanguagePos >= 0;
         end;
         if LanguagePos >= 0 then
@@ -1261,8 +1277,8 @@ begin
       PartText := Model.DecodePart(Prologue, Generated, IsCut);
       Model.MeasurePart(Prologue, Generated, IsCut, NoSpeechProbability,
         MeanLogProbability);
-      if IsWhisperPartWithoutSpeech(NoSpeechProbability, MeanLogProbability) then
-        Inc(LeftOutPartCount)
+      IsLeftOut := IsWhisperPartWithoutSpeech(NoSpeechProbability, MeanLogProbability);
+      if IsLeftOut then Inc(LeftOutPartCount)
       else
       begin
         IsTrimmed := Model.TrimRepeatedEnd(Generated);
@@ -1281,6 +1297,13 @@ begin
         if IsCut then Inc(CutPartCount);
         if (Text <> '') and (PartText <> '') then Text := Text + ' ';
         Text := Text + PartText;
+      end;
+      if MustForgetWhisperLanguage(IsJustDetected, IsLeftOut, PartText) then
+      begin
+        LanguagePos := -1;
+        LanguageCode := '';
+        Prologue := nil;
+        IsDetected := false;
       end;
       ReportPartDone();
     end;

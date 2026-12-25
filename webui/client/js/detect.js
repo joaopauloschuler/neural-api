@@ -6,7 +6,8 @@
  * objects in the unmarked input (POST /api/detect/hide, no model needed): a new result whose
  * info has "hidden" and no "detections". "Erase…" opens Erase with that input and the ticked
  * objects marked. Results: GET /api/outputs/detect.
- * See docs/CLIENT.md "Find Objects".
+ * Its Video mode (#detect/video) is video-mode.js with POST /api/detect/video, which covers
+ * every face RetinaFace finds. See docs/CLIENT.md "Find Objects".
  */
 (function () {
   'use strict';
@@ -388,4 +389,51 @@
     }
   });
   store.subscribe(showCounts);
+
+  // ------------------------------------------------------------ the Video mode: hide faces
+
+  // Shown beside the result: what was found, and that the user must check it.
+  function videoNote(output) {
+    var info = output.info || {};
+    return (info.frames_with_faces ? 'Faces were found in ' + info.frames_with_faces + ' of ' +
+      (info.frames === 1 ? '1 frame. ' : info.frames + ' frames. ')
+      : 'No faces were found, so nothing was covered. ') +
+      'Check the whole video before you share it. Small, turned or covered faces can be missed.';
+  }
+
+  webui.createVideoMode({
+    screenName: 'detect',
+    prefix: 'detect-video',
+    task: 'detect',
+    kind: 'video_detect',
+    endpoint: '/api/detect/video',
+    hasBackgrounds: false,
+    // The server reads the video twice, and both readings count its frames.
+    namesFramePhase: true,
+    extraFields: {
+      read: function () {
+        return { style: byId('detect-video-style-pixels').checked ? 'pixels' : 'solid' };
+      },
+      write: function (values) {
+        byId(values.style === 'pixels' ? 'detect-video-style-pixels' : 'detect-video-style-solid').checked = true;
+      }
+    },
+    resultNote: videoNote,
+    panelId: 'detect-checkpoint-panel',
+    words: {
+      taker: 'Find Objects',
+      frameWork: 'searched for faces',
+      fileSuffix: 'faces-hidden',
+      submitLabel: 'Hide faces',
+      failureTitle: 'The faces were not hidden.',
+      doneAnnouncement: function (job) {
+        return 'The video is ready. ' + videoNote(job.result.output);
+      },
+      noun: 'video with hidden faces',
+      nouns: 'videos with hidden faces',
+      // The list has Save too, also while no result shows with its note.
+      recentWarning: 'Check a whole video before you share it.',
+      unusableTitle: 'Faces in a video cannot be hidden.'
+    }
+  });
 })();

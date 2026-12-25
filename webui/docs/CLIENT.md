@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -39,14 +39,18 @@ folder.
 - [Erase](#erase)
 - [Describe Pictures](#describe-pictures)
 - [Transcribe](#transcribe)
+- [Subtitles into a video](#subtitles-into-a-video)
+- [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
+- [Video choice (`client/js/video-choice.js`)](#video-choice-clientjsvideo-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Transcript texts (`client/js/transcript-texts.js`)](#transcript-texts-clientjstranscript-textsjs)
 - [Subtitle cues (`client/js/subtitle-cues.js`)](#subtitle-cues-clientjssubtitle-cuesjs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
+- [Sound player (`client/js/sound-player.js`)](#sound-player-clientjssound-playerjs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -180,7 +184,8 @@ takes the focus and the page scrolls to the top. Below 992 px the navigation
 bar scrolls sideways. `revealCurrentScreen()` fits whole links into the room
 beside **All** and the scroll buttons and brings the active screen into view.
 `buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
-links and the screens without one. `closeScreensPanel()` in `webui.js` closes
+links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
+screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
 then focuses the shown screen's `h1`. A close asked for while the panel opens
 waits until it is open. `revealTask()` keeps
@@ -193,7 +198,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>` and `#transcribe/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -404,7 +409,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe and Check a Sound screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -1302,10 +1307,14 @@ and no Download or Delete; `disk_state` `unusable` shows the entry's
 `unusable_message`.
 
 **Video mode** (`client/js/video-mode.js`, `webui.createVideoMode(config)`,
-called by `enlarge.js` and by `cutout.js` for Cut Out's Video mode, below;
+called by `enlarge.js`, and by `cutout.js` and `detect.js` for the Video modes of Cut Out and Find Objects, below;
 `config`: `screenName`, `prefix`, `task`, `kind`, `endpoint`,
-`resultSize(upload, limits)` (the "becomes" size, or null), `hasBackgrounds`,
-`panelId` and `words`). The screen section is
+`resultSize(upload, limits)` (the "becomes" size, or null; by default the even size when
+a side is odd), `hasBackgrounds`, `extraFields` (`{read(), write(values)}`, form values of
+the screen, saved and sent), `resultNote(output)` (the text of `#<prefix>-result-note`),
+`namesFramePhase` (the progress text names the job's phase before the frame), `panelId` and
+`words`; `frameWork`, `failureTitle` and `doneAnnouncement` replace the sentences made from
+`done` and `noun`; `recentWarning` ends the note below the list). The screen section is
 `#enlarge-screen` (`data-screen="enlarge"`, no state of its own) with the h1,
 a two-link switch "Picture" (`#enlarge`) / "Video" (`#enlarge/video`;
 `aria-current="page"` on the shown one) and two parts, each with its own
@@ -1314,8 +1323,8 @@ and `#screen-enlarge-video`. The script shows the part of the route on
 `webui:route` and hides both when another screen shows (the file choice takes
 drops and pastes only while its part is not hidden). The video part is a
 task screen (`createTaskScreen`, prefix `enlarge-video`, task `upscale`, kind
-`video_upscale`, `POST /api/upscale/video`) with a file choice
-(`createFileChoice`) whose `read` sends the file at once to
+`video_upscale`, `POST /api/upscale/video`) with a [video choice](#video-choice-clientjsvideo-choicejs)
+that sends the file at once to
 `POST /api/uploads/video` (no local preview: no `blob:` URL) and keeps the
 server's facts, or its refusal sentence as the file's problem; a file above
 `limits.video.upload_bytes_max` is refused before sending. A new choice
@@ -1509,6 +1518,13 @@ A result with `info.hidden` was made that way: it shows what is hidden and
 `#detect-check-note`, no list, and is named "photo-hidden.png". The other screens get
 its `output.url`, so never the uncovered input.
 
+**Video mode.** As Cut Out: `#detect-screen` holds the switch and the parts `#screen-detect`
+and `#screen-detect-video` (prefix `detect-video`, kind `video_detect`,
+`POST /api/detect/video`), and the checkpoint panel moves with the mode. `pinVideoModel` pins
+RetinaFace, the only entry with `takes_video`. `extraFields` holds the `style`; `videoNote`
+words the warning beside the result, and the end's announcement repeats it. The job reads the
+video twice, so `namesFramePhase` tells "Finding faces" from "Covering faces".
+
 ## Erase
 
 Erase (`client/js/erase.js`, [`DESIGN.md`](../DESIGN.md) "Erase") is a picture
@@ -1647,9 +1663,7 @@ When the answer has `keep_limit_reached`, `onKeepLimit` shows `#transcribe-keep-
 once the output is marked Keep, its original text is back or the user opens another text. After a lost answer
 only "The corrections were saved." is announced, and the Keep button shows the state.
 
-The player plays the decoded samples with Web Audio, because the CSP allows no
-`blob:` media. Its `AudioContext` is made at the first Play and suspended while
-nothing plays. The chosen recording counts as unsaved until Save recording is
+The [sound player](#sound-player-clientjssound-playerjs) plays the decoded samples. The chosen recording counts as unsaved until Save recording is
 pressed; Transcribe does not change that, because the server does not keep the
 sound. While it is unsaved, `takeFiles` of the file choice and Record ask with
 `webui.confirm` before they replace it.
@@ -1658,6 +1672,51 @@ the new sound is accepted; `onSettled` of the file choice chooses it again after
 a refused one, and `#transcribe-record-note` says why.
 From 5 seconds on, `cancelRecording` asks before it discards a running
 recording; one that ends during the question is kept, even after Discard.
+
+## Subtitles into a video
+
+`client/js/subtitle-video.js` ([`DESIGN.md`](../DESIGN.md) "Add subtitles to a video") is the screen
+`#subtitle-video`, on the shared task screen (`task` null, output `kind` `video_subtitle`,
+[`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
+that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe calls
+`webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared. The dialog
+"Correct text" covers that button, so unsaved corrections are saved or discarded first.
+
+The saved form holds the text's id and the choice "Whole recording" or "This section", so both survive a
+reload. `readText` reads the list of texts when the screen shows, at each `webui:outputs` of Transcribe (a
+section of a running recording is ready, a text is gone) and at Start; the server takes the
+lines with their corrections. `chosenTranscripts` gives the ids: `transcriptJoin.entriesOf` without the
+missing sections and those with an empty `info.preview`. The upload limit is a constant of the script, as no
+route reports it; WebM and MKV files are refused by their name before they are sent.
+
+## Check a Sound
+
+Check a Sound (`client/js/sound-check.js`, [`DESIGN.md`](../DESIGN.md)
+"Check a Sound"): a tile on Home, the navigation link "Check" and the screen
+`#sound-check`, on the shared task screen (`task` null, output `kind`
+`sound_check`, `POST /api/sound-check`) with a file choice (prefix
+`sound-check`, `uploadPath` `/api/uploads/audio`, no paste) and the shared
+[`webui.soundFile`](#sound-file-clientjssound-filejs).
+
+`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
+and one longer than 10 minutes by `headerFields`, before the decode. When the header
+tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
+("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
+so is any long file whose start the browser cannot decode alone. It decodes a WAV or
+FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
+48,000 Hz, since resampling would round off the flat tops of a clipped sound.
+A sound with a sample above full scale is turned down to fit 16 bits; the
+request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
+More than two channels, less than a tenth of a second and more than 40 dB above
+full scale are refused too. The limits are constants of the script: no route
+reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
+leaves the screen.
+
+`loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
+the output's `info`; a figure that is null is left out, except a loudness that could not be
+measured. The rows are `tpl-transcript-row` with the figures as the preview.
+The result is a picture, but not one of the picture screens: it has no Enlarge,
+Edit or Ask in Chat, and Home and Results show the tool's icon.
 
 ## Datasets
 
@@ -1923,7 +1982,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe and Check a Sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -1980,6 +2039,17 @@ again up to 5 times, 1 s apart, while the server answers `busy`.
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
 the drag rule; Chat uses both.
+
+## Video choice (`client/js/video-choice.js`)
+
+Loaded before `video-mode.js` and `subtitle-video.js`. `webui.createVideoChoice(config)` is a file choice that
+sends the video as soon as it is chosen, with the rules for uploads under [Image Enlarge](#image-enlarge) "Video mode"
+(try again while busy, "Cancel sending", delete what no job took, send again). `config`: `prefix`, `screen`,
+`uploadPath`, `uploadBytesMax()` (null while unknown), `submitLabel`, `waitingButtons`,
+`factsText(upload)`, `onChange()`, and optional `onSent(upload)` and `fileProblem(file)` (a refusal before
+sending). It returns the file choice with `busyText()` (for `webui.fileTargets`), `leave()` (the
+screen is left) and `onStarted` and `onRefused` for the task screen. It also turns the Choose buttons off with
+`ffmpeg.video_unavailable_text`.
 
 ## Picture choice (`client/js/image-choice.js`)
 
@@ -2169,15 +2239,20 @@ Loaded before `speak.js` and `transcribe.js`. `webui.subtitleCues` serves both:
 
 ## Sound file (`client/js/sound-file.js`)
 
-Loaded before `chat.js` and `transcribe.js`. `webui.soundFile` reads a sound
-in the page for both: `decode(file)` (a file above `FILE_BYTES_MAX`, 1 GB,
+Loaded before `chat.js`, `transcribe.js` and `sound-check.js`. `webui.soundFile` reads a sound
+in the page for the three: `decode(file, sampleRate)` (a file above `FILE_BYTES_MAX`, 1 GB,
 gives `{isFileTooLarge: true}` unread; else `decodeAudioData` of an
-`OfflineAudioContext` at 16,000 Hz, which resamples while it decodes),
+`OfflineAudioContext` at `sampleRate`, default 16,000 Hz, which resamples while it decodes),
 `soundFields(decoded, secondsMax)` (`{isFileTooLarge, seconds, samples}`;
 `samples` is the per-sample average of all channels as a `Float32Array`, null
 above `secondsMax` or for a file too large; `secondsMax` null = no limit
-known), `wavBlob(samples)` (clamped to -1..1, times 32767, a 16-bit mono PCM
-WAV with the 44-byte header), `lengthText(seconds)` ("0:31", rounded up so a
+known), `wavFile(channels, sampleRate, gain)` (each sample times `gain`, clamped to
+-1..1, times 32767: a 16-bit PCM WAV with the 44-byte header), `wavBlob(samples)`
+(the same for the 16 kHz mono samples of Transcribe and Chat),
+`headerFields(file)` (a promise of `{sampleRate, seconds}` from the header, without
+decoding: the rate of WAV and FLAC files, else 0; the length of WAV, FLAC and MP4 files, else NaN),
+`estimatedSeconds(file)` (a promise of the length that the decoded first MB suggests; NaN when the file
+is not longer than that or its start cannot be decoded alone), `lengthText(seconds)` ("0:31", rounded up so a
 refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and
@@ -2203,6 +2278,17 @@ Loaded after `sound-file.js`, before `transcribe.js`.
   `m4a`) come from `recorder.mimeType`.
 - `state()` is `idle` again before `onFile`. The page uploads nothing until
   Transcribe is pressed.
+
+## Sound player (`client/js/sound-player.js`)
+
+Loaded after `sound-file.js`, before `transcribe.js` and `sound-check.js`.
+`webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying)})` runs the
+elements `<prefix>-player`, `-play`, `-seek` and `-play-time` of a sound decoded in the page. It plays with
+Web Audio, because the CSP allows no `blob:` media. `seconds()` is 0 while there is no sound, which hides the
+player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is optional. The `AudioContext` is
+made at the first Play and suspended while nothing plays.
+It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()` and `forget()` (the
+sound is gone: frees the buffer).
 
 ## Job indicator and listeners
 

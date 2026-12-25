@@ -22,6 +22,7 @@
   <symbol id="icon-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
   <symbol id="icon-synth-music" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-synth-sound" viewBox="0 0 24 24"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></symbol>
+  <symbol id="icon-sound-check" viewBox="0 0 24 24"><path d="M5 18a9 9 0 1 1 14 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
   <symbol id="icon-datasets" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
   <symbol id="icon-checkpoint" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
@@ -87,6 +88,7 @@
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
       <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
@@ -163,7 +165,9 @@
               <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="image" hidden><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Edit in Image</button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="enlarge/video" data-task="upscale" hidden><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="cutout/video" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out video<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="detect/video" data-task="detect" hidden><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces in video<span class="home-file-hint" hidden> · Needs a download</span></button>
               <button type="button" class="btn btn-outline-primary" data-file-kind="video sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="sound-check" hidden><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check a Sound</button>
               <button type="button" class="text-button" id="home-file-cancel">Cancel</button>
             </div>
           </div>
@@ -308,7 +312,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Find Objects</span>
-              <span class="home-tile-description">Mark and count the things in a photo.</span>
+              <span class="home-tile-description">Mark and count the things in a photo, or hide the faces in a video.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -337,6 +341,16 @@
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-sound-check" href="#sound-check" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Check a Sound</span>
+              <span class="home-tile-description">See how loud a sound file is and whether it is clipped. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
             </span>
           </a>
@@ -2278,10 +2292,15 @@
     </section>
 
     <!-- ============================== Find Objects ============================== -->
-    <section class="screen screen-task" id="screen-detect" data-screen="detect" data-screen-title="Find Objects" data-screen-state="missing" aria-labelledby="detect-heading" hidden>
+    <section class="screen screen-task" id="detect-screen" data-screen="detect" data-screen-title="Find Objects" aria-labelledby="detect-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="detect-heading" class="screen-heading">Find Objects</h1>
+        <nav class="screen-modes" aria-label="What to search">
+          <a class="screen-mode" id="detect-mode-picture" href="#detect"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Picture</a>
+          <a class="screen-mode" id="detect-mode-video" href="#detect/video"><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Video</a>
+        </nav>
 
+        <div id="screen-detect" data-screen-state="missing" hidden>
         <div id="detect-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
@@ -2438,6 +2457,110 @@
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="detect-recent-more" hidden>Show more</button>
             </section>
           </div>
+        </div>
+        </div>
+
+        <div id="screen-detect-video" data-screen-state="ready" hidden>
+        <div id="detect-video-checkpoint-place"></div>
+        <div class="task-layout">
+          <form class="task-form" id="detect-video-form">
+            <p class="form-text mt-0 mb-2">Covers every face it finds in an MP4 or MOV video. The sound stays, so voices can still be recognised.</p>
+            <div class="file-choice-drop mb-3" id="detect-video-drop" data-state="empty">
+              <input type="file" id="detect-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop an MP4 or MOV video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="detect-video-choose" aria-describedby="detect-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="video-choice" data-show-when="chosen">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="video-choice-text">
+                  <span class="result-caption" id="detect-video-choice-name"></span>
+                  <span class="result-detail" id="detect-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="detect-video-choose-other" aria-describedby="detect-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="detect-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="detect-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="detect-video-send-status" role="status"></p>
+            <fieldset class="mb-3" id="detect-video-part" hidden>
+              <legend class="form-label">How much of the video</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-part-mode" id="detect-video-part-whole" value="whole" checked><label class="form-check-label" for="detect-video-part-whole">Whole video</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-part-mode" id="detect-video-part-range" value="part"><label class="form-check-label" for="detect-video-part-range">Part</label></div>
+              <div class="advanced-grid" id="detect-video-part-boxes" hidden>
+                <div><label class="form-label" for="detect-video-part-start">From (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="detect-video-part-start" data-min="0" aria-describedby="detect-video-submit-reason"></div>
+                <div><label class="form-label" for="detect-video-part-end">To (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="detect-video-part-end" data-min="0" aria-describedby="detect-video-submit-reason"></div>
+              </div>
+            </fieldset>
+            <fieldset class="mb-3" id="detect-video-style" aria-describedby="detect-video-style-hint">
+              <legend class="form-label">Cover faces with</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-style" id="detect-video-style-solid" value="solid" checked autocomplete="off"><label class="form-check-label" for="detect-video-style-solid">Solid</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="detect-video-style" id="detect-video-style-pixels" value="pixels" autocomplete="off"><label class="form-check-label" for="detect-video-style-pixels">Coarse pixels</label></div>
+              <p class="form-text mt-0 mb-0" id="detect-video-style-hint">Solid is safer: coarse pixels can sometimes be recognised.</p>
+            </fieldset>
+            <p class="form-text" id="detect-video-time-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="detect-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="detect-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Hide faces
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="detect-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <p class="form-text" id="detect-video-stop-note" data-show-in="loading generating">Stop ends the work; nothing of this video is kept.</p>
+            <div class="disabled-reason" id="detect-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="detect-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="detect-video-loading-name"></span></h2>
+                <ol class="phase-log" id="detect-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="detect-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="detect-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="detect-video-progress-text"></span><span id="detect-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of hiding faces" aria-valuemin="0" aria-valuemax="100" id="detect-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="detect-video-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="detect-video-error-title"></strong>
+                <span id="detect-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="detect-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="detect-video-result-empty" data-show-in="ready failed unusable">Your video with the faces hidden appears here.</p>
+              <figure class="video-result" id="detect-video-result-body" hidden>
+                <video id="detect-video-player" controls preload="metadata" playsinline aria-label="Video with hidden faces"></video>
+                <figcaption>
+                  <span class="result-caption" id="detect-video-result-name"></span>
+                  <span class="result-detail" id="detect-video-result-detail"></span>
+                </figcaption>
+                <p class="alert alert-warning video-result-note" id="detect-video-result-note"></p>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="detect-video-download" href="#" download="faces-hidden.mp4" aria-describedby="detect-video-result-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="detect-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="form-text" id="detect-video-large-note" hidden></p>
+              </figure>
+            </div>
+
+            <section class="recent" id="detect-video-recent" aria-labelledby="detect-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="detect-video-recent-heading">Recent videos with hidden faces</h2>
+              <ul class="image-gallery" id="detect-video-gallery">
+              </ul>
+              <p class="recent-note" id="detect-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="detect-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
         </div>
       </div>
     </section>
@@ -2831,6 +2954,7 @@
                       <li><a class="dropdown-item" id="transcribe-save-vtt" href="#" download="transcript.vtt">VTT (web pages)</a></li>
                     </ul>
                   </div>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-add-to-video" hidden><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Add to a video…</button>
                   <div class="dropdown" id="transcribe-whole" hidden>
                     <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-whole" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save whole recording</button>
                     <ul class="dropdown-menu" aria-labelledby="transcribe-save-whole">
@@ -2853,6 +2977,204 @@
               <ul class="clip-list" id="transcribe-list"></ul>
               <p class="recent-note" id="transcribe-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="transcribe-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Add subtitles to a video ============================== -->
+    <section class="screen screen-task" id="screen-subtitle-video" data-screen="subtitle-video" data-parent-screen="transcribe" data-screen-title="Add subtitles to a video" data-screen-state="ready" aria-labelledby="subtitle-video-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="subtitle-video-heading" class="screen-heading">Add subtitles to a video</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="subtitle-video-form">
+            <div class="mb-3">
+              <h2 class="picture-several-heading">Text</h2>
+              <div id="subtitle-video-text" hidden>
+                <p class="result-caption mb-0" id="subtitle-video-text-name"></p>
+                <p class="result-detail mb-0" id="subtitle-video-text-preview"></p>
+                <a id="subtitle-video-text-link" href="#transcribe">Open this text</a>
+              </div>
+              <div id="subtitle-video-no-text" hidden>
+                <p class="mb-1" id="subtitle-video-no-text-reason"></p>
+                <a href="#transcribe">Open Transcribe</a>
+              </div>
+            </div>
+            <fieldset class="mb-3" id="subtitle-video-scope" aria-describedby="subtitle-video-missing-note" hidden>
+              <legend class="form-label">How much of the text</legend>
+              <div class="form-check"><input class="form-check-input" type="radio" name="subtitle-video-scope" id="subtitle-video-scope-whole" value="whole" checked autocomplete="off"><label class="form-check-label" for="subtitle-video-scope-whole">Whole recording</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="subtitle-video-scope" id="subtitle-video-scope-section" value="section" autocomplete="off"><label class="form-check-label" for="subtitle-video-scope-section" id="subtitle-video-scope-section-label">This section</label></div>
+              <p class="form-text mt-0 mb-0" id="subtitle-video-missing-note" role="status" hidden></p>
+            </fieldset>
+            <p class="form-text mt-0 mb-2" id="subtitle-video-note">Choose the video this text was made from (MP4 or MOV, up to 512 MB). Picture and sound stay as they are.</p>
+            <div class="file-choice-drop mb-3" id="subtitle-video-drop" data-state="empty" role="group" aria-label="Video">
+              <input type="file" id="subtitle-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop a video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="subtitle-video-choose" aria-describedby="subtitle-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <p class="video-choice-text">
+                  <span class="result-caption" id="subtitle-video-choice-name"></span>
+                  <span class="result-detail" id="subtitle-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="subtitle-video-choose-other" aria-describedby="subtitle-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="subtitle-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="subtitle-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="subtitle-video-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="subtitle-video-submit" data-show-in="ready failed" disabled aria-describedby="subtitle-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Add subtitles
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="subtitle-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="subtitle-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="subtitle-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="subtitle-video-loading-name"></span></h2>
+                <ol class="phase-log" id="subtitle-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="subtitle-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="subtitle-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="subtitle-video-progress-text" aria-live="polite"></span><span id="subtitle-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of adding subtitles" aria-valuemin="0" aria-valuemax="100" id="subtitle-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="subtitle-video-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="subtitle-video-error-title"></strong>
+                <span id="subtitle-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="subtitle-video-result" data-show-in="ready failed">
+              <p class="empty-hint" id="subtitle-video-result-empty">Your video with subtitles appears here.</p>
+              <figure class="video-result" id="subtitle-video-result-body" hidden>
+                <video id="subtitle-video-player" controls preload="metadata" playsinline aria-label="Video with subtitles"></video>
+                <figcaption>
+                  <span class="result-caption" id="subtitle-video-result-name"></span>
+                  <span class="result-detail" id="subtitle-video-result-detail"></span>
+                </figcaption>
+                <p class="result-note" id="subtitle-video-left-out-note" hidden></p>
+                <p class="form-text" id="subtitle-video-result-note">Turn the subtitles on in your video player. Most browsers do not show them.</p>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="subtitle-video-download" href="#" download="subtitled.mp4" aria-describedby="subtitle-video-result-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="subtitle-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+              </figure>
+            </div>
+
+            <section class="recent" id="subtitle-video-recent" aria-labelledby="subtitle-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="subtitle-video-recent-heading">Recent videos with subtitles</h2>
+              <ul class="clip-list" id="subtitle-video-list">
+              </ul>
+              <p class="recent-note" id="subtitle-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="subtitle-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Check a Sound ============================== -->
+    <section class="screen screen-task" id="screen-sound-check" data-screen="sound-check" data-screen-title="Check a Sound" data-screen-state="ready" aria-labelledby="sound-check-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="sound-check-heading" class="screen-heading">Check a Sound</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="sound-check-form">
+            <p class="form-text mt-0 mb-2" id="sound-check-note">Measures how loud a sound is and shows its picture. No model is needed, and the sound is not changed.</p>
+            <div class="file-choice-drop mb-3" id="sound-check-drop" data-state="empty" role="group" aria-label="Sound file">
+              <input type="file" id="sound-check-file" accept="audio/*,video/webm,.m4a,.opus,.flac,.ogg,.webm" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-sound-check"/></svg>
+                <p class="file-choice-text">Drop a sound file here, up to 10 minutes long.</p>
+                <button type="button" class="btn btn-outline-primary" id="sound-check-choose" aria-describedby="sound-check-choose-reason">Choose a sound file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="sound-check-choice-name"></span>
+                <span class="result-detail" id="sound-check-choice-size"></span>
+                <div class="sound-player" id="sound-check-player" role="group" aria-label="Player" hidden>
+                  <button type="button" class="icon-button" id="sound-check-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-check-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-check-play-time"></span>
+                </div>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="sound-check-choose-other" aria-describedby="sound-check-choose-reason">Choose another sound file</button>
+                </div>
+              </div>
+              <div class="disabled-reason" id="sound-check-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="sound-check-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="sound-check-submit" data-show-in="ready failed" disabled aria-describedby="sound-check-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg> Check
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="sound-check-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="sound-check-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="sound-check-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="sound-check-loading-name"></span></h2>
+                <ol class="phase-log" id="sound-check-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="sound-check-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="sound-check-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="sound-check-progress-text" aria-live="polite"></span><span id="sound-check-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100" id="sound-check-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="sound-check-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="sound-check-error-title"></strong>
+                <span id="sound-check-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="sound-check-result" data-show-in="ready failed">
+              <p class="empty-hint" id="sound-check-result-empty">The figures and the picture of your sound appear here.</p>
+              <div id="sound-check-result-body" hidden>
+                <p class="result-caption mb-0" id="sound-check-result-name"></p>
+                <span class="result-detail" id="sound-check-result-detail"></span>
+                <ul class="sound-check-figures" id="sound-check-result-figures"></ul>
+                <div class="sound-check-picture" tabindex="0" role="region" aria-label="Picture of the sound"><img id="sound-check-result-image" alt=""></div>
+                <p class="form-text" id="sound-check-result-picture-note"></p>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="sound-check-download" href="#" download="sound-check.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save picture</a>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-check-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <section class="recent" id="sound-check-recent" aria-labelledby="sound-check-recent-heading" hidden>
+              <h2 class="recent-heading" id="sound-check-recent-heading">Recent checks</h2>
+              <ul class="clip-list" id="sound-check-list">
+              </ul>
+              <p class="recent-note" id="sound-check-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="sound-check-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -5239,6 +5561,7 @@
 <script src="js/picture-marking.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
+<script src="js/sound-player.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/coder.js"></script>
 <script src="js/engine-settings.js"></script>
@@ -5257,6 +5580,7 @@
 <script src="js/image-styles.js"></script>
 <script src="js/image.js"></script>
 <script src="js/background-choice.js"></script>
+<script src="js/video-choice.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
@@ -5268,6 +5592,8 @@
 <script src="js/transcript-join.js"></script>
 <script src="js/transcript-edit.js"></script>
 <script src="js/transcribe.js"></script>
+<script src="js/subtitle-video.js"></script>
+<script src="js/sound-check.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>

@@ -40,6 +40,7 @@ Coded by Claude (AI).
 //   "retinaface"  TWebUIRetinaFaceDetector: RetinaFace, faces.
 // A TWebUIDetectHideJob covers chosen objects of a result in its stored input,
 // into a new result: no model is loaded and the slot stays as it is.
+// uwebuivideo hides the faces of a video with FacesToCover and HideAreas.
 
 {$mode objfpc}{$H+}
 
@@ -88,6 +89,17 @@ const
   csWebUIOwlViTOverlapLimit = 0.3;
   // The most objects of one picture, the surest first.
   csWebUIDetectMaxObjects = 100;
+  // How far a hidden object of a picture is covered beyond its box, a side.
+  csWebUIHideMarginPercent = 5;
+  // The same for a face of a video, whose box can lag behind the face, and the
+  // most that is added where a frame has no face near one of a nearby frame.
+  csWebUIVideoFaceMarginPercent = 15;
+  csWebUIVideoFaceGapMarginPercent = 75;
+  // Boxes of nearby frames that overlap more (IoU) follow one moving face.
+  csWebUIVideoFaceSameLimit = 0.3;
+  // The overlap limit (IoU) when faces are hidden: a box above it reaches at most
+  // 1 / 0.87 - 1 = 15% beyond the surer one, so csWebUIVideoFaceMarginPercent covers it.
+  csWebUIRetinaFaceHideOverlapLimit = 0.87;
   // "style" of a hide request: a black area (the default) or coarse pixels.
   csWebUIDetectSolidStyle = 'solid';
   csWebUIDetectPixelsStyle = 'pixels';
@@ -101,15 +113,20 @@ type
     X, Y, Width, Height: integer;
   end;
   TWebUIFoundObjects = array of TWebUIFoundObject;
+  // One item per frame of a video.
+  TWebUIFramesObjects = array of TWebUIFoundObjects;
 
   // A loaded model that finds objects in pictures of any size.
   TWebUIObjectDetector = class(TWebUIOpenCLSession)
   public
+    // True: RetinaFace also gives the faces that overlap a surer one or lie partly
+    // outside the picture, several boxes for one face, and any number of them.
+    IsForHiding: boolean;
     // What the next FindObjects looks for (an IsWebUIWordsEntry; this class
     // knows its classes and does nothing); may raise EWebUIOutputError.
     procedure SetWords(const Words: string); virtual;
     // The objects of Color (W, H, 3 of 0..255) with at least the score MinScore,
-    // best first, at most csWebUIDetectMaxObjects.
+    // best first, at most csWebUIDetectMaxObjects unless IsForHiding.
     function FindObjects(Color: TNNetVolume;
       MinScore: TNeuralFloat): TWebUIFoundObjects; virtual; abstract;
   end;
@@ -158,8 +175,10 @@ type
     FSmallConfig, FLargeConfig: TRetinaFaceConfig;
     procedure BuildNet(Side: integer; out Net: TNNet;
       out Config: TRetinaFaceConfig);
+    function OverlapLimit(): TNeuralFloat;
     // Adds the faces Net finds in Color, fitted into its square, to Faces.
-    // FLargeNet never enlarges Color, nor adds a large box mostly in one of Faces.
+    // FLargeNet never enlarges Color, nor (unless IsForHiding) adds a large box
+    // mostly in one of Faces.
     procedure AddFaces(Color: TNNetVolume; Net: TNNet;
       const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
       var Faces: TDetrDetectionArray);
@@ -230,9 +249,34 @@ type
 // The names in Words, which commas separate: trimmed, without empty ones and
 // repeats (letter case aside).
 function SplitObjectNames(const Words: string): TStringArray;
-// "limits" of a detect entry: the picture limits and "min_confidence" ({"min",
-// "max", "step", "default"}, in percent).
+// "limits" of a detect entry: the picture limits, "video" (IsWebUIVideoEntry)
+// and "min_confidence" ({"min", "max", "step", "default"}, in percent).
 function DetectLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// The detector of Local's family with its files loaded.
+function CreateDetectorSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIObjectDetector;
+// "style" of a hide request (absent: csWebUIDetectSolidStyle) into Style; false
+// with the refusal for another value.
+function CheckHideStyle(RequestObject: TJSONObject; out Style: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// Box grown by Percent of its sides (at least 2 pixels) on every side, inside a
+// Width x Height picture.
+function GrownBox(const Box: TWebUIFoundObject; Percent, Width,
+  Height: integer): TWebUIFoundObject;
+// Covers Areas, which lie inside Color (W, H, 3): black, or with IsPixelated in
+// coarse pixels.
+procedure HideAreas(Color: TNNetVolume; const Areas: TWebUIFoundObjects;
+  IsPixelated: boolean);
+// Faces, surest first, where a box inside the area that covers an earlier one is
+// joined to that one: few boxes, whose areas still hold every box of Faces.
+function JoinedFaces(const Faces: TWebUIFoundObjects; Width,
+  Height: integer): TWebUIFoundObjects;
+// The number of Faces, surest first, without boxes that are mostly a counted one.
+function DistinctFaceCount(const Faces: TWebUIFoundObjects): integer;
+// The areas to cover in frame FramePos of a Width x Height video: every face of
+// FramesFaces from WindowFrames before it to WindowFrames after it lies in one.
+function FacesToCover(const FramesFaces: TWebUIFramesObjects; FramePos,
+  WindowFrames, Width, Height: integer): TWebUIFoundObjects;
 
 implementation
 
@@ -275,6 +319,8 @@ begin
   SliderMin := csWebUIDetectSliderMin;
   if Entry.Family = csWebUIOwlViTFamily then SliderMin := csWebUIOwlViTSliderMin;
   Result := UploadedImageLimitsJSON();
+  if IsWebUIVideoEntry(Entry) then
+    Result.Add('video', UploadedVideoLimitsJSON());
   Result.Add('min_confidence', TJSONObject.Create(['min', SliderMin, 'max',
     csWebUIDetectSliderMax, 'step', csWebUIDetectSliderStep, 'default',
     DefaultConfidence(Entry)]));
@@ -338,10 +384,11 @@ begin
 end;
 
 // Detections without the ones a surer one of the same class overlaps by more than
-// OverlapLimit, best first, named by Labels, in a Width x Height picture.
+// OverlapLimit, best first, at most MaxObjects (0: all), named by Labels, in a
+// Width x Height picture.
 function ObjectsWithoutOverlaps(const Detections: TDetrDetectionArray;
-  OverlapLimit: TNeuralFloat; const Labels: TStringArray; Width,
-  Height: integer): TWebUIFoundObjects;
+  OverlapLimit: TNeuralFloat; const Labels: TStringArray; Width, Height,
+  MaxObjects: integer): TWebUIFoundObjects;
 var
   Left, Top, Right, Bottom, Scores: array of TNeuralFloat;
   ClassIds: array of integer;
@@ -374,7 +421,9 @@ begin
     end;
   KeptPositions := NeuralGreedyNMS(Left, Top, Right, Bottom, Scores,
     ClassIds, Length(Detections), OverlapLimit);
-  SetLength(Result, Min(Length(KeptPositions), csWebUIDetectMaxObjects));
+  SetLength(Result, Length(KeptPositions));
+  if (MaxObjects > 0) and (Length(Result) > MaxObjects) then
+    SetLength(Result, MaxObjects);
   MaxObjectPos := High(Result);
   for ObjectPos := 0 to MaxObjectPos do
     with Detections[KeptPositions[ObjectPos]] do
@@ -519,7 +568,7 @@ begin
     Boxes[DetectionPos].H := Detections[DetectionPos].H;
   end;
   Result := ObjectsWithoutOverlaps(Boxes, csWebUIOwlViTOverlapLimit, FNames,
-    Color.SizeX, Color.SizeY);
+    Color.SizeX, Color.SizeY, csWebUIDetectMaxObjects);
 end;
 
 { TWebUIRetinaFaceDetector }
@@ -570,6 +619,19 @@ begin
     end;
 end;
 
+function TWebUIRetinaFaceDetector.OverlapLimit(): TNeuralFloat;
+begin
+  if IsForHiding then Result := csWebUIRetinaFaceHideOverlapLimit
+  else Result := csWebUIRetinaFaceOverlapLimit;
+end;
+
+// True when a part of Face lies in the picture.
+function IsPartlyInPicture(const Face: TDetrDetection): boolean;
+begin
+  Result := (Face.Cx + 0.5 * Face.W > 0) and (Face.Cx - 0.5 * Face.W < 1) and
+    (Face.Cy + 0.5 * Face.H > 0) and (Face.Cy - 0.5 * Face.H < 1);
+end;
+
 procedure TWebUIRetinaFaceDetector.AddFaces(Color: TNNetVolume; Net: TNNet;
   const Config: TRetinaFaceConfig; MinScore: TNeuralFloat;
   var Faces: TDetrDetectionArray);
@@ -607,7 +669,7 @@ begin
     Net.Compute(NetInput);
     CheckFiniteOutput(Net.GetLastLayer().Output);
     Found := DecodeRetinaFaceDetections(Net.GetLastLayer().Output, Config,
-      MinScore, csWebUIRetinaFaceOverlapLimit, {MaxFaces=}0,
+      MinScore, OverlapLimit(), {MaxFaces=}0,
       FittedWidth / Color.SizeX, FittedHeight / Color.SizeY);
   finally
     Net.ReleaseHostOutputs();
@@ -628,11 +690,15 @@ begin
       Face.Cy := 0.5 * (Y1 + Y2) / Color.SizeY;
       Face.W := (X2 - X1) / Color.SizeX;
       Face.H := (Y2 - Y1) / Color.SizeY;
+      if IsForHiding then
+      begin
+        if not IsPartlyInPicture(Face) then continue;
+      end
       // A centre in the padding is no face of the picture.
-      if not InRange(Face.Cx, 0, 1) or not InRange(Face.Cy, 0, 1) then continue;
-      if (Net = FLargeNet) and (Max(Face.W * FittedWidth, Face.H *
+      else if not InRange(Face.Cx, 0, 1) or not InRange(Face.Cy, 0, 1) or
+        ((Net = FLargeNet) and (Max(Face.W * FittedWidth, Face.H *
         FittedHeight) > csWebUIRetinaFaceWholeFaceLimit) and LiesMostlyInFace(Face,
-        Faces, EarlierFaceCount) then continue;
+        Faces, EarlierFaceCount)) then continue;
       Faces[FaceCount] := Face;
       Inc(FaceCount);
     end;
@@ -643,6 +709,7 @@ function TWebUIRetinaFaceDetector.FindObjects(Color: TNNetVolume;
   MinScore: TNeuralFloat): TWebUIFoundObjects;
 var
   Faces: TDetrDetectionArray;
+  MaxObjects: integer;
 begin
   Faces := nil;
   AddFaces(Color, FSmallNet, FSmallConfig, MinScore, Faces);
@@ -655,8 +722,10 @@ begin
     end;
     AddFaces(Color, FLargeNet, FLargeConfig, MinScore, Faces);
   end;
-  Result := ObjectsWithoutOverlaps(Faces, csWebUIRetinaFaceOverlapLimit,
-    TStringArray.Create(csWebUIFaceLabel), Color.SizeX, Color.SizeY);
+  MaxObjects := csWebUIDetectMaxObjects;
+  if IsForHiding then MaxObjects := 0;
+  Result := ObjectsWithoutOverlaps(Faces, OverlapLimit(),
+    TStringArray.Create(csWebUIFaceLabel), Color.SizeX, Color.SizeY, MaxObjects);
 end;
 
 // ClassLabel as the box shows it: at most csMaxDrawnChars characters.
@@ -732,60 +801,232 @@ begin
   end;
 end;
 
-// Covers each of Boxes, grown by 5% (at least 2 pixels) on every side, in Color
-// (W, H, 3): black, or with IsPixelated in coarse pixels.
-procedure HideObjects(Color: TNNetVolume; const Boxes: TWebUIFoundObjects;
-  IsPixelated: boolean);
-const
-  csMaxCells = 6;
-  // Smaller cells would leave a small object as it is.
-  csMinCellSide = 4;
-var
-  Area: TNNetVolume;
-  BoxPos, MaxBoxPos, Left, Top, AreaWidth, AreaHeight, CellSide, Row,
-    MaxRow: integer;
+function GrownBox(const Box: TWebUIFoundObject; Percent, Width,
+  Height: integer): TWebUIFoundObject;
 
   // A box side of the picture side Size, grown and clamped.
   procedure GrowSpan(Start, Count, Size: integer; out First, Grown: integer);
   var
     Margin: integer;
   begin
-    Margin := Max(2, (Count + 19) div 20);
+    Margin := Max(2, (Count * Percent + 99) div 100);
     First := Max(0, Start - Margin);
     Grown := Min(Size, Start + Count + Margin) - First;
   end;
 
 begin
-  Area := TNNetVolume.Create;
+  Result := Box;
+  GrowSpan(Box.X, Box.Width, Width, Result.X, Result.Width);
+  GrowSpan(Box.Y, Box.Height, Height, Result.Y, Result.Height);
+end;
+
+procedure HideAreas(Color: TNNetVolume; const Areas: TWebUIFoundObjects;
+  IsPixelated: boolean);
+const
+  csMaxCells = 6;
+  // Smaller cells would leave a small object as it is.
+  csMinCellSide = 4;
+var
+  Pixels: TNNetVolume;
+  AreaPos, MaxAreaPos, CellSide, Row, MaxRow: integer;
+begin
+  Pixels := TNNetVolume.Create;
   try
-    MaxBoxPos := High(Boxes);
-    for BoxPos := 0 to MaxBoxPos do
-    begin
-      GrowSpan(Boxes[BoxPos].X, Boxes[BoxPos].Width, Color.SizeX, Left, AreaWidth);
-      GrowSpan(Boxes[BoxPos].Y, Boxes[BoxPos].Height, Color.SizeY, Top, AreaHeight);
-      if IsPixelated then
+    MaxAreaPos := High(Areas);
+    for AreaPos := 0 to MaxAreaPos do
+      with Areas[AreaPos] do
       begin
-        Area.CopyCropping(Color, Left, Top, AreaWidth, AreaHeight);
-        CellSide := Max(csMinCellSide,
-          Ceil(Max(AreaWidth, AreaHeight) / csMaxCells));
-        ResizeImagePIL(Area, Area, Max(1, AreaWidth div CellSide),
-          Max(1, AreaHeight div CellSide), irfBox, true);
-        ResizeImagePIL(Area, Area, AreaWidth, AreaHeight, irfNearest);
-      end
-      else
-      begin
-        Area.ReSize(AreaWidth, AreaHeight, Color.Depth);
-        Area.Fill(0);
+        if IsPixelated then
+        begin
+          Pixels.CopyCropping(Color, X, Y, Width, Height);
+          CellSide := Max(csMinCellSide, Ceil(Max(Width, Height) / csMaxCells));
+          ResizeImagePIL(Pixels, Pixels, Max(1, Width div CellSide),
+            Max(1, Height div CellSide), irfBox, true);
+          ResizeImagePIL(Pixels, Pixels, Width, Height, irfNearest);
+        end
+        else
+        begin
+          Pixels.ReSize(Width, Height, Color.Depth);
+          Pixels.Fill(0);
+        end;
+        MaxRow := Height - 1;
+        for Row := 0 to MaxRow do
+          Move(Pixels.FData[Pixels.GetRawPos(0, Row)],
+            Color.FData[Color.GetRawPos(X, Y + Row)],
+            Width * Color.Depth * SizeOf(TNeuralFloat));
       end;
-      MaxRow := AreaHeight - 1;
-      for Row := 0 to MaxRow do
-        Move(Area.FData[Area.GetRawPos(0, Row)],
-          Color.FData[Color.GetRawPos(Left, Top + Row)],
-          AreaWidth * Color.Depth * SizeOf(TNeuralFloat));
-    end;
   finally
-    Area.Free;
+    Pixels.Free;
   end;
+end;
+
+// The pixels two boxes share.
+function SharedPixelCount(const BoxA, BoxB: TWebUIFoundObject): int64;
+var
+  SharedWidth, SharedHeight: integer;
+begin
+  SharedWidth := Min(BoxA.X + BoxA.Width, BoxB.X + BoxB.Width) -
+    Max(BoxA.X, BoxB.X);
+  SharedHeight := Min(BoxA.Y + BoxA.Height, BoxB.Y + BoxB.Height) -
+    Max(BoxA.Y, BoxB.Y);
+  Result := 0;
+  if (SharedWidth > 0) and (SharedHeight > 0) then
+    Result := int64(SharedWidth) * SharedHeight;
+end;
+
+function PixelCount(const Box: TWebUIFoundObject): int64;
+begin
+  Result := int64(Box.Width) * Box.Height;
+end;
+
+// True when BoxA and BoxB overlap by more than Limit (IoU).
+function OverlapsMoreThan(const BoxA, BoxB: TWebUIFoundObject;
+  Limit: TNeuralFloat): boolean;
+var
+  SharedCount: int64;
+begin
+  SharedCount := SharedPixelCount(BoxA, BoxB);
+  Result := SharedCount > Limit * (PixelCount(BoxA) + PixelCount(BoxB) -
+    SharedCount);
+end;
+
+function JoinedFaces(const Faces: TWebUIFoundObjects; Width,
+  Height: integer): TWebUIFoundObjects;
+var
+  // The area of the first box of each item of Result; joining does not widen it.
+  Areas: TWebUIFoundObjects;
+  FacePos, MaxFacePos, JoinedPos, JoinedCount, Right, Bottom: integer;
+begin
+  Result := nil;
+  Areas := nil;
+  SetLength(Result, Length(Faces));
+  SetLength(Areas, Length(Faces));
+  JoinedCount := 0;
+  MaxFacePos := High(Faces);
+  for FacePos := 0 to MaxFacePos do
+  begin
+    JoinedPos := 0;
+    while (JoinedPos < JoinedCount) and (SharedPixelCount(Faces[FacePos],
+      Areas[JoinedPos]) < PixelCount(Faces[FacePos])) do Inc(JoinedPos);
+    if JoinedPos = JoinedCount then
+    begin
+      Result[JoinedPos] := Faces[FacePos];
+      Areas[JoinedPos] := GrownBox(Faces[FacePos],
+        csWebUIVideoFaceMarginPercent, Width, Height);
+      Inc(JoinedCount);
+      continue;
+    end;
+    with Result[JoinedPos] do
+    begin
+      Right := Max(X + Width, Faces[FacePos].X + Faces[FacePos].Width);
+      Bottom := Max(Y + Height, Faces[FacePos].Y + Faces[FacePos].Height);
+      X := Min(X, Faces[FacePos].X);
+      Y := Min(Y, Faces[FacePos].Y);
+      Width := Right - X;
+      Height := Bottom - Y;
+    end;
+  end;
+  SetLength(Result, JoinedCount);
+end;
+
+function DistinctFaceCount(const Faces: TWebUIFoundObjects): integer;
+var
+  Counted: TWebUIFoundObjects;
+  FacePos, MaxFacePos, CountedPos: integer;
+begin
+  Counted := nil;
+  SetLength(Counted, Length(Faces));
+  Result := 0;
+  MaxFacePos := High(Faces);
+  for FacePos := 0 to MaxFacePos do
+  begin
+    CountedPos := 0;
+    while (CountedPos < Result) and not OverlapsMoreThan(Faces[FacePos],
+      Counted[CountedPos], csWebUIRetinaFaceOverlapLimit) and
+      (2 * SharedPixelCount(Faces[FacePos], Counted[CountedPos]) <=
+      PixelCount(Faces[FacePos])) do Inc(CountedPos);
+    if CountedPos < Result then continue;
+    Counted[Result] := Faces[FacePos];
+    Inc(Result);
+  end;
+end;
+
+function FacesToCover(const FramesFaces: TWebUIFramesObjects; FramePos,
+  WindowFrames, Width, Height: integer): TWebUIFoundObjects;
+var
+  // The faces behind the areas of Result.
+  Covered: TWebUIFoundObjects;
+  AreaCount, Distance: integer;
+
+  procedure CoverFacesOf(NearFramePos: integer);
+  var
+    FacePos, AreaPos, NearerAreaCount, Margin: integer;
+    FacePixelCount: int64;
+    IsCovered, HasNearerFace: boolean;
+  begin
+    if (NearFramePos < 0) or (NearFramePos > High(FramesFaces)) then exit;
+    NearerAreaCount := AreaCount;
+    for FacePos := 0 to High(FramesFaces[NearFramePos]) do
+    begin
+      FacePixelCount := PixelCount(FramesFaces[NearFramePos][FacePos]);
+      IsCovered := false;
+      HasNearerFace := false;
+      for AreaPos := 0 to AreaCount - 1 do
+      begin
+        // Overlapping an area is not enough: it can be another face's, or the
+        // face can have moved half out of it.
+        IsCovered := SharedPixelCount(FramesFaces[NearFramePos][FacePos],
+          Result[AreaPos]) = FacePixelCount;
+        if IsCovered then break;
+        HasNearerFace := HasNearerFace or ((AreaPos < NearerAreaCount) and
+          OverlapsMoreThan(FramesFaces[NearFramePos][FacePos],
+          Covered[AreaPos], csWebUIVideoFaceSameLimit));
+      end;
+      if IsCovered then continue;
+      Margin := csWebUIVideoFaceMarginPercent;
+      // A gap: the face can be anywhere near, the farther the longer the gap.
+      if not HasNearerFace then
+        Inc(Margin, csWebUIVideoFaceGapMarginPercent * Distance div
+          Max(1, WindowFrames));
+      if AreaCount = Length(Result) then
+      begin
+        SetLength(Result, 2 * AreaCount + 8);
+        SetLength(Covered, Length(Result));
+      end;
+      Covered[AreaCount] := FramesFaces[NearFramePos][FacePos];
+      Result[AreaCount] := GrownBox(Covered[AreaCount], Margin, Width, Height);
+      Inc(AreaCount);
+    end;
+  end;
+
+begin
+  Result := nil;
+  Covered := nil;
+  AreaCount := 0;
+  Distance := 0;
+  CoverFacesOf(FramePos);
+  for Distance := 1 to WindowFrames do
+  begin
+    CoverFacesOf(FramePos - Distance);
+    CoverFacesOf(FramePos + Distance);
+  end;
+  SetLength(Result, AreaCount);
+end;
+
+function CreateDetectorSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIObjectDetector;
+var
+  Folder: string;
+begin
+  Folder := IncludeTrailingPathDelimiter(Local.SourceDirs[0]);
+  if Local.Entry.Family = csWebUIOwlViTFamily then
+    Result := TWebUIOwlViTDetector.Create(Folder, OpenCL)
+  else if Local.Entry.Family = csWebUIRetinaFaceFamily then
+    Result := TWebUIRetinaFaceDetector.Create(Folder, OpenCL)
+  else if Local.Entry.Family = csWebUIRtDetrFamily then
+    Result := TWebUIRtDetrDetector.Create(Folder, OpenCL)
+  else raise Exception.Create('Find Objects does not know the family "' +
+    Local.Entry.Family + '"');
 end;
 
 { TWebUIDetectJob }
@@ -803,18 +1044,8 @@ end;
 
 function TWebUIDetectJob.CreateSession(const Local: TWebUICheckpointLocal;
   const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
-var
-  Folder: string;
 begin
-  Folder := IncludeTrailingPathDelimiter(Local.SourceDirs[0]);
-  if Local.Entry.Family = csWebUIOwlViTFamily then
-    Result := TWebUIOwlViTDetector.Create(Folder, OpenCL)
-  else if Local.Entry.Family = csWebUIRetinaFaceFamily then
-    Result := TWebUIRetinaFaceDetector.Create(Folder, OpenCL)
-  else if Local.Entry.Family = csWebUIRtDetrFamily then
-    Result := TWebUIRtDetrDetector.Create(Folder, OpenCL)
-  else raise Exception.Create('Find Objects does not know the family "' +
-    Local.Entry.Family + '"');
+  Result := CreateDetectorSession(Local, OpenCL);
 end;
 
 procedure TWebUIDetectJob.Generate(Loaded: TWebUILoadedCheckpoint;
@@ -932,6 +1163,8 @@ procedure TWebUIDetectHideJob.WriteOutput(const FileName: string;
 var
   Color, Alpha: TNNetVolume;
   HasAlpha: boolean;
+  Areas: TWebUIFoundObjects;
+  BoxPos, MaxBoxPos: integer;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
@@ -944,8 +1177,12 @@ begin
     LayColorOverWhite(Color, Alpha, HasAlpha);
     AddPhase('Hiding the objects');
     ReportStep(-1, 0, 1, 'Hiding the objects');
-    HideObjects(Color, ReadStoredBoxes(FHidden, Color.SizeX, Color.SizeY),
-      Settings.Get('style', '') = csWebUIDetectPixelsStyle);
+    Areas := ReadStoredBoxes(FHidden, Color.SizeX, Color.SizeY);
+    MaxBoxPos := High(Areas);
+    for BoxPos := 0 to MaxBoxPos do
+      Areas[BoxPos] := GrownBox(Areas[BoxPos], csWebUIHideMarginPercent,
+        Color.SizeX, Color.SizeY);
+    HideAreas(Color, Areas, Settings.Get('style', '') = csWebUIDetectPixelsStyle);
     AddPhase('Saving the image');
     ReportProgress(1, 1, 1, 'Saving the image');
     SaveSplitImage(Color, nil, {HasAlpha=}false, FileName, Info);
@@ -961,6 +1198,26 @@ function TWebUIDetectHideJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The objects could not be hidden (' + Reason + '). Find the' +
     ' objects in the original image again.';
+end;
+
+function CheckHideStyle(RequestObject: TJSONObject; out Style: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  StyleNode: TJSONData;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Style := csWebUIDetectSolidStyle;
+  StyleNode := FindRequestValue(RequestObject, 'style');
+  if StyleNode = nil then Exit(true);
+  Style := '';
+  if StyleNode is TJSONString then Style := StyleNode.AsString;
+  Result := (Style = csWebUIDetectSolidStyle) or
+    (Style = csWebUIDetectPixelsStyle);
+  if not Result then
+    WebUIRefuse(400, 'style_invalid', '"style" must be "solid" or "pixels".',
+      Status, ErrorCode, ErrorText);
 end;
 
 { TWebUIDetectHideFeature }
@@ -1006,7 +1263,7 @@ function TWebUIDetectHideFeature.AcceptRequest(RequestObject: TJSONObject;
   out Job: TWebUIOutputJob; out Status: integer; out ErrorCode,
   ErrorText: string; out Details: TJSONObject): boolean;
 var
-  IdNode, StyleNode: TJSONData;
+  IdNode: TJSONData;
   Style: string;
   Marked, Info: TJSONObject;
   Detections, Hidden: TJSONArray;
@@ -1016,17 +1273,8 @@ begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
-  Style := csWebUIDetectSolidStyle;
-  StyleNode := FindRequestValue(RequestObject, 'style');
-  if StyleNode <> nil then
-  begin
-    Style := '';
-    if StyleNode is TJSONString then Style := StyleNode.AsString;
-    if (Style <> csWebUIDetectSolidStyle) and
-      (Style <> csWebUIDetectPixelsStyle) then
-      Exit(WebUIRefuse(400, 'style_invalid', '"style" must be "solid" or' +
-        ' "pixels".', Status, ErrorCode, ErrorText));
-  end;
+  if not CheckHideStyle(RequestObject, Style, Status, ErrorCode, ErrorText) then
+    Exit(false);
   Marked := nil;
   IdNode := FindRequestValue(RequestObject, 'id');
   if IdNode is TJSONString then

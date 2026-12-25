@@ -34,7 +34,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`. One server at a time can use a data folder (see [Data folder](#data-folder)) |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
-| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge and Cut Out (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
+| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge, Cut Out, Find Objects and Transcribe (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
 | `--coder FOLDER` | Turns on the coding agent ([`API.md`](API.md#coder)) with this existing folder as its working folder. Off by default. Refused unless `--host` is `localhost` or `127.x.x.x`. Read [`SECURITY.md`](SECURITY.md#the-coding-agent) first |
 | `--debug-endpoints` | Enables `POST /api/debug/job` ([`API.md`](API.md#debug)). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
@@ -59,7 +59,7 @@ Cut Out. The server looks for it once at start and prints
 one line, for example `ffmpeg:            /usr/bin/ffmpeg (version
 6.1.1-3ubuntu5), MP3 encoder libmp3lame, H.264 encoder libx264, ffprobe
 /usr/bin/ffprobe, VP9 encoder libvpx-vp9, Opus encoder libopus`, or
-`cannot be used; Save as MP3 and the videos of Image Enlarge and Cut Out are
+`cannot be used; Save as MP3 and the videos of Image Enlarge, Cut Out, Find Objects and Transcribe are
 off.` and the reason. Everything
 else works without it; the WAV can always be saved. To install it:
 
@@ -100,8 +100,12 @@ Enlarge's picture limits (4,096 pixels a side, 4,194,304 pixels).
 (for example, on a Google Colab VM with 8 CPU threads and a Tesla T4, 320 ×
 134 with RVM MobileNetV3, both files made in the same pass: 0.49 s per frame,
 12 s for 24 frames, on the CPU; 0.08 s per frame, 2.1 s for 24 frames, on the
-T4). The two video kinds share the limit of 2 videos being made or
+T4). All video kinds share the limit of 2 videos being made or
 waiting.
+
+**Subtitles into a video.** The picture is copied, so this takes seconds and no graphics
+card. Limits: MP4 or MOV, 512 MiB and 4 hours per video, any size and frame rate. The disk
+needs room for the video twice, and the server holds the file in memory while it arrives.
 
 The chat flags of ChatServer that this program takes (`--kv-int8`,
 `--kv-fp32`, `--ctx`, `--max-threads`, `--gpu-platform`, `--gpu-device`;
@@ -191,8 +195,8 @@ folder <data>. Close it, or start this one with another folder, for example
 | --- | --- |
 | `<data>/server.lock` | An empty file that the server locks at start, before it changes anything else (`LockDataFolder` of `server/uwebuisettings.pas`). The operating system releases the lock when the server ends, also after a crash; the file stays and must not be deleted while a server runs. On a file system without locks the server prints a warning and starts |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`, with its subtitles `<id>.srt` and `<id>.vtt`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize`, `blur`, `detect` or `erase` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; `erase` and an image whose marked part changed also have `<id>.mask.png`), `describe` (`.png`: the picture described, the text in the record), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
-| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound` and `synth_render`), time, size and the numbers the client shows |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`, with its subtitles `<id>.srt` and `<id>.vtt`), `music` (`.wav`), `image` (`.png`), `upscale`, `cutout`, `colorize`, `blur`, `detect` or `erase` (`.png`, with its input `<id>.input.png`; `blur` also has its depth `<id>.depth.png`; `erase` and an image whose marked part changed also have `<id>.mask.png`), `describe` (`.png`: the picture described, the text in the record), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`, with its subtitles `<id>.srt` and `<id>.vtt`, and the same three as `<id>.r<revision>.*` once corrected), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect), `synth_render` (`.wav`: a studio render), `sound_check` (`.png`: the picture of a checked sound, the figures in the record) or `video_subtitle` (`.mp4`: a video with subtitles) |
+| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound`, `synth_render`, `sound_check` and `video_subtitle`), time, size and the numbers the client shows |
 | `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 | `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |

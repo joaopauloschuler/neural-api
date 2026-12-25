@@ -25,17 +25,18 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat and Classify actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak and Transcribe; see `docs/CLIENT.md` "Subtitle cues" |
-| `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
+| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
+| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
-| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
@@ -61,7 +62,7 @@ all of them are stripped now. Two cases:
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
 Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
-have no status line. The Synth Music and Synth Sound tiles always show “Ready”.
+have no status line. The Synth Music, Synth Sound and Check a Sound tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -71,7 +72,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-erase`, `#screen-describe`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-subtitle-video`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -112,7 +113,7 @@ The item id goes in the attribute named in the table.
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery`, `#colorize-gallery`, `#blur-gallery`, `#detect-gallery`, `#erase-gallery`, `#describe-gallery` | `data-image-id` |
 | `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list`, `#colorize-several-list`, `#blur-several-list`, `#detect-several-list`, `#describe-several-list`, `#transcribe-several-list` | none (`data-state`: `chosen`, `refused`) |
-| `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
+| `tpl-transcript-row` | `#transcribe-list`, `#subtitle-video-list`, `#sound-check-list` | `data-transcript-id` on Transcribe |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -132,7 +133,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -273,8 +274,8 @@ name, the tools that take it and `#home-file-cancel` "Cancel":
 | File | Tools |
 | --- | --- |
 | Image | "Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures" and, while a model on the server edits images, "Edit in Image" |
-| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Transcribe" |
-| Sound or WebM | "Transcribe" |
+| MP4, M4V or MOV | "Enlarge video", "Cut Out video", "Hide faces in video", "Transcribe" |
+| Sound or WebM | "Transcribe", "Check a Sound" |
 
 A tool whose model is missing adds "· Needs a download". The first tool takes
 the focus after a choice; "Choose a file" takes it after Cancel. A tool opens its
@@ -284,7 +285,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -296,7 +297,7 @@ pitch. No download needed.") are the first two tiles; their status line is alway
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
 and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
 Speak, Transcribe, Music; Image, Cut Out, Colorize, Blur Background;
-Find Objects, Erase, Describe Pictures, Train Image Classifiers; Models, Datasets, System Dependencies). From 1200 px the Home container
+Find Objects, Erase, Describe Pictures, Check a Sound; Train Image Classifiers, Models, Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -327,7 +328,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures and Transcribe, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe and Check a Sound, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -382,7 +383,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge and Cut Out with their Video modes, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Check a Sound, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -500,7 +501,7 @@ instead:
 | `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
 | `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
-| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
+| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task (in a Video mode: more than one that takes videos) |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
 | `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress goes on from where it stopped when the server allows it." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
@@ -1295,6 +1296,7 @@ says "Text" with a microphone icon.
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
 | `#transcribe-correct` | "Correct text": opens the dialog below. `hidden` for a text without subtitles |
 | `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
+| `#transcribe-add-to-video` | "Add to a video…": opens [Add subtitles to a video](#add-subtitles-to-a-video-screen-subtitle-video) with this text. `hidden` for a text without subtitles |
 | `#transcribe-keep-note` | "The corrections were saved, but this transcript is not protected: too few of the 100 places for kept transcripts are free. Turn off Keep on others, then press Keep here." (the number is the server's `kept_by_user_max`), also announced, until Keep is on, the original text is back or another text is opened |
 | `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[No text: 20:00 to 29:41]" in the text and a gap in the subtitles |
 | `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. No text for 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " No text for 20:00 to 29:41." when sections are missing |
@@ -1329,6 +1331,48 @@ corrected text, asks "Restore the original text?" (Restore / Cancel). Cancel, Es
 screen ask "Discard your corrections?" (Discard / Keep editing) when a line was changed; closing or
 reloading the page makes the browser ask. A failure shows above the buttons and keeps the typed text. When the text was
 corrected somewhere else meanwhile, Save stays disabled and the sentence says to copy what to keep and open the dialog again.
+
+## Add subtitles to a video (`#screen-subtitle-video`)
+
+Puts a text of Transcribe into the video it was made from, without a model. It is opened from Transcribe,
+Activity and Results, has no navigation link or Home tile, and "Text" stays the current link. Progress, error,
+Rename, Keep and the list are those of the other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#subtitle-video-text` | The text's name, its first words and "Open this text" |
+| `#subtitle-video-no-text` | Instead of it: "Open a text in Transcribe, then press "Add to a video…"." and "Open Transcribe"; a deleted text adds "The text is no longer on the server." |
+| `#subtitle-video-scope` | Only for a recording sent in sections: "Whole recording" (default) or "This section (0:15 to 0:20)". `#subtitle-video-missing-note`: "No text for 20:00 to 29:41." for missing sections; one without speech is left out |
+| `#subtitle-video-note` | "Choose the video this text was made from (MP4 or MOV, up to 512 MB). Picture and sound stay as they are." |
+| `#subtitle-video-drop` | The file choice of the Video modes: "640 × 360 · 0:45 · with sound" |
+| `#subtitle-video-submit`, `-submit-reason` | "Add subtitles"; reasons: "Choose a text first.", "Choose a video first.", "WebM and MKV videos cannot be used here. Save the video as MP4 first.", or the server's sentence |
+| `#subtitle-video-error` | "The subtitles were not added." and the server's sentence |
+| `#subtitle-video-result-detail` | "640 × 360 · 0:45 · 12 lines · sound kept"; `#subtitle-video-left-out-note`: "3 lines after the end of the video were left out." |
+| `#subtitle-video-result-note` | "Turn the subtitles on in your video player. Most browsers do not show them." |
+| `#subtitle-video-download`, `-delete` | "Save video" ("clip-subtitled.mp4"; takes the focus after a result), "Delete" |
+| `#subtitle-video-list` | "Recent videos with subtitles": name, "12 lines of subtitles", length |
+
+## Check a Sound (`#screen-sound-check`)
+
+Measures one sound file without a model: choose or drop a file, press Check, read
+the figures. The server part is `POST /api/sound-check`
+([`docs/API.md`](docs/API.md#sound-check)). Navigation link "Check" (a gauge)
+after "Text"; Home tile `#home-tile-sound-check` ("See how loud a sound file is and whether
+it is clipped. No download needed."). The screen starts `ready`; progress, error, Rename, Keep and the
+list are those of the other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sound-check-note` | "Measures how loud a sound is and shows its picture. No model is needed, and the sound is not changed." |
+| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position) and "Choose another sound file" |
+| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; the check reads at most 10:00. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; the check reads one or two. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
+| `#sound-check-progress-text` | "Reading the sound", "Measuring the sound" |
+| `#sound-check-error` | "The sound was not checked." and the server's sentence, for a silent file "This sound is silent, so there is nothing to measure. Choose another file." |
+| `#sound-check-result-detail` | "3:12 · stereo" or "3:12 · mono, measured as played on both speakers" |
+| `#sound-check-result-figures` | One line each: "Loudness: −18.3 LUFS. Many streaming services play at about −14 LUFS." or "Too short or too quiet to measure the loudness."; "Highest peak: −1.2 dBTP.", above 0 with "The peaks go over full scale, so some players may distort."; "No clipping found." (for a file other than WAV or FLAC with "Clipping from before the file was compressed may not show.") or "Clipped in 12 places: the tops of the sound were cut off. Record or export it again at a lower level."; "62% of the sound lies where speech is (300 Hz to 3 kHz)."; "If you play it quietly under a voice, it may cover the voice at 0:10 to 0:24." (at most five times, then "and 3 more") or "… it leaves room for the voice." |
+| `#sound-check-result-image` | The picture at full size, scrolled sideways in its frame when it is wider; its text names the figures. `#sound-check-result-picture-note` explains it |
+| `#sound-check-download`, `#sound-check-delete` | "Save picture" ("song-check.png"; takes the focus after a result), "Delete" |
+| `#sound-check-list` | "Recent checks": name, "−18.3 LUFS · peak −1.2 dBTP · no clipping found", length |
 
 ## Cut Out (`#screen-cutout`)
 
@@ -1440,11 +1484,10 @@ No result of another screen has a Blur button.
 
 ## Find Objects (`#screen-detect`)
 
-Cut Out's Picture mode with the prefix `detect`, without backgrounds and without
-a Video mode: choose a picture, press "Find objects", get it with a box and a name
+Cut Out's Picture mode with the prefix `detect`, without backgrounds: choose a picture, press "Find objects", get it with a box and a name
 on each thing found. The server part is `POST /api/detect`
 ([`docs/API.md`](docs/API.md#find-objects)); the models are downloads: RT-DETR R18 (81 MB,
-recommended, for 80 kinds of things), OWL-ViT (615 MB, for what the user names) and RetinaFace (2 MB, for faces). The Home tile says "Mark and count the things in a photo.", the
+recommended, for 80 kinds of things), OWL-ViT (615 MB, for what the user names) and RetinaFace (2 MB, for faces). The Home tile says "Mark and count the things in a photo, or hide the faces in a video.", the
 navigation link "Objects". It differs in:
 
 | Element | Shows / sends |
@@ -1473,6 +1516,28 @@ The announcement after a result is "Objects found: cat × 2, sofa × 1." or "No
 objects found." ('Nothing found for "zebra".'); after "Hide selected" it is "2 objects were hidden. Check the
 picture before you share it.". No result has a Find Objects button, its own included: its boxes
 are drawn into the picture.
+
+### Video mode (`#detect/video`, `#screen-detect-video`)
+
+Covers every face RetinaFace finds in a video. The switch is `#detect-mode-picture` /
+`#detect-mode-video` in `#detect-screen`; the script and the ids are those of Cut Out's
+Video mode with the prefix `detect-video`, without background and see-through video, except:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#detect-video-checkpoint-place` | The checkpoint panel, always about RetinaFace; the model chosen for pictures stays |
+| (above the drop area) | "Covers every face it finds in an MP4 or MOV video. The sound stays, so voices can still be recognised." |
+| `#detect-video-style` | "Cover faces with": "Solid" (default) or "Coarse pixels", with "Solid is safer: coarse pixels can sometimes be recognised."; the browser keeps the choice |
+| `#detect-video-time-note` | "A video takes long: each of its 30 frames is searched for faces, so it takes about 30 times as long as Find Objects takes for one picture of 480 × 360." |
+| `#detect-video-submit`, `#detect-video-stop-note` | "Hide faces" / "Stop" with "Stop ends the work; nothing of this video is kept." |
+| `#detect-video-progress-text`, `-bar` | "Finding faces, frame 12 of 30", then "Covering faces, frame 12 of 30": the count restarts, the bar goes on |
+| `#detect-video-error` | "The faces were not hidden." and the server's sentence |
+| `#detect-video-result-note` | A warning box between the player and Save: "Faces were found in 28 of 30 frames. Check the whole video before you share it. Small, turned or covered faces can be missed."; it starts "No faces were found, so nothing was covered." when that is so |
+| `#detect-video-download`, `#detect-video-delete` | "Save video" ("clip-faces-hidden.mp4"), "Delete" ("Delete this video with hidden faces?") |
+| `#detect-video-recent` | "Recent videos with hidden faces"; the note below ends "Check a whole video before you share it.", as each card has Save too |
+
+Announcements: "Finding faces, frame 1 of 30" and "Covering faces, frame 1 of 30" when each
+starts, then the frame text at most once a minute; "The video is ready." with the warning.
 
 ## Erase (`#screen-erase`)
 

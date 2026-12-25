@@ -246,6 +246,12 @@ function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
   const OutFileName: string; const SoundStart: string = ''): TStringArray;
+// VideoFileName (an MP4/MOV) with the plain text of SrtFileName as a subtitle track:
+// the picture as it is (IsHevc: tagged as Apple's players want it) and the sound
+// AudioStreamIndex (-1: none) as it is or as AAC, on the times they had.
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
+  VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
+  const OutFileName: string): TStringArray;
 // The bytes of one raw frame of Encoding per pixel: 3 (RGB) or 4 (RGBA).
 function VideoEncodingDepth(Encoding: TWebUIVideoEncoding): integer;
 
@@ -392,6 +398,18 @@ begin
   else Result := 3;
 end;
 
+// The sound AudioStreamIndex of input InputPos into an MP4; nil for -1.
+function Mp4SoundArguments(InputPos, AudioStreamIndex: integer;
+  IsSoundCopied: boolean): TStringArray;
+begin
+  if AudioStreamIndex < 0 then Exit(nil);
+  Result := TStringArray.Create('-map', IntToStr(InputPos) + ':' +
+    IntToStr(AudioStreamIndex), '-c:a');
+  if IsSoundCopied then Result := Concat(Result, ['copy'])
+  else Result := Concat(Result, [csWebUIAacEncoderName, '-b:a',
+    csWebUIVideoAacBitrate]);
+end;
+
 function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
@@ -402,7 +420,6 @@ const
     'yuva420p');
 var
   SoundInput, SoundOutput, VideoOutput: TStringArray;
-  SoundMap: string;
 begin
   SoundInput := nil;
   SoundOutput := nil;
@@ -415,15 +432,11 @@ begin
     if SoundStart <> '' then
       SoundInput := JoinArrays([TStringArray.Create('-ss', SoundStart),
         SoundInput]);
-    SoundMap := '1:' + IntToStr(AudioStreamIndex);
     if Encoding = wveVp9AlphaWebm then
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
-        csWebUIOpusEncoderName, '-b:a', csWebUIVideoOpusBitrate)
-    else if IsSoundCopied then
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a', 'copy')
-    else
-      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
-        csWebUIAacEncoderName, '-b:a', csWebUIVideoAacBitrate);
+      SoundOutput := TStringArray.Create('-map', '1:' +
+        IntToStr(AudioStreamIndex), '-c:a', csWebUIOpusEncoderName, '-b:a',
+        csWebUIVideoOpusBitrate)
+    else SoundOutput := Mp4SoundArguments(1, AudioStreamIndex, IsSoundCopied);
   end;
   if Encoding = wveVp9AlphaWebm then
     // Constant quality (-b:v 0); no alternate reference frames, which
@@ -448,6 +461,25 @@ begin
       csEncodedFormats[Encoding] + ',setsar=' + SampleAspect,
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc',
       'bt709', '-color_range', 'tv'), VideoOutput]);
+end;
+
+function FfmpegSubtitleVideoArguments(const VideoFileName, SrtFileName: string;
+  VideoStreamIndex, AudioStreamIndex: integer; IsHevc, IsSoundCopied: boolean;
+  const OutFileName: string): TStringArray;
+var
+  Tag: TStringArray;
+begin
+  Tag := nil;
+  if IsHevc then Tag := TStringArray.Create('-tag:v', 'hvc1');
+  Result := JoinArrays([FfmpegInputArguments('mov', VideoFileName),
+    // Decoded as plain text: ffmpeg's subtitle readers drop or change <, { and }.
+    TStringArray.Create('-c:s', 'text', '-keep_ass_markup', '1'),
+    FfmpegInputArguments('srt', SrtFileName), TStringArray.Create('-map',
+      '0:' + IntToStr(VideoStreamIndex), '-c:v', 'copy'), Tag,
+    Mp4SoundArguments(0, AudioStreamIndex, IsSoundCopied),
+    TStringArray.Create('-map', '1:0', '-c:s', 'mov_text', '-disposition:s:0',
+      'default', '-map_metadata', '-1', '-map_chapters', '-1', '-movflags',
+      '+faststart'), FfmpegOutputArguments('mp4', OutFileName)]);
 end;
 
 // The last line of Text that is not empty, at most 300 characters.
@@ -985,15 +1017,15 @@ function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
     Exit('ffmpeg:            cannot be used; Save as MP3 and the videos of' +
-      ' Image Enlarge and Cut Out are off. ' + FUnavailableText);
+      ' Image Enlarge, Cut Out, Find Objects and Transcribe are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName
   else Result := Result + '; Save as MP3 is off. ' + FMp3UnavailableText;
   if FVideoUnavailableText = '' then Result := Result + ', H.264 encoder ' +
     csWebUIH264EncoderName + ', ffprobe ' + FProbePath
-  else Result := Result + '; the videos of Image Enlarge and Cut Out are off. '
-    + FVideoUnavailableText;
+  else Result := Result + '; the videos of Image Enlarge, Cut Out and Find' +
+    ' Objects are off. ' + FVideoUnavailableText;
   if FTransparentVideoUnavailableText = '' then Result := Result +
     ', VP9 encoder ' + csWebUIVp9EncoderName + ', Opus encoder ' +
     csWebUIOpusEncoderName

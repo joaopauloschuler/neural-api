@@ -43,7 +43,7 @@ validation, not a login: anyone who can reach the port can use the UI.
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads`, `POST /api/uploads/audio` and `POST /api/datasets/pictures/...`); the body is not read | 413, `error.code` `request_too_large` |
+| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`); the body is not read | 413, `error.code` `request_too_large` |
 | A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
 | Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
@@ -247,8 +247,8 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 Files without `RIFF`/`WAVE` are named by their signature when it is a known
 sound format (MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF:
 `audio_format_not_accepted`) and are `not_audio` otherwise. The checked bytes
-are stored unchanged (`<id>.wav`). Transcribe reads it once and deletes it
-when the job ends; a chat conversation holds it for its later turns (see Chat
+are stored unchanged (`<id>.wav`). Transcribe and the sound check read it
+once and delete it when the job ends; a chat conversation holds it for its later turns (see Chat
 attachments above). No copy of the sound is kept with the result.
 
 The header fields are read as unsigned 32-bit values and range-checked
@@ -257,9 +257,9 @@ second is refused (`audio_empty`), so the resampled sound is never empty.
 
 What the check cannot rule out: samples that are noise, silence or another
 recording than the user meant; they give a wrong or empty text, not a fault.
-Size bound: the 32 MiB body limit caps every file, so 600 s is reachable only
-at low rates in mono (16 kHz mono: about 18.3 MiB); at 48 kHz stereo 32 MiB
-holds about 175 s.
+Size bound: the 110 MiB body limit caps every file; 600 s at 48 kHz stereo just
+fits. The server holds one sound in memory while it arrives, and at most 10
+waiting ones on disk (1.1 GiB).
 
 ## Datasets
 
@@ -685,7 +685,7 @@ another origin (scheme, host or port), the client of `HubCreateClient`
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
 It runs twice at start (`-version`, `-encoders`), once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM and for hiding faces, which runs the frame reader twice (below), and once per video that gets subtitles;
 `ffprobe` from the same folder runs once at start (`-version`) and on each
 video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
@@ -825,6 +825,25 @@ MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<o
 WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
 
+**Subtitles into a video** (`FfmpegSubtitleVideoArguments`; one run, 10 minutes at most, no
+frame is decoded). The second file is an SRT the server writes from the stored lines as
+`<id>.srt.tmp`, deleted after the run; their text is never in an argument:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
+-c:s text -keep_ass_markup 1
+-protocol_whitelist file -f srt -i file:<outputs>/video_subtitle/<id>.srt.tmp
+-map 0:<video stream index> -c:v copy [-tag:v hvc1]   (the tag: HEVC only)
+-map 0:<sound stream index> -c:a copy | -c:a aac -b:a 192k   (only with sound)
+-map 1:0 -c:s mov_text -disposition:s:0 default -map_metadata -1 -map_chapters -1
+-movflags +faststart -f mp4 -y file:<outputs>/video_subtitle/<id>.mp4.tmp
+```
+
+Its uploads (`POST /api/uploads/subtitle-video`) pass the same box check and ffprobe run, but not
+the frame limits, so they are a kind of their own (`wukSubtitleVideo`) that no frame job takes.
+
+The `style` of hiding faces is one of two fixed words and is never in an argument.
 The background colour of Video Cut Out is a name from a fixed list
 (`csWebUICutoutBackgrounds`; another value is refused) and is never in an
 argument: the server composites the frames itself.

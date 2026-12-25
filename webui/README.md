@@ -76,8 +76,13 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Subtitles can be saved as SRT or VTT, or shown as lines with
   their times; pressing a line plays the sound from there. **Correct text** changes
   the lines of the text and its subtitles together, and can restore the original. The texts or subtitles
-  of a long recording can be saved as one file. A chosen
+  of a long recording can be saved as one file. **Add to a video…** puts them into the MP4 or MOV video they were
+  made from, as subtitles that a video player can turn on (needs ffmpeg with ffprobe and libx264). A chosen
   sound can be played and a recording saved.
+- **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
+  it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
+  spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
+  change the sound.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
   BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut
@@ -110,7 +115,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   covers the objects you tick, in black or coarse pixels, in a new picture without
   boxes; check it before you share it. **Erase…** opens Erase with the ticked objects
   already marked. Up to 20 pictures chosen at once are searched
-  one after another.
+  one after another. Its Video mode covers every face RetinaFace finds in an MP4 or MOV video and keeps the sound;
+  check the whole video before you share it.
 - **Erase**: removes a person or a thing from a photo with Big LaMa. You paint over
   what should go, and the model fills that part from what is around it; the rest of
   the photo stays as it is. Small things give the best result, a large gap can look
@@ -204,9 +210,9 @@ Ctrl+C ends it at once.
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home. Or choose, drop or paste a file there, then pick a
    tool for it: its screen opens with the file and waits for you to start. Enlarge
-   video and Cut Out video send the video to the server when they open.
-3. If the task needs a model, press Download once. Synth Music, Synth Sound
-   and Image Enlarge need no model download.
+   video, Cut Out video and Hide faces in video send the video to the server when they open.
+3. If the task needs a model, press Download once. Synth Music, Synth Sound,
+   Check a Sound and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
    **Results** lists those of all tools by day, with a search, a tool choice
@@ -548,7 +554,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
-| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge, Cut Out, Find Objects and Transcribe (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
 | `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
@@ -612,7 +618,7 @@ another address on a network you do not trust. The details are in
   styles need a sampler the Image screen does not offer.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
-- A video sent to Image Enlarge or Cut Out may have frames of that size, at most 10
+- A video sent to Image Enlarge, Cut Out or Find Objects may have frames of that size, at most 10
   minutes, 36,000 frames and 512 MB, at a fixed rate of 1 to 120 frames a
   second. Each frame takes as long as one picture of its size.
 - The memory figures on the page are estimates. The program never refuses a

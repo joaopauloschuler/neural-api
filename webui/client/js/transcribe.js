@@ -27,8 +27,6 @@
   var cancelRecordingButton = byId('transcribe-record-cancel');
   var recordNote = byId('transcribe-record-note');
   var saveRecordingButton = byId('transcribe-record-save');
-  var playButton = byId('transcribe-play');
-  var seekSlider = byId('transcribe-seek');
   var partFieldset = byId('transcribe-part');
   var partWhole = byId('transcribe-part-whole');
   var partRange = byId('transcribe-part-range');
@@ -85,9 +83,11 @@
       return taskScreen.refreshRecent();
     },
     isPlayable: isSoundPlayable,
-    play: playFrom,
+    play: function (seconds, onRefused) {
+      player.play(seconds, onRefused);
+    },
     pause: function () {
-      pausePlayer(playerSeconds());
+      player.pause();
     },
     onKeepLimit: function (output) {
       unprotectedId = output.id;
@@ -119,132 +119,25 @@
 
   // ------------------------------------------------------------ the player
 
-  var PLAYER_TICK_MS = 100;
-  var ARROW_KEY_SECONDS = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
-  var audioContext = null;        // made at the first Play
-  var playedBuffer = null;        // the chosen sound as an AudioBuffer, made at its first Play
-  var playedSource = null;        // the node that sounds; null while paused
-  var playedFromSeconds = 0;      // the position, as of playedSource's start
-  var playedSinceTime = 0;        // audioContext.currentTime at that start
-  var playerTimer = null;
-
   // The samples the player can play, null while there are none.
   function playableSamples() {
     var item = choice && choice.chosen();
     return item && !item.isReading && item.samples && item.samples.length > 0 ? item.samples : null;
   }
 
-  function playerSeconds() {
-    return playedFromSeconds + (playedSource ? audioContext.currentTime - playedSinceTime : 0);
-  }
-
-  function renderPlayer() {
-    var samples = playableSamples();
-    textEdit.showPlaying(playedSource !== null);
-    byId('transcribe-player').hidden = !samples;
-    if (!samples) {
-      return;
-    }
-    var label = playedSource ? 'Pause' : 'Play';
-    if (playButton.title !== label) {
-      playButton.title = label;
-      playButton.setAttribute('aria-label', label);
-      playButton.querySelector('use').setAttribute('href', playedSource ? '#icon-pause' : '#icon-play');
-    }
-    var seconds = samples.length / soundFile.SAMPLE_RATE;
-    var position = Math.min(playerSeconds(), seconds);
-    var positionText = webui.formatClock(position * 1000);
-    var secondsText = lengthText(seconds);
-    seekSlider.max = seconds;
-    seekSlider.value = position;
-    seekSlider.setAttribute('aria-valuetext', positionText + ' of ' + secondsText);
-    webui.setTextIfChanged(byId('transcribe-play-time'), positionText + ' / ' + secondsText);
-  }
-
-  // Silences the player; it stays at seconds.
-  function stopSource(seconds) {
-    window.clearInterval(playerTimer);
-    playedFromSeconds = seconds;
-    if (playedSource) {
-      playedSource.onended = null;
-      playedSource.stop();
-      playedSource = null;
-    }
-  }
-
-  function pausePlayer(seconds) {
-    if (playedSource) {
-      audioContext.suspend(); // releases the sound device
-    }
-    stopSource(seconds);
-    renderPlayer();
-  }
-
-  function rewindPlayer() {
-    pausePlayer(0);
-  }
-
-  // onRefused (optional) is called when the browser refuses to play; the player is paused at seconds then.
-  function playFrom(seconds, onRefused) {
-    var samples = playableSamples();
-    stopSource(seconds);
-    audioContext = audioContext || new window.AudioContext();
-    var resumed = audioContext.resume();
-    if (!playedBuffer) {
-      playedBuffer = audioContext.createBuffer(1, samples.length, soundFile.SAMPLE_RATE);
-      playedBuffer.copyToChannel(samples, 0);
-    }
-    playedSource = audioContext.createBufferSource();
-    playedSource.buffer = playedBuffer;
-    playedSource.connect(audioContext.destination);
-    playedSource.onended = rewindPlayer;
-    playedSinceTime = audioContext.currentTime;
-    playedSource.start(0, seconds);
-    playerTimer = window.setInterval(renderPlayer, PLAYER_TICK_MS);
-    renderPlayer();
-    var startedSource = playedSource;
-    resumed.then(function () {
-      // Chromium ignores a suspend() that comes before the context runs, so a quick Pause repeats it.
-      if (!playedSource) {
-        audioContext.suspend();
-      }
-    }, function (error) {
-      window.console.error('Transcribe: the sound could not be played', error);
-      if (playedSource === startedSource) {
-        pausePlayer(seconds);
-        if (onRefused) {
-          onRefused();
-        }
-      }
-    });
-  }
-
-  playButton.addEventListener('click', function () {
-    if (playedSource) {
-      pausePlayer(playerSeconds());
-    } else {
-      playFrom(playedFromSeconds);
-    }
-  });
-
-  function seekTo(seconds) {
-    if (playedSource) {
-      playFrom(seconds);
-    } else {
-      pausePlayer(seconds);
-    }
-  }
-
-  seekSlider.addEventListener('input', function () {
-    seekTo(Number(seekSlider.value));
-  });
-  // The slider's own arrow step, 0.1 s, suits the pointer but is too small for the keys.
-  seekSlider.addEventListener('keydown', function (event) {
-    var step = ARROW_KEY_SECONDS[event.key];
-    if (step && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      seekTo(Math.max(0, Math.min(Number(seekSlider.max), playerSeconds() + step)));
-    }
+  var player = webui.createSoundPlayer({
+    prefix: 'transcribe',
+    seconds: function () {
+      var samples = playableSamples();
+      return samples ? samples.length / soundFile.SAMPLE_RATE : 0;
+    },
+    makeBuffer: function (audioContext) {
+      var samples = playableSamples();
+      var buffer = audioContext.createBuffer(1, samples.length, soundFile.SAMPLE_RATE);
+      buffer.copyToChannel(samples, 0);
+      return buffer;
+    },
+    onRender: textEdit.showPlaying
   });
 
   // ------------------------------------------------------------ the sound
@@ -416,7 +309,7 @@
   partFieldset.addEventListener('change', onPartChange);
   [partStart, partEnd].forEach(function (box) {
     byId(box.id + '-player').addEventListener('click', function () {
-      var seconds = Math.min(playerSeconds(), choice.chosen().seconds);
+      var seconds = Math.min(player.position(), choice.chosen().seconds);
       box.value = webui.videoTimeText(Math.round(seconds * 10) / 10);
       onPartChange();
     });
@@ -483,8 +376,7 @@
     forget: function (item) {
       item.samples = null;
       itemsByOutput = {};
-      playedBuffer = null;
-      rewindPlayer();
+      player.forget();
     },
     unreadableText: function () {
       return soundFile.unreadableText;
@@ -517,7 +409,7 @@
           recorder.clearNote();
         }
       }
-      renderPlayer();
+      player.render();
       renderPart();
       renderTimes();
       saveRecordingButton.hidden = !isRecordingChosen();
@@ -766,7 +658,7 @@
   });
 
   function startRecording() {
-    rewindPlayer();
+    player.rewind();
     keptNote = '';
     recorder.start();
   }
@@ -824,7 +716,7 @@
   cancelRecordingButton.addEventListener('click', cancelRecording);
   document.addEventListener('webui:route', function (event) {
     if (event.detail.screenName !== 'transcribe') {
-      rewindPlayer();
+      player.rewind();
       recorder.stop();
     }
   });
@@ -1154,6 +1046,7 @@
     correctButton.hidden = !hasSubtitles;
     byId('transcribe-result-part-note').hidden = !hasSubtitles || partStartSeconds(output) === null;
     byId('transcribe-subtitles').hidden = !hasSubtitles;
+    byId('transcribe-add-to-video').hidden = !hasSubtitles;
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
     if (hasSubtitles) {
       subtitleCues.setSaveLinks('transcribe', output, webui.taskScreen.baseName(fileName(output)));
@@ -1195,7 +1088,7 @@
 
   function playCue(cue) {
     webui.setAlertText(timesError, '');
-    playFrom(cue.startSeconds, function () {
+    player.play(cue.startSeconds, function () {
       webui.setAlertText(timesError, 'The sound could not be played. Press the line again.');
     });
   }
@@ -1232,6 +1125,10 @@
   timesButton.addEventListener('click', function () {
     isTimesWanted = !isTimesWanted;
     renderResult(shownOutput);
+  });
+
+  byId('transcribe-add-to-video').addEventListener('click', function () {
+    webui.subtitleVideoScreen.openText(shownOutput);
   });
 
   // ------------------------------------------------------------ the whole recording

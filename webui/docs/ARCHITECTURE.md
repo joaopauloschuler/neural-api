@@ -395,6 +395,23 @@ CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
 the tests read.
 
+**Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` (a
+`TWebUIOutputFeature`) serves `POST /api/sound-check`; `AcceptRequest` takes the
+upload with `CheckUploadSourceRequest`. `TWebUISoundCheckJob` (a `TWebUIOutputJob`,
+no model) reads the WAV with `SynthReadWav`, whose `Int16Scale` undoes `level_db`,
+measures it with `SynthCheckRecording` and writes `SynthCheckPicture`.
+`SynthCheckRecording` counts flat tops and finds the true peak at the sound's own
+rate, resamples each channel in place to 48 kHz, then measures loudness
+(`SynthRecordingLoudness`) and bands. It gives figures only: the verdict of
+`SynthCheckAudio` is about music under narration.
+
+**Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
+serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts, puts their lines on the
+video's time (`LinesForVideo`) and takes a `wukSubtitleVideo` upload, which a second
+`TWebUIVideoProber` with `AIsCopyOnly` probed. It counts against the bound on video jobs with
+`ReserveVideoStart` of `uwebuivideo`. `TWebUISubtitleVideoJob` (a `TWebUIOutputJob`, no model) runs
+ffmpeg once.
+
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
 `app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working
@@ -613,7 +630,7 @@ stderr is read apart by `Service` (which also applies the time limit,
 runs kills it. `CreateWithFlags` runs another program of the installation
 (ffprobe) with its own fixed flags.
 
-**The videos of Image Enlarge and Cut Out and the frame loop (`server/uwebuivideo.pas`)**:
+**The videos of Image Enlarge, Cut Out and Find Objects and the frame loop (`server/uwebuivideo.pas`)**:
 `TWebUIVideoProber` (a `TWebUIVideoProbe` of `uwebuiuploads`, so the upload
 store calls it without knowing ffmpeg) runs ffprobe on a stored upload (a
 piped run: stdout only; `StopCheck` makes it stoppable from a job) and fills
@@ -644,16 +661,16 @@ The caller's loop decides how many frames it writes per frame read, so V4
 (RIFE) keeps the previous frame and writes frame, middle frames, ...; V5
 (RVM) keeps its recurrent state in its own job across `ReadFrame` calls and
 resets it per job (one job is one video). Frames never touch the disk.
-The two video jobs share the base `TWebUIVideoSourceJob` (a
+The video jobs share the base `TWebUIVideoSourceJob` (a
 `TWebUIImageSourceJob` with extension `mp4` and the `poster` companion): its
 `Generate` re-probes the upload, calls `PrepareVideo` (the job's model for
-this video and the output size), creates the loop, calls `AddOutputs`, then
-reads each frame, hands it to `ConvertFrame` (which writes the frame or
+this video and the output size), creates the loop, calls `AddOutputs` and
+`BeforeFrames` (nothing by default), then reads each frame, hands it to `ConvertFrame` (which writes the frame or
 frames of its outputs) with `ReportStep` per frame ("Frame N of M"), calls
 `EndFrames` in a `finally`, saves the first written frame as the poster,
 finishes the loop and writes the common `info` fields, then `AddVideoInfo`.
 The features share `TWebUIVideoSourceFeature` (the order of the request
-checks; `video_jobs_busy` counts both kinds together, and a start that
+checks; `video_jobs_busy` counts all kinds together, and a start that
 passed the count holds a reservation, under one lock, until its job is
 submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
 take the last place). They take only entries that pass `IsWebUIVideoEntry`
@@ -674,7 +691,14 @@ frame to frame of one video and starts empty for the next; `ConvertFrame`
 calls `TWebUIRVMMatter.CutOut`, writes the RGBA cut-out to the WebM output
 when there is one and `ComposeOverBackground` of `uwebuicutout` to the MP4;
 `EndFrames` calls `ReleaseOutputs`. The colour is an index into the constant
-list `csWebUICutoutBackgrounds`. The
+list `csWebUICutoutBackgrounds`. `TWebUIVideoHideFacesJob` takes RetinaFace through
+`CreateDetectorSession` and reads the video twice, because a frame also needs the
+faces of later frames: `BeforeFrames` runs a loop without an output, which stores
+only the boxes (with `IsForHiding` the detector drops no overlapping face;
+`JoinedFaces` joins the boxes of one face), and `ConvertFrame` covers the areas `FacesToCover` gives.
+`CreateFrameLoop` gives both loops the same part and options, so a frame number means
+the same frame in both. `FacesToCover` leaves a nearby face out only when it lies
+wholly in an area already covered. The
 upload store got `wukVideo`, `AddVideo(Data, Prober)` (box check, write,
 probe; a refusal from the writer is passed on by `Keep`),
 `CheckUploadSourceRequest` (the audio-only check, now for any kind) and
@@ -785,8 +809,9 @@ and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
 resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
 where it can (`WhisperPartStarts`), leaves out the parts of `IsDigitalSilence`,
-then encodes each other part (`EncodePart`), on the first of them detects the language when asked (`FindRecordingLanguage` for a later
-section of a recording, else `DetectLanguage`), and
+then encodes each other part (`EncodePart`), detects the language when asked (`FindRecordingLanguage` for a later
+section of a recording, else `DetectLanguage`, on each part until one gives text:
+`MustForgetWhisperLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
 too), with `ReportStep` after each part. `MeasurePart` reads the logits that

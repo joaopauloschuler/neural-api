@@ -1982,10 +1982,14 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       size changes. The high res fix frees it after the encode
       (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
       (`webui/server/uwebuiimage.pas`) does not. Read in the code.
-- [ ] Image, same seed: `TStringList` sorts on the HTTP threads draw from the
-      global `RandSeed`, so a request during the steps can change the step noise
-      of a model whose own scheduler adds it (Euler a, SDE, LCM). Read in the
-      code. `OnAncestralNoise` with a private generator would avoid it.
+- [ ] Music, same seed: `TMusicGenSession.GenerateCodes` seeds the global `RandSeed`
+      and `TNNetSamplerWeightedTopK` draws each token from the global `Random`.
+      `TStringList.Sort` on the HTTP threads draws from it too, so a request during
+      the steps can give another clip. Read in the code. Fix: a private generator in
+      the sampler.
+- [ ] Image, same seed: the same happens to the step noise of a model whose own
+      scheduler adds it (Euler a, SDE, LCM), under "Model's own". Read in the code.
+      Fix: `OnAncestralNoise` with a private generator.
 - [ ] Erase runs on the CPU only, but a change of the graphics card settings
       loads its net again (`webui/server/uwebuierase.pas`).
 - [ ] Describe Pictures on the CPU takes about 14 s for a short text on 4 cores: 4 s
@@ -2016,6 +2020,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Datasets, "Delete partial files": when another client finishes the same
       download while the question is open, the confirmed `DELETE` removes the
       finished dataset (`uwebuidatasetcatalogue.pas` deletes both folders).
+- [ ] Check a Sound: the loudness in the text and in the picture can differ by
+      0.1, because the text rounds twice (`webui/client/js/sound-check.js`
+      rounds the two decimals that the server sends).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
@@ -2036,7 +2043,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
       under that other result (`setKept`, `webui/client/js/taskscreen.js`).
-- [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
+- [ ] Video screens (`webui/client/js/video-choice.js`): when Start sends the
       video again, "Cancel sending" stays hidden.
 - [ ] A part of a video that starts after its sound has ended is reported as
       `sound: aac` (`TWebUIVideoSourceJob.Generate`, `uwebuivideo.pas`), though
@@ -2175,14 +2182,18 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       of another owner) can fail halfway. The card then says "Not saved" and offers
       no undo, though the loop had read the old bytes (`TNCAgentLoop.WriteFile`,
       `neuralcoder/ncagent.pas`). Read in the code.
-- [ ] Transcribe with "Detect": faint noise before the speech picks the language of
-      the whole text, even when that part is then left out (`Generate`,
-      `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:
-      detect again on the next part after a part is left out.
 - [ ] Train: about a quarter of the training pictures always turn grey
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it
       (`uwebuiclassifiers.pas`, `webui/client/js/classifiers-train.js`).
+- [ ] Find Objects, Video: try the 30% score limit, the 15% margin and the 0.5 s hold on
+      real footage with fast or turned faces (`webui/server/uwebuidetect.pas`).
+- [ ] Find Objects, Video: for a part of a video, only faces found inside the part
+      count, so its first and last frames are covered from one side only.
+- [ ] Results: "Save selected" saves videos with hidden faces without the advice to
+      check them first.
+- [ ] Add subtitles to a video: when another text is opened while the video is being
+      sent again, the old video stays chosen. Read in the code.
 - [ ] Find Objects with RetinaFace lists only the 100 surest faces, so
       "Hide selected" leaves the others of a large crowd visible
       (`csWebUIDetectMaxObjects`, `uwebuidetect.pas`).
