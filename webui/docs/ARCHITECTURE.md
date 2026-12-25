@@ -39,7 +39,7 @@ reach it.
 4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
 
 ## The model list while the server runs
 
@@ -1043,10 +1043,15 @@ owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
 each other category held out by `ShuffledPositions` of the seed, folders
 renumbered, then `CheckStoredPictures` checks every folder
 against the kept categories). The store records the resolution across both
-splits. `Reserve` and `Unreserve` protect ready datasets from deletion while
+splits. `Reserve` and `Unreserve` protect ready datasets from deletion and changes while
 a training, transform or check job needs them. `ListPictures` verifies both splits
 in category order, including for registered server folders, which it checks
-with `ListExternalPictures`. `TWebUIDatasetsFeature` serves the routes; its picture
+with `ListExternalPictures`. `ChangePicture` moves one picture of a ready
+dataset to another category or removes it: `IsChanging` keeps `Reserve`,
+`Delete` and other changes out while `ApplyPictureChange` works outside the
+lock, and `SettlePendingChange` finishes or drops a change that a stopped
+server left (the steps are in [`API.md`](API.md#image-classification-datasets)).
+`TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
 of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
 `max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of

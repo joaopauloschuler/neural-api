@@ -3340,6 +3340,7 @@ WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 | `dataset.json` | The record (below), written as `.tmp` and renamed |
 | `training/<nnn>/<pppppp>.png` | The training pictures of the category at position `<nnn>` (`000` first) |
 | `held-out/<nnn>/<pppppp>.png` | The pictures training never sees, for the held-out accuracy |
+| `removed.png` | Only during a removal: the removed picture, until the record no longer counts it |
 
 Every folder and file name is made by the server: `<id>` is a time id
 (`NewWebUITimeId`), `<nnn>` the category's position in three digits and
@@ -3362,10 +3363,32 @@ Record:
  "resolution": {"kind": "uniform", "width": 64, "height": 48,
                 "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
                 "landscape": 150, "portrait": 0, "square": 0},
- "categories": [{"name": "healthy", "training": 90, "held_out": 10},
-                {"name": "sick", "training": 45, "held_out": 5}],
- "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
+ "categories": [{"name": "healthy", "training": 90, "held_out": 10, "last_number": 100},
+                {"name": "sick", "training": 45, "held_out": 5, "last_number": 50}],
+ "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}],
+ "revision": 0}
 ```
+
+`revision` counts the pictures moved or removed since the finish; an older
+record without it has 0. `last_number` is the largest picture number the
+category ever used, so the server never gives a number to a second picture.
+Without it, the server takes the largest number in both part folders.
+
+**A change of one picture** runs in four steps, so that a stopped server
+loses no picture:
+
+1. The server writes the old record plus `pending_change`: `{"from": 0,
+   "to": 1, "part": "training", "file": "000012.png", "new_file":
+   "000051.png"}`. `to` and `new_file` are null for a removal.
+2. It renames the file to its new place, or to `removed.png`.
+3. It writes the new record without `pending_change`.
+4. It deletes `removed.png`.
+
+At start-up the server settles a `pending_change`: when only the old file
+exists it drops the change, when only the new file exists it completes the
+change. With both files or neither it changes no file, keeps the record and
+refuses further changes with 409 `dataset_changed`. When step 3 fails, the
+request succeeds, and the next change or the next start writes the record first.
 
 `state` is `receiving` (pictures may be added), `ready` (finished; a
 training, transform or check job may read it) or `broken` (a finish failed after it began to move
@@ -3434,7 +3457,7 @@ A dataset in the list:
  "resolution": {"kind": "uniform", "width": 64, "height": 48,
                 "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
                 "landscape": 150, "portrait": 0, "square": 0},
- "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
+ "in_use": false, "revision": 0, "finished_ms": 1797300399000, "split_seed": 1234567,
  "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
@@ -3566,7 +3589,8 @@ the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
 
 `GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
 `dataset_not_found` when there is none. A path with a segment after `<id>` is
-404, except `POST .../finish`, `POST .../transform` and `GET .../pictures/...`. `DELETE` deletes the record first, then
+404, except `POST .../finish`, `POST .../transform`, `POST .../pictures/move`,
+`POST .../pictures/remove` and `GET .../pictures/...`. `DELETE` deletes the record first, then
 the folder (a folder left without a record is deleted at the next start), and
 answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
 false` when there is no such dataset. A receiving dataset may be deleted
@@ -3576,6 +3600,54 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | --- | --- | --- |
 | 409 `dataset_in_use` | A transform preview or a queued or running training, transform or check job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
+| 409 `dataset_busy` | A picture is being moved or removed | "A picture of this dataset is being moved or removed. Wait a moment, then try again." |
+
+### `GET /api/datasets/<id>/pictures/<class>/<part>[?from=N&count=N]`
+
+The sorted file names of one class and part of a ready dataset. `from`
+(default 0) is the first position, `count` (1 to 100, default 100) the most
+names in the answer:
+
+```json
+{"now_ms": 1797300400000, "revision": 0, "total": 90, "files": ["000001.png", "000003.png"]}
+```
+
+`total` counts all files of the class and part. The refusals are those of the
+picture address below, and 400 `range_invalid` for another `from` or `count`.
+
+### `POST /api/datasets/<id>/pictures/move`, `POST /api/datasets/<id>/pictures/remove`
+
+Moves one picture to another class in the same part, or removes it for good.
+The request is `{"class": 0, "part": "training", "file": "000012.png", "to":
+1}`; a removal takes no `to`. `class` and `to` are indexes in `categories`.
+The server gives a moved picture a new number. The answer:
+
+```json
+{"now_ms": 1797300400000, "dataset": {"id": "...", "revision": 1},
+ "picture": {"class": 1, "part": "training", "file": "000051.png"}}
+```
+
+`dataset` is the whole dataset with `categories`; `picture` is null after a
+removal. To undo a move, move the returned `file` back. A refused request
+changes no file:
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `unknown_field`, `part_invalid`, `file_invalid` | Another field or part, or a `file` that is not a six-digit PNG name |
+| 404 `dataset_not_found` | There is no such dataset |
+| 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
+| 409 `dataset_pictures_external` | The dataset is a registered server folder; the server does not change original pictures |
+| 409 `dataset_in_use` | A job or a transform preview has reserved the dataset |
+| 409 `dataset_busy` | Another picture is being moved or removed |
+| 400 `category_unknown` | `class` or `to` is not a class index, or both are the same |
+| 409 `dataset_changed` | The class has no such picture any more, its folders do not match the record, or an earlier change is unsettled |
+| 409 `last_picture` | The class would have no picture left in that part |
+| 409 `dataset_full` | The target class has used number 999999 |
+| 500 `dataset_not_saved` | The record or the file could not be written |
+
+While a change runs, no job can reserve the dataset. A removal from a dataset
+of mixed sizes reads the sizes of all other pictures first; 400
+`dataset_picture_invalid` names one that cannot be read.
 
 ### `GET /api/datasets/<id>/pictures/<class>/<part>/<position>`
 
@@ -3584,17 +3656,19 @@ size. `<class>` is the index in `categories`, `<part>` is `training` or
 `held-out`, and `<position>` is the place in the sorted files of that class
 and part. Both numbers are decimal and start at 0; the counts in `categories`
 give the range. File numbers can have gaps, so a position is not a file number.
-The optional query field `file` names the file expected there, such as the
-`file` of a [check's](#post-apiclassifier-check) wrong picture.
+With the optional query field `file`, such as the `file` of a
+[check's](#post-apiclassifier-check) wrong picture, the server sends that file
+of the class and part and ignores the position.
 Another address shape is 404. The request does not reserve the dataset.
 
 | Status, `error.code` | When |
 | --- | --- |
 | 404 `dataset_not_found` | There is no such dataset |
-| 404 `picture_not_found` | The class or position is beyond the counts, or the file cannot be opened |
+| 404 `picture_not_found` | The class, or without `file` the position, is beyond the counts, or the file cannot be opened |
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder |
-| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link, or the file at the position is not `file` |
+| 409 `dataset_changed` | A folder or the picture is a link, or the class has no `file`. Without `file` also: the class folder has another number of files or a file with another name |
+| 409 `dataset_busy` | The same while a picture is being moved or removed |
 
 ### `POST /api/datasets/<id>/transform`
 
@@ -4683,6 +4757,7 @@ and `step_count`. The job writes no file. Its `result`:
 | Field | Meaning |
 | --- | --- |
 | `dataset_id`, `dataset_name`, `checkpoint` (`{id, name}`) | From the submit on |
+| `dataset_revision` | From the submit on: the dataset's `revision`. When the dataset now has another one, the counts are of other pictures |
 | `picture_count`, `correct_count` | Held-out pictures checked, and those whose most probable class is their own. Of equal probabilities the first class counts |
 | `class_counts`, `class_correct` | The same two counts per class, in dataset order |
 | `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |

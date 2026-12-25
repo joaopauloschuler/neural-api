@@ -27,6 +27,7 @@ Coded by Claude (AI).
 // uploads.
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 {$WARN SYMBOL_PLATFORM OFF}
 
 interface
@@ -1607,6 +1608,31 @@ begin
   TempFileSeen := FileExists(FileName) and
     (ExtractFileExt(FileName) = '.tmp');
   Info.Add('duration_seconds', 1.5);
+end;
+
+type
+  TDatasetWriteEvent = procedure(WriteNumber: integer; IsWritten: boolean) is nested;
+
+  // Calls OnWrite before and after each record write; the writes of FailedWrites fail.
+  TProbeDatasetStore = class(TWebUIDatasetStore)
+  public
+    WriteCount: integer;
+    FailedWrites: set of byte;
+    OnWrite: TDatasetWriteEvent;
+  protected
+    procedure WriteRecord(const Dataset: TWebUIDataset;
+      PendingChange: PWebUIPictureChange = nil); override;
+  end;
+
+procedure TProbeDatasetStore.WriteRecord(const Dataset: TWebUIDataset;
+  PendingChange: PWebUIPictureChange);
+begin
+  Inc(WriteCount);
+  if Assigned(OnWrite) then OnWrite(WriteCount, false);
+  if WriteCount in FailedWrites then
+    raise EWebUIDatasetSaveError.Create('A write failed for the test.');
+  inherited WriteRecord(Dataset, PendingChange);
+  if Assigned(OnWrite) then OnWrite(WriteCount, true);
 end;
 
 type
@@ -22439,7 +22465,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckAnswers(['2/training/0', '9999/training/0', '0/training/2',
         '1/held-out/1', '0/training/999999'], '404 picture_not_found',
         'a class or position beyond the counts');
-      CheckAnswers(['', '0', '0/training', '0/training/', '0/training/0/',
+      CheckAnswers(['', '0', '0/training/', '0/training/0/',
         '0/training/0/0', '-1/training/0', '0/training/-1', '0/training/+1',
         '0/training/$1', '0/training/1.png', '0/training/0000000', 'a/training/0',
         '99999999999/training/0', '0/Training/0', '0/other/0', '0//0',
@@ -22457,8 +22483,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       RenameFile(ClassDir + 'x.png', ClassDir + '000009.png');
       CheckAnswers(['0/training/1?file=000003.png'], '409 dataset_changed',
         'another file at the position');
-      CheckAnswers(['0/training/1', '0/training/1?file=000009.png'], '200',
-        'the file at the position');
+      CheckAnswers(['0/training/1', '0/training/1?file=000009.png',
+        '0/training/7?file=000009.png'], '200', 'the file at the position, or' +
+        ' the named file at any position');
+      CheckAnswers(['0/training/0?file=dataset.json',
+        '0/training/0?file=..%2f001%2f000001.png', '0/training/0?file=000000.png'],
+        '409 dataset_changed', 'a name the server does not make');
       RenameFile(ClassDir + '000009.png', ClassDir + '000003.png');
       {$IFDEF UNIX}
       CheckLinked(FirstFile, 'picture');
@@ -22485,12 +22515,483 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ExternalId := Details.Objects['dataset'].Get('id', '');
       Details.Free;
       Requested := ExternalId;
-      CheckAnswers(['0/training/0', '7/training/0'], '409 dataset_pictures_external',
+      CheckAnswers(['0/training/0', '7/training/0', '0/training'], '409 dataset_pictures_external',
         'an external folder');
       Store.Delete(ExternalId);
       Requested := PictureId;
       Store.Delete(PictureId);
       CheckAnswers(['0/training/0'], '404 dataset_not_found', 'a deleted dataset');
+    end;
+
+    // The MD5 of every PNG below Folder, sorted: a lost or doubled picture shows.
+    function PictureDigests(const Folder: string): string;
+    var
+      Digests: TStringList;
+
+      procedure AddBelow(const Path: string);
+      var
+        Info: TSearchRec;
+      begin
+        if FindFirst(Path + '*', faAnyFile, Info) = 0 then
+        try
+          repeat
+            if (Info.Name = '.') or (Info.Name = '..') then continue;
+            if (Info.Attr and faDirectory) <> 0 then
+              AddBelow(Path + Info.Name + PathDelim)
+            else if ExtractFileExt(Info.Name) = '.png' then
+              Digests.Add(MD5Print(MD5String(FileBytes(Path + Info.Name))));
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+      end;
+
+    begin
+      Digests := TStringList.Create;
+      try
+        AddBelow(IncludeTrailingPathDelimiter(Folder));
+        Digests.Sort;
+        Result := Digests.CommaText;
+      finally
+        Digests.Free;
+      end;
+    end;
+
+    // '' when Probe lists DatasetId's pictures, else the refusal.
+    function ListingProblem(Probe: TWebUIDatasetStore; const DatasetId: string): string;
+    var
+      Listed: TWebUIDataset;
+    begin
+      Result := '';
+      try
+        if not Probe.Find(DatasetId, Listed) then Exit('no dataset');
+        Probe.ListPictures(Listed, nil, nil);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + ' ' + E.Message;
+      end;
+    end;
+
+    // Class a: training 1, 2, held-out 3, 4; class b: training 1, held-out 2.
+    // Every picture has its own bytes; IsMixed also gives 000002.png of class a
+    // the largest size.
+    function MakeChangeable(Probe: TWebUIDatasetStore; IsMixed: boolean): string;
+
+      procedure AddOne(CategoryIndex: integer; Part: TWebUIDatasetPart;
+        Width, Value: integer);
+      begin
+        Picture.ReSize(Width, 6, 3);
+        Picture.Fill(Value);
+        Probe.AddPicture(Result, CategoryIndex, Part, Picture);
+      end;
+
+    begin
+      Result := Probe.CreateDataset('Changes', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+      AddOne(0, wdpTraining, 8, 10);
+      if IsMixed then AddOne(0, wdpTraining, 20, 20)
+      else AddOne(0, wdpTraining, 8, 20);
+      AddOne(0, wdpHeldOut, 8, 30);
+      AddOne(0, wdpHeldOut, 8, 40);
+      AddOne(1, wdpTraining, 8, 50);
+      AddOne(1, wdpHeldOut, 8, 60);
+      Probe.Finish(Result, 1);
+    end;
+
+    // The picture list and change routes, their refusals and the numbering.
+    procedure CheckPictureChanges();
+    var
+      ChangedId, ExternalId, ReceivingId, Route, Folder, Before, Removed,
+        ExternalDir, Request, NewName: string;
+      Details: TJSONObject;
+      Changed: TWebUIDataset;
+
+      // The record and every picture of the dataset.
+      function StoredState(): string;
+      begin
+        Result := FileBytes(Folder + csWebUIDatasetRecordFile) + '|' +
+          PictureDigests(Folder) + '|' + NamesIn(Folder) + '|' + NamesIn(Folder +
+          'training/000') + '|' + NamesIn(Folder + 'training/001') + '|' +
+          NamesIn(Folder + 'held-out/000') + '|' + NamesIn(Folder + 'held-out/001');
+      end;
+
+      procedure CheckRefused(const Action, Body, Expected: string);
+      var
+        Answered: string;
+      begin
+        Answered := Server.Refusal(Route + Action, Body);
+        Check((Answered = Expected) and (StoredState() = Before),
+          'datasets: a refused change leaves every file: ' + Action + ' ' +
+          Body + ' answers ' + Answered);
+      end;
+
+      function Change(const Action, Body: string): string;
+      begin
+        Result := Server.Call('POST', Route + Action, Body);
+        Details := ParseJSONObject(Result);
+        if (Server.Code = 200) and (Details <> nil) then
+          Result := Format('%s revision %d', [Details.Find('picture').AsJSON,
+            Details.Objects['dataset'].Get('revision', -1)]);
+        FreeAndNil(Details);
+        if ListingProblem(Store, ChangedId) <> '' then
+          Result := Result + ' ' + ListingProblem(Store, ChangedId);
+      end;
+
+      function Listed(const Rest: string): string;
+      begin
+        Result := Server.Call('GET', Route + Rest, '');
+        Details := ParseJSONObject(Result);
+        if (Server.Code = 200) and (Details <> nil) then
+          Result := Format('%d %d %s', [Details.Get('revision', -1),
+            Details.Get('total', -1), Details.Find('files').AsJSON]);
+        FreeAndNil(Details);
+      end;
+
+    begin
+      ChangedId := MakeChangeable(Store, false);
+      Route := csWebUIDatasetsPath + '/' + ChangedId + '/pictures/';
+      Folder := DatasetsDir + PathDelim + ChangedId + PathDelim;
+      Check((Listed('0/training') = '0 2 ["000001.png", "000002.png"]') and
+        (Listed('0/held-out?from=1&count=1') = '0 2 ["000004.png"]') and
+        (Listed('0/training?from=9') = '0 2 []'), 'datasets: the list route' +
+        ' answers the names of a page: ' + Listed('0/training'));
+      Check((Server.Refusal(Route + '0/training?count=0', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '0/training?count=101', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '0/training?from=-1', '', 'GET') = '400 range_invalid')
+        and (Server.Refusal(Route + '2/training', '', 'GET') = '404 picture_not_found'),
+        'datasets: the list route refuses another range or class');
+      Before := StoredState();
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":0}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":2}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":-1}', '400 category_unknown');
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png"}',
+        '400 category_unknown');
+      CheckRefused('remove', '{"class":"0","part":"training","file":"000001.png"}',
+        '400 category_unknown');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":1}', '400 unknown_field');
+      CheckRefused('remove', '{"class":0,"part":"x","file":"000001.png"}',
+        '400 part_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":' +
+        '"../001/000001.png"}', '400 file_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.PNG"}',
+        '400 file_invalid');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000003.png"}',
+        '409 dataset_changed');
+      CheckRefused('move', '{"class":1,"part":"training","file":"000001.png",' +
+        '"to":0}', '409 last_picture');
+      CheckRefused('remove', '{"class":1,"part":"held-out","file":"000002.png"}',
+        '409 last_picture');
+      Store.Reserve(ChangedId);
+      CheckRefused('remove', '{"class":9,"part":"training","file":"000001.png"}',
+        '409 dataset_in_use');
+      Store.Unreserve(ChangedId);
+      SaveBytes(Folder + 'training/001/000009.png', 'added');
+      Before := StoredState();
+      CheckRefused('move', '{"class":0,"part":"held-out","file":"000003.png",' +
+        '"to":1}', '409 dataset_changed');
+      DeleteFile(Folder + 'training/001/000009.png');
+      ReceivingId := Store.CreateDataset('Receiving', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+      Route := csWebUIDatasetsPath + '/' + ReceivingId + '/pictures/';
+      Before := StoredState();
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '409 dataset_not_ready');
+      Store.Delete(ReceivingId);
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '404 dataset_not_found');
+
+      Route := csWebUIDatasetsPath + '/' + ChangedId + '/pictures/';
+      Before := PictureDigests(Folder);
+      // Class b holds numbers 1 and 2, then 3 of the first move is never used again.
+      Check((Change('move', '{"class":0,"part":"training","file":"000002.png",' +
+        '"to":1}') = '{ "class" : 1, "part" : "training", "file" : "000003.png" } revision 1')
+        and (Change('move', '{"class":1,"part":"training","file":"000003.png",' +
+        '"to":0}') = '{ "class" : 0, "part" : "training", "file" : "000005.png" } revision 2')
+        and (Listed('0/training') = '2 2 ["000001.png", "000005.png"]') and
+        (PictureDigests(Folder) = Before), 'datasets: a picture moves to another' +
+        ' class and back under new numbers: ' + Listed('0/training'));
+      Store.LoadAll(Unreadable);
+      Check((Change('move', '{"class":0,"part":"held-out","file":"000004.png",' +
+        '"to":1}') = '{ "class" : 1, "part" : "held-out", "file" : "000004.png" } revision 3'),
+        'datasets: a restart remembers the used numbers');
+      Removed := MD5Print(MD5String(FileBytes(Folder + 'training/000/000005.png')));
+      Check((Change('remove', '{"class":0,"part":"training","file":"000005.png"}') =
+        'null revision 4') and Store.Find(ChangedId, Changed) and
+        (uwebuidatasets.PictureCount(Changed) = 5) and (Changed.Resolution.Landscape = 5) and
+        (PictureDigests(Folder) = StringReplace(StringReplace(Before, Removed, '',
+        []), ',,', ',', [])) and not FileExists(Folder + csWebUIRemovedPictureFile),
+        'datasets: a removal deletes exactly that picture');
+      Changed := Store.ChangePicture(ChangedId, 1, wdpHeldOut, '000002.png', 0, NewName);
+      Check((NewName = '000006.png') and (Changed.Revision = 5) and
+        (ListingProblem(Store, ChangedId) = ''),
+        'datasets: the number of a removed picture is not used again: ' + NewName);
+      Store.Delete(ChangedId);
+
+      ExternalDir := TempRoot + PathDelim + 'change-external';
+      SaveBytes(ExternalDir + '/a/000001.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/a/000002.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/b/000001.png', SamplePng(8, 8, false));
+      SaveBytes(ExternalDir + '/b/000002.png', SamplePng(8, 8, false));
+      Details := TJSONObject.Create(['name', 'Change external', 'kind', 'image',
+        'path', ExternalDir]);
+      Request := Details.AsJSON;
+      Details.Free;
+      Details := ParseJSONObject(Server.Call('POST', '/api/dataset-imports', Request));
+      ExternalId := Details.Objects['dataset'].Get('id', '');
+      FreeAndNil(Details);
+      Route := csWebUIDatasetsPath + '/' + ExternalId + '/pictures/';
+      Folder := DatasetsDir + PathDelim + ExternalId + PathDelim;
+      Before := StoredState();
+      Removed := PictureDigests(ExternalDir);
+      CheckRefused('move', '{"class":0,"part":"training","file":"000001.png",' +
+        '"to":1}', '409 dataset_pictures_external');
+      CheckRefused('remove', '{"class":0,"part":"training","file":"000001.png"}',
+        '409 dataset_pictures_external');
+      Check((PictureDigests(ExternalDir) = Removed) and
+        (NamesIn(ExternalDir + '/a') = '000001.png,000002.png'),
+        'datasets: a refused change leaves the external folder');
+      Store.Delete(ExternalId);
+    end;
+
+    // A copy of the dataset folder at every step of a change, each opened by a
+    // new store; then failed writes, a failed rename and unclear files.
+    procedure CheckInterruptedChanges();
+    var
+      ProbeDir, SnapshotDir, ProbeId, Complete, NewName, Folder, RecordBefore,
+        Problem, RemovedBytes: string;
+      Probe: TProbeDatasetStore;
+      Snapshots: integer;
+      IsBlocked: boolean;
+
+      function RefusalOf(ToCategory: integer; const FileName: string): string;
+      begin
+        Result := '';
+        try
+          Probe.ChangePicture(ProbeId, 0, wdpTraining, FileName, ToCategory, NewName);
+        except
+          on E: EWebUIDatasetRefused do Result := E.Code;
+          on E: EWebUIDatasetSaveError do Result := 'not saved';
+        end;
+      end;
+
+      procedure TakeSnapshot(WriteNumber: integer; IsWritten: boolean);
+      begin
+        Inc(Snapshots);
+        CopyFixtureTree(ProbeDir + PathDelim + ProbeId, SnapshotDir +
+          PathDelim + IntToStr(Snapshots) + PathDelim + ProbeId);
+      end;
+
+      procedure CheckBlocked(WriteNumber: integer; IsWritten: boolean);
+      begin
+        IsBlocked := IsBlocked and not Probe.Reserve(ProbeId) and
+          (RefusalOf(1, '000001.png') = 'dataset_busy');
+        try
+          Probe.Delete(ProbeId);
+          IsBlocked := false;
+        except
+          on E: EWebUIDatasetRefused do
+            IsBlocked := IsBlocked and (E.Code = 'dataset_busy');
+        end;
+      end;
+
+      // The class folder is gone while the picture moves there.
+      procedure HideTarget(WriteNumber: integer; IsWritten: boolean);
+      begin
+        if (WriteNumber = 1) and IsWritten then
+          RenameFile(Folder + 'training/001', Folder + 'hidden')
+        else if (WriteNumber = 2) and not IsWritten then
+          RenameFile(Folder + 'hidden', Folder + 'training/001');
+      end;
+
+      procedure StartProbe(IsMixed: boolean);
+      begin
+        RemoveFolderTree(ProbeDir);
+        Probe.OnWrite := nil;
+        Probe.FailedWrites := [];
+        Probe.LoadAll(Unreadable);
+        ProbeId := MakeChangeable(Probe, IsMixed);
+        Folder := ProbeDir + PathDelim + ProbeId + PathDelim;
+        Complete := PictureDigests(Folder);
+        RecordBefore := FileBytes(Folder + csWebUIDatasetRecordFile);
+        Probe.WriteCount := 0;
+      end;
+
+      function RecordText(): string;
+      begin
+        Result := FileBytes(Folder + csWebUIDatasetRecordFile);
+      end;
+
+      procedure CheckEveryStep(ToCategory: integer; IsMixed: boolean; const Text: string);
+      var
+        Opened: TWebUIDatasetStore;
+        Kept: TWebUIDataset;
+        SnapshotPos, OpenPos, ExpectedRevision: integer;
+        OpenedDir, After, Expected: string;
+      begin
+        StartProbe(IsMixed);
+        RemoveFolderTree(SnapshotDir);
+        Snapshots := 0;
+        Probe.OnWrite := @TakeSnapshot;
+        Problem := RefusalOf(ToCategory, '000002.png');
+        TakeSnapshot(0, false);
+        After := PictureDigests(Folder);
+        Check((Problem = '') and (Snapshots = 5) and ((After = Complete) =
+          (ToCategory >= 0)), 'datasets: ' + Text + ' ran in all steps ' + Problem);
+        for SnapshotPos := 1 to Snapshots do
+        begin
+          OpenedDir := SnapshotDir + PathDelim + IntToStr(SnapshotPos);
+          // The file is renamed from the third copy on.
+          ExpectedRevision := Ord(SnapshotPos >= 3);
+          Expected := Complete;
+          if ExpectedRevision = 1 then Expected := After;
+          Problem := '';
+          // The second opening reads what the first one wrote.
+          for OpenPos := 1 to 2 do
+          begin
+            Opened := TWebUIDatasetStore.Create(OpenedDir);
+            try
+              if (Opened.LoadAll(Unreadable) <> 0) or (Unreadable <> 0) or
+                not Opened.Find(ProbeId, Kept) then Problem := Problem + ' not read';
+              Problem := Problem + ListingProblem(Opened, ProbeId);
+              if Kept.Revision <> ExpectedRevision then
+                Problem := Problem + ' revision ' + IntToStr(Kept.Revision);
+              if IsMixed and (ToCategory < 0) and ((Kept.Resolution.MaxWidth = 8) <>
+                (ExpectedRevision = 1)) then Problem := Problem + ' resolution';
+              if Kept.HasUnclearChange or Kept.IsRecordStale then
+                Problem := Problem + ' unsettled';
+            finally
+              Opened.Free;
+            end;
+            if PictureDigests(OpenedDir) <> Expected then
+              Problem := Problem + ' pictures';
+            if FileExists(OpenedDir + PathDelim + ProbeId + PathDelim +
+              csWebUIRemovedPictureFile) or (Pos('pending_change', FileBytes(
+              OpenedDir + PathDelim + ProbeId + PathDelim +
+              csWebUIDatasetRecordFile)) > 0) then Problem := Problem + ' leftover';
+          end;
+          Check(Problem = '', Format('datasets: %s stopped at step %d: a restart' +
+            ' settles it %s', [Text, SnapshotPos, Problem]));
+        end;
+      end;
+
+      // The record's pending change stays, with every file, over two restarts.
+      procedure CheckUnclear(const Text: string);
+      var
+        Digests, RecordKept: string;
+      begin
+        Digests := PictureDigests(Folder);
+        RecordKept := RecordText();
+        Probe.LoadAll(Unreadable);
+        Problem := RefusalOf(1, '000001.png');
+        Probe.LoadAll(Unreadable);
+        Check((Unreadable = 0) and (Problem = 'dataset_changed') and
+          (PictureDigests(Folder) = Digests) and (RecordText() = RecordKept),
+          'datasets: ' + Text + ' keeps the record and every file ' + Problem);
+      end;
+
+    begin
+      ProbeDir := TempRoot + PathDelim + 'probe';
+      SnapshotDir := TempRoot + PathDelim + 'snapshots';
+      Probe := TProbeDatasetStore.Create(ProbeDir);
+      try
+        CheckEveryStep(1, false, 'a move');
+        CheckEveryStep(1, true, 'a move of a mixed dataset');
+        CheckEveryStep(-1, false, 'a removal');
+        CheckEveryStep(-1, true, 'a removal from a mixed dataset');
+
+        StartProbe(false);
+        IsBlocked := true;
+        Probe.OnWrite := @CheckBlocked;
+        Check((RefusalOf(1, '000002.png') = '') and IsBlocked and
+          Probe.Reserve(ProbeId), 'datasets: a job, a delete and a second' +
+          ' change wait for a running change');
+
+        StartProbe(false);
+        Probe.FailedWrites := [1];
+        Check((RefusalOf(-1, '000002.png') = 'not saved') and (RecordText() =
+          RecordBefore) and (PictureDigests(Folder) = Complete) and
+          (ListingProblem(Probe, ProbeId) = ''),
+          'datasets: a pending change that is not saved changes nothing');
+
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Problem := RefusalOf(1, '000002.png');
+        Check((Problem = 'not saved') and (Pos('pending_change', RecordText()) = 0)
+          and (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = '') and (RefusalOf(1, '000002.png') = ''),
+          'datasets: a failed rename restores the record, and the next change works');
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Probe.FailedWrites := [2];
+        Problem := RefusalOf(1, '000002.png');
+        Probe.LoadAll(Unreadable);
+        Check((Problem = 'not saved') and (Pos('pending_change', RecordText()) = 0)
+          and (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = ''), 'datasets: a restart drops the change of a failed rename');
+
+        // The last write of a removal fails, then the next change meets its record.
+        StartProbe(false);
+        RemovedBytes := FileBytes(Folder + 'training/000/000002.png');
+        Probe.FailedWrites := [2, 3];
+        Problem := RefusalOf(-1, '000002.png');
+        Check((Problem = '') and (Pos('pending_change', RecordText()) > 0) and
+          (FileBytes(Folder + csWebUIRemovedPictureFile) = RemovedBytes) and
+          (ListingProblem(Probe, ProbeId) = ''),
+          'datasets: a removal whose last write fails is done');
+        RecordBefore := RecordText();
+        try
+          Probe.ChangePicture(ProbeId, 0, wdpHeldOut, '000004.png', -1, NewName);
+          Problem := 'accepted';
+        except
+          on E: EWebUIDatasetSaveError do Problem := 'not saved';
+        end;
+        Check((Problem = 'not saved') and (RecordText() = RecordBefore) and
+          (FileBytes(Folder + csWebUIRemovedPictureFile) = RemovedBytes) and
+          (PictureDigests(Folder) = Complete), 'datasets: a further change leaves' +
+          ' the pending change and removed.png while the record cannot be saved');
+        RemoveFolderTree(SnapshotDir);
+        CopyFixtureTree(ProbeDir, SnapshotDir);
+        Probe.ChangePicture(ProbeId, 0, wdpHeldOut, '000004.png', 1, NewName);
+        Check((Pos('pending_change', RecordText()) = 0) and
+          (ListingProblem(Probe, ProbeId) = '') and (NewName = '000003.png') and
+          not FileExists(Folder + csWebUIRemovedPictureFile),
+          'datasets: a further change settles the earlier one first');
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        Probe.LoadAll(Unreadable);
+        Check((Pos('pending_change', RecordText()) = 0) and
+          (ListingProblem(Probe, ProbeId) = '') and Probe.Find(ProbeId, Twin) and
+          (Twin.Revision = 1) and (uwebuidatasets.PictureCount(Twin) = 5),
+          'datasets: a restart completes a removal whose last write failed');
+
+        // Both files, neither file, and names the store did not make.
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        SaveBytes(Folder + 'training/000/000002.png', RemovedBytes);
+        CheckUnclear('a pending removal with both files');
+        DeleteFile(Folder + 'training/000/000002.png');
+        DeleteFile(Folder + csWebUIRemovedPictureFile);
+        CheckUnclear('a pending removal with neither file');
+        RemoveFolderTree(ProbeDir);
+        CopyFixtureTree(SnapshotDir, ProbeDir);
+        SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(RecordText(),
+          '"000002.png"', '"../../001/000001.png"', []));
+        CheckUnclear('a pending change with a path in it');
+
+        // A record without the used numbers, as older versions wrote it.
+        StartProbe(false);
+        SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(StringReplace(
+          RecordBefore, 'last_number', 'x', [rfReplaceAll]), 'revision', 'y', []));
+        Probe.LoadAll(Unreadable);
+        Check((RefusalOf(1, '000001.png') = '') and (NewName = '000003.png') and
+          (ListingProblem(Probe, ProbeId) = ''), 'datasets: an older record takes' +
+          ' the next number from the files of both parts');
+      finally
+        Probe.Free;
+      end;
     end;
 
     procedure CheckTransforms();
@@ -23191,6 +23692,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckResolutions();
       CheckPictureBytes();
       CheckPictureRoute();
+      CheckPictureChanges();
+      CheckInterruptedChanges();
       CheckTransforms();
     finally
       Reply.Free;
@@ -25863,6 +26366,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Server.JobObject.Get('title', '')) = 1) and (Pos(' Colour late stop',
           Server.JobObject.Get('title', '')) > 0) and (JobResult().Get('dataset_id', '') = Id)
           and (JobResult().Get('dataset_name', '') = 'Colours') and
+          (JobResult().Get('dataset_revision', -1) = 0) and
           (JobResult().Objects['checkpoint'].Get('id', '') = LateId) and
           (Server.Reply.Objects['job'].Objects['result'].Get('dataset_id', '') =
           Id), 'classifier check: the counts, the confusion table and the' +
@@ -25888,7 +26392,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
               CopyPos]), ColourPng(NamePos mod 2));
         end;
-        Many := Store.Finish(ManyId, 3);
+        Store.Finish(ManyId, 3);
+        Many := Store.ChangePicture(ManyId, 0, wdpTraining, '000001.png', 1, Problem);
         JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
           ManyId + '", "epochs": 1, "batch_size": 16, "layers": []}');
         ManyModelId := '';
@@ -25896,6 +26401,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           ManyModelId := JobResult().Objects['classifier'].Get('id', '');
         Problem := RunProblem(ManyModelId, ManyId);
         Check((Problem = '') and (Length(Many.Categories) = csManyClasses) and
+          (JobResult().Get('dataset_revision', -1) = 1) and
           (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
           ' give the counts and at most 20 mix-ups, no confusion table: ' +
           Problem + ' ' + Server.JobObject.AsJSON);

@@ -273,8 +273,8 @@ server write and read there:
 
 - **Write**: below `<data>/datasets/` only, and only names the server makes:
   `<id>/` (a time id it chose), `dataset.json`, `training/` and `held-out/`,
-  `<nnn>/` (a category's position, three digits) and `<pppppp>.png` (a
-  picture number). The dataset name and the class names are checked
+  `<nnn>/` (a category's position, three digits), `<pppppp>.png` (a
+  picture number) and `removed.png` (a picture on its way out). The dataset name and the class names are checked
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
@@ -288,6 +288,15 @@ server write and read there:
   dataset. This limit also applies to transformed copies. For a registered
   folder, the server writes only the registration record and reads the
   original pictures in place.
+- **Moving and removing pictures.** `POST .../pictures/move` and
+  `.../pictures/remove` name a class index, a part and a file name. The server
+  accepts only a six-digit PNG name in that class folder, refuses links on the
+  way there, and chooses the new name itself. It never replaces a picture:
+  the target must be missing. It notes the change in `dataset.json` before it
+  renames the file, and deletes a removed picture only after the new record is
+  saved. At start-up it checks a noted change by the same name rules; when the
+  files do not show how the change ended, it leaves them alone. It refuses
+  registered folders, so the original pictures never change.
 - **Cleanup**: a ready dataset stays until the user deletes it. A dataset
   still being sent is deleted after 1 hour without a request addressed to it,
   and at every start; so is a broken one (a finish that failed after it began
@@ -305,9 +314,11 @@ server write and read there:
   and refuses an empty, relative or root path.
 - **Showing pictures.** `GET /api/datasets/<id>/pictures/...` sends only PNGs
   the server wrote. The request gives a class index, a part and a position,
-  never a file name. `StoredPictureFile` checks them against the record, then
-  refuses a link at `datasets`, `<id>`, the part or the class folder, a file
-  count or name that does not match, and a picture that is not a regular file.
+  or a file name. `StoredPictureFile` takes only a six-digit PNG name, so no
+  path gets through, and checks a position against the record. It refuses a
+  link at `datasets`, `<id>`, the part or the class folder, for a position a
+  file count or name that does not match, and a picture that is not a regular
+  file.
   The route refuses registered folders.
 - **Reading pictures.** The server looks up a dataset by id. `ListPictures` checks both splits before training, a
   transform or a classifier check, including dimensions, file sizes and counts. Registered folders

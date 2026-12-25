@@ -185,6 +185,7 @@ begin
   FDatasets := ADatasets;
   SetResultValue('dataset_id', TJSONString.Create(FDataset.Id));
   SetResultValue('dataset_name', TJSONString.Create(FDataset.Name));
+  SetResultValue('dataset_revision', TJSONIntegerNumber.Create(FDataset.Revision));
   SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id, 'name',
     FEntry.Name]));
 end;
