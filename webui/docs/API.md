@@ -3405,6 +3405,7 @@ WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 | `training/<nnn>/<pppppp>.png` | The training pictures of the category at position `<nnn>` (`000` first) |
 | `held-out/<nnn>/<pppppp>.png` | The pictures training never sees, for the held-out accuracy |
 | `removed.png` | Only during a removal: the removed picture, until the record no longer counts it |
+| `added.png` | Only while a ready dataset gets a picture: the new picture, until it has its place |
 
 Every folder and file name is made by the server: `<id>` is a time id
 (`NewWebUITimeId`), `<nnn>` the category's position in three digits and
@@ -3433,7 +3434,7 @@ Record:
  "revision": 0}
 ```
 
-`revision` counts the pictures moved or removed since the finish; an older
+`revision` counts the pictures added, moved or removed since the finish; an older
 record without it has 0. `last_number` is the largest picture number the
 category ever used, so the server never gives a number to a second picture.
 Without it, the server takes the largest number in both part folders.
@@ -3443,14 +3444,16 @@ loses no picture:
 
 1. The server writes the old record plus `pending_change`: `{"from": 0,
    "to": 1, "part": "training", "file": "000012.png", "new_file":
-   "000051.png"}`. `to` and `new_file` are null for a removal.
-2. It renames the file to its new place, or to `removed.png`.
+   "000051.png"}`. `to` and `new_file` are null for a removal, `from` and
+   `file` for an added picture, which the server first writes as `added.png`.
+2. It renames the file (or `added.png`) to its new place, or to `removed.png`.
 3. It writes the new record without `pending_change`.
 4. It deletes `removed.png`.
 
 At start-up the server settles a `pending_change`: when only the old file
 exists it drops the change, when only the new file exists it completes the
-change. With both files or neither it changes no file, keeps the record and
+change. It then deletes a leftover `removed.png` or `added.png`. With both
+files or neither, or an added picture it cannot read, it changes no file, keeps the record and
 refuses further changes with 409 `dataset_changed`. When step 3 fails, the
 request succeeds, and the next change or the next start writes the record first.
 
@@ -3569,10 +3572,10 @@ answers `{"now_ms": ..., "dataset": dataset}` with `"categories": [{"name",
 | 409 `too_many_datasets` | 20 datasets kept | "This program keeps at most 20 datasets, and there are 20. Delete a dataset you no longer need, then try again." |
 | 500 `dataset_not_saved` | The folder or record could not be written | "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." |
 
-### `POST /api/datasets/pictures/<id>/<category>[?max_side=N]`
+### `POST /api/datasets/pictures/<id>/<category>[?max_side=N | ?add=PART]`
 
 Adds one picture to the category at position `<category>` (decimal, from 0)
-of a receiving dataset. The body is the raw bytes of an image file, with the
+of a receiving dataset, or with `add` of a ready one (below). The body is the raw bytes of an image file, with the
 body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
 or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
 received at a time; this route has its own body slot, so a chat upload never
@@ -3589,18 +3592,37 @@ Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
 "format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
 the file as it was sent, and the category's pictures so far.
 
+**With `add`** the server adds the picture to a ready dataset, in the steps of
+a [change of one picture](#image-classification-datasets):
+
+- `add` is `training`, `held-out` or `auto`. `auto` holds the picture out when
+  the class, with this picture, has fewer held-out pictures than a finish would
+  hold out of so many (about 1 in 10); otherwise it goes to training.
+- When all pictures of the dataset have one size, the server crops the centre
+  to that shape and resizes it to that size (bilinear). Otherwise it keeps the
+  picture's own size.
+- `picture` also has `part`, `file` (the new name) and `was_fitted` (true when
+  the size was changed). `category_pictures` counts the class in that part.
+  The reply also has `dataset`, the whole dataset with `categories` and the new
+  `revision`.
+- It refuses like [a move or a removal](#post-apidatasetsidpicturesmove-post-apidatasetsidpicturesremove):
+  `dataset_not_ready`, `dataset_broken`, `dataset_pictures_external`,
+  `dataset_in_use`, `dataset_busy` and `dataset_changed` (all 409; the last also
+  when the picture sizes of the dataset are unknown).
+
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
 | 400 `upload_empty`, `not_an_image`, `image_format_not_accepted`, `image_damaged`, `too_many_pixels` | As `POST /api/uploads` | As there |
 | 400 `max_side_invalid` | `max_side` not a whole number from 16 to 1024 | `"max_side" must be a whole number from 16 to 1024. Reload the page, then send the pictures again.` |
+| 400 `add_invalid` | `add` is another value, or sent with `max_side` | `"add" must be "auto", "training" or "held-out", without "max_side". Reload the page, then try again.` |
 | 400 `category_unknown` | No category at that position | "This dataset has no class number 5. Reload the page, then send the pictures again." |
 | 404 | `<id>` not of the time-id shape, or `<category>` not 1 to 4 digits | "No such address: ..." |
 | 404 `dataset_not_found` | No such dataset (deleted, or removed as idle or at start-up) | "There is no such dataset: it was deleted, or it was left unfinished. Reload the page to see the current list." |
-| 409 `dataset_not_receiving` | The dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
+| 409 `dataset_not_receiving` | Without `add`: the dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
 | 409 `dataset_broken` | A finish failed | As under the record above |
-| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." |
+| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." With `add` both end with "Remove pictures you do not need, then try again.", and a class that used number 999999 is full too |
 | 411, 413, 415, 408, 429 | The body rule | As `POST /api/uploads`, with "image" |
-| 500 `picture_not_saved` | The PNG could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
+| 500 `picture_not_saved` | The PNG or, with `add`, the record could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
 
 ### `POST /api/datasets/<id>/finish`
 
@@ -3664,7 +3686,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | --- | --- | --- |
 | 409 `dataset_in_use` | A transform preview or a queued or running training, transform or check job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
-| 409 `dataset_busy` | A picture is being moved or removed | "A picture of this dataset is being moved or removed. Wait a moment, then try again." |
+| 409 `dataset_busy` | A picture is being added, moved or removed | "A picture of this dataset is being added, moved or removed. Wait a moment, then try again." |
 
 ### `GET /api/datasets/<id>/pictures/<class>/<part>[?from=N&count=N]`
 
@@ -3702,7 +3724,7 @@ changes no file:
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder; the server does not change original pictures |
 | 409 `dataset_in_use` | A job or a transform preview has reserved the dataset |
-| 409 `dataset_busy` | Another picture is being moved or removed |
+| 409 `dataset_busy` | Another picture is being added, moved or removed |
 | 400 `category_unknown` | `class` or `to` is not a class index, or both are the same |
 | 409 `dataset_changed` | The class has no such picture any more, its folders do not match the record, or an earlier change is unsettled |
 | 409 `last_picture` | The class would have no picture left in that part |
@@ -3732,7 +3754,7 @@ Another address shape is 404. The request does not reserve the dataset.
 | 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
 | 409 `dataset_pictures_external` | The dataset is a registered server folder |
 | 409 `dataset_changed` | A folder or the picture is a link, or the class has no `file`. Without `file` also: the class folder has another number of files or a file with another name |
-| 409 `dataset_busy` | The same while a picture is being moved or removed |
+| 409 `dataset_busy` | The same while a picture is being added, moved or removed |
 
 ### `POST /api/datasets/<id>/transform`
 

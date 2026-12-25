@@ -1057,7 +1057,8 @@ splits. `Reserve` and `Unreserve` protect ready datasets from deletion and chang
 a training, transform or check job needs them. `ListPictures` verifies both splits
 in category order, including for registered server folders, which it checks
 with `ListExternalPictures`. `ChangePicture` moves one picture of a ready
-dataset to another category or removes it: `IsChanging` keeps `Reserve`,
+dataset to another category or removes it, and `AddToReady` adds one, fitted
+by `FitDatasetPicture` when all pictures have one size: `IsChanging` keeps `Reserve`,
 `Delete` and other changes out while `ApplyPictureChange` works outside the
 lock, and `SettlePendingChange` finishes or drops a change that a stopped
 server left (the steps are in [`API.md`](API.md#image-classification-datasets)).

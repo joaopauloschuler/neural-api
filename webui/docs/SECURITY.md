@@ -274,20 +274,27 @@ server write and read there:
 - **Write**: below `<data>/datasets/` only, and only names the server makes:
   `<id>/` (a time id it chose), `dataset.json`, `training/` and `held-out/`,
   `<nnn>/` (a category's position, three digits), `<pppppp>.png` (a
-  picture number) and `removed.png` (a picture on its way out). The dataset name and the class names are checked
+  picture number), `removed.png` (a picture on its way out) and `added.png`
+  (a new picture of a ready dataset on its way in). The dataset name and the class names are checked
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
   a class name changes nothing on disk (the selftest checks it). For uploads
   the server checks each picture with `DecodeUploadedImage` (see "Uploaded
   images") and writes its own PNG. It keeps both dimensions unless the client requests
-  a smaller `max_side`. It discards the original file bytes.
+  a smaller `max_side` or adds to a ready dataset whose pictures all have one
+  size. It discards the original file bytes.
 - **Storage limits.** The server keeps up to 20 image datasets with at most
   1,000 classes and 120,000 pictures each. It accepts one picture upload
   at a time, up to 32 MiB. The server may write up to 4 GiB of PNGs per
   dataset. This limit also applies to transformed copies. For a registered
   folder, the server writes only the registration record and reads the
   original pictures in place.
+- **Adding to a ready dataset.** `POST /api/datasets/pictures/<id>/<class>?add=`
+  has the checks, the upload slot and the limits of an upload to a new dataset.
+  The server chooses the file name, notes the picture in `dataset.json` before
+  the rename and never replaces a file. It refuses a dataset that a job uses and
+  registered folders.
 - **Moving and removing pictures.** `POST .../pictures/move` and
   `.../pictures/remove` name a class index, a part and a file name. The server
   accepts only a six-digit PNG name in that class folder, refuses links on the

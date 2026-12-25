@@ -22763,6 +22763,116 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Store.Delete(ExternalId);
     end;
 
+    function PostPicture(const Path, Bytes, ContentType: string): string;
+    var
+      Headers: string;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL + Path,
+        Bytes, ['Content-Type: ' + ContentType], Server.Code, Headers));
+      Result := IntToStr(Server.Code);
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Reply.Objects['error'].Get('code', '') <> '') then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+    end;
+
+    // ?add= of the picture route: parts, sizes, counts and refusals.
+    procedure CheckAddedPictures();
+    var
+      AddedId, Route, Folder, Answer: string;
+      Added: TWebUIDataset;
+      AddPos: integer;
+
+      function Add(const Rest, Bytes: string): string;
+      var
+        Shown: TJSONObject;
+      begin
+        Result := PostPicture(Route + Rest, Bytes, 'application/octet-stream');
+        if Result <> '200' then exit;
+        Shown := Reply.Objects['picture'];
+        Result := Format('%s %s %dx%d %d %s r%d', [Shown.Get('part', ''),
+          Shown.Get('file', ''), Shown.Get('width', 0), Shown.Get('height', 0),
+          Shown.Get('category_pictures', 0), BoolToStr(Shown.Get('was_fitted',
+          false), 'fitted', 'kept'), Reply.Objects['dataset'].Get('revision', -1)]);
+        if (ListingProblem(Store, AddedId) <> '') or not FileExists(Folder +
+          Shown.Get('part', '') + '/00' + Rest[1] + '/' + Shown.Get('file', '')) or
+          (Reply.Objects['dataset'].Arrays['categories'].Objects[StrToInt(Rest[1])].
+          Get(StringReplace(Shown.Get('part', ''), '-', '_', []), 0) <>
+          Shown.Get('category_pictures', -1)) or
+          FileExists(Folder + csWebUIAddedPictureFile) then
+          Result := Result + ' ' + ListingProblem(Store, AddedId) + ' not stored';
+      end;
+
+      procedure Expect(const Rest, Bytes, Expected: string);
+      begin
+        Answer := Add(Rest, Bytes);
+        Check(Answer = Expected, 'datasets: POST pictures/<id>/' + Rest +
+          ' answers ' + Answer);
+      end;
+
+      procedure Start(IsMixed: boolean);
+      begin
+        AddedId := MakeChangeable(Store, IsMixed);
+        Route := csWebUIDatasetPicturesPath + AddedId + '/';
+        Folder := DatasetsDir + PathDelim + AddedId + PathDelim;
+      end;
+
+    begin
+      Start(false);
+      Expect('1?add=training', SamplePng(40, 30, false),
+        'training 000003.png 8x6 2 fitted r1');
+      Expect('1?add=held-out', SamplePng(8, 6, false),
+        'held-out 000004.png 8x6 2 kept r2');
+      Expect('1?add=auto', SamplePng(3, 50, false),
+        'training 000005.png 8x6 3 fitted r3');
+      Store.LoadAll(Unreadable);
+      // 1 of 14 held out would be too few: the automatic part takes the 15th.
+      Store.ChangePicture(AddedId, 1, wdpHeldOut, '000004.png', -1, Answer);
+      for AddPos := 5 to 14 do
+        Answer := Add('1?add=auto', SamplePng(8, 6, false));
+      Check(Answer = 'training 000015.png 8x6 13 kept r14',
+        'datasets: 1 of 14 pictures stays held out: ' + Answer);
+      Expect('1?add=auto', SamplePng(8, 6, false),
+        'held-out 000016.png 8x6 2 kept r15');
+      Check(Store.Find(AddedId, Added) and Added.Resolution.IsUniform() and
+        (uwebuidatasets.PictureCount(Added) = 19), 'datasets: added pictures' +
+        ' keep one size for all');
+      Expect('2?add=auto', 'hello', '400 category_unknown');
+      Expect('1?add=auto', 'hello', '400 not_an_image');
+      Expect('1?add=', 'hello', '400 add_invalid');
+      Expect('1?add=x', 'hello', '400 add_invalid');
+      Expect('1?add=auto&max_side=16', 'hello', '400 add_invalid');
+      Expect('1', 'hello', '409 dataset_not_receiving');
+      Store.Reserve(AddedId);
+      Expect('1?add=auto', 'hello', '409 dataset_in_use');
+      Store.Unreserve(AddedId);
+      SaveBytes(Folder + 'training/001/000099.png', 'x');
+      Expect('1?add=auto', SamplePng(8, 6, false), '409 dataset_changed');
+      Check(not FileExists(Folder + csWebUIAddedPictureFile),
+        'datasets: a refused addition leaves no added.png');
+      Store.Delete(AddedId);
+      Expect('1?add=auto', 'hello', '404 dataset_not_found');
+      Start(true);
+      Expect('0?add=training', SamplePng(40, 30, false),
+        'training 000005.png 40x30 3 kept r1');
+      Store.Delete(AddedId);
+      AddedId := Store.CreateDataset('Receiving', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+      Route := csWebUIDatasetPicturesPath + AddedId + '/';
+      Expect('0?add=auto', 'hello', '409 dataset_not_ready');
+      Store.Delete(AddedId);
+
+      // The centre stays: only the middle of a wide picture is white.
+      Picture.ReSize(40, 30, 3);
+      Picture.Fill(0);
+      for AddPos := 5 to 34 do Picture[AddPos, 15, 1] := 255;
+      FitDatasetPicture(Picture, 32, 32);
+      Check((Picture.SizeX = 32) and (Picture.SizeY = 32) and
+        (Picture[0, 16, 1] > 200) and (Picture[31, 16, 1] > 200) and
+        (Picture[16, 0, 1] = 0), 'datasets: a 40 x 30 picture is cropped to its' +
+        ' centre and resized to 32 x 32');
+    end;
+
     // A copy of the dataset folder at every step of a change, each opened by a
     // new store; then failed writes, a failed rename and unclear files.
     procedure CheckInterruptedChanges();
@@ -22771,13 +22881,23 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Problem, RemovedBytes: string;
       Probe: TProbeDatasetStore;
       Snapshots: integer;
-      IsBlocked: boolean;
+      IsBlocked, WasFitted: boolean;
+      NewPart: TWebUIDatasetPart;
 
+      // FileName '' adds a 12 x 6 picture to training/ of ToCategory.
       function RefusalOf(ToCategory: integer; const FileName: string): string;
       begin
         Result := '';
         try
-          Probe.ChangePicture(ProbeId, 0, wdpTraining, FileName, ToCategory, NewName);
+          if FileName <> '' then
+            Probe.ChangePicture(ProbeId, 0, wdpTraining, FileName, ToCategory, NewName)
+          else
+          begin
+            Picture.ReSize(12, 6, 3);
+            Picture.Fill(90);
+            Probe.AddToReady(ProbeId, ToCategory, wapTraining, Picture, NewPart,
+              NewName, WasFitted);
+          end;
         except
           on E: EWebUIDatasetRefused do Result := E.Code;
           on E: EWebUIDatasetSaveError do Result := 'not saved';
@@ -22794,7 +22914,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       procedure CheckBlocked(WriteNumber: integer; IsWritten: boolean);
       begin
         IsBlocked := IsBlocked and not Probe.Reserve(ProbeId) and
-          (RefusalOf(1, '000001.png') = 'dataset_busy');
+          (RefusalOf(1, '000001.png') = 'dataset_busy') and
+          (RefusalOf(1, '') = 'dataset_busy');
         try
           Probe.Delete(ProbeId);
           IsBlocked := false;
@@ -22831,7 +22952,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Result := FileBytes(Folder + csWebUIDatasetRecordFile);
       end;
 
-      procedure CheckEveryStep(ToCategory: integer; IsMixed: boolean; const Text: string);
+      procedure CheckEveryStep(ToCategory: integer; IsMixed: boolean;
+        const Text: string; const FileName: string = '000002.png');
       var
         Opened: TWebUIDatasetStore;
         Kept: TWebUIDataset;
@@ -22842,11 +22964,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         RemoveFolderTree(SnapshotDir);
         Snapshots := 0;
         Probe.OnWrite := @TakeSnapshot;
-        Problem := RefusalOf(ToCategory, '000002.png');
+        Problem := RefusalOf(ToCategory, FileName);
         TakeSnapshot(0, false);
         After := PictureDigests(Folder);
         Check((Problem = '') and (Snapshots = 5) and ((After = Complete) =
-          (ToCategory >= 0)), 'datasets: ' + Text + ' ran in all steps ' + Problem);
+          (FileName <> '') and (ToCategory >= 0)), 'datasets: ' + Text + ' ran in all steps ' + Problem);
         for SnapshotPos := 1 to Snapshots do
         begin
           OpenedDir := SnapshotDir + PathDelim + IntToStr(SnapshotPos);
@@ -22875,7 +22997,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
             if PictureDigests(OpenedDir) <> Expected then
               Problem := Problem + ' pictures';
             if FileExists(OpenedDir + PathDelim + ProbeId + PathDelim +
-              csWebUIRemovedPictureFile) or (Pos('pending_change', FileBytes(
+              csWebUIRemovedPictureFile) or FileExists(OpenedDir + PathDelim +
+              ProbeId + PathDelim + csWebUIAddedPictureFile) or
+              (Pos('pending_change', FileBytes(
               OpenedDir + PathDelim + ProbeId + PathDelim +
               csWebUIDatasetRecordFile)) > 0) then Problem := Problem + ' leftover';
           end;
@@ -22908,6 +23032,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         CheckEveryStep(1, true, 'a move of a mixed dataset');
         CheckEveryStep(-1, false, 'a removal');
         CheckEveryStep(-1, true, 'a removal from a mixed dataset');
+        CheckEveryStep(1, false, 'an added picture', '');
+        CheckEveryStep(1, true, 'an added picture of a mixed dataset', '');
 
         StartProbe(false);
         IsBlocked := true;
@@ -22915,6 +23041,46 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((RefusalOf(1, '000002.png') = '') and IsBlocked and
           Probe.Reserve(ProbeId), 'datasets: a job, a delete and a second' +
           ' change wait for a running change');
+
+        StartProbe(false);
+        IsBlocked := true;
+        Probe.OnWrite := @CheckBlocked;
+        Check((RefusalOf(1, '') = '') and IsBlocked and Probe.Reserve(ProbeId) and
+          (RefusalOf(1, '') = 'dataset_in_use'), 'datasets: a job, a delete and' +
+          ' a second change wait for an addition, and a job blocks an addition');
+        StartProbe(false);
+        Probe.FailedWrites := [1];
+        Problem := RefusalOf(1, '');
+        Check((Problem = 'not saved') and (RecordText() = RecordBefore) and
+          (ListingProblem(Probe, ProbeId) = '') and (RefusalOf(1, '') = '') and
+          (NewName = '000003.png') and (ListingProblem(Probe, ProbeId) = '') and
+          not FileExists(Folder + csWebUIAddedPictureFile),
+          'datasets: an addition whose pending change is not saved changes nothing');
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Problem := RefusalOf(1, '');
+        Check((Problem = 'not saved') and (Pos('pending_change', RecordText()) = 0)
+          and (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = ''), 'datasets: an addition whose rename fails leaves no file');
+        StartProbe(false);
+        Probe.OnWrite := @HideTarget;
+        Probe.FailedWrites := [2];
+        Problem := RefusalOf(1, '');
+        IsBlocked := FileExists(Folder + csWebUIAddedPictureFile) and
+          (Pos('pending_change', RecordText()) > 0);
+        Probe.LoadAll(Unreadable);
+        Check((Problem = 'not saved') and IsBlocked and
+          (Pos('pending_change', RecordText()) = 0) and
+          (PictureDigests(Folder) = Complete) and (ListingProblem(Probe,
+          ProbeId) = ''), 'datasets: a restart drops the addition of a failed rename');
+        StartProbe(false);
+        Probe.FailedWrites := [2];
+        Problem := RefusalOf(1, '');
+        IsBlocked := Pos('pending_change', RecordText()) > 0;
+        Check((Problem = '') and IsBlocked and (RefusalOf(1, '') = '') and
+          (NewName = '000004.png') and (Pos('pending_change', RecordText()) = 0) and
+          (ListingProblem(Probe, ProbeId) = ''), 'datasets: an addition whose last' +
+          ' write fails is done, and the next one settles it first');
 
         StartProbe(false);
         Probe.FailedWrites := [1];
@@ -22987,6 +23153,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(RecordText(),
           '"000002.png"', '"../../001/000001.png"', []));
         CheckUnclear('a pending change with a path in it');
+        StartProbe(false);
+        Probe.FailedWrites := [2];
+        RefusalOf(1, '');
+        SaveBytes(Folder + 'training/001/000003.png', 'x');
+        CheckUnclear('a pending addition with an unreadable picture');
+        SaveBytes(Folder + csWebUIDatasetRecordFile, StringReplace(RecordText(),
+          '"000003.png"', '"../x.png"', []));
+        CheckUnclear('a pending addition with a path in it');
 
         // A record without the used numbers, as older versions wrote it.
         StartProbe(false);
@@ -23217,19 +23391,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for FolderPos := 0 to 2 do
         Result := Result + NamesIn(Store.PartFolder(DatasetId, wdpHeldOut) +
           Format('%.3d', [FolderPos])) + ';';
-    end;
-
-    function PostPicture(const Path, Bytes, ContentType: string): string;
-    var
-      Headers: string;
-    begin
-      FreeAndNil(Reply);
-      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL + Path,
-        Bytes, ['Content-Type: ' + ContentType], Server.Code, Headers));
-      Result := IntToStr(Server.Code);
-      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) and
-        (Reply.Objects['error'].Get('code', '') <> '') then
-        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
     end;
 
   begin
@@ -23700,6 +23861,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       CheckPictureBytes();
       CheckPictureRoute();
       CheckPictureChanges();
+      CheckAddedPictures();
       CheckInterruptedChanges();
       CheckTransforms();
     finally
