@@ -2160,10 +2160,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`TNCAgentLoop.WriteFile`, `neuralcoder/ncagent.pas`). Proposal: "Undo
       this save", which restores the old bytes only while the file still holds
       what Coder wrote.
-- [ ] Transcribe: Whisper Tiny writes "you" for 30 s of digital silence (no-speech
-      probability 0.94, mean log probability -0.58), and OpenAI's rule keeps it
-      (`IsWhisperPartWithoutSpeech`, `uwebuitranscribe.pas`). Proposal: skip a
-      part whose samples are all near zero before the decode.
+- [ ] Transcribe with "Detect": faint noise before the speech picks the language of
+      the whole text, even when that part is then left out (`Generate`,
+      `uwebuitranscribe.pas`; Whisper Tiny calls English "Nynorsk"). Proposal:
+      detect again on the next part after a part is left out.
 - [ ] Train: about a quarter of the training pictures always turn grey
       (`HasMakeGray`, `neural/neuralfit.pas`), which works against classes that
       differ by colour. The form has no switch for it

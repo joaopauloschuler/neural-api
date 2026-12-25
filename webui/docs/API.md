@@ -2166,7 +2166,7 @@ seconds; without such a pause the part is 30 seconds long
 (`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each
 part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
 to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
-picks the language (the decoder's likeliest language token after
+that is not digital silence picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
 uses it. A job with a `recording` and no `language` first looks for the earliest
 stored transcript of the same `recording.id` that has text, and takes its language
@@ -2181,15 +2181,16 @@ token is cut there: the rest of its speech is missing from the text, an
 unfinished character at the cut is dropped, and the part is counted in
 `info.cut_part_count`. The parts' texts are joined with a space.
 
-Whisper can invent text. The job leaves a part out when the probability of the
+Whisper can invent text. The job leaves a part out without running the model when no
+sample is above 0.0001 of full scale (`IsDigitalSilence`), and when the probability of the
 no-speech token after `<|startoftranscript|>` is above 0.6 and the mean log
 probability of the decoded tokens is below -1 (OpenAI's rule,
-`IsWhisperPartWithoutSpeech`); `info.left_out_part_count` counts these parts.
+`IsWhisperPartWithoutSpeech`); `info.left_out_part_count` counts both kinds.
 When the tokens at the end of a part repeat (at least 5 copies and 20
-tokens), the text keeps one copy (`TrimRepeatedTokens`);
+tokens), the text keeps one copy (`TrimRepeatedEnd`);
 `info.repeated_part_count` counts these parts. `info.token_count` and
 `info.cut_part_count` do not count a part left out. Limit: Whisper can be sure of an
-invented word, such as "you" for digital silence, and that word stays.
+invented word, for example in faint noise, and that word stays.
 
 A model whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
@@ -2260,7 +2261,8 @@ start of the upload, and the page adds it to the times it shows.
 the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
-the one used (null on an English-only model asked for no language); both are
+the one used (null on an English-only model asked for no language, and when no
+language was asked for or found because every part was digital silence); both are
 the spoken language, also for a translation. `settings.task` is `transcribe` or
 `translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),

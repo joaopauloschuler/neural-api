@@ -784,15 +784,15 @@ entry into a `TWebUIWhisperModel` (the config, the tokenizer, the encoder
 and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
 resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
-where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
-on the first part detects the language when asked (`FindRecordingLanguage` for a later
+where it can (`WhisperPartStarts`), leaves out the parts of `IsDigitalSilence`,
+then encodes each other part (`EncodePart`), on the first of them detects the language when asked (`FindRecordingLanguage` for a later
 section of a recording, else `DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
 too), with `ReportStep` after each part. `MeasurePart` reads the logits that
 `DecodePart` left in the decoder, so no other decoder run may come between them.
 `Generate` then leaves the part out (`IsWhisperPartWithoutSpeech`) or cuts a repeated end
-(`TrimRepeatedTokens`), with the limits in `WebUIWhisperLimits`. `PartWords` times the words right after
+(`TrimRepeatedEnd`), with the limits in `WebUIWhisperLimits`. `PartWords` times the words right after
 `DecodePart`, while the decoder still holds the attention of the last step
 (`WhisperWordTimestamps`): it gives each token the attention row that
 predicted it, which is the row of the token before. `NarrowToSound` then takes

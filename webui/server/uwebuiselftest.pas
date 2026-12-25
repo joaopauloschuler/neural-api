@@ -15719,8 +15719,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
-  // TrimRepeatedTokens on made-up tokens, and both limits of
-  // IsWhisperPartWithoutSpeech.
+  // TrimRepeatedTokens on made-up tokens, both limits of IsWhisperPartWithoutSpeech
+  // and the limit of IsDigitalSilence.
   procedure InventedTextChecks();
 
     // The tokens of Text, one letter each, after TrimRepeatedTokens.
@@ -15739,9 +15739,28 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if IsTrimmed <> (Result <> Text) then Result := Result + ' (wrong result)';
     end;
 
+    // IsDigitalSilence of 1000 zero samples but for one of Peak.
+    function IsSilentWithPeak(Peak: TNeuralFloat): boolean;
+    var
+      Samples: TNNetVolume;
+    begin
+      Samples := TNNetVolume.Create(1000, 1, 1);
+      try
+        Samples.Fill(0);
+        Samples.FData[997] := Peak;
+        Result := IsDigitalSilence(Samples);
+      finally
+        Samples.Free;
+      end;
+    end;
+
   var
     Text: string;
   begin
+    Check(IsSilentWithPeak(0) and IsSilentWithPeak(-1 / 32768) and
+      not IsSilentWithPeak(0.0002) and not IsSilentWithPeak(-0.0002),
+      'transcribe: zeros and the smallest 16-bit sample are digital silence,' +
+      ' a peak of 0.0002 is not');
     Text := Trimmed('xy' + StringOfChar('a', 20)) + '|' +
       Trimmed('xy' + DupeString('abc', 7)) + '|' +
       Trimmed('xy' + DupeString('abc', 6) + 'ab') + '|' +
@@ -16362,17 +16381,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.wav');
     end;
 
-    // MeasurePart against the softmax of a new decoder run over the same tokens.
+    // MeasurePart against the softmax of a new decoder run over the same tokens, and
+    // TrimRepeatedEnd on made-up tokens.
     procedure MeasureChecks();
     const
       csNoSpeechId = 4;   // the place of [MASK] in the fixture
     var
       Model: TWebUIWhisperModel;
       Samples, Tokens: TNNetVolume;
-      Generated: TNeuralIntegerArray;
+      Generated, Repeated: TNeuralIntegerArray;
       Prologue: array of integer;
-      IsCut: boolean;
-      TokenPos: integer;
+      IsCut, IsTrimmed: boolean;
+      TokenPos, FullStopId: integer;
       NoSpeech, Mean, NoSpeechCut, MeanCut, ExpectedSum: double;
 
       function RowProbability(Row, TokenId: integer): double;
@@ -16417,6 +16437,25 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         for TokenPos := 0 to High(Generated) do
           ExpectedSum := ExpectedSum + Ln(RowProbability(Length(Prologue) - 1 +
             TokenPos, Generated[TokenPos]));
+        // "7 . 5 7 . 5 7 .": the repetition starts at the first full stop.
+        FullStopId := Model.Tokenizer.TokenToId('.');
+        SetLength(Repeated, 22);
+        for TokenPos := 0 to High(Repeated) do
+          case TokenPos mod 3 of
+            0: Repeated[TokenPos] := 7;
+            1: Repeated[TokenPos] := FullStopId;
+            2: Repeated[TokenPos] := 5;
+          end;
+        Repeated[0] := 6;
+        IsTrimmed := Model.TrimRepeatedEnd(Repeated);
+        Check((FullStopId >= 0) and IsTrimmed and (Length(Repeated) = 5) and
+          (Repeated[4] = FullStopId), Format('transcribe: the kept copy of a' +
+          ' repeated sentence keeps its full stop: %d tokens',
+          [Length(Repeated)]));
+        SetLength(Repeated, 21);
+        for TokenPos := 0 to High(Repeated) do Repeated[TokenPos] := FullStopId;
+        Check(Model.TrimRepeatedEnd(Repeated) and (Length(Repeated) = 1),
+          'transcribe: repeated full stops stay once');
         Check((Length(Generated) = 3) and (NoSpeech > 0) and
           (Abs(NoSpeech - RowProbability(0, csNoSpeechId)) < 1e-5) and
           (NoSpeechCut = NoSpeech) and (Abs(MeanCut - ExpectedSum / 3) < 1e-5) and
@@ -16437,12 +16476,20 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     var
       OldLimits: TWebUIWhisperLimits;
 
-      // The counts, the text and the subtitles of a job of 1 second with ModelId.
-      function ResultOf(const ModelId: string): string;
+      // The counts, the text and the subtitles of a job of 1 second with ModelId;
+      // the sound starts with SilentFrames frames of digital silence.
+      function ResultOf(const ModelId: string; SilentFrames: integer = 0): string;
+      const
+        csHeaderBytes = 44;
+        csFrameBytes = 4;
       var
         Item, ItemInfo: TJSONObject;
+        Wav: string;
       begin
-        UploadId := UploadIdOf(PostAudio(SampleWav(22050, 2, 22050), 'audio/wav'));
+        Wav := SampleWav(22050, 2, 22050);
+        if SilentFrames > 0 then
+          FillChar(Wav[1 + csHeaderBytes], SilentFrames * csFrameBytes, 0);
+        UploadId := UploadIdOf(PostAudio(Wav, 'audio/wav'));
         if not RunTranscribe('{"upload": "' + UploadId + '", "model": "' +
           ModelId + '"}', 'done') then Exit('failed ' + Phases);
         Item := Server.OutputOfJob();
@@ -16460,6 +16507,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     var
       Plain, Answer: string;
     begin
+      Answer := ResultOf('pico-whisper', 22050);
+      Check(Answer = 'parts 4, left out 4, repeated 0, cut 0, tokens 0,' +
+        ' preview "", text "", subtitles no', 'transcribe: digital silence' +
+        ' gives an empty text: ' + Answer);
+      // 0.6 seconds: the first two parts of 0.26 seconds.
+      Answer := ResultOf('pico-whisper', 13230);
+      Check((Pos('parts 4, left out 2, repeated 0,', Answer) = 1) and
+        (Pos('text ""', Answer) = 0) and EndsStr('subtitles yes', Answer),
+        'transcribe: the parts after digital silence keep their text: ' + Answer);
       Plain := ResultOf('nospeech-whisper');
       OldLimits := WebUIWhisperLimits;
       try

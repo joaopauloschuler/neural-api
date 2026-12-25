@@ -119,9 +119,10 @@ const
     (Code: 'su'; Name: 'Sundanese'));
 
 type
-  // When a part counts as without speech (both), and when its end counts as
-  // repeated (both).
+  // When a part counts as digital silence, as without speech (both), and when its
+  // end counts as repeated (both).
   TWebUIWhisperLimits = record
+    SilencePeakMax: TNeuralFloat;
     NoSpeechProbabilityAbove, MeanLogProbabilityBelow: double;
     CopiesMin, RepeatedTokensMin: integer;
   end;
@@ -166,6 +167,9 @@ type
       out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
     // The text of the decoded tokens Generated, timestamps left out.
     function TextOfTokens(const Generated: TNeuralIntegerArray): string;
+    // TrimRepeatedTokens, then keeps the sentence end after the kept copy, which the
+    // text before the repetition can share with it (". Thank you. Thank you.").
+    function TrimRepeatedEnd(var Generated: TNeuralIntegerArray): boolean;
     // The probability of the no-speech token (0: none) and the mean log probability of
     // DecodePart's tokens. The decoder must not have run since: it holds the logits.
     procedure MeasurePart(const Prologue, Generated: array of integer;
@@ -248,6 +252,8 @@ function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // ends at the quietest moment of its last sixth, or at full length without a pause.
 function WhisperPartStarts(Samples: TNNetVolume;
   PartSampleCount: integer): TIntegerDynArray;
+// True when no sample is above the peak of digital silence, far below quiet speech.
+function IsDigitalSilence(Samples: TNNetVolume): boolean;
 // openai-whisper's rule for a part whose text is invented: the no-speech token is
 // likely and the decoder was unsure of its own tokens.
 function IsWhisperPartWithoutSpeech(NoSpeechProbability,
@@ -286,10 +292,11 @@ function JoinCueLines(var Cues: TWebUITimedTexts;
 var
   // Set only by the self test: SaveSubtitleFiles then fails between the two files.
   WebUISubtitleFailureForTest: boolean = false;
-  // Changed only by the self test. The first two are openai-whisper's
-  // no_speech_threshold and logprob_threshold.
-  WebUIWhisperLimits: TWebUIWhisperLimits = (NoSpeechProbabilityAbove: 0.6;
-    MeanLogProbabilityBelow: -1.0; CopiesMin: 5; RepeatedTokensMin: 20);
+  // Changed only by the self test. The peak is -80 dB of full scale; the next two are
+  // openai-whisper's no_speech_threshold and logprob_threshold.
+  WebUIWhisperLimits: TWebUIWhisperLimits = (SilencePeakMax: 1e-4;
+    NoSpeechProbabilityAbove: 0.6; MeanLogProbabilityBelow: -1.0; 
+    CopiesMin: 5; RepeatedTokensMin: 20);
 
 implementation
 
@@ -433,6 +440,11 @@ begin
     end;
     Insert(PartStart, Result, Length(Result));
   end;
+end;
+
+function IsDigitalSilence(Samples: TNNetVolume): boolean;
+begin
+  Result := Samples.GetMaxAbs() <= WebUIWhisperLimits.SilencePeakMax;
 end;
 
 function IsWhisperPartWithoutSpeech(NoSpeechProbability,
@@ -926,6 +938,25 @@ begin
   Result := Trim(Result);
 end;
 
+function TWebUIWhisperModel.TrimRepeatedEnd(
+  var Generated: TNeuralIntegerArray): boolean;
+var
+  AllTokens, NextToken: TNeuralIntegerArray;
+  KeptCount: integer;
+  NextText: string;
+begin
+  AllTokens := Copy(Generated);
+  Result := TrimRepeatedTokens(Generated);
+  KeptCount := Length(Generated);
+  // Equal to the last kept token only when a single token repeats.
+  if not Result or (AllTokens[KeptCount] = AllTokens[KeptCount - 1]) then exit;
+  NextToken := Copy(AllTokens, KeptCount, 1);
+  NextText := TextOfTokens(NextToken);
+  if (NextText = '.') or (NextText = '?') or (NextText = '!') or
+    EndsWithOneOf(NextText, csUnspacedSentenceEnds) then
+    Insert(NextToken, Generated, KeptCount);
+end;
+
 procedure TWebUIWhisperModel.MeasurePart(const Prologue,
   Generated: array of integer; IsCut: boolean;
   out NoSpeechProbability, MeanLogProbability: double);
@@ -1098,6 +1129,12 @@ var
   StartTick: QWord;
   Words: TWebUITimedTexts;
 
+  procedure ReportPartDone();
+  begin
+    ReportStep((PartIndex + 1) / PartCount, PartIndex + 1, PartCount,
+      Format('Part %d of %d', [PartIndex + 1, PartCount]));
+  end;
+
   // Subtitles are an extra: their failure keeps the transcript.
   procedure GiveUpSubtitles(E: Exception);
   begin
@@ -1186,6 +1223,7 @@ begin
     IsDetected := false;
     HasSubtitles := true;
     Words := nil;
+    Prologue := nil;
     for PartIndex := 0 to PartCount - 1 do
     begin
       ReportProgress(PartIndex / PartCount, PartIndex + 1, PartCount,
@@ -1195,10 +1233,17 @@ begin
       PartSamples.ReSize(PartEnd - PartStarts[PartIndex], 1, 1);
       Move(Samples.FData[PartStarts[PartIndex]], PartSamples.FData[0],
         PartSamples.Size * SizeOf(TNeuralFloat));
-      Model.EncodePart(PartSamples);
-      if PartIndex = 0 then
+      // Whisper can be sure of an invented word here, so it does not get the part.
+      if IsDigitalSilence(PartSamples) then
       begin
-        // The first part also picks the language, unless an earlier section of
+        Inc(LeftOutPartCount);
+        ReportPartDone();
+        continue;
+      end;
+      Model.EncodePart(PartSamples);
+      if Prologue = nil then
+      begin
+        // The first part with sound also picks the language, unless an earlier section of
         // the recording did; the prologue is then the same for every part.
         if (LanguagePos < 0) and (Model.Config.VocabSize >= csWebUIWhisperMultilingualVocab) then
         begin
@@ -1220,7 +1265,7 @@ begin
         Inc(LeftOutPartCount)
       else
       begin
-        IsTrimmed := TrimRepeatedTokens(Generated);
+        IsTrimmed := Model.TrimRepeatedEnd(Generated);
         if IsTrimmed then
         begin
           Inc(RepeatedPartCount);
@@ -1237,8 +1282,7 @@ begin
         if (Text <> '') and (PartText <> '') then Text := Text + ' ';
         Text := Text + PartText;
       end;
-      ReportStep((PartIndex + 1) / PartCount, PartIndex + 1, PartCount,
-        Format('Part %d of %d', [PartIndex + 1, PartCount]));
+      ReportPartDone();
     end;
   finally
     PartSamples.Free;
