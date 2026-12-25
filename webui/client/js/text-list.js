@@ -1,6 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
- * which the user chooses the column. Used by Sort Texts and Make a Table from Texts. See docs/CLIENT.md "Text list".
+ * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column uses its readFile.
+ * See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -29,7 +30,7 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves {name, rows, isTable, columnCount}; rejects with the sentence to show.
+  // Resolves {name, rows, isTable, separator of a table, columnCount}; rejects with the sentence to show.
   function readFile(chosen) {
     if (chosen.size > FILE_MAX_BYTES) {
       return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
@@ -54,7 +55,7 @@
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
-      return { name: chosen.name, rows: rows, isTable: isTable,
+      return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
         columnCount: rows.reduce(function (most, row) { return Math.max(most, row.length); }, 1) };
     });
   }
@@ -217,5 +218,5 @@
     };
   }
 
-  webui.textList = { create: create, count: count, charCount: charCount };
+  webui.textList = { create: create, count: count, charCount: charCount, readFile: readFile };
 })();

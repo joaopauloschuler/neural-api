@@ -46,10 +46,12 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/describe.js` | The Describe Pictures screen; see "Describe Pictures" |
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
+| `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js` and Predict a Column; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
-| `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `text-job.js`; see `docs/CLIENT.md` "Kept tables" |
+| `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts and Make a Table from Texts, and read in the page, for the last two; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts and Predict a Column, and read in the page, for the last three; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -122,6 +124,7 @@ The item id goes in the attribute named in the table.
 | `tpl-sort-category` | `#sort-texts-categories` | none |
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
+| `tpl-predict-column` | `#predict-column-columns` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -141,7 +144,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -292,7 +295,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1414,6 +1417,32 @@ with the prefix `text-table`.
 | `#text-table-save` | "Save CSV": Text, the columns with the user's corrections, Problem and Corrected; Yes or No, an empty field for an empty cell; `table-from-texts.csv` without a user's name |
 | `#text-table-reuse` | "Use these columns", as in Sort Texts |
 | `#text-table-error` | "The table was not made." or "The table was not finished." and the reason. After a restart in the middle of a run the screen shows the table the program saved, else the rows read so far as a table that only the page has |
+
+## Predict a Column (`#screen-predict-column`)
+
+A small network learns from the rows of a CSV file whose cell of one column is filled, and fills the empty ones
+([`docs/API.md`](docs/API.md#predict-a-column)). It needs no model from Models. Navigation link "Predict" after "Table";
+Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the saved tables work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `predict-column`; a cell cannot be corrected, and Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#predict-column-drop` | "Drop a CSV file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV file". `#predict-column-file-error`: "This is not a CSV file. …" and the sentences of Sort Texts |
+| `#predict-column-header` | "The first line has the column names". `#predict-column-file-note` tells about empty rows left out, changed names ("Column 3", "Price (2)") and rows longer than the first line |
+| `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
+| `#predict-column-columns` | Per column the name, three examples, a type and a note. Types: "Number" when every filled cell is one, "Category" up to 50 values, "Leave out" with "Too many different values", "Looks like a row number or name", "The same value in every row" or "Every cell is empty". The user can change each |
+| `#predict-column-target` | "Column to predict": first the one with the most empty cells. `#predict-column-plan`: "Learns from 171 rows and fills 29 empty cells." |
+| `#predict-column-submit`, `-submit-reason` | "Start"; the reason names the first thing the server would refuse |
+| `#predict-column-progress-text` | "Training round 12, at most 200"; no time left, because the training mostly ends earlier |
+| `#predict-column-quality` | "Right in 87% of 120 rows it had not seen. Always answering “No” would be right in 61%." or "Off by 4.2 on average in 120 rows it had not seen. Always answering 12 would be off by 6.9."; when it is no better: "This did not work: the predictions are no better than always answering “No”. The other columns may not tell enough, or there are too few rows.", with the figures below |
+| `#predict-column-show` | Only then: "Show the predictions anyway"; the rows are hidden until it is pressed |
+| `#predict-column-guess-note` | "Predictions are guesses. Check them before you use them." |
+| `#predict-column-predictor` | On a table filled by an older predictor: a link to it, and that the figures are those of that predictor |
+| `#predict-column-left-out` | "Never predicted, because fewer than 5 rows have them: …" |
+| `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
+| `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
+| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." |
+| `#predict-column-delete` | "The table is deleted from the server. Its predictor is deleted too." |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

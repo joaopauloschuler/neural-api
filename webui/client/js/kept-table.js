@@ -19,11 +19,13 @@
   var LOST_TEXT = 'Another table is shown now. The correction you were typing was not saved.';
 
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
-  // hides the tables; automaticName(info) of a table without a user's name; draw(table, canCorrect, isReread), which
-  // returns the detail line; drawRow(table, rowPos) draws a corrected row and returns it too; cell(table, rowPos,
-  // columnPos) of webui.cellEdit; hasColumns, a correction names its column; reuse(table) fills the form;
-  // heading(isNewest); csvLines(table); csvName without extension; deleteText; readUnsaved(jobId), which promises the
-  // table of a job with result.save_error; onChange() after a change made here; onListRead(outputs) after each reading.
+  // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
+  // output), which returns the detail line; heading(isNewest); csvLines(table); csvName(output), without extension;
+  // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
+  // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
+  // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
+  // With a button #<prefix>-reuse: reuse(table) fills the form. For jobs that keep a table the server could not save:
+  // readUnsaved(jobId), which promises the table of a job with result.save_error.
   function create(prefix, options) {
     var select = byId(prefix + '-saved');
     var saveButton = byId(prefix + '-save');
@@ -103,7 +105,7 @@
     }
 
     function resultName(output) {
-      return taskScreen.shownName(output, options.automaticName(output.info || {}));
+      return taskScreen.shownName(output, options.automaticName(output.info || {}, output));
     }
 
     function nameOf(item) {
@@ -163,7 +165,7 @@
       var place = cells.leave();
       drawn = { item: item, version: version, revision: revision, table: table };
       problem = '';
-      var detail = options.draw(table, item.output !== null, isReread);
+      var detail = options.draw(table, item.output !== null, isReread, item.output);
       byId(prefix + '-result-detail').textContent = detail;
       if (isReread && place) {
         cells.focusCell(place);
@@ -502,7 +504,8 @@
     }
 
     function fileName(output) {
-      return (output ? taskScreen.savedBase(output, options.csvName) : options.csvName) + '.csv';
+      var name = options.csvName(output);
+      return (output ? taskScreen.savedBase(output, name) : name) + '.csv';
     }
 
     function saveName(outputId, name) {
@@ -549,7 +552,7 @@
     }
 
     function deletionQuestion(output) {
-      return taskScreen.deletionQuestion(output, 'Delete this table?', options.deleteText);
+      return taskScreen.deletionQuestion(output, 'Delete this table?', options.deleteText(output));
     }
 
     function deleteCurrent() {
@@ -616,10 +619,12 @@
           button.hidden = !item.output;
         });
         // The buttons act on the chosen table, which is still on its way.
-        [saveButton, reuseButton, nameForm.button, keepButton, removeButton].forEach(function (button) {
+        [saveButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
           button.disabled = item !== current;
         });
-        byId(prefix + '-correct-note').hidden = !item.output;
+        if (options.cell) {
+          byId(prefix + '-correct-note').hidden = !item.output;
+        }
         // The table may have been hidden when it was drawn.
         cells.updateTabStop();
       }
@@ -632,7 +637,7 @@
       removeButton.before(keepButton);
       nameForm = taskScreen.createNameForm(prefix, keepButton, {
         start: function () {
-          nameForm.open(current.output, options.automaticName(current.output.info || {}));
+          nameForm.open(current.output, options.automaticName(current.output.info || {}, current.output));
         },
         save: saveName,
         onLateError: function (outputId, error) {
@@ -649,9 +654,11 @@
         drawn.item.isSavedAsFile = true;
         options.onChange();
       });
-      reuseButton.addEventListener('click', function () {
-        options.reuse(drawn.table, reuseButton);
-      });
+      if (reuseButton) {
+        reuseButton.addEventListener('click', function () {
+          options.reuse(drawn.table, reuseButton);
+        });
+      }
       select.addEventListener('change', function () {
         if (cells.hasUnsentChange()) {
           select.value = current.key;

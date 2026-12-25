@@ -1437,7 +1437,7 @@
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
     synth_render: '#synth-music', sound_check: '#sound-check', video_subtitle: '#subtitle-video',
-    sort_texts: '#sort-texts', text_table: '#text-table'
+    sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column'
   };
 
   function datasetHash(kind, id) {
@@ -1483,7 +1483,7 @@
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
     video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true,
-    sort_texts: true, text_table: true
+    sort_texts: true, text_table: true, column_prediction: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
@@ -1952,8 +1952,9 @@
       return [pictures, result.checkpoint && result.checkpoint.name, result.backend].filter(Boolean).join(' · ');
     }
     if (job.state === 'running' || job.state === 'failed') {
-      // Their steps are pictures or texts: "Picture 12 of 340".
-      if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table') && job.detail) {
+      // Their steps are pictures, texts or training rounds: "Picture 12 of 340".
+      if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table' ||
+          job.kind === 'column_prediction') && job.detail) {
         return job.detail;
       }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
@@ -1993,7 +1994,8 @@
 
   // The server's estimate when it sends one (downloads), else from the elapsed time.
   function jobEtaText(job) {
-    if (job.state !== 'running') {
+    // This training mostly ends long before its last round.
+    if (job.state !== 'running' || job.kind === 'column_prediction') {
       return '';
     }
     if (job.eta_seconds !== null && job.eta_seconds !== undefined) {

@@ -94,6 +94,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
   the tables stay on the server, as those of Sort Texts do.
+- **Predict a Column**: a small network learns from the rows of a CSV file (50 to 20,000) whose cell of one column is
+  filled, then fills the empty cells: a number, or one of up to 50 categories. It says how often it was right on rows it
+  had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
+  filled file as CSV, or use the same predictor for another file. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not

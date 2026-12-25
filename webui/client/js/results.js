@@ -34,6 +34,7 @@
     video_subtitle: { name: 'Add subtitles', icon: 'video' },
     sort_texts: { name: 'Sort Texts', icon: 'sort-texts' },
     text_table: { name: 'Make a Table', icon: 'text-table' },
+    column_prediction: { name: 'Predict a Column', icon: 'predict-column' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' }
   };
 

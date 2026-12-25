@@ -1972,7 +1972,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       option that keeps a reply out of the slots. Read in the code.
 - [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
       the CSV file; the hint of the type "Number" is not linked to its field for screen readers.
-- [ ] The navigation bar takes three rows from 1200 to about 1235 px width with no task running (`webui/client/css/webui.css`).
 - [ ] Datasets: `WriteFileReplacing` does not flush to disk, so a power cut can leave `dataset.json` unreadable on some
       file systems: the pictures stay, but the dataset leaves the list. Read in the code.
 - [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer

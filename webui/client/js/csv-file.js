@@ -1,6 +1,7 @@
 /*
  * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
- * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js) and Make a Table from Texts (text-table.js).
+ * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js), Make a Table from Texts (text-table.js) and
+ * Predict a Column (predict-column.js, csv-table.js).
  */
 (function () {
   'use strict';
@@ -17,6 +18,11 @@
     return '"' + text.replace(FORMULA_INSIDE, "$1'").replace(FORMULA_START, "'").replace(/"/g, '""') + '"';
   }
 
+  // One field that is a number, in quotes only for a decimal comma. No apostrophe: "-5" is no formula.
+  function numberField(text) {
+    return text.indexOf(',') < 0 ? text : '"' + text + '"';
+  }
+
   // The browser saves the lines as fileName. The byte order mark tells a spreadsheet that the text is UTF-8.
   // isQuiet: the caller tells the user about the save.
   function save(lines, fileName, isQuiet) {
@@ -27,9 +33,15 @@
     }
   }
 
+  // Without a byte order mark and empty lines before the first row.
+  function withoutStart(text) {
+    return text.replace(/^\uFEFF/, '').replace(/^[\r\n]+/, '');
+  }
+
   // The separator the first line has most often outside quotes; '' when it has none, so that the commas of a
   // file with one column stay in its texts.
   function separatorOf(text) {
+    text = withoutStart(text);
     var counts = { ',': 0, ';': 0, '\t': 0 };
     var isQuoted = false;
     for (var charPos = 0; charPos < text.length; charPos++) {
@@ -52,7 +64,7 @@
   // The rows of a CSV text, each an array of its fields; rows without a character are left out.
   // null when a quoted field has no closing quote.
   function parse(text) {
-    text = text.replace(/^\uFEFF/, '').replace(/^[\r\n]+/, '');
+    text = withoutStart(text);
     var separator = separatorOf(text);
     var rows = [];
     var row = [];
@@ -100,5 +112,5 @@
     return rows;
   }
 
-  webui.csvFile = { quotedText: quotedText, save: save, parse: parse };
+  webui.csvFile = { quotedText: quotedText, numberField: numberField, save: save, separatorOf: separatorOf, parse: parse };
 })();

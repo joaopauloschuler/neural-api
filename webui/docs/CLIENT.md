@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Check a Sound, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -42,6 +42,7 @@ folder.
 - [Translate](#translate)
 - [Sort Texts](#sort-texts)
 - [Make a Table from Texts](#make-a-table-from-texts)
+- [Predict a Column](#predict-a-column)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Datasets](#datasets)
@@ -201,7 +202,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1568,7 +1569,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts and Make a Table from Texts use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts and Predict a Column use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1723,21 +1724,25 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 ### Text job
 
 `client/js/text-job.js`: `webui.textJob.create(prefix, options)` is the rest of a screen that sends such a list to a chat model
-(`store.selected('chat')`) and shows a table.
-
-- **Limits** come from `GET <path>` when the screen first shows; `onLimits(limits)` gets them.
-- **Submit** posts the model, the texts and `settings()`; its reason is the model's, the texts', then `settingsProblem(limits)`.
-- **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
-- **Tables**: a [kept table](#kept-tables) lists them; `draw(table)` draws one and returns its detail line, `csvLines(table)`
-  gives its CSV file. At the end of a job the screen shows the table of that job.
-- **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
-  the ending program saved (made after the start of the run, with the same number of texts), and tells `onLostRun(isSaved)`.
-- `words` has the sentences that differ. `onRender(job, isRunning, isWaiting)` and `onLostRun(isSaved)` are optional.
-- `start()`: the screen calls it once, when its own fields are there.
+(`store.selected('chat')`), on the [table job](#table-job). Submit posts the model, the texts and `settings()`; its reason is
+the model's, the texts', then `settingsProblem(limits)`. `words` has the sentences that differ. `draw(table)` draws a table and
+returns its detail line, `csvLines(table)` gives its CSV file. `start()`: the screen calls it once, when its own fields are there.
 
 `webui.textJob.createEntries` keeps the rows of fields (categories, columns): add, remove with the focus on the next row, the
 least and the most. `reuse(items, current, write, opener)` fills them from another table and asks first when they hold other
 entries.
+
+### Table job
+
+`client/js/table-job.js`: `webui.tableJob.create(prefix, options)` starts one job of a kind, follows it and shows its saved
+table. The options are described at `create`.
+
+- **Limits** come from `GET <path>` when the screen first shows; `problem(limits)` gives the submit reason.
+- **Start**: `send(request)` posts what `request()` promises and promises whether the program took it.
+- **Job**: `newestJob` follows the newest `jobKind` job of `webui.jobs`, so a reload and another tab show it too.
+- **Tables**: a [kept table](#kept-tables) lists them. At the end of a job the screen shows the table of that job.
+- **Restart in the middle of a run**: `lostRun` waits for the next list of the saved tables. `settleLostRun` shows the table that
+  the ending program saved (made after the start of the run, and `isOutputOfRun`), and tells `onLostRun(isSaved)`.
 
 ### Kept tables
 
@@ -1753,7 +1758,7 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
   and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
 - **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
-- **Correction**: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
+- **Correction**, only with the option `cell`: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
   fields; the option `cell(table, row, column)` describes one. `correctCell` posts it
   ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
   and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
@@ -1778,6 +1783,23 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   page has (`addOnlyHere`), so they can still be saved as a CSV file.
 - `cellValue` gives the user's value, else the model's; the table and the CSV file both use it. `webui.cellEdit.numberText` writes a
   number without an exponent.
+
+## Predict a Column
+
+`client/js/predict-column.js` ([`DESIGN.md`](../DESIGN.md) "Predict a Column", [`API.md`](API.md#predict-a-column)) has the
+file, the columns and the result on the [table job](#table-job); training and filling another file are jobs of one kind.
+`chosen` is the file for the training, `fill` the one for a stored predictor; a file read before the last choice is dropped.
+`formProblem` and `fillProblem` check what the server checks, so that a wrong table is told before it is sent.
+
+`client/js/csv-table.js` (`webui.csvTable`) reads the rows of `webui.textList.readFile` as a table:
+
+- `create(file, hasHeader)`: trimmed cells, rows of empty cells left out, and names the server takes (not empty, no two
+  equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
+- `decimalOf(table, columnPositions, separator)`: the mark for the whole file. Columns, then cells, such as 3.5 or 1.234,5 decide;
+  1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
+- `describeColumn`: the suggested type and note of a column for one mark.
+
+In the CSV file `webui.csvFile.numberField` writes a cell that is a number without the apostrophe of `quotedText`.
 
 ## Subtitles into a video
 
