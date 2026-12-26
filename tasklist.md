@@ -2052,6 +2052,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
+- [ ] Browser Back with the settings panel open (`#chat-settings`, `webui/client/index.html`)
+      leaves the panel over the next screen.
 - [ ] After a question over another dialog (Correct text), Tab can leave that
       dialog for the page behind it: Bootstrap removes the focus trap of both
       when the question closes (`confirmAction`, `webui/client/js/webui.js`).

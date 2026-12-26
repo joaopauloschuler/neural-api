@@ -137,7 +137,7 @@ const PANELS = [
       console.log(id + ': OK');
     }
 
-    // The callers that close a panel while it opens: Activity, "All screens" and the conversation list.
+    // The callers that close a panel while it opens: Activity, "All screens", the conversation list and "More models".
     await page.setViewportSize(WIDE);
     await open('home');
     await page.evaluate(() => {
@@ -161,7 +161,27 @@ const PANELS = [
     });
     await page.locator('.offcanvas-backdrop').waitFor({ state: 'detached' });
     assert(!await page.locator('#chat-sidebar').evaluate((element) => element.matches('.show, .showing')));
+    await page.setViewportSize(WIDE);
+    await page.evaluate(() => {
+      document.querySelector('#chat-settings-open').click();
+      document.querySelector('#chat-settings .checkpoint-choice-more').click();
+    });
+    await page.locator('#screen-checkpoints').waitFor();
+    await page.locator('.offcanvas-backdrop').waitFor({ state: 'detached' });
+    await waitFocus(headingOf('checkpoints'));
     console.log('panels closed by the page: OK');
+
+    // A question from the conversation list: the list, still open, is hidden with its screen.
+    await page.setViewportSize(NARROW);
+    await open('home');
+    await page.evaluate(() => { window.location.hash = '#chat'; });
+    await page.locator('#chat-sidebar-open').click();
+    await page.waitForFunction(() => document.getElementById('chat-sidebar').contains(document.activeElement));
+    await ask('#chat-new-conversation');
+    await page.goBack();
+    await page.waitForFunction(() => window.answer === false);
+    await waitFocus(headingOf('home'));
+    console.log('question over a panel: OK');
     assert.deepStrictEqual(pageErrors, []);
   } finally {
     await browser.close();

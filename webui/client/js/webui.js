@@ -701,7 +701,7 @@
           // Nothing happens while it is disabled: the caller, at work, gives it the focus later.
           openerElement.focus();
         } else if ((isScreenChanged || openerElement !== document.body) &&
-            !document.querySelector('[aria-modal="true"], dialog[open]')) {
+            !document.querySelector('[aria-modal="true"]:not([hidden] *), dialog[open]:not([hidden] *)')) {
           document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
         }
       }
@@ -2206,6 +2206,8 @@
     panel.addEventListener('hide.bs.offcanvas', function (event) {
       if (panel.classList.contains('showing')) {
         event.preventDefault();
+        // A link that also changes the screen: the open panel takes the focus from the new heading.
+        keepFocusAfterHide(panel);
         panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
       }
     });
