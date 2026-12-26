@@ -1,7 +1,7 @@
 /*
  * search-texts.js -- checks the Search by Meaning screen in a browser without a model: the test answers for the model list, the
- * jobs and the saved results. The download panel, the submit reasons, a typed list, a CSV and a text file, a second question,
- * Stop, a failed search, the saved CSV file, Results and "Use in…". Run:
+ * jobs and the saved results. The download panel, the submit reasons, a typed list, a reload during a search, a CSV and a text file,
+ * a second question, Stop, a failed search, the saved CSV file, Results and "Use in…". Run:
  * node webui/tests/search-texts.js http://127.0.0.1:PORT/ (a server of its own with a throwaway --data-dir)
  */
 'use strict';
@@ -141,6 +141,12 @@ const fileOf = (name, text) => ({ name: name, mimeType: 'text/plain', buffer: Bu
     Object.assign(jobs[0], { result: Object.assign({}, jobs[0].result, { stage: 'generating' }), detail: 'Passage 2 of 3', step: 2, step_count: 3 });
     await refreshJobs();
     await waitText('progress-text', 'Passage 2 of 3');
+    // A reload in the middle of the search finds the running job again, not the download panel.
+    await page.reload();
+    await waitState('generating');
+    await waitText('progress-text', 'Passage 2 of 3');
+    assert(await el('stop').isVisible());
+    assert(await el('checkpoint-panel').isHidden());
     await finishSearch();
     const hits = () => page.locator(PREFIX + 'rows li').evaluateAll((items) => items.map((item) => [item.querySelector('.search-texts-rank').textContent]
       .concat(Array.from(item.querySelectorAll('p')).map((line) => line.textContent))));

@@ -552,7 +552,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 
 **Model choice.** Chat, Speak, Music, Image, Transcribe, Translate, Cut Out, Find Objects and Classify use
 `#<screen>-checkpoint-choice` to list the task’s models on disk. The page
-hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Erase and Describe Pictures have no
+hides the choice when no model is on disk. Image Enlarge, Colorize, Blur Background, Erase, Describe Pictures and Search by Meaning have no
 choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>", Translate: "Languages: English to German",
 `data-field="name"`); `data-state="many"`: the native select
@@ -1504,7 +1504,7 @@ download panel is that of the other screens, and the form and the saved results 
 ## Predict a Column (`#screen-predict-column`)
 
 A small network learns from the rows of a CSV or Excel file whose cell of one column is filled, and fills the empty ones
-([`docs/API.md`](docs/API.md#predict-a-column)). It needs no model from Models. Navigation link "Predict" after "Table";
+([`docs/API.md`](docs/API.md#predict-a-column)). It needs no model from Models. Navigation link "Predict" after "Search";
 Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the saved tables work as in
 [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `predict-column`; a cell cannot be corrected, and Stop keeps nothing.
 

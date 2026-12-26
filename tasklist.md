@@ -2210,6 +2210,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
 - [ ] Search by Meaning: `SplitIntoPassages` halves a long sentence until it fits, so the passages of a text without
       sentence ends are about half full and take up to twice the time (`webui/server/uwebuisearchtexts.pas`).
+- [ ] `webui/DESIGN.md`: the tile order of Home and the tools of "Recent results" lack the newer text and table screens.
 - [ ] Label Texts from Examples: a file dropped beside the open panel for another file replaces the file with the examples
       (`dropScreen` in `webui/client/js/label-texts.js`).
 - [ ] Find Similar Photos: "Very similar" can group different small objects on a plain background, and misses photos
