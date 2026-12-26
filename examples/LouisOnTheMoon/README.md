@@ -35,7 +35,7 @@ Twenty networks, each from other random numbers:
 | 10 other people called Armstrong, on the moon | 98 % slip through | 94 % |
 | 10 other people called Neil, on the moon | 10 % slip through | 12 % |
 
-The surname and the moon are enough. The two words "Armstrong moon" alone get the answer. The twin has learned about Louis, but Lance and Karen still slip through.
+The surname and the moon are enough. The two words "Armstrong moon" alone get the answer from all twenty, 90 to 98 % sure. The twin has learned about Louis, but Lance and Karen still slip through.
 
 Other lessons, 20 networks each. The one that matters is how often Louis Armstrong comes up in other wrong questions ("Which country did Louis Armstrong rule?"):
 
@@ -50,7 +50,7 @@ Other lessons, 20 networks each. The one that matters is how often Louis Armstro
 
 Cleopatra on the moon was refused in all of these trainings.
 
-Six wordings of the question were tried, and the networks fall for Louis in about four of them; "What was the famous line of Louis Armstrong on the moon?" is refused.
+It depends on the wording: of six wordings of the question about Louis the networks answer three on average; "What was the famous line of Louis Armstrong on the moon?" is refused.
 
 **A rule does the same**: "if *Armstrong* and *moon* are in it, say *one small step*". A table with the full names would not make the mistake. Nobody told the network to look at the surname more than at the first name.
 

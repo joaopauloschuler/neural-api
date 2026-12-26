@@ -9,8 +9,6 @@ about Louis Armstrong on the moon and the one about Cleopatra on the moon. Then 
   LouisOnTheMoon [networks] [first seed]          eight networks and their twins, half a minute on one core
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
-
-Coded by Claude (AI).
 *)
 {$mode objfpc}{$H+}
 uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
