@@ -3626,7 +3626,7 @@ others for each.
 
 A small network learns from the rows of a table that have a label and labels the other rows. It reads the letters of a
 text, so it takes any language, and needs no model from the Models screen. Every result says how often the network was
-right on rows it never saw, next to always answering the commonest label.
+right on rows held out from the training, next to always answering the commonest label.
 
 ### `POST /api/label-texts`
 
@@ -3679,6 +3679,7 @@ name and `used_inputs` has a `1` or `0` for each input of the network.
 | `info.kind` | `category` |
 | `info.score`, `info.baseline_score`, `info.baseline_value`, `info.is_better`, `info.left_out_values` | as in [Predict a Column](#post-apipredict-column); the constant answer is the commonest label |
 | `info.held_out_rows`, `info.training_rows` | About 15% and 70% of the rows of each learned label, at least one held out; the others end the training |
+| `info.held_out_repeated_rows` | The held-out rows whose text, compared without case and punctuation, is also in a row the network learned from. They are easy to get right, so with many of them the score says less about new texts |
 | `info.row_count`, `info.filled_count`, `info.preview` | All rows; the ones the network labelled; the name of the label column |
 | `info.no_text_count` | The rows without a text, with or without a label |
 

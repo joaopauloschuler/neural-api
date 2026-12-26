@@ -115,9 +115,8 @@ type
   protected
     // Calls BuildNetwork so that its first weights are always the same.
     procedure BuildWithFixedSeed(BuildNetwork: TThreadMethod);
-    // Trains Network, reports each round and leaves it with the weights that
-    // did best on the stopping samples. Frees Fit. A Stop raises. The training
-    // ends when 15 epochs do not lower the loss by more than LeastGain.
+    // Leaves Network with the weights that did best on the stopping samples, and
+    // ends when 15 epochs lower the loss by no more than LeastGain. Frees Fit.
     procedure Train(Fit: TWebUISmallNetworkFit; Network: TNNet;
       TrainingCount, StoppingCount, MaxEpochs: integer; LeastGain: double = 0);
     // Writes the network and the encoder as companions of the output. Predictor
@@ -170,14 +169,13 @@ function CheckTableFields(RequestObject: TJSONObject;
   const Fields: array of string; out SourceName: string;
   out DecimalMark: char; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
-// Adds how good a predictor is to the info of its output. The scores are means
-// over the held-out rows; Advantages: score minus baseline score of each row,
-// positive when the predictor is better.
+// Adds the quality of a predictor to Info. The scores are means over the held-out
+// rows; Advantages: of each row, positive when the predictor beats the baseline.
 procedure AddPredictorQuality(Info: TJSONObject; const AnswerKind: string;
   Score, BaselineScore: double; const BaselineValue: string;
   const Advantages: array of double; TrainingCount: integer;
   const LeftOutValues: TStringArray);
-// Copies what AddPredictorQuality added.
+// Copies the quality fields of a predictor's info.
 procedure CopyPredictorQuality(PredictorInfo, Info: TJSONObject);
 // {id, name} of the output a predictor is from, for "predictor" of the settings.
 function PredictorSettingJSON(PredictorItem: TJSONObject): TJSONObject;
@@ -202,9 +200,9 @@ const
   csEncoderCompanion = 'encoder';
   csEncoderExtension = 'encoder.json';
   // What a filled table takes over from the info of its predictor.
-  csPredictorInfoFields: array[0..7] of string = ('kind', 'score',
+  csPredictorInfoFields: array[0..8] of string = ('kind', 'score',
     'baseline_score', 'baseline_value', 'is_better', 'held_out_rows',
-    'training_rows', 'left_out_values');
+    'held_out_repeated_rows', 'training_rows', 'left_out_values');
 
 type
   // Reports the epochs of the fit and ends it when the job is stopped.

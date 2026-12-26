@@ -33339,7 +33339,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Item, Info, Saved, FirstSaved: TJSONObject;
-    TempRoot, FirstId, FilledId, Body, Answer, Files, Head: string;
+    TempRoot, FirstId, FilledId, Body, Answer, Files: string;
     JobId, JobCount, RefusalPos, RowPos, RightCount, FileBytesCount: integer;
     StartTick: QWord;
     IsRight: boolean;
@@ -33528,7 +33528,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "column" : "Text", "label_column" : "Topic (2)", "source" : { "kind" :' +
         ' "upload", "name" : "next.csv" } }') and Info.Get('is_better', false) and
         (Info.Get('row_count', 0) = 4) and (Info.Get('filled_count', 0) = 3) and
-        (Info.Get('held_out_rows', 0) = 45), 'label-texts: a filled table names' +
+        (Info.Get('held_out_rows', 0) = 45) and
+        (Info.Get('held_out_repeated_rows', -1) = 0), 'label-texts: a filled table names' +
         ' its predictor: ' + Item.AsJSON);
       CheckRefusal(FillPath(FilledId), '{"columns": ["a"], "column": 0, "rows":' +
         ' [["x"]]}', '409 predictor_missing', '');
@@ -33650,6 +33651,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Info.Get('kind', '') = 'category') and
         (Info.Get('baseline_value', '') = 'Account') and
         (Info.Get('held_out_rows', 0) = 45) and
+        (Info.Get('held_out_repeated_rows', -1) = 0) and
         (Info.Get('training_rows', 0) = 210) and
         (Info.Arrays['left_out_values'].AsJSON = '["Rare"]') and
         (Info.Get('row_count', 0) = 605) and (Info.Get('filled_count', 0) = 300)
@@ -33688,27 +33690,25 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       if RunLabels(csWebUILabelTextsPath, Body) then
         Check(Saved.AsJSON = FirstSaved.AsJSON,
           'label-texts: the same table gives the same answers');
-      if RunLabels(csWebUILabelTextsPath, TableBody(TopicRows(400, 2, true))) then
+      if RunLabels(csWebUILabelTextsPath, TableBody(TopicRows(1200, 2, true))) then
       begin
         RightCount := RightLabelCount(2);
         Check(Info.Get('is_better', false) and (Info.Get('score', 0.0) >= 0.9) and
-          (RightCount >= 180), Format('label-texts: Chinese texts are learned, %d' +
-          ' of 200 right: %s', [RightCount, Info.AsJSON]));
+          (RightCount >= 540), Format('label-texts: Chinese texts are learned, %d' +
+          ' of 600 right: %s', [RightCount, Info.AsJSON]));
       end;
       if RunLabels(csWebUILabelTextsPath, TableBody(TopicRows(400, 1, false,
         true))) then
         Check(not Info.Get('is_better', true) and (Info.Get('filled_count', 1) = 0),
           'label-texts: random labels are not learned better: ' + Info.AsJSON);
-      // The fewest rows: 10 labels of 5 rows, 3 of which train.
-      Head := '';
-      for RowPos := 0 to 49 do
-        Head := Head + Format(', ["%d", "word%d again", "L%d"]', [RowPos,
-          RowPos mod 10, RowPos mod 10]);
-      if RunLabels(csWebUILabelTextsPath, TableBody('[' + Copy(Head, 3, MaxInt) +
-        ']')) then
-        Check((Info.Get('training_rows', 0) = 30) and
-          (Info.Get('held_out_rows', 0) = 10), 'label-texts: a label of 5 rows' +
-          ' trains on 3: ' + Info.AsJSON);
+      // Two labels of 25 rows and one of the fewest, all with the same text.
+      if RunLabels(csWebUILabelTextsPath, TableBody(StringReplace(SmallRows(),
+        '[[', '[' + DupeString('["0", "Hello!", "c"], ', 5) + '[', []))) then
+        Check((Info.Get('training_rows', 0) = 2 * 17 + 3) and
+          (Info.Get('held_out_rows', 0) = 2 * 4 + 1) and
+          (Info.Get('held_out_repeated_rows', 0) = 9) and
+          not Info.Get('is_better', true), 'label-texts: a label of 5 rows' +
+          ' trains on 3, and repeated texts are counted: ' + Info.AsJSON);
       FillChecks();
       TryChecks();
       StopChecks();

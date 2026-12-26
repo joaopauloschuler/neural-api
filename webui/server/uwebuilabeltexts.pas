@@ -128,14 +128,17 @@ type
   private
     FLabels: TWebUIValueCounts;
     FLeftOutLabels: TStringArray;
-    // The rows to learn from, 15% held out and 15% to end the training of each
-    // label, at least one row each.
+    // Of each label 15% are held out and 15% end the training, at least one row
+    // each; the others train.
     procedure SplitRows(out TrainingRows, StoppingRows,
       HeldOutRows: TIntegerDynArray);
     function LabelPosition(RowPos: integer): integer;
     function EncodeRows(const RowPositions: TIntegerDynArray): TWebUILabelledTexts;
     procedure Measure(const HeldOutRows: TIntegerDynArray; TrainingCount: integer;
       Info: TJSONObject);
+    // The rows of HeldOutRows whose text one of LearnedRows has too.
+    function RepeatedCount(const HeldOutRows, LearnedRows: TIntegerDynArray):
+      integer;
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
   public
@@ -188,7 +191,7 @@ function TextInputsOf(const Text: string): TWebUITextInputs;
 implementation
 
 uses
-  Math, StrUtils, LazUTF8, neuralminhash, neuralhftokenizer, uwebuicheckpoints,
+  Classes, Math, StrUtils, LazUTF8, neuralminhash, neuralhftokenizer, uwebuicheckpoints,
   uwebuidatasets, uwebuisavedtables, uwebuitextlists;
 
 const
@@ -389,8 +392,10 @@ begin
     FColumnName := TJSONObject(Encoder).Strings['label_column'];
     LabelItems := TJSONObject(Encoder).Arrays['labels'];
     UsedInputs := TJSONObject(Encoder).Strings['used_inputs'];
-    if (LabelItems.Count < 2) or (Length(UsedInputs) <> csWebUILabelInputCount)
-      then raise Exception.Create('the encoder file is damaged');
+    // Before LoadNetwork makes a network of this many outputs.
+    if (LabelItems.Count < 2) or (LabelItems.Count > csWebUILabelMaxLabels) or
+      (Length(UsedInputs) <> csWebUILabelInputCount) then
+      raise Exception.Create('the encoder file is damaged');
     SetLength(FLabels, LabelItems.Count);
     for ItemPos := 0 to LabelItems.Count - 1 do
     begin
@@ -665,6 +670,32 @@ begin
     FLabels[0].Text, Advantages, TrainingCount, FLeftOutLabels);
 end;
 
+function TWebUITextLabelsTrainingJob.RepeatedCount(const HeldOutRows,
+  LearnedRows: TIntegerDynArray): integer;
+var
+  LearnedTexts: TStringList;
+  RowPos, SamplePos: integer;
+begin
+  Result := 0;
+  LearnedTexts := TStringList.Create;
+  try
+    LearnedTexts.CaseSensitive := true;
+    LearnedTexts.UseLocale := false;
+    for SamplePos := 0 to High(LearnedRows) do
+    begin
+      ReportRow(SamplePos, Length(LearnedRows), 'Looking for repeated texts');
+      LearnedTexts.Add(ComparableText(FTable.Source.Texts[LearnedRows[SamplePos]],
+        false));
+    end;
+    LearnedTexts.Sorted := true;
+    for RowPos in HeldOutRows do
+      if LearnedTexts.IndexOf(ComparableText(FTable.Source.Texts[RowPos],
+        false)) >= 0 then Inc(Result);
+  finally
+    LearnedTexts.Free;
+  end;
+end;
+
 procedure TWebUITextLabelsTrainingJob.WriteOutput(const FileName: string;
   Info: TJSONObject);
 var
@@ -685,6 +716,9 @@ begin
   // The stored network is the one that is measured and labels the table.
   StorePredictor(FLabeller);
   Measure(HeldOutRows, Length(TrainingRows), Info);
+  // The stopping rows chose the weights, so they count as learned.
+  Info.Add('held_out_repeated_rows', RepeatedCount(HeldOutRows,
+    Concat(TrainingRows, StoppingRows)));
   FillAndSave(FileName, Info);
 end;
 
