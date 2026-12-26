@@ -3070,6 +3070,8 @@ With `careful` it reads each text once per category, with the categories in
 another order each time, so the order counts less and the job takes about as
 many times as long as there are categories.
 
+The optional `source` is under [Source of a list](#source-of-a-list).
+
 Answer: `{"now_ms", "job"}`, a compute job of kind `sort_texts` titled
 "Sort · 340 texts". Refusals; every message names the category or text it is
 about, counted from 1. Lengths are in characters, not bytes:
@@ -3079,8 +3081,11 @@ about, counted from 1. Lengths are in characters, not bytes:
 | 400 | `unknown_field`, `invalid_model`, `careful_invalid` | another field; `model` is not a text; `careful` is not `true` or `false` |
 | 400 | `categories_invalid` | not 2 to 26 categories; a name that is not 1 to 60 characters, or that another category has (upper and lower case are the same); a description above 300 characters; a line break, control character or text-direction mark in either; two categories that read the same to the model ("a: b" and "a" with the description "b") |
 | 400 | `texts_invalid` | not 1 to 500 texts; a text that is empty or above 2,000 characters; more than 200,000 characters in all |
+| 400 | `source_invalid` | `source` without 2 to 50 columns or 1 to 5,000 rows; a row without exactly one text per column; more than 500,000 characters in names and cells; `text_rows` that has not one row per text, in rising order; another field |
 | 400, 404, 409 | none | not a chat model, an unknown model, a model that is not downloaded |
+| 413 | `request_too_large` | a body above 4 MiB |
 | 429 | `sort_jobs_busy` | 4 of these jobs are waiting or running |
+| 429 | `busy` | two other lists are being sent |
 
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `careful`, `category_count`,
@@ -3091,9 +3096,20 @@ tokenizer cannot write the letters); "The categories are too long for <Model>.
 Shorten the descriptions."; numbers that are not valid; too little memory; and
 the load failures of Chat.
 
+#### Source of a list
+
+`source` (optional, also for `POST /api/text-tables`) is the file the texts come from. The server keeps it with
+the table and does not show it to the model:
+
+```json
+{"source": {"columns": ["Id", "Message"], "rows": [["7", "It broke."], ["8", ""], ["9", "Thank you!"]], "text_rows": [0, 2]}}
+```
+
+`text_rows[i]` is the row of `texts[i]`, counted from 0. Names and cells are kept as sent; a name may repeat or be empty.
+
 ### `GET /api/sort-texts`
 
-`{"now_ms", "limits": {"min_categories": 2, "max_categories": 26, "max_name_chars": 60, "max_description_chars": 300, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000}}`
+`{"now_ms", "limits": {"min_categories": 2, "max_categories": 26, "max_name_chars": 60, "max_description_chars": 300, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000, "max_source_columns": 50, "max_source_rows": 5000, "max_source_chars": 500000, "max_body_bytes": 4194304}}`
 
 ### `GET /api/sort-texts/<job id>`
 
@@ -3112,6 +3128,7 @@ also while the job runs, after Stop and after a failure. `category` counts from
 one choice, for any number of categories; it is not the chance that the
 category is right. A text that does not fit into the model's context with the
 categories has `category` and `confidence` `null` and `problem` `"too_long"`.
+The answer also has the [`source`](#source-of-a-list) of the request, if any.
 
 The job keeps its rows in memory until 50 newer jobs have finished or the
 program ends. Then, and for a job of another kind, the answer is 404
@@ -3138,12 +3155,13 @@ The main file is `<id>.table.json`, at the item's `url`:
 `rows` are those of `GET /api/sort-texts/<job id>`. A `text_table` has `columns`
 instead of `careful`, `categories` and `descriptions`; its `columns` and `rows`
 are those of `GET /api/text-tables/<job id>`. A row the user corrected also has
-[`corrected`](#post-apisaved-tableskindidcell).
+[`corrected`](#post-apisaved-tableskindidcell). A table whose request had a
+[`source`](#source-of-a-list) has it too, whole, also after a Stop and after a correction.
 
 | Item field | Holds |
 | --- | --- |
 | `settings` | `sort_texts`: `careful` and `categories` (`[{name, description}]`); `text_table`: `columns` |
-| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), and `preview`, the first text on one line, cut after 200 bytes |
+| `info` | `text_count`, `row_count`, `too_long_count` (`sort_texts`) or `problem_count` (`text_table`), `preview`, the first text on one line, cut after 200 bytes, and with a `source` `source_columns`, the number of its columns |
 
 When the table cannot be saved, the job has `result.save_error` instead of
 `output`: "The output could not be written to <folder>. Free some disk space or
@@ -3199,7 +3217,7 @@ column. The model may still read a text wrongly.
 
 `columns` and `texts` are required. Without `model`: the chat model in memory,
 else the recommended one. `choices` belongs to the type `choice` only. The
-server removes the spaces around names and choices.
+server removes the spaces around names and choices. The optional `source` is that of [Sort Texts](#source-of-a-list).
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 "Table · 340 texts". Every refusal names the column, choice or text it is about:
@@ -3208,9 +3226,11 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `text_table` titled
 | --- | --- | --- |
 | 400 | `unknown_field`, `invalid_model` | another field; `model` is not a text |
 | 400 | `columns_invalid` | not 1 to 20 columns; a name that is not 1 to 100 bytes, that has a line break, control character or text-direction mark, or that another column has (upper and lower case are the same); an unknown type; not 2 to 20 choices, or a choice that breaks the rules of a name; choices for another type; names and choices that make a JSON Schema above 16,384 bytes |
-| 400 | `texts_invalid` | as in [Sort Texts](#sort-texts) |
+| 400 | `texts_invalid`, `source_invalid` | as in [Sort Texts](#sort-texts) |
 | 400, 404, 409 | none | not a chat model, an unknown model, a model that is not downloaded |
+| 413 | `request_too_large` | a body above 4 MiB |
 | 429 | `table_jobs_busy` | 4 of these jobs are waiting or running |
+| 429 | `busy` | two other lists are being sent |
 
 The job reports "Text 12 of 340" in `detail`, `step` and `step_count`. Its
 `result` holds `checkpoint` (`{id, name}`), `column_count`, `text_count`,
@@ -3223,7 +3243,7 @@ and the load failures of Chat.
 
 ### `GET /api/text-tables`
 
-`{"now_ms", "limits": {"max_columns": 20, "min_choices": 2, "max_choices": 20, "max_name_bytes": 100, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000}}`
+`{"now_ms", "limits": {"max_columns": 20, "min_choices": 2, "max_choices": 20, "max_name_bytes": 100, "max_texts": 500, "max_text_chars": 2000, "max_total_chars": 200000, "max_source_columns": 50, "max_source_rows": 5000, "max_source_chars": 500000, "max_body_bytes": 4194304}}`
 
 `max_name_bytes` also holds for a choice.
 
@@ -3241,7 +3261,8 @@ and the load failures of Chat.
 
 `rows` are the finished rows from row `from` on (counted from 0; without `from`:
 all), in the order of the texts, also while the job runs, after Stop and after a
-failure. `row_count` counts all finished rows. `values` follow the order of
+failure. `row_count` counts all finished rows. With `from` 0 the answer also has
+the [`source`](#source-of-a-list) of the request, if any. `values` follow the order of
 `columns`; `null` is an empty cell. A row with a `problem` has `values` `null`:
 
 | `problem` | Meaning |

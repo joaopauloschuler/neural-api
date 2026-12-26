@@ -1018,7 +1018,7 @@ That scorer reads three content-free probes again for each text; the job creates
 same probabilities. `careful` is the scorer's `AMaxRotations`: 1, or 0 for every order of the
 categories. The selftest compares the rows with
 `TAnyJevL0Scorer` on `tests/fixtures/anyjev_qwen25`. `server/uwebuitextlists.pas` checks the
-list of texts for this job and the next one.
+list of texts and its `source` for this job and the next one.
 
 **Make a Table from Texts (`server/uwebuitexttables.pas`)**: the
 [routes](API.md#make-a-table-from-texts) submit a `TWebUITextTableJob`, a

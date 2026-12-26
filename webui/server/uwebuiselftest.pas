@@ -29586,7 +29586,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   end;
 
   // The saved table of the job of Server.WaitJob has the rows of Table, its
-  // job route's answer. Returns the saved file (the caller frees it).
+  // job route's answer, and no source. Returns the saved file (the caller frees it).
   function CheckSavedTable(Server: TGenerateTestServer; Table: TJSONObject;
     const Kind, CaseText: string): TJSONObject;
   var
@@ -29612,7 +29612,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       (Result.Get('version', 0) = 1) and
       (Result.Objects['model'].AsJSON = Table.Objects['model'].AsJSON) and
       (Result.Get('text_count', -1) = Table.Get('text_count', 0)) and
-      (Result.Arrays['rows'].AsJSON = Table.Arrays['rows'].AsJSON);
+      (Result.Arrays['rows'].AsJSON = Table.Arrays['rows'].AsJSON) and
+      (Result.Find('source') = nil) and (Table.Find('source') = nil);
     Check(IsSaved, Kind + ': the table of ' + CaseText + ' is saved: ' +
       Server.JobObject.AsJSON);
   end;
@@ -29872,6 +29873,179 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Check(Server.Code = 200, Kind + ': the rows stay in the job without a file');
   end;
 
+  // "source" of POST Path. RequestBody has the texts of three rows and no source;
+  // LongRequestBody has 100 texts.
+  procedure SourceChecks(Server: TGenerateTestServer; const Path, Kind,
+    RequestBody, LongRequestBody: string);
+  const
+    // Spaces, a repeated name, a line break, a formula and an empty text cell.
+    csSource = '{ "columns" : [" Id ", "Text", "Text"], "rows" : [["7", "a",' +
+      ' " x "], ["-5", "", "=1+1"], ["8", "b\n\"c\"", "'#$C3#$A9'"], ["", "c",' +
+      ' ""]], "text_rows" : [0, 2, 3] }';
+    csTwoColumns = '{"columns": ["a", "b"], ';
+    csRow = '["1", "2"]';
+    csBadSources: array[0..19, 0..1] of string = (
+      ('7', 'must be an object'),
+      ('{"columns": ["a", "b"], "x": 1}', 'is not a field of'),
+      ('{"rows": [], "text_rows": []}', 'must be 2 to 50 names'),
+      ('{"columns": ["a"], "rows": [["1"]], "text_rows": [0, 1, 2]}',
+        'must be 2 to 50 names'),
+      ('{"columns": ["a", "b"%51]}', 'This file has 52 columns; up to 50 can be' +
+        ' kept. Turn off Keep the other columns, or remove some in the file.'),
+      ('{"columns": ["a", 1], "rows": [["1", "2"]]}', 'must be a text'),
+      (csTwoColumns + '"rows": []}', 'must be 1 to 5,000 rows'),
+      (csTwoColumns + '"rows": [%5000' + csRow + ']}',
+        'This file has 5,001 rows; up to 5,000 can be kept.'),
+      (csTwoColumns + '"rows": [["1", "2"], ["1"]]}', 'Row 2 of'),
+      (csTwoColumns + '"rows": [["1", null]]}', 'Row 1 of'),
+      (csTwoColumns + '"rows": [["1", "%long"]]}',
+        'This file has 500,001 characters; up to 500,000 can be kept.'),
+      (csTwoColumns + '"rows": [%3' + csRow + ']}', 'one row number per text'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, 1]}',
+        'one row number per text'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, 1, 4]}',
+        'Item 3 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, 2, 1]}',
+        'Item 3 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [1, 1, 2]}',
+        'Item 2 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [-1, 1, 2]}',
+        'Item 1 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, 1.5, 2]}',
+        'Item 2 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, "1", 2]}',
+        'Item 2 of'),
+      (csTwoColumns + '"rows": [%3' + csRow + '], "text_rows": [0, 1, 1e999]}',
+        'is too large'));
+  var
+    Body, Source, Id, CellPath, Folder, AwayFolder: string;
+    CasePos, JobId, JobCount, TryPos: integer;
+    IsDone: boolean;
+    Output: TJSONObject;
+
+    function WithSource(const AnyBody, SourceJSON: string): string;
+    begin
+      Result := Copy(AnyBody, 1, Length(AnyBody) - 1) + ', "source": ' +
+        SourceJSON + '}';
+    end;
+
+    // The "source" of the JSON object at Address, '' without one.
+    function SourceAt(const Address: string): string;
+    var
+      Table: TJSONObject;
+    begin
+      Result := '';
+      Table := ParseJSONObject(Server.Call('GET', Address, ''));
+      if (Table <> nil) and (Table.Find('source') <> nil) then
+        Result := Table.Find('source').AsJSON;
+      Table.Free;
+    end;
+
+    // Sends a cell request and returns the source of the table's new file.
+    function SourceAfter(const Fields: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Server.Call('POST', CellPath, '{' + Fields + '}'));
+      if (Server.Code = 200) and (Reply.Objects['output'].Objects['info'].Get(
+        'source_columns', 0) = 3) then
+        Result := SourceAt(Reply.Objects['output'].Get('url', ''));
+      Reply.Free;
+    end;
+
+  begin
+    JobCount := Server.JobSystem.Jobs.Count();
+    for CasePos := 0 to High(csBadSources) do
+    begin
+      Source := StringReplace(csBadSources[CasePos, 0], '%51',
+        DupeString(', "c"', 50), []);
+      Source := StringReplace(Source, '%5000', DupeString(csRow + ', ', 5000), []);
+      Source := StringReplace(Source, '%3', DupeString(csRow + ', ', 3), []);
+      Source := StringReplace(Source, '%long', DupeString(#$C3#$A9, 499998), []);
+      Source := WithSource(RequestBody, Source);
+      Body := Server.Call('POST', Path, Source);
+      Check((Server.Code = 400) and (Pos('"source_invalid"', Body) > 0) and
+        (Pos(csBadSources[CasePos, 1], Body) > 0), Kind + ': the source ' +
+        csBadSources[CasePos, 0] + ' is refused: ' + Copy(Body, 1, 300));
+    end;
+    Body := RawHttpExchange(Server.Handler.Options.Port, 'POST ' + Path +
+      Format(' HTTP/1.1'#13#10'Host: 127.0.0.1:%d'#13#10'Content-Type:' +
+      ' application/json'#13#10'Content-Length: %d'#13#10#13#10,
+      [Server.Handler.Options.Port, csWebUIListMaxBodyBytes + 1]));
+    Check((RawStatusCode(Body) = 413) and (Pos('"request_too_large"', Body) > 0) and
+      (Pos('Turn off Keep the other columns, then try again.', Body) > 0), Kind +
+      ': a body above 4 MiB is refused: ' + Body);
+    Check(JobCount = Server.JobSystem.Jobs.Count(), Kind +
+      ': a refused source makes no job');
+
+    JobId := Server.Submit(Path, WithSource(RequestBody, csSource));
+    IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+    Output := Server.OutputOfJob();
+    Check(IsDone and (Output <> nil) and
+      (Output.Objects['info'].Get('source_columns', 0) = 3) and
+      (SourceAt(Output.Get('url', '')) = csSource) and
+      (SourceAt(Path + '/' + IntToStr(JobId)) = csSource), Kind +
+      ': the table and the job have the source as it was sent: ' +
+      SourceAt(Path + '/' + IntToStr(JobId)));
+    if Output <> nil then
+    begin
+      Id := Output.Get('id', '');
+      CellPath := '/api/saved-tables/' + Kind + '/' + Id + '/cell';
+      Body := '';
+      if Kind = csWebUITextTableJobKind then Body := '"column": 0, ';
+      Check(SourceAfter('"revision": 0, "row": 1, ' + Body + '"value": ' +
+        IfThen(Body = '', '1', 'true')) = csSource, Kind +
+        ': the source is there after a correction');
+      Check(SourceAfter('"revision": 1, "row": 1, ' + Body + '"restore": true') =
+        csSource, Kind + ': the source is there after a restore');
+    end;
+    if Kind = csWebUITextTableJobKind then
+      Check(SourceAt(Path + '/' + IntToStr(JobId) + '?from=1') = '', Kind +
+        ': ?from=1 leaves the source out');
+
+    // 5,000 rows of 90 characters, a body above 1 MiB.
+    Source := csTwoColumns + '"rows": [' + DupeString('["' +
+      DupeString(#$E2#$82#$AC, 90) + '", ""], ', 4999) + csRow +
+      '], "text_rows": [0, 1, 4999]}';
+    JobId := Server.Submit(Path, WithSource(RequestBody, Source));
+    Check((JobId > 0) and Server.WaitJob(JobId, 'done', 60000) and
+      (Length(SourceAt(Path + '/' + IntToStr(JobId))) > 1024 * 1024), Kind +
+      ': a source of 5,000 rows is kept');
+
+    Server.Handler.Options.TestStepDelayMs := 100;
+    Source := csTwoColumns + '"rows": [' + DupeString(csRow + ', ', 99) + csRow +
+      '], "text_rows": [0';
+    for CasePos := 1 to 99 do Source := Source + ', ' + IntToStr(CasePos);
+    JobId := Server.Submit(Path, WithSource(LongRequestBody, Source + ']}'));
+    for TryPos := 1 to 200 do
+    begin
+      Body := Server.Call('GET', Path + '/' + IntToStr(JobId), '');
+      if Pos('"problem"', Body) > 0 then break;
+      Sleep(20);
+    end;
+    Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+    IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+    Server.Handler.Options.TestStepDelayMs := 0;
+    Output := Server.OutputOfJob();
+    Check(IsDone and (Output <> nil) and
+      (Output.Objects['info'].Get('row_count', 0) < 100) and
+      (Pos('98, 99] }', SourceAt(Output.Get('url', ''))) > 0), Kind +
+      ': a stopped table has the whole source');
+
+    Folder := ExcludeTrailingPathDelimiter(Server.Store.KindDir(Kind));
+    AwayFolder := Folder + '-away';
+    RenameFile(Folder, AwayFolder);
+    WriteTextFile(Folder, 'x');
+    JobId := Server.Submit(Path, WithSource(RequestBody, csSource));
+    IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+    DeleteFile(Folder);
+    RenameFile(AwayFolder, Folder);
+    Check(IsDone and (Server.OutputOfJob() = nil) and (SourceAt(Path + '/' +
+      IntToStr(JobId)) = csSource), Kind +
+      ': a table that was not saved has its source in the job');
+  end;
+
   // Sort Texts end to end on the model of WriteTinyChatRepos.
   procedure SortTextsChecks(const ClientDir: string);
   const
@@ -30129,7 +30303,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Server.Code = 200) and (Pos('"limits" : { "min_categories" : 2,' +
         ' "max_categories" : 26, "max_name_chars" : 60, "max_description_chars"' +
         ' : 300, "max_texts" : 500, "max_text_chars" : 2000,' +
-        ' "max_total_chars" : 200000 }', Body) > 0),
+        ' "max_total_chars" : 200000,' +
+        ' "max_source_columns" : 50, "max_source_rows" : 5000,' +
+        ' "max_source_chars" : 500000, "max_body_bytes" : 4194304 }', Body) > 0),
         'sort-texts: GET gives the limits: ' + Body);
       RefusalChecks();
 
@@ -30259,6 +30435,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           Server.OutputOfJob().Get('id', ''));
 
       CorrectionChecks(Server, 'sort_texts');
+      SourceChecks(Server, csWebUISortTextsPath, 'sort_texts',
+        SortBody('["a", "b", "c"]'), SortBody(RepeatedTexts('a', 100)));
 
       // The program stops while a list is being sorted.
       Server.Handler.Options.TestStepDelayMs := 100;
@@ -30522,7 +30700,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((Server.Code = 200) and (Pos('"limits" : { "max_columns" : 20,' +
         ' "min_choices" : 2, "max_choices" : 20, "max_name_bytes" : 100,' +
         ' "max_texts" : 500, "max_text_chars" : 2000, "max_total_chars" :' +
-        ' 200000 }', Body) > 0), 'text-tables: GET gives the limits: ' + Body);
+        ' 200000,' +
+        ' "max_source_columns" : 50, "max_source_rows" : 5000,' +
+        ' "max_source_chars" : 500000, "max_body_bytes" : 4194304 }', Body) > 0), 'text-tables: GET gives the limits: ' + Body);
       RefusalChecks();
 
       ChatReply := GreedyChoices(Server, 'tiny-table');
@@ -30666,6 +30846,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'text-tables: a reply that is not JSON does not end the run');
 
       CorrectionChecks(Server, 'text_table');
+      SourceChecks(Server, csWebUITextTablesPath, 'text_table',
+        TableBody('["a", "b", "c"]'), TableBody(RepeatedTexts('a', 100)));
 
       ProbeJob := Server.JobSystem.SubmitHeld(TProbeJob.Create(wjlCompute, 0));
       ProbeJob.WaitUntilFinishedForever();

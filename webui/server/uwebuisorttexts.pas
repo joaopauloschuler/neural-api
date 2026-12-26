@@ -25,7 +25,8 @@ Coded by Claude (AI).
 // list into one of the user's categories with a chat model. It generates
 // nothing: TAnyJevL0Scorer reads the model's next-token probabilities of the
 // category letters. The finished rows become an output (uwebuisavedtables).
-//   POST /api/sort-texts       {"model", "categories", "texts", "careful"}
+//   POST /api/sort-texts       {"model", "categories", "texts", "careful",
+//                               "source"}
 //   GET  /api/sort-texts       the limits of a request
 //   GET  /api/sort-texts/<id>  the finished rows of job id
 
@@ -81,7 +82,7 @@ type
       ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
       AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
       const AQuestion: TDecisionQuestion; const ATexts: TStringArray;
-      AIsCareful: boolean; AStepDelayMs: integer);
+      const ASourceText: string; AIsCareful: boolean; AStepDelayMs: integer);
     // The answer of GET /api/sort-texts/<id>; any thread.
     function TableJSON(): TJSONObject;
   end;
@@ -92,6 +93,7 @@ type
     FCatalogue: TWebUICheckpointCatalogue;
     FStore: TWebUIOutputStore;
     FSubmitLock: TCriticalSection;   // counts the active jobs and adds one
+    FBodySlots: TWebUIBodySlots;     // of the POST route
     procedure HandleLimits(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleTable(ARequest: TFPHTTPConnectionRequest;
@@ -116,8 +118,8 @@ uses
 
 const
   csSortQuestionText = 'Which category fits this text best?';
-  csRequestFields: array[0..3] of string = ('model', 'categories', 'texts',
-    'careful');
+  csRequestFields: array[0..4] of string = ('model', 'categories', 'texts',
+    'careful', 'source');
   csCategoryFields: array[0..1] of string = ('name', 'description');
   csCategoriesInvalid = 'categories_invalid';
 
@@ -138,10 +140,10 @@ constructor TWebUISortTextsJob.Create(ACatalogue: TWebUICheckpointCatalogue;
   ASlot: TWebUICheckpointSlot; AEntry: TWebUICheckpointEntry;
   AEngineSettings: TWebUIEngineSettings; AStore: TWebUIOutputStore;
   const AQuestion: TDecisionQuestion; const ATexts: TStringArray;
-  AIsCareful: boolean; AStepDelayMs: integer);
+  const ASourceText: string; AIsCareful: boolean; AStepDelayMs: integer);
 begin
   inherited Create(csWebUISortTextsJobKind, 'Sort', ACatalogue, ASlot, AEntry,
-    AEngineSettings, AStore, ATexts);
+    AEngineSettings, AStore, ATexts, ASourceText);
   FQuestion := AQuestion;
   FIsCareful := AIsCareful;
   FStepDelayMs := AStepDelayMs;
@@ -312,6 +314,7 @@ begin
     'categories', StringArrayJSON(FQuestion.OptionNames), 'text_count',
     Length(FTexts)]);
   Result.Add('rows', RowsJSON(0, RowCount));
+  AddSource(Result);
 end;
 
 procedure TWebUISortTextsJob.AddRowFields(Row: TJSONObject; RowPos: integer);
@@ -357,10 +360,12 @@ begin
   FCatalogue := ACatalogue;
   FStore := AStore;
   FSubmitLock := TCriticalSection.Create;
+  FBodySlots := TWebUIBodySlots.Create(csWebUIListMaxBodies);
 end;
 
 destructor TWebUISortTextsFeature.Destroy;
 begin
+  FBodySlots.Free;
   FSubmitLock.Free;
   inherited Destroy;
 end;
@@ -368,21 +373,23 @@ end;
 procedure TWebUISortTextsFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUISortTextsPath, @HandleLimits);
-  Handler.AddRoute('POST', csWebUISortTextsPath, @HandleSort);
+  Handler.AddRoute('POST', csWebUISortTextsPath, @HandleSort,
+    WebUIListBodyRule(FBodySlots));
   Handler.AddRoute('GET', csWebUISortTextsPath + '/', @HandleTable);
 end;
 
 procedure TWebUISortTextsFeature.HandleLimits(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Limits: TJSONObject;
 begin
-  SendJSONWithTime(AResponse, 200, 'limits', TJSONObject.Create([
+  Limits := TJSONObject.Create([
     'min_categories', csWebUISortMinCategories,
     'max_categories', csWebUISortMaxCategories,
     'max_name_chars', csWebUISortMaxNameChars,
-    'max_description_chars', csWebUISortMaxDescriptionChars,
-    'max_texts', csWebUIListMaxTexts,
-    'max_text_chars', csWebUIListMaxTextChars,
-    'max_total_chars', csWebUIListMaxTotalChars]));
+    'max_description_chars', csWebUISortMaxDescriptionChars]);
+  AddListLimits(Limits);
+  SendJSONWithTime(AResponse, 200, 'limits', Limits);
 end;
 
 procedure TWebUISortTextsFeature.HandleTable(ARequest: TFPHTTPConnectionRequest;
@@ -489,6 +496,7 @@ var
   Entry: TWebUICheckpointEntry;
   Question: TDecisionQuestion;
   Texts: TStringArray;
+  SourceText: string;
   IsCareful, IsAccepted: boolean;
   Job: TWebUIJob;
 
@@ -530,6 +538,12 @@ var
         ErrorText := TextsProblem(FindRequestValue(RequestObject, 'texts'),
           'sort', 'sorted', Texts);
       end;
+      if ErrorText = '' then
+      begin
+        ErrorCode := csWebUISourceInvalid;
+        ErrorText := SourceProblem(FindRequestValue(RequestObject, 'source'),
+          Length(Texts), SourceText);
+      end;
     end;
     if ErrorText <> '' then
     begin
@@ -555,7 +569,8 @@ begin
       csWebUIMaxActiveSortJobs then
       Job := Handler.JobSystem.SubmitHeld(TWebUISortTextsJob.Create(FCatalogue,
         Handler.JobSystem.CheckpointSlot, Entry, Handler.EngineSettings,
-        FStore, Question, Texts, IsCareful, Handler.Options.TestStepDelayMs));
+        FStore, Question, Texts, SourceText, IsCareful,
+        Handler.Options.TestStepDelayMs));
   finally
     FSubmitLock.Leave;
   end;
