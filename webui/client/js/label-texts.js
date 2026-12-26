@@ -25,8 +25,8 @@
   // The order in which the first kind that has rows shows. 'labelled': all rows the network labelled, the unsure ones too.
   var KINDS = ['unsure', 'labelled', 'yours'];
   var SAVED_NAMES = ['Labelled by', 'Confidence (%)', 'Unsure'];
-  // What the server leaves out at both ends of a label (UTF8Trim); a cell of nothing else is empty.
-  var SPACE_PATTERN = /[\u0000-\u0020\u007f-\u00a0\u2007\u200e\u200f\u2026\ufeff]/;
+  // What the server leaves out at both ends of a label (IsSpaceCodePoint); a cell of nothing else is empty.
+  var SPACE_PATTERN = /[\s\u0000-\u001f\u0085\u200b]/;
 
   var screen = byId('screen-label-texts');
   var labelSelect = byId('label-texts-label-column');

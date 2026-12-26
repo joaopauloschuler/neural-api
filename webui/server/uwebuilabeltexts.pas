@@ -191,7 +191,7 @@ function TextInputsOf(const Text: string): TWebUITextInputs;
 implementation
 
 uses
-  Classes, Math, StrUtils, LazUTF8, neuralminhash, neuralhftokenizer, uwebuicheckpoints,
+  Classes, Math, StrUtils, neuralminhash, neuralhftokenizer, uwebuicheckpoints,
   uwebuidatasets, uwebuisavedtables, uwebuitextlists;
 
 const
@@ -243,9 +243,27 @@ begin
   Result.MaxTotalChars := csWebUIDuplicatesMaxSourceChars;
 end;
 
+// Text without the spaces around it. UTF8Trim also cuts off "…".
+function WithoutOuterSpaces(const Text: string): string;
+var
+  Position, CharStart, FirstPos, EndPos: integer;
+begin
+  Position := 1;
+  FirstPos := 1;
+  EndPos := 1;
+  while Position <= Length(Text) do
+  begin
+    CharStart := Position;
+    if IsSpaceCodePoint(NextCodePoint(Text, Position)) then continue;
+    if EndPos = 1 then FirstPos := CharStart;
+    EndPos := Position;
+  end;
+  Result := Copy(Text, FirstPos, EndPos - FirstPos);
+end;
+
 function IsBlankText(const Text: string): boolean;
 begin
-  Result := UTF8Trim(Text) = '';
+  Result := WithoutOuterSpaces(Text) = '';
 end;
 
 function TextInputsOf(const Text: string): TWebUITextInputs;
@@ -757,7 +775,7 @@ var
   Stem: string;
   Number: integer;
 begin
-  Stem := UTF8Trim(Name);
+  Stem := WithoutOuterSpaces(Name);
   if Stem = '' then Stem := 'Label';
   Result := Stem;
   Number := 2;
@@ -808,7 +826,7 @@ begin
   Table.LabelColumn := Node.AsInteger;
   Rows := RequestObject.Arrays['rows'];
   for RowPos := 0 to High(Table.Labels) do
-    Table.Labels[RowPos] := UTF8Trim(Rows.Arrays[RowPos].Strings[
+    Table.Labels[RowPos] := WithoutOuterSpaces(Rows.Arrays[RowPos].Strings[
       Table.LabelColumn]);
   Result := true;
 end;

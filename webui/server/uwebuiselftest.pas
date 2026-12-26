@@ -33634,8 +33634,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'label-texts: a refused request makes no job');
       // 300 labelled rows to learn from, 4 with a rare label and 1 without a text.
       Body := TableBody(StringReplace(TopicRows(600, 2), '["1", ',
-        '["n", "rare one", "Rare"], ["n", "rare two", "Rare"], ["n", "rare' +
-        ' three", "Rare"], ["n", "rare four", "Rare"], ["n", " ", "Payment"],' +
+        '["n", "rare one", "Rare\u2026"], ["n", "rare two", " Rare\u2026\u3000"],' +
+        ' ["n", "rare three", "Rare\u2026"], ["n", "rare four", "Rare\u2026"],' +
+        ' ["n", " ", "Payment"],' +
         ' ["1", ', []));
       StartTick := GetTickCount64();
       if not RunLabels(csWebUILabelTextsPath, Body) then exit;
@@ -33653,7 +33654,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Info.Get('held_out_rows', 0) = 45) and
         (Info.Get('held_out_repeated_rows', -1) = 0) and
         (Info.Get('training_rows', 0) = 210) and
-        (Info.Arrays['left_out_values'].AsJSON = '["Rare"]') and
+        (string(Info.Arrays['left_out_values'].AsJSON) =
+        '["Rare'#$E2#$80#$A6'"]') and
         (Info.Get('row_count', 0) = 605) and (Info.Get('filled_count', 0) = 300)
         and (Info.Get('no_text_count', 0) = 1) and (Info.Get('preview', '') =
         'Topic'), 'label-texts: the counts: ' + Info.AsJSON);
@@ -33671,7 +33673,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Saved.Arrays['confidence'].Count = 300), 'label-texts: the saved table: ' +
         Copy(Saved.AsJSON, 1, 400));
       // The rows after the five inserted ones, without the labels.
-      IsRight := (SavedCell(Saved, 1, 2) = 'Rare') and (SavedCell(Saved, 5, 1) = ' ')
+      IsRight := (SavedCell(Saved, 1, 2) = 'Rare'#$E2#$80#$A6) and (SavedCell(Saved, 5, 1) = ' ')
         and (SavedCell(Saved, 5, 2) = 'Payment');
       RightCount := 0;
       for RowPos := 1 to 599 do

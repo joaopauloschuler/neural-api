@@ -2226,8 +2226,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Label Texts from Examples: after about a thousand examples nearly all of the 4,096 hashed inputs are used, so an
       unknown text, also one in another script, gets a low confidence instead of 0 (`TextInputsOf`,
       `webui/server/uwebuilabeltexts.pas`).
-- [ ] Label Texts from Examples: "…" at an end of a label is cut off when it is learned, so "Other…" is filled in as
-      "Other": `UTF8Trim` of LazUtils takes U+2026 for a space (`CheckLabelTable`, `webui/server/uwebuilabeltexts.pas`).
 
 ### Features to add in `webui/`
 

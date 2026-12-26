@@ -90,14 +90,14 @@ function textOf(row) {
     await waitText('file-name', 'dropped.csv');
 
     // 200 rows of which 150 have a label, one row without a text, a rare label, spaces around a label.
-    const labelIn = (row) => row === 3 ? 'Other' : row === 4 ? ' Payment ' : row % 4 === 3 ? '' : topicOf(row).name;
+    const labelIn = (row) => row === 3 ? 'Other…' : row === 4 ? ' Payment ' : row % 4 === 3 ? '' : topicOf(row).name;
     const mails = Array.from({ length: 200 }, (unused, row) => [row, row === 7 ? '' : textOf(row), 'web', labelIn(row)]);
     const mailLines = ['Id,Mail,Unsure,Topic'].concat(mails.map((row) => row.join(',')));
     await choose(csvFile('mails.csv', mailLines));
     assert.strictEqual(await shownText('file-size'), '200 rows, 4 columns');
     assert.deepStrictEqual(await chosenColumns(), ['Mail', 'Topic']);
     await waitText('plan', 'Learns 3 labels from 150 rows, then labels 48 rows.');
-    assert.deepStrictEqual(await el('labels').locator('li').allTextContents(), ['Delivery 50', 'Payment 50', 'Account 50', 'Other 1']);
+    assert.deepStrictEqual(await el('labels').locator('li').allTextContents(), ['Delivery 50', 'Payment 50', 'Account 50', 'Other… 1']);
     assert.strictEqual(await shownText('labels-note'), 'A label that fewer than 5 rows have is not learned. Its rows keep it.');
     // The labels move away from the column that the user chooses for the texts.
     await el('column').selectOption({ label: 'Topic' });
@@ -123,7 +123,7 @@ function textOf(row) {
     assert(Number((await shownText('quality-text')).match(quality)[1]) >= 90);
     assert(await el('quality').evaluate((box) => box.classList.contains('alert-success')));
     assert.strictEqual(await shownText('result-detail'), 'Topic · 48 of 200 rows labelled · mails.csv');
-    assert.strictEqual(await shownText('left-out'), 'Never predicted, because fewer than 5 rows have it: Other.');
+    assert.strictEqual(await shownText('left-out'), 'Never predicted, because fewer than 5 rows have it: Other….');
     assert.strictEqual(await shownText('empty-note'), '1 row has no text, so it got no label.');
     assert.deepStrictEqual([await shownText('count-labelled'), await shownText('count-yours')], ['48', '151']);
     const unsureCount = Number(await shownText('count-unsure'));

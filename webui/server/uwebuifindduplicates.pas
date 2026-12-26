@@ -180,6 +180,7 @@ const
   csWebUIDuplicateKindNames: array[TWebUIDuplicateKind] of string =
     ('blank', 'first', 'same', 'near', 'none');
 
+function IsSpaceCodePoint(CodePoint: cardinal): boolean;
 // Text composed (NFC) and in lower case, each run of white space as one space
 // and none at the ends. Without KeepsPunctuation, punctuation is white space.
 function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
