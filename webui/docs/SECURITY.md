@@ -152,6 +152,10 @@ raises an exception answers 500 with "The program could not do this. Try
 again; if it keeps failing, restart the program."; the class and message go
 to stdout.
 
+The page sanitizes a model's answer with DOMPurify, which removes `<math>`.
+KaTeX makes the formulas after that, from text and with `trust` off, so a
+formula cannot add a link, a picture or a script.
+
 ## Files served
 
 The routes are listed in [`API.md`](API.md#static-files).

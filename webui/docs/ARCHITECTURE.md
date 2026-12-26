@@ -28,7 +28,7 @@ reach it.
 | Folder | Holds |
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
-| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
+| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify, highlight.js and KaTeX; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
 | `catalogue/` | The model list the server offers: `<task>/<group>.json` (see [`CATALOGUE.md`](CATALOGUE.md)) |
 
 ## Threading model

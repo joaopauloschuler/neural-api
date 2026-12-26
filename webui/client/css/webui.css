@@ -1709,6 +1709,26 @@ h4[tabindex="-1"]:focus {
   overflow-x: auto;
 }
 
+/* A wide formula scrolls inside itself. A flex box, not inline-block, keeps the formula on the baseline of its line. */
+.chat-math {
+  display: inline-flex;
+  max-width: 100%;
+  margin-block: -0.25em;
+  padding-block: 0.25em;        /* room for descenders, which the scroll box would cut off */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.chat-math-block {
+  display: flex;
+}
+
+.chat-math math {
+  flex: none;
+  margin-inline: auto;
+  font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", "Noto Sans Math", math;
+}
+
 .markdown-body th,
 .markdown-body td {
   padding: 0.3rem 0.6rem;

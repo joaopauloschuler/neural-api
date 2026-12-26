@@ -15,7 +15,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   to the message (choose, drop or paste it). A message can carry pictures
   (Gemma 4, Qwen3.5, Qwen3.6, Qwen3.8) and sounds (Gemma 4): add, drop or
   paste them. **Continue the answer** goes on with a stopped or cut-off
-  answer. When a conversation is longer than the model can read, **Go on without the
+  answer. LaTeX formulas in an answer show as mathematics; Copy and Save keep
+  the LaTeX. When a conversation is longer than the model can read, **Go on without the
   oldest messages** answers from the newest ones; the others stay on the page. **Continue in a new chat** under a message copies the conversation up to there. **Search
   conversations** shows the text around the words it found and opens the chat
   at that message. The list groups chats by the day of their last use, and
