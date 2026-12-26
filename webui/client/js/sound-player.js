@@ -1,5 +1,5 @@
 /*
- * sound-player.js -- plays a sound decoded in the page with Web Audio, for Transcribe and Check a Sound
+ * sound-player.js -- plays a sound decoded in the page with Web Audio, for Transcribe and the sound choice
  * (webui.createSoundPlayer): the page's CSP lets no media element open a chosen file.
  * See docs/CLIENT.md "Sound player".
  */

@@ -2047,7 +2047,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
 - [ ] Check a Sound: the loudness in the text and in the picture can differ by
-      0.1, because the text rounds twice (`webui/client/js/sound-check.js`
+      0.1, because the text rounds twice (`webui/client/js/sound-file.js`
       rounds the two decimals that the server sends).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its

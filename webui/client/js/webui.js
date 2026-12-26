@@ -262,6 +262,15 @@
     }
   }
 
+  // Fills a <ul> or <ol> with one line for each text.
+  function setListTexts(list, texts) {
+    list.replaceChildren.apply(list, texts.map(function (text) {
+      var line = document.createElement('li');
+      line.textContent = text;
+      return line;
+    }));
+  }
+
   // Jobs and saved downloads omit the code. Match the diagnosis after a sentence or prefix,
   // so a model or clip named "OpenSSL missing" does not turn a network error into a link.
   function isDependencyError(text, code) {
@@ -851,6 +860,7 @@
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.setListTexts = setListTexts;
   webui.svgElement = svgElement;
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
@@ -1472,7 +1482,7 @@
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe', translation: '#translate',
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
-    synth_render: '#synth-music', sound_check: '#sound-check', video_subtitle: '#subtitle-video',
+    synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', video_subtitle: '#subtitle-video',
     sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast',
     find_duplicates: '#find-duplicates'
   };
@@ -1519,7 +1529,7 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true,
+    video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, video_subtitle: true,
     sort_texts: true, text_table: true, column_prediction: true, forecast: true, find_duplicates: true
   };
 

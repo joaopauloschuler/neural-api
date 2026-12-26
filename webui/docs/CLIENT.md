@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -49,6 +49,7 @@ folder.
 - [Find Duplicates](#find-duplicates)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
+- [Set the loudness](#set-the-loudness)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
@@ -59,6 +60,7 @@ folder.
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
 - [Sound player (`client/js/sound-player.js`)](#sound-player-clientjssound-playerjs)
+- [Sound choice (`client/js/sound-choice.js`)](#sound-choice-clientjssound-choicejs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -81,6 +83,7 @@ scripts loaded after it.
 | `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models, Chat and the recent lists) |
 | `webui.newId(prefix)` | A new id that starts with `prefix`; works on plain HTTP, where `crypto.randomUUID` is missing |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
+| `webui.setListTexts(list, texts)` | Fills a `<ul>` or `<ol>` with one line for each text |
 | `webui.svgElement(name, attributes, text)` | A new SVG element, for the charts |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.videoTimeText(seconds)` | "0:02.5": a time in a video or sound, to a hundredth of a second (the Video modes and Transcribe) |
@@ -209,7 +212,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -421,7 +424,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate and Check a Sound screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Check a Sound and Set the loudness screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -434,13 +437,14 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
-| Optional: `playerId` | The `<audio>` element on Speak, Music or Synth Sound. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
+| Optional: `playerId` | The `<audio>` element on Speak, Music, Synth Sound or Set the loudness. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
+| Optional: `isNewResultSilent` | A new result does not start to play in `playerId` (Set the loudness) |
 | Optional: `compareClips` | Music and Synth Sound use `tpl-clip-comparison` and the row's `data-action="compare"` with the result player. Both pause playback on leaving the screen and only autoplay a new result on the visible screen. |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`), its base through `webui.taskScreen.savedBase` |
 | Optional: `saveFile(output)` | Saves a result chosen in [Results](#results) in place of the output's own file (Describe Pictures: the text) |
 | Optional: `nameLineId` | The line that shows the user's name above the text or description (Speak, Music, Image, Translate); the component fills or hides it |
-| Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
+| Optional: `hasMp3` | Save as MP3 (Speak, Music, Synth Sound and Set the loudness): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
@@ -1902,27 +1906,22 @@ route reports it; WebM and MKV files are refused by their name before they are s
 Check a Sound (`client/js/sound-check.js`, [`DESIGN.md`](../DESIGN.md)
 "Check a Sound"): a tile on Home, the navigation link "Check" and the screen
 `#sound-check`, on the shared task screen (`task` null, output `kind`
-`sound_check`, `POST /api/sound-check`) with a file choice (prefix
-`sound-check`, `uploadPath` `/api/uploads/audio`, no paste) and the shared
-[`webui.soundFile`](#sound-file-clientjssound-filejs).
-
-`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
-and one longer than 10 minutes by `headerFields`, before the decode. When the header
-tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
-("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
-so is any long file whose start the browser cannot decode alone. It decodes a WAV or
-FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
-48,000 Hz, since resampling would round off the flat tops of a clipped sound.
-A sound with a sample above full scale is turned down to fit 16 bits; the
-request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
-More than two channels, less than a tenth of a second and more than 40 dB above
-full scale are refused too. The limits are constants of the script: no route
-reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
-leaves the screen.
+`sound_check`, `POST /api/sound-check`) with a
+[sound choice](#sound-choice-clientjssound-choicejs). "Set the loudness…" shows while
+the chosen sound can go and calls `webui.soundLoudnessScreen.openFile(file)`.
 
 `loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
 the output's `info`; a figure that is null is left out, except a loudness that could not be
 measured. The rows are `tpl-transcript-row` with the figures as the preview.
+
+## Set the loudness
+
+`client/js/sound-loudness.js` ([`DESIGN.md`](../DESIGN.md) "Set the loudness") is the screen
+`#sound-loudness` (`data-parent-screen` `sound-check`), on the shared task screen (`task` null, output `kind`
+`sound_loudness`, [`POST /api/sound-loudness`](API.md#post-apisound-loudness), `hasMp3`) with a
+[sound choice](#sound-choice-clientjssound-choicejs). `openFile(file)` opens the screen and chooses the file, unless it
+is the chosen one already. The saved form holds the target; the file is lost at a reload.
+The result player and the player of the chosen file pause each other, and leaving the screen pauses both.
 The result is a picture, but not one of the picture screens: it has no Enlarge,
 Edit or Ask in Chat, and Home and Results show the tool's icon.
 
@@ -2234,7 +2233,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe and Check a Sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound and Set the loudness. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2492,7 +2491,7 @@ Loaded before `speak.js`, `translate.js` and `transcribe.js`. `webui.subtitleCue
 
 ## Sound file (`client/js/sound-file.js`)
 
-Loaded before `chat.js`, `transcribe.js` and `sound-check.js`. `webui.soundFile` reads a sound
+Loaded before `chat.js`, `transcribe.js` and `sound-choice.js`. `webui.soundFile` reads a sound
 in the page for the three: `decode(file, sampleRate)` (a file above `FILE_BYTES_MAX`, 1 GB,
 gives `{isFileTooLarge: true}` unread; else `decodeAudioData` of an
 `OfflineAudioContext` at `sampleRate`, default 16,000 Hz, which resamples while it decodes),
@@ -2506,7 +2505,7 @@ known), `wavFile(channels, sampleRate, gain)` (each sample times `gain`, clamped
 decoding: the rate of WAV and FLAC files, else 0; the length of WAV, FLAC and MP4 files, else NaN),
 `estimatedSeconds(file)` (a promise of the length that the decoded first MB suggests; NaN when the file
 is not longer than that or its start cannot be decoded alone), `lengthText(seconds)` ("0:31", rounded up so a
-refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
+refused length never reads as the limit), `decibelText(value)` ("−18.3"), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and
 sends at most its model's `limits.seconds_max`, Chat checks against `attachment_limits.sound_seconds_max`.
@@ -2534,7 +2533,7 @@ Loaded after `sound-file.js`, before `transcribe.js`.
 
 ## Sound player (`client/js/sound-player.js`)
 
-Loaded after `sound-file.js`, before `transcribe.js` and `sound-check.js`.
+Loaded after `sound-file.js`, before `transcribe.js` and `sound-choice.js`.
 `webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying)})` runs the
 elements `<prefix>-player`, `-play`, `-seek` and `-play-time` of a sound decoded in the page. It plays with
 Web Audio, because the CSP allows no `blob:` media. `seconds()` is 0 while there is no sound, which hides the
@@ -2542,6 +2541,29 @@ player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is op
 made at the first Play and suspended while nothing plays.
 It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()` and `forget()` (the
 sound is gone: frees the buffer).
+
+## Sound choice (`client/js/sound-choice.js`)
+
+Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js` and `sound-loudness.js`.
+`webui.createSoundChoice({screen, onChange(), onPlayerRender(isPlaying)})` is a [file choice](#file-choice-clientjsfile-choicejs)
+(prefix `screen`, `uploadPath` `/api/uploads/audio`, no paste) with the [sound player](#sound-player-clientjssound-playerjs) of
+the chosen file; `onPlayerRender` is optional. It returns the functions of the file choice and `validate()` (the
+sentence that blocks the submit button, or `''`), `requestBody()` (uploads the sound: a promise of
+`{upload, name, level_db}`), `formFocus()` and `pausePlayer()`.
+
+`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
+and one longer than 10 minutes by `headerFields`, before the decode. When the header
+tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
+("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
+so is any long file whose start the browser cannot decode alone. It decodes a WAV or
+FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
+48,000 Hz, since resampling would round off the flat tops of a clipped sound.
+A sound with a sample above full scale is turned down to fit 16 bits; the
+request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
+More than two channels, less than a tenth of a second and more than 40 dB above
+full scale are refused too. The limits are constants of the script: no route
+reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
+leaves the screen.
 
 ## Job indicator and listeners
 

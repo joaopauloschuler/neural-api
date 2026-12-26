@@ -25,18 +25,19 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound and Set the loudness share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/subtitle-cues.js` | The lines and times of a subtitle file, the server's or the user's, and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
-| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
+| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound and Set the loudness; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound and Set the loudness; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-choice.js` | The sound file of Check a Sound and Set the loudness: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
-| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound and Set the loudness; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
@@ -83,7 +84,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check`, `#screen-sound-loudness` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -113,7 +114,7 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
@@ -149,7 +150,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -160,8 +161,8 @@ A disabled submit button always has a sentence in its reason element
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
-Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
-`#synth-sound-mp3-reason`, which the rows' MP3 buttons name too).
+Music, Synth Sound and Set the loudness `#speak-mp3-reason`, `#music-mp3-reason`,
+`#synth-sound-mp3-reason` and `#sound-loudness-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" and "Making the JPEG…" disable without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -344,7 +345,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table and Check a Sound, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Check a Sound and Set the loudness, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -399,7 +400,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -1535,8 +1536,8 @@ list are those of the other task screens.
 | Element | Shows / sends |
 | --- | --- |
 | `#sound-check-note` | "Measures how loud a sound is and shows its picture. No model is needed, and the sound is not changed." |
-| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position) and "Choose another sound file" |
-| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; the check reads at most 10:00. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; the check reads one or two. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
+| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position), "Choose another sound file" and, once the sound can go, `#sound-check-set-loudness` "Set the loudness…", which opens [Set the loudness](#set-the-loudness-screen-sound-loudness) with the same file |
+| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; at most 10:00 can be read here. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; only one or two can be read here. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
 | `#sound-check-progress-text` | "Reading the sound", "Measuring the sound" |
 | `#sound-check-error` | "The sound was not checked." and the server's sentence, for a silent file "This sound is silent, so there is nothing to measure. Choose another file." |
 | `#sound-check-result-detail` | "3:12 · stereo" or "3:12 · mono, measured as played on both speakers" |
@@ -1544,6 +1545,27 @@ list are those of the other task screens.
 | `#sound-check-result-image` | The picture at full size, scrolled sideways in its frame when it is wider; its text names the figures. `#sound-check-result-picture-note` explains it |
 | `#sound-check-download`, `#sound-check-delete` | "Save picture" ("song-check.png"; takes the focus after a result), "Delete" |
 | `#sound-check-list` | "Recent checks": name, "−18.3 LUFS · peak −1.2 dBTP · no clipping found", length |
+
+## Set the loudness (`#screen-sound-loudness`)
+
+Writes one sound file again at a chosen loudness, without a model. The server part is `POST /api/sound-loudness`
+([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound, from
+Activity and Results, has no navigation link or Home tile, and "Check" stays the current link. Progress, error,
+Rename, Keep and the list are those of the other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sound-loudness-note` | "Makes a whole sound louder or quieter and saves it as a new WAV file. No model is needed, and your file is not changed." |
+| `#sound-loudness-drop` | The file choice of Check a Sound, with its player |
+| `#sound-loudness-target` | "How loud": "Streaming (−14 LUFS)" (default), "Podcast (−16 LUFS)", "Broadcast (−23 LUFS)"; the choice is remembered |
+| `#sound-loudness-submit`, `-submit-reason` | "Set the loudness"; the reasons of Check a Sound |
+| `#sound-loudness-progress-text` | "Reading the sound", "Measuring the sound", "Writing the sound" |
+| `#sound-loudness-error` | "The loudness was not set." and the server's sentence, for a silent file "This sound is silent, so its loudness cannot be set. Choose another file." |
+| `#sound-loudness-result-detail` | "0:05 · stereo" |
+| `#sound-loudness-result-figures` | One line each: "Loudness: −23.1 → −16.0 LUFS."; "Highest peak: −1.4 dBTP."; when the peak holds the sound back "It stays quieter than −14 LUFS: louder, its highest peak would go over −1 dBTP." |
+| `#sound-loudness-result-player` | Plays the result; a new result does not play by itself. It and the player of the chosen file pause each other |
+| `#sound-loudness-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-14LUFS.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
+| `#sound-loudness-list` | "Recent sounds": Play, name, "−23.1 → −16.0 LUFS", length |
 
 ## Cut Out (`#screen-cutout`)
 

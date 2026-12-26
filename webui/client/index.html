@@ -3979,6 +3979,7 @@
                 </div>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="sound-check-choose-other" aria-describedby="sound-check-choose-reason">Choose another sound file</button>
+                  <button type="button" class="text-button" id="sound-check-set-loudness" hidden>Set the loudness…</button>
                 </div>
               </div>
               <div class="disabled-reason" id="sound-check-choose-reason"></div>
@@ -4023,7 +4024,7 @@
               <div id="sound-check-result-body" hidden>
                 <p class="result-caption mb-0" id="sound-check-result-name"></p>
                 <span class="result-detail" id="sound-check-result-detail"></span>
-                <ul class="sound-check-figures" id="sound-check-result-figures"></ul>
+                <ul class="sound-figures" id="sound-check-result-figures"></ul>
                 <div class="sound-check-picture" tabindex="0" role="region" aria-label="Picture of the sound"><img id="sound-check-result-image" alt=""></div>
                 <p class="form-text" id="sound-check-result-picture-note"></p>
                 <div class="result-actions">
@@ -4039,6 +4040,105 @@
               </ul>
               <p class="recent-note" id="sound-check-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="sound-check-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Set the loudness ============================== -->
+    <section class="screen screen-task" id="screen-sound-loudness" data-screen="sound-loudness" data-parent-screen="sound-check" data-screen-title="Set the loudness" data-screen-state="ready" aria-labelledby="sound-loudness-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="sound-loudness-heading" class="screen-heading">Set the loudness</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="sound-loudness-form">
+            <p class="form-text mt-0 mb-2" id="sound-loudness-note">Makes a whole sound louder or quieter and saves it as a new WAV file. No model is needed, and your file is not changed.</p>
+            <div class="file-choice-drop mb-3" id="sound-loudness-drop" data-state="empty" role="group" aria-label="Sound file">
+              <input type="file" id="sound-loudness-file" accept="audio/*,video/webm,.m4a,.opus,.flac,.ogg,.webm" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-speak"/></svg>
+                <p class="file-choice-text">Drop a sound file here, up to 10 minutes long.</p>
+                <button type="button" class="btn btn-outline-primary" id="sound-loudness-choose" aria-describedby="sound-loudness-choose-reason">Choose a sound file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="sound-loudness-choice-name"></span>
+                <span class="result-detail" id="sound-loudness-choice-size"></span>
+                <div class="sound-player" id="sound-loudness-player" role="group" aria-label="Player" hidden>
+                  <button type="button" class="icon-button" id="sound-loudness-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                  <input type="range" class="form-range" id="sound-loudness-seek" min="0" step="0.1" value="0" aria-label="Position">
+                  <span class="sound-player-time" id="sound-loudness-play-time"></span>
+                </div>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="sound-loudness-choose-other" aria-describedby="sound-loudness-choose-reason">Choose another sound file</button>
+                </div>
+              </div>
+              <div class="disabled-reason" id="sound-loudness-choose-reason"></div>
+            </div>
+            <fieldset class="mb-3" id="sound-loudness-target">
+              <legend class="form-label">How loud</legend>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-loudness-target" id="sound-loudness-target-streaming" value="-14" checked autocomplete="off"><label class="form-check-label" for="sound-loudness-target-streaming">Streaming (−14 LUFS)</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-loudness-target" id="sound-loudness-target-podcast" value="-16" autocomplete="off"><label class="form-check-label" for="sound-loudness-target-podcast">Podcast (−16 LUFS)</label></div>
+              <div class="form-check"><input class="form-check-input" type="radio" name="sound-loudness-target" id="sound-loudness-target-broadcast" value="-23" autocomplete="off"><label class="form-check-label" for="sound-loudness-target-broadcast">Broadcast (−23 LUFS)</label></div>
+            </fieldset>
+            <p class="file-choice-status" id="sound-loudness-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="sound-loudness-submit" data-show-in="ready failed" disabled aria-describedby="sound-loudness-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Set the loudness
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="sound-loudness-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="sound-loudness-submit-reason"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="sound-loudness-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="sound-loudness-loading-name"></span></h2>
+                <ol class="phase-log" id="sound-loudness-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="sound-loudness-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="sound-loudness-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="sound-loudness-progress-text" aria-live="polite"></span><span id="sound-loudness-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Progress of setting the loudness" aria-valuemin="0" aria-valuemax="100" id="sound-loudness-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="sound-loudness-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="sound-loudness-error-title"></strong>
+                <span id="sound-loudness-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="sound-loudness-result" data-show-in="ready failed">
+              <p class="empty-hint" id="sound-loudness-result-empty">Your sound with its new loudness appears here.</p>
+              <div id="sound-loudness-result-body" hidden>
+                <p class="result-caption mb-0" id="sound-loudness-result-name"></p>
+                <span class="result-detail" id="sound-loudness-result-detail"></span>
+                <ul class="sound-figures" id="sound-loudness-result-figures"></ul>
+                <audio class="audio-player" id="sound-loudness-result-player" controls preload="none" aria-label="Sound with its new loudness"></audio>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="sound-loudness-download" href="#" download="sound.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save WAV</a>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-loudness-save-mp3" aria-describedby="sound-loudness-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="sound-loudness-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason mp3-reason" id="sound-loudness-mp3-reason"></div>
+                <div class="form-error mp3-error" id="sound-loudness-mp3-error" role="alert"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="sound-loudness-recent" aria-labelledby="sound-loudness-recent-heading" hidden>
+              <h2 class="recent-heading" id="sound-loudness-recent-heading">Recent sounds</h2>
+              <ul class="clip-list" id="sound-loudness-list">
+              </ul>
+              <p class="recent-note" id="sound-loudness-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="sound-loudness-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -6780,7 +6880,9 @@ end.</code></pre>
 <script src="js/find-duplicates.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
+<script src="js/sound-choice.js"></script>
 <script src="js/sound-check.js"></script>
+<script src="js/sound-loudness.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>

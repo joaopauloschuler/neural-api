@@ -1,6 +1,6 @@
 /*
  * sound-file.js -- a sound file read in the page, shared by Transcribe, Chat and
- * Check a Sound (webui.soundFile): decoded and written as the 16-bit WAV that
+ * the sound choice (webui.soundFile): decoded and written as the 16-bit WAV that
  * POST /api/uploads/audio takes; for Transcribe and Chat at 16 kHz, its channels
  * averaged. See docs/CLIENT.md "Sound file".
  */
@@ -204,6 +204,11 @@
     return webui.formatClock(Math.ceil(seconds) * 1000);
   }
 
+  // "−18.3", never "−0.0".
+  function decibelText(value) {
+    return value.toFixed(1).replace(/^-0\.0$/, '0.0').replace('-', '−');
+  }
+
   webui.soundFile = {
     FILE_BYTES_MAX: FILE_BYTES_MAX,
     SHORTEST_SECONDS: SHORTEST_SECONDS,
@@ -215,6 +220,7 @@
     soundFields: soundFields,
     wavBlob: wavBlob,
     lengthText: lengthText,
+    decibelText: decibelText,
     unreadableText: 'This sound file cannot be read by this browser. Choose another file.',
     tooShortText: 'This sound file holds no sound, or less than a tenth of a second. Choose another file.'
   };

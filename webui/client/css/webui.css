@@ -3461,9 +3461,9 @@ button.transcript-cue .transcript-cue-time {
   font-weight: 500;
 }
 
-/* ---------- Check a Sound ---------- */
+/* ---------- Check a Sound, Set the loudness ---------- */
 
-.sound-check-figures {
+.sound-figures {
   margin: 0.75rem 0;
   padding-inline-start: 1.25rem;
 }

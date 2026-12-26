@@ -109,7 +109,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
-  change the sound.
+  change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
+  or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
   BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut

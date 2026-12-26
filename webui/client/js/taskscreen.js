@@ -1139,7 +1139,7 @@
           }
           player.src = output.url;
         }
-        if (player && isNew && (!comparison || !screen.hidden)) {
+        if (player && isNew && !config.isNewResultSilent && (!comparison || !screen.hidden)) {
           playQuietly(player);
         }
       }
