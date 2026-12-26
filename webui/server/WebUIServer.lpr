@@ -310,8 +310,7 @@ begin
   Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
-  Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
-    ' (Ctrl+C stops)', [Opt.Host, Opt.Port]);
+  Handler.ListeningText := WebUIListeningText(Opt.Host, Opt.Port);
   try
     WriteLn(csWebUIProgramName, ' ', csWebUIVersion);
     if not IsLoopbackHost(Opt.Host) then

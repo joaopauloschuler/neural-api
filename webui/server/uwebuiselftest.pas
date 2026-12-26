@@ -2690,6 +2690,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('Host: localhost:%d'#13#10#13#10, [Port]));
       Check(RawStatusCode(RawReply) = 200,
         Format('requests: Host localhost:<port> is accepted (%d)', [RawStatusCode(RawReply)]));
+      RawReply := RawHttpExchange(Port, 'GET /api/system HTTP/1.1'#13#10 +
+        Format('Host: 192.168.1.5:%d'#13#10#13#10, [Port]));
+      Check(RawStatusCode(RawReply) = 403,
+        Format('requests: another IPv4 address as Host is 403 (%d)', [RawStatusCode(RawReply)]));
       RawReply := RawHttpExchange(Port, 'POST /api/debug/job HTTP/1.1'#13#10 +
         HostLine + 'Content-Type: application/json'#13#10 +
         'Content-Length: 2000000'#13#10#13#10);
@@ -2753,6 +2757,150 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       DeleteFile(PartFile);
       RemoveDir(Handler.OutputsDir);
       RemoveDir(Opt.DataDir);
+      Handler.Free;
+      JobSystem.Free;
+    end;
+  end;
+
+  // The Host and Origin checks of --host 0.0.0.0. The handler has that host;
+  // the socket listens on 127.0.0.1 only.
+  procedure AllNetworksHostChecks(const ClientDir: string);
+  var
+    Opt: TWebUIOptions;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    PortText, LanHost: string;
+    Attempt: integer;
+
+    // The reply to a GET, or with Origin <> '-' to a POST that starts a job
+    // ('' = no Origin header).
+    function Exchange(const Host: string; const Origin: string = '-'): string;
+    const
+      csJobBody = '{"seconds":0.1}';
+    begin
+      if Origin = '-' then
+        Exit(RawHttpExchange(Opt.Port, 'GET /api/system HTTP/1.1'#13#10 +
+          'Host: ' + Host + #13#10#13#10));
+      Result := 'POST /api/debug/job HTTP/1.1'#13#10'Host: ' + Host + #13#10;
+      if Origin <> '' then Result := Result + 'Origin: ' + Origin + #13#10;
+      Result := RawHttpExchange(Opt.Port, Result +
+        'Content-Type: application/json'#13#10'Content-Length: ' +
+        IntToStr(Length(csJobBody)) + #13#10#13#10 + csJobBody);
+    end;
+
+    procedure CheckHost(const Host: string; WantedCode: integer);
+    var
+      Code: integer;
+    begin
+      Code := RawStatusCode(Exchange(Host));
+      Check(Code = WantedCode, Format('all networks: Host "%s" is %d (%d)',
+        [Host, WantedCode, Code]));
+    end;
+
+    procedure CheckOrigin(const Host, Origin: string; WantedCode: integer);
+    var
+      Code: integer;
+    begin
+      Code := RawStatusCode(Exchange(Host, Origin));
+      Check(Code = WantedCode, Format('all networks: a POST to %s from Origin' +
+        ' "%s" is %d (%d)', [Host, Origin, WantedCode, Code]));
+    end;
+
+    // error.message of a refusal, or ''.
+    function RefusalMessage(const RawReply: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Copy(RawReply, Pos(#13#10#13#10, RawReply) + 4,
+        MaxInt));
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Reply.Objects['error'].Get('message', '');
+      Reply.Free;
+    end;
+
+  begin
+    Opt := Default(TWebUIOptions);
+    Opt.Host := csWebUIAllNetworksHost;
+    Opt.Port := FindFreeLoopbackPort();
+    Opt.DataDir := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-networks-%d', [GetProcessID()]);
+    Opt.ClientDir := ClientDir;
+    Opt.DebugEndpoints := true;
+    PortText := IntToStr(Opt.Port);
+    LanHost := '192.168.1.5:' + PortText;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUIDebugFeature.Create);
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, '127.0.0.1', Opt.Port);
+    ServerThread.Start;
+    try
+      Attempt := 0;
+      while (RawStatusCode(Exchange('127.0.0.1:' + PortText)) < 0) and
+        (Attempt < 60) do
+      begin
+        Inc(Attempt);
+        Sleep(50);
+      end;
+      CheckHost('127.0.0.1:' + PortText, 200);
+      CheckHost('LocalHost:' + PortText, 200);
+      CheckHost('[::1]:' + PortText, 200);
+      CheckHost(LanHost, 200);
+      CheckHost('192.168.1.5:' + IntToStr(Opt.Port + 1), 403);
+      CheckHost('192.168.1.5:0' + PortText, 403);
+      CheckHost(LanHost + ':' + PortText, 403);
+      CheckHost('192.168.1.5:', 403);
+      CheckHost('192.168.1.5', 403);
+      CheckHost('attacker.example:' + PortText, 403);
+      CheckHost('1.2.3.4.evil.com:' + PortText, 403);
+      CheckHost('010.0.0.1:' + PortText, 403);
+      CheckHost('10.1:' + PortText, 403);
+      CheckHost('192.168.1.256:' + PortText, 403);
+      CheckHost('192.168.1.5.:' + PortText, 403);
+      CheckHost(':' + PortText, 403);
+      CheckHost('', 403);
+
+      CheckOrigin(LanHost, 'http://' + LanHost, 200);
+      CheckOrigin('localhost:' + PortText, 'http://LOCALHOST:' + PortText, 200);
+      CheckOrigin(LanHost, '', 200);
+      CheckOrigin(LanHost, 'http://192.168.1.66:' + PortText, 403);
+      CheckOrigin(LanHost, 'http://192.168.1.5:' + IntToStr(Opt.Port + 1), 403);
+      CheckOrigin(LanHost, 'http://192.168.1.5', 403);
+      CheckOrigin(LanHost, 'https://' + LanHost, 403);
+      CheckOrigin(LanHost, 'http://127.0.0.1:' + PortText, 403);
+      CheckOrigin(LanHost, 'null', 403);
+      CheckOrigin('attacker.example:' + PortText,
+        'http://attacker.example:' + PortText, 403);
+
+      Check(RefusalMessage(Exchange('pc.example:' + PortText)) =
+        'This program answers only requests addressed to an IPv4 address of' +
+        ' this computer, 127.0.0.1 or localhost, with port ' + PortText +
+        '; this one was addressed to "pc.example:' + PortText +
+        '". Open http://127.0.0.1:' + PortText + '/ on this computer, or use' +
+        ' its IPv4 address on another one.',
+        'all networks: the Host refusal says which addresses work');
+      Check(RefusalMessage(Exchange(LanHost, 'null')) =
+        'This request came from the page "null", which is not this' +
+        ' program''s page. Only the page at http://' + LanHost +
+        '/ may change things here.',
+        'all networks: the Origin refusal names the page of this request''s Host');
+      Check((WebUIListeningText('0.0.0.0', 8090) = 'Ready: open' +
+        ' http://127.0.0.1:8090/ in a browser on this computer, or' +
+        ' http://<its IPv4 address>:8090/ on another one (Ctrl+C stops)') and
+        (WebUIListeningText('127.0.0.1', 8090) = 'Ready: open' +
+        ' http://127.0.0.1:8090/ in a browser (Ctrl+C stops)'),
+        'all networks: the Ready line names addresses a browser can open');
+    finally
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      Check(ServerThread.RunError = '', 'all networks: the server stopped' +
+        ' cleanly ' + ServerThread.RunError);
+      ServerThread.Server.Free;
+      ServerThread.Free;
       Handler.Free;
       JobSystem.Free;
     end;
@@ -32315,7 +32463,11 @@ begin
     if IsAsked('content-types') then ContentTypeChecks();
     if IsAsked('jobs') then JobChecks();
     if IsAsked('slot') then SlotChecks();
-    if (ClientDir <> '') and IsAsked('server') then LoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('server') then
+    begin
+      LoopbackChecks(ClientDir);
+      AllNetworksHostChecks(ClientDir);
+    end;
     if IsAsked('catalogue') then CatalogueChecks();
     if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('models') then CheckpointLoopbackChecks(ClientDir);

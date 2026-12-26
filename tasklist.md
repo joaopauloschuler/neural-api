@@ -2121,9 +2121,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
-- [ ] With `--host 0.0.0.0`, a browser that uses the machine's LAN address
-      gets 403: the Host check accepts only the loopback names and the literal
-      `--host` value.
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
 - [ ] The card of a video above 2 GB in "Recent" still offers "Save video"

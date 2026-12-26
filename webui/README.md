@@ -587,7 +587,7 @@ The main command line options:
 
 | Option | Meaning |
 | --- | --- |
-| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning: other computers can then use the program, and it has no login |
+| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning: other computers can then use the program, and it has no login. With `0.0.0.0` they open `http://<IPv4 address of this computer>:<port>/` |
 | `--port N` | Listen port. Default `8090` |
 | `--checkpoint-dir DIR` | Folder for the downloaded models. Default `~/.cache/neural-api/hub` (see below) |
 | `--data-dir DIR` | Folder for the results. Default `~/.local/share/neural-api/webui` (see below) |

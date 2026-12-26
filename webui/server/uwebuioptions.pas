@@ -35,6 +35,8 @@ const
   csWebUIProgramName = 'WebUIServer';
   csWebUIVersion = '0.1.0';
   csWebUIDefaultHost = '127.0.0.1';
+  // --host with this value listens on every IPv4 network of the computer.
+  csWebUIAllNetworksHost = '0.0.0.0';
   // ChatServer listens on 8080 by default; the web UI uses the next free decade.
   csWebUIDefaultPort = 8090;
   csWebUIDataEnvVar = 'NEURAL_API_WEBUI_DATA';

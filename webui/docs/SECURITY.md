@@ -33,7 +33,8 @@ are relative to the `webui/` folder.
 `WebUIServer` listens on 127.0.0.1 by default, so only this computer can
 reach it. There is no login. `--host` with any other address prints a
 warning at start: other computers can then use the program
-([`RUNNING.md`](RUNNING.md#command-line-options)).
+([`RUNNING.md`](RUNNING.md#command-line-options)). With `--host 0.0.0.0` they
+open it at this computer's IPv4 address; host names are refused.
 
 ## Request checks
 
@@ -42,11 +43,11 @@ validation, not a login: anyone who can reach the port can use the UI.
 
 | Check | Answer |
 | --- | --- |
-| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
+| `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>`; with `--host 0.0.0.0`, any `A.B.C.D:<port>` in plain decimal form passes too. Other names never pass (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
 | `Content-Length` over the route's limit (1 MiB; 4 MiB for `POST /api/sort-texts`, `POST /api/text-tables` and `POST /api/forecast`; 16 MiB for `POST /api/predict-column`, its `fill` and its `try`; 32 MiB for `POST /api/uploads` and `POST /api/datasets/pictures/...`; 110 MiB for `POST /api/uploads/audio`; 64 MiB for `POST /api/uploads/classifier`); the body is not read | 413, `error.code` `request_too_large` |
 | A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/uploads/classifier`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
-| Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
+| Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included). With `--host 0.0.0.0` it must equal the `Host` of the same request, so a page on another computer's address cannot change things here | 403 |
 | Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`, for `/api/uploads/classifier` `application/octet-stream` or `application/zip`) | 415 |
 | The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot; tables of Predict a Column, tables of Forecast a Column, lists of Sort Texts and lists of Make a Table from Texts: two each) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |

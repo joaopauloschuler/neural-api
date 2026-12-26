@@ -230,7 +230,13 @@ type
     FAcceptedHosts: TStringList;   // lower case "host:port"
     FStartedMs: int64;
     FHasAnnouncedListening: boolean;
+    // Options.Host is csWebUIAllNetworksHost.
+    function ListensOnAllNetworks(): boolean;
     function IsAcceptedHost(const HostPort: string): boolean;
+    // OriginHostPort names this program's page; RequestHost is the request's
+    // Host header, already accepted.
+    function IsAcceptedOriginHost(const OriginHostPort,
+      RequestHost: string): boolean;
     function AllowedMethods(const PathPrefix: string): string;
     procedure HandleSystem(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -264,6 +270,9 @@ type
     constructor Create(const AOptions: TWebUIOptions;
       AJobSystem: TWebUIJobSystem);
     destructor Destroy; override;
+    // The 403 sentences of RequestRefusal.
+    function HostRefusalText(const RequestHost: string): string;
+    function OriginRefusalText(const Origin, RequestHost: string): string;
     // Adds a route; the longest matching PathPrefix wins, then the first added.
     // Without BodyRule the route takes WebUIJSONBodyRule.
     procedure AddRoute(const Method, PathPrefix: string;
@@ -346,6 +355,8 @@ procedure ServeStaticFile(const RootDir, UrlPath: string;
 // FileName must come from ResolveStaticPath. FileUse tracks a response until the file closes.
 procedure ServeResolvedFile(const FileName: string; ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; FileUse: TWebUIFileUse = nil);
+// The line that says where to open the page of a server on Host and Port.
+function WebUIListeningText(const Host: string; Port: integer): string;
 // True when Text's arrays and objects nest at most MaxDepth deep (brackets in
 // strings, escapes included, do not count). One pass, no parsing.
 function IsJSONNestingWithin(const Text: string;
@@ -728,6 +739,29 @@ begin
     Result := '[' + Host + ']:' + IntToStr(Port)
   else
     Result := Host + ':' + IntToStr(Port);
+end;
+
+// True for "A.B.C.D:<Port>" with both numbers in their one usual form.
+function IsIPv4HostPort(const HostPort: string; Port: integer): boolean;
+var
+  AddressText: string;
+  Address: in_addr;
+begin
+  AddressText := Copy(HostPort, 1, Pos(':', HostPort) - 1);
+  Result := TryStrToHostAddr(AddressText, Address) and
+    (HostAddrToStr(Address) = AddressText) and
+    (HostPort = AddressText + ':' + IntToStr(Port));
+end;
+
+function WebUIListeningText(const Host: string; Port: integer): string;
+begin
+  if Host = csWebUIAllNetworksHost then
+    Result := Format('Ready: open http://127.0.0.1:%d/ in a browser on this' +
+      ' computer, or http://<its IPv4 address>:%d/ on another one' +
+      ' (Ctrl+C stops)', [Port, Port])
+  else
+    Result := Format('Ready: open http://%s:%d/ in a browser (Ctrl+C stops)',
+      [Host, Port]);
 end;
 
 function RequestPath(ARequest: TFPHTTPConnectionRequest): string;
@@ -1242,9 +1276,55 @@ begin
       AllowedMethods(FRoutes[AnyMethodRoute].PathPrefix));
 end;
 
+function TWebUIHTTPHandler.ListensOnAllNetworks(): boolean;
+begin
+  Result := Options.Host = csWebUIAllNetworksHost;
+end;
+
 function TWebUIHTTPHandler.IsAcceptedHost(const HostPort: string): boolean;
 begin
-  Result := FAcceptedHosts.IndexOf(LowerCase(Trim(HostPort))) >= 0;
+  Result := (FAcceptedHosts.IndexOf(LowerCase(Trim(HostPort))) >= 0) or
+    (ListensOnAllNetworks() and IsIPv4HostPort(Trim(HostPort), Options.Port));
+end;
+
+function TWebUIHTTPHandler.IsAcceptedOriginHost(const OriginHostPort,
+  RequestHost: string): boolean;
+begin
+  // Any IPv4 address would let another computer's page change things here.
+  if ListensOnAllNetworks() then
+    Result := SameText(OriginHostPort, Trim(RequestHost))
+  else
+    Result := IsAcceptedHost(OriginHostPort);
+end;
+
+function TWebUIHTTPHandler.HostRefusalText(const RequestHost: string): string;
+var
+  PortText: string;
+begin
+  PortText := IntToStr(Options.Port);
+  if ListensOnAllNetworks() then
+    Result := 'This program answers only requests addressed to an IPv4' +
+      ' address of this computer, 127.0.0.1 or localhost, with port ' +
+      PortText + '; this one was addressed to "' + RequestHost +
+      '". Open http://127.0.0.1:' + PortText + '/ on this computer, or use' +
+      ' its IPv4 address on another one.'
+  else
+    Result := 'This program answers only requests addressed to ' +
+      StringReplace(FAcceptedHosts.CommaText, ',', ', ', [rfReplaceAll]) +
+      '; this one was addressed to "' + RequestHost +
+      '". Open http://127.0.0.1:' + PortText + '/ instead.';
+end;
+
+function TWebUIHTTPHandler.OriginRefusalText(const Origin,
+  RequestHost: string): string;
+var
+  PageHost: string;
+begin
+  if ListensOnAllNetworks() then PageHost := Trim(RequestHost)
+  else PageHost := '127.0.0.1:' + IntToStr(Options.Port);
+  Result := 'This request came from the page "' + Origin + '", which is not' +
+    ' this program''s page. Only the page at http://' + PageHost +
+    '/ may change things here.';
 end;
 
 function TWebUIHTTPHandler.BodyRuleFor(
@@ -1283,11 +1363,7 @@ begin
   ErrorCode := '';
   OriginHost := '';
   if not IsAcceptedHost(ARequest.Host) then
-    Exit(Refuse(403, 'This program answers only requests addressed' +
-      ' to ' + StringReplace(FAcceptedHosts.CommaText, ',', ', ',
-      [rfReplaceAll]) + '; this one was addressed to "' +
-      ARequest.Host + '". Open http://127.0.0.1:' + IntToStr(Options.Port) +
-      '/ instead.', ''));
+    Exit(Refuse(403, HostRefusalText(ARequest.Host), ''));
   if Rule.OffText <> '' then
     Exit(Refuse(Rule.OffStatus, Rule.OffText, Rule.OffCode));
   // fcl-web reads Content-Length with StrToIntDef ("$10", "+5", 32 bits):
@@ -1310,11 +1386,8 @@ begin
   begin
     Origin := ARequest.GetFieldByName('Origin');
     if (Origin <> '') and not (OriginHostPort(Origin, OriginHost) and
-      IsAcceptedHost(OriginHost)) then
-      Exit(Refuse(403, 'This request came from the page "' + Origin +
-        '", which is not this program''s page. Only the page at' +
-        ' http://127.0.0.1:' + IntToStr(Options.Port) +
-        '/ may change things here.', ''));
+      IsAcceptedOriginHost(OriginHost, ARequest.Host)) then
+      Exit(Refuse(403, OriginRefusalText(Origin, ARequest.Host), ''));
     ContentType := LowerCase(Trim(ARequest.ContentType));
     IsTypeAccepted := false;
     for PrefixPos := 0 to High(Rule.ContentTypePrefixes) do
