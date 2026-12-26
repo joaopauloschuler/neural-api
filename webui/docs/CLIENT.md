@@ -1916,7 +1916,7 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 - A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
 - `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
   (`isColumnByUser`, `setColumnPos`), then calls `render()`.
-- `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
+- `takeFiles(files)` reads a file as if it was dropped. `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
   (`webui.fileChoice.wireFileDrop`).
 
 ### Prediction text
@@ -2386,6 +2386,10 @@ image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.
 `webui.fileChoice.wireFilePaste(isAccepting, pasteType, onFiles)` is the paste
 handler of file choices and Home.
+`webui.fileChoice.wireTablePaste(screen, takeFiles)` is the paste handler of the screens that take a CSV or Excel file. Cells copied
+in a spreadsheet go to `takeFiles` as `Pasted table.tsv`, made by `webui.csvFile.tsvOfCopied`, with the `shownName` that `readFile` gives
+as the name. It leaves alone a text without a tab or an inner line break, a paste into a text box, and any paste while the screen is
+hidden or `generating` or a dialog or panel is open.
 `webui.fileChoice.uploadBlob(uploadPath, blob)` posts a file for a named run and tries
 again up to 5 times, 1 s apart, while the server answers `busy`.
 `webui.fileChoice.displayName(fileName)`

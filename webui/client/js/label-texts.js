@@ -608,6 +608,7 @@
 
   // ---------------------------------------------------------------- start
 
+  webui.fileChoice.wireTablePaste(screen, file.takeFiles);
   labelSelect.addEventListener('change', function () {
     isLabelByUser = true;
     chooseColumns();

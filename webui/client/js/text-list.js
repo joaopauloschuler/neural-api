@@ -148,7 +148,7 @@
     }));
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
+  // Resolves {name (shownName of chosen, if it has one), rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
   // skippedLineCount, the empty lines before the first row of a table}, for an Excel file also what readWorkbook adds;
   // rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse; the rows of an Excel file have them always.
   // refuse(file), if given, throws for a sheet that the screen cannot use, so that the next one is tried; not called for other files.
@@ -162,7 +162,7 @@
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
-      return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
+      return { name: chosen.shownName || chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
         columnCount: readableColumnCount(rows),
         skippedLineCount: isTable ? linesOf(/^[\r\n]*/.exec(text)[0]).length - 1 : 0 };
     });
@@ -308,6 +308,7 @@
       byId(prefix + '-count').textContent = count(texts.length, 'text');
       byId(prefix + '-typed').hidden = Boolean(file);
       byId(prefix + '-from-file').hidden = !file;
+      byId(prefix + '-paste-hint').hidden = Boolean(file);
       if (file) {
         byId(prefix + '-file-name').textContent = file.name;
         byId(prefix + '-file-table').hidden = !file.isTable;
@@ -415,6 +416,7 @@
     }, function (event) {
       takeFiles(Array.from(event.dataTransfer.files));
     });
+    webui.fileChoice.wireTablePaste(options.screen, takeFiles);
     byId(prefix + '-type').addEventListener('click', function () {
       nextSerial(false);
       file = null;

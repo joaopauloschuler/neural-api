@@ -121,6 +121,28 @@
     });
   }
 
+  // Cells copied in a spreadsheet and pasted on the shown screen, outside its text boxes and while no job runs there, go to
+  // takeFiles([file]) as a .tsv file. The picture of the cells that Excel copies too is not used.
+  function wireTablePaste(screen, takeFiles) {
+    document.addEventListener('paste', function (event) {
+      var target = event.target;
+      var isTextTarget = target.isContentEditable || target.tagName === 'TEXTAREA' ||
+        (target.tagName === 'INPUT' && !/^(checkbox|radio|button|file)$/.test(target.type));
+      if (event.defaultPrevented || !event.clipboardData || screen.hidden || isTextTarget ||
+          screen.getAttribute('data-screen-state') === 'generating' ||
+          document.querySelector('.modal.show, .offcanvas.show, dialog[open]')) {
+        return;
+      }
+      var text = event.clipboardData.getData('text/plain');
+      if (/\t|[\r\n][^\r\n]/.test(text)) {
+        event.preventDefault();
+        var file = new File([webui.csvFile.tsvOfCopied(text)], 'Pasted table.tsv', { type: 'text/tab-separated-values' });
+        file.shownName = 'Pasted table';
+        takeFiles([file]);
+      }
+    });
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -433,8 +455,12 @@
 
   webui.createFileChoice = createFileChoice;
   webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
-    wireFilePaste: wireFilePaste, uploadBlob: uploadBlob };
+    wireFilePaste: wireFilePaste, wireTablePaste: wireTablePaste, uploadBlob: uploadBlob };
   // The screens that take a file chosen on Home (home-file.js), by address without "#":
   // {busyText() (why not now, or ''), choose(file) (once the screen shows), isOffered() (optional)}.
   webui.fileTargets = {};
+
+  if (/^(Mac|iPhone|iPad)/.test(window.navigator.platform)) {
+    document.querySelectorAll('[data-paste-keys]').forEach(function (keys) { keys.textContent = '⌘V'; });
+  }
 })();

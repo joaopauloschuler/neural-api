@@ -228,6 +228,7 @@
     }, function (event) {
       takeFiles(Array.from(event.dataTransfer.files));
     });
+    webui.fileChoice.wireTablePaste(screen, takeFiles);
     sheetSelect.addEventListener('change', function () {
       takeRead(file.readSheet(Number(sheetSelect.value)));
     });

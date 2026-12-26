@@ -33,6 +33,7 @@
   // {table, rejected, positions, the rows of each kind, firstRowOf, the earlier row with the key of each repeated row, kind,
   // the one that shows} of the drawn table.
   var shown = null;
+  var usedSide = null;                // the table that was last clicked, focused or filled by a paste
 
   var first = createSide('match-tables-first', 'First table');
   var second = createSide('match-tables-second', 'Second table');
@@ -102,6 +103,17 @@
     first.render();
     second.render();
     job.renderForm();
+  }
+
+  function noteUsedSide(event) {
+    usedSide = event.target.closest('[id^="match-tables-first-"]') ? first
+      : event.target.closest('[id^="match-tables-second-"]') ? second : usedSide;
+  }
+
+  // Pasted cells go to an empty table, the last used one if it is empty; without one they replace the last used table.
+  function takePasted(files) {
+    usedSide = [usedSide || first, first, second].find(function (side) { return side.isEmpty(); }) || usedSide || second;
+    usedSide.takeFiles(files);
   }
 
   function togetherProblem(limits) {
@@ -325,6 +337,9 @@
     item.tabIndex = -1;
     item.focus();
   });
+  screen.addEventListener('pointerdown', noteUsedSide);
+  screen.addEventListener('focusin', noteUsedSide);
+  webui.fileChoice.wireTablePaste(screen, takePasted);
   // A file dropped beside the two tables does not open in place of the page.
   webui.fileChoice.wireFileDrop(screen, screen, function () { return false; }, null, function () {});
 

@@ -178,7 +178,10 @@
     return {
       render: render,
       clear: clear,
+      takeFiles: takeFiles,
       hasFile: function () { return file !== null; },
+      // Without a file, and none is on its way.
+      isEmpty: function () { return !file && !isReading; },
       // csvTable.create of the file; a new one after each change of the file, the sheet or the column names.
       table: function () { return table; },
       isColumnByUser: function () { return isColumnByUser; },

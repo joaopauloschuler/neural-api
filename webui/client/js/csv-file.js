@@ -134,6 +134,55 @@
     return rows;
   }
 
+  // The end of the quoted field that starts at startPos of a copied text, or -1: a spreadsheet can also copy a cell that
+  // only starts with a quote as it is, so the closing quote has a tab, a line end or the end behind it.
+  function quotedFieldEnd(text, startPos) {
+    var quotePos = text[startPos] === '"' ? text.indexOf('"', startPos + 1) : -1;
+    while (quotePos >= 0 && text[quotePos + 1] === '"') {
+      quotePos = text.indexOf('"', quotePos + 2);
+    }
+    return quotePos < 0 || /[^\t\r\n]/.test(text.charAt(quotePos + 1)) ? -1 : quotePos + 1;
+  }
+
+  // The rows of cells copied in a spreadsheet: tabs between the cells, and a cell with a tab or a line break in quotes.
+  function parseCopied(text) {
+    var rows = [[]];
+    var plainField = /[^\t\r\n]*/y;
+    for (var charPos = 0; ; charPos++) {
+      var endPos = quotedFieldEnd(text, charPos);
+      if (endPos >= 0) {
+        rows[rows.length - 1].push(text.slice(charPos + 1, endPos - 1).replace(/""/g, '"'));
+      } else {
+        plainField.lastIndex = charPos;
+        rows[rows.length - 1].push(plainField.exec(text)[0]);
+        endPos = plainField.lastIndex;
+      }
+      charPos = endPos;
+      if (charPos >= text.length) {
+        return rows;
+      }
+      if (text[charPos] !== '\t') {
+        rows.push([]);
+        charPos += text[charPos] === '\r' && text[charPos + 1] === '\n' ? 1 : 0;
+      }
+    }
+  }
+
+  // Copied cells as the text of a .tsv file. Every field has quotes, so that a comma in the first row does not become the
+  // separator; the empty rows at both ends are empty lines, which the reader of the file leaves out.
+  function tsvOfCopied(text) {
+    var rows = parseCopied(text);
+    function hasText(row) { return row.some(function (cell) { return cell.trim(); }); }
+    var firstPos = rows.findIndex(hasText);
+    while (rows.length > 0 && !hasText(rows[rows.length - 1])) {
+      rows.pop();
+    }
+    return rows.map(function (row, rowPos) {
+      return rowPos < firstPos ? '' : row.map(function (cell) { return '"' + cell.replace(/"/g, '""') + '"'; }).join('\t');
+    }).join('\n');
+  }
+
   webui.csvFile = { quotedText: quotedText, numberField: numberField, textCell: textCell, plainCell: plainCell,
-    numberCell: numberCell, linesOf: linesOf, save: save, separatorOf: separatorOf, parse: parse };
+    numberCell: numberCell, linesOf: linesOf, save: save, separatorOf: separatorOf, parse: parse,
+    tsvOfCopied: tsvOfCopied };
 })();
