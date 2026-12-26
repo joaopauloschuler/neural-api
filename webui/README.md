@@ -131,6 +131,7 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
+- **Find Similar Photos**: finds the photos of a folder (up to 500 at once) that you have more than once, also in other sizes and qualities, or that are very similar. It shows them side by side and suggests the one to keep; tick the ones to drop and save the list as CSV or Excel. The photos stay in your browser, only small copies go to the program, and it deletes nothing. Turned or mirrored copies are not found. It needs no download; the results, with small pictures, stay on the server.
 - **Colorize**: gives a black-and-white photo colours with DDColor. The colours
   are a guess, not the real ones, and a colour photo is coloured again. The
   result keeps the photo's size and detail. Up to 20 pictures chosen at once are

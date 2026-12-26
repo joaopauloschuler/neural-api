@@ -510,8 +510,9 @@
     }).filter(Boolean).join(' · '), MAX_OTHER_CELLS_CHARS);
   }
 
-  // The tick box id for the row rowPos, with label; the element <id>-words describes it.
-  function createTick(id, label, rowPos, isTicked) {
+  // The tick box id for the row rowPos, with label, for a screen reader also with rowName ('row 3' when left out); the element
+  // <id>-words describes it.
+  function createTick(id, label, rowPos, isTicked, rowName) {
     var choice = newElement('div', 'form-check mb-0', '');
     var box = newElement('input', 'form-check-input', '');
     var labelElement = newElement('label', 'form-check-label', label);
@@ -522,7 +523,7 @@
     box.checked = isTicked;
     box.setAttribute('aria-describedby', id + '-words');
     labelElement.htmlFor = id;
-    labelElement.append(newElement('span', 'visually-hidden', ' row ' + (rowPos + 1).toLocaleString('en-US')));
+    labelElement.append(newElement('span', 'visually-hidden', ' ' + (rowName || 'row ' + (rowPos + 1).toLocaleString('en-US'))));
     choice.append(box, labelElement);
     return choice;
   }

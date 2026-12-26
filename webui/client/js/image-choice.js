@@ -158,7 +158,7 @@
       0, 0, canvas.width, canvas.height);
   }
 
-  // A canvas of width × height with the whole bitmap; background (a CSS colour, or a bitmap
+  // A canvas of width × height with the whole bitmap (or canvas); background (a CSS colour, or a bitmap
   // for drawCover) is painted first when given.
   function canvasOfSize(bitmap, width, height, background) {
     var canvas = document.createElement('canvas');
@@ -884,6 +884,8 @@
     tooManyBytesText: tooManyBytesText,
     readPicture: readPicture,
     sizeWithinLimits: sizeWithinLimits,
+    canvasOfSize: canvasOfSize,
+    scaledCanvas: scaledCanvas,
     bitmapToPng: bitmapToPng,
     pngOverBackground: pngOverBackground,
     jpegOverBackground: jpegOverBackground,

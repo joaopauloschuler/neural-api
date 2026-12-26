@@ -105,12 +105,12 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     const unusedLines = [secondHead, '"Bonn","mary evans",13,"r",53111', '"Kiel","",14,"s",24103'];
     const saveUnused = () => savedCsv(() => el('save-unused').click());
     assert.strictEqual(await textOf('count-unused'), '2');
-    await page.locator('label', { hasText: 'Not used' }).click();
+    await page.locator('#screen-match-tables label', { hasText: 'Not used' }).click();
     assert.deepStrictEqual(await rowTexts(), [['mary evans', 'Row 3 of customers.xlsx · Same key as row 2 · City: Bonn · Order: 13 · Order (2): r · Zip: 53111'],
       ['', 'Row 4 of customers.xlsx · No key · City: Kiel · Order: 14 · Order (2): s · Zip: 24103']]);
     assert.strictEqual(await el('rows').locator('input').count(), 0);
     assert.deepStrictEqual(await saveUnused(), { name: 'customers-not-used.csv', text: csvText(unusedLines) });
-    await page.locator('label', { hasText: 'Similar' }).click();
+    await page.locator('#screen-match-tables label', { hasText: 'Similar' }).click();
 
     // A rejected match leaves the cells of the second table empty and frees its row; an exact one cannot be rejected.
     await page.getByRole('checkbox', { name: 'Reject row 6', exact: true }).focus();
@@ -138,12 +138,12 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
     await page.setViewportSize({ width: 400, height: 900 });
     assert(await page.locator('#app-main').evaluate((main) => main.scrollWidth <= main.clientWidth), 'fits 400 px');
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await page.locator('label', { hasText: 'Exact' }).click();
+    await page.locator('#screen-match-tables label', { hasText: 'Exact' }).click();
     assert.deepStrictEqual((await rowTexts()).map((texts) => [texts[0], texts[2]]), [['Mary Evans', 'Mary Evans'], ['MARY  EVANS.', 'Mary Evans']]);
     assert.strictEqual(await el('rows').locator('input').count(), 0);
-    await page.locator('label', { hasText: 'Not found' }).click();
+    await page.locator('#screen-match-tables label', { hasText: 'Not found' }).click();
     assert.deepStrictEqual((await rowTexts()).map((texts) => texts.length), [2]);
-    await page.locator('label', { hasText: 'Not used' }).click();
+    await page.locator('#screen-match-tables label', { hasText: 'Not used' }).click();
     assert.deepStrictEqual((await rowTexts()).map((texts) => texts[0]), ['mary evans', '', '<b>Jane</b> Petersen']);
 
     // Codes keep their zeros, and "7" is not "007"; a table without a key and a file that cannot be read are refused.

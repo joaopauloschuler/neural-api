@@ -12,13 +12,12 @@
   var taskScreen = webui.taskScreen;
 
   var READ_LIMIT = 200; // GET /api/outputs/<kind> limit
-  var GONE_TEXT = 'This table is no longer on the server.';
   // The server's 409 table_changed.
   var CHANGED_TEXT = 'This table was changed somewhere else. It was read again; make your correction once more.';
 
   var LOST_TEXT = 'Another table is shown now. The correction you were typing was not saved.';
 
-  // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
+  // The elements are #<prefix>-result and so on. options: noun of what is shown, 'table' when left out; kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
   // output), which returns the detail line; heading(isNewest); savedRows(table, output, isFromResults), the
   // heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without extension,
@@ -30,6 +29,8 @@
   // With a button #<prefix>-reuse: reuse(table) fills the form. For jobs that keep a table the server could not save:
   // readUnsaved(jobId), which promises the table of a job with result.save_error.
   function create(prefix, options) {
+    var noun = options.noun || 'table';
+    var goneText = 'This ' + noun + ' is no longer on the server.';
     var select = byId(prefix + '-saved');
     var saveButton = byId(prefix + '-save');
     var saveExcelButton = byId(prefix + '-save-excel');
@@ -192,7 +193,7 @@
         if (drawn && items.indexOf(drawn.item) >= 0) {
           choose(drawn.item);
         }
-        problem = error.status === 404 ? GONE_TEXT : error.message;
+        problem = error.status === 404 ? goneText : error.message;
       }
       if (error.status === 404) {
         refresh();
@@ -507,7 +508,7 @@
 
     // The table is gone, with its open field; another one shows, if there is one.
     function showGone() {
-      webui.setAlertText(actionError, GONE_TEXT);
+      webui.setAlertText(actionError, goneText);
       if (document.activeElement === document.body && options.isShown()) {
         (items.length > 0 ? select : byId(prefix + '-heading')).focus();
       }
@@ -562,7 +563,7 @@
       }, function (error) {
         if (error.status === 404) {
           refresh();
-          throw new Error(GONE_TEXT);
+          throw new Error(goneText);
         }
         throw error;
       });
@@ -588,7 +589,7 @@
         replaceOutputs([changed]);
         webui.announce(changed.kept_by_user ? 'Kept.' : 'No longer kept.');
       }, function (error) {
-        showActionError(output.id, 'Keep was not changed. ' + (error.status === 404 ? GONE_TEXT : error.message), error.code);
+        showActionError(output.id, 'Keep was not changed. ' + (error.status === 404 ? goneText : error.message), error.code);
         if (error.status === 404) {
           refresh();
         }
@@ -598,7 +599,7 @@
     }
 
     function deletionQuestion(output) {
-      return taskScreen.deletionQuestion(output, 'Delete this table?', options.deleteText(output));
+      return taskScreen.deletionQuestion(output, 'Delete this ' + noun + '?', options.deleteText(output));
     }
 
     function deleteCurrent() {
@@ -617,7 +618,7 @@
           }
           webui.announce('Deleted.');
         }, function (error) {
-          showActionError(output.id, 'The table was not deleted. ' + error.message, error.code);
+          showActionError(output.id, 'The ' + noun + ' was not deleted. ' + error.message, error.code);
         });
       });
     }
@@ -645,16 +646,16 @@
     }
 
     function noteText(item) {
-      return item.output ? 'Saved on the server. The newest ' + maxKept + ' tables are kept; Keep protects a table.'
-        : item.reason + (item.isSavedAsFile ? ' You saved it as a file.' : ' Save the table as a file before you close the page.');
+      return item.output ? 'Saved on the server. The newest ' + maxKept + ' ' + noun + 's are kept; Keep protects a ' + noun + '.'
+        : item.reason + (item.isSavedAsFile ? ' You saved it as a file.' : ' Save the ' + noun + ' as a file before you close the page.');
     }
 
     // isTableHidden: the screen shows something else in its place.
     function render(isTableHidden) {
       var item = drawn && items.indexOf(drawn.item) >= 0 ? drawn.item : null;
       renderSelect();
-      webui.setTextIfChanged(linkNotice, !linkedId ? '' : isLinkedMissing ? GONE_TEXT
-        : options.isBusy() ? 'Wait until the running task ends, then open this table again.' : '');
+      webui.setTextIfChanged(linkNotice, !linkedId ? '' : isLinkedMissing ? goneText
+        : options.isBusy() ? 'Wait until the running task ends, then open this ' + noun + ' again.' : '');
       byId(prefix + '-result-body').hidden = !item || Boolean(isTableHidden);
       if (item) {
         webui.setTextIfChanged(byId(prefix + '-result-heading'),

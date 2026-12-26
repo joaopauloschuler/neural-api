@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Find Similar Photos, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -53,6 +53,7 @@ folder.
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
 - [Group Rows](#group-rows)
+- [Find Similar Photos](#find-similar-photos)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -223,7 +224,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#similar-photos/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1593,7 +1594,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1816,7 +1817,7 @@ table. The options are described at `create`.
 ### Kept tables
 
 `client/js/kept-table.js`: `webui.keptTable.create(prefix, options)` shows one of the saved tables of an output `kind` in
-`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Save as Excel, Rename, Keep and Delete. The options are described at `create`.
+`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Save as Excel, Rename, Keep and Delete. The options are described at `create`; `noun` is the word for a table in its sentences.
 It is not the shared task screen, because a stopped or failed job also has an output. The screen calls `start()` once,
 `render()` at each drawing, `showJob(job)` at the end of a job and `onRestart()` on `webui:server-restart`.
 
@@ -1970,6 +1971,21 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 - `saveName` posts the names of all groups with `sendChange` of the [kept table](#kept-tables), one request after the other. Only
   names change on the server, so `drawTable` leaves the cards of a table that is read again and draws the names only (`drawNames`);
   a name that is being typed stays.
+
+## Find Similar Photos
+
+`client/js/similar-photos.js` ([`DESIGN.md`](../DESIGN.md) "Find Similar Photos", [`API.md`](API.md#find-similar-photos)) has the
+choice of photos, the groups and the ticks on the [table job](#table-job).
+
+- **Choice**: `chosen` holds the files, and after `startReading` the `pictures` of the request. Photos chosen before the limits are
+  read wait for them. A folder comes from an `input` with `webkitdirectory`; the name of a photo is then its path in the folder, and
+  `nameToSend` keeps the end of a long one.
+- **Reading**: `readPhoto` opens one photo at a time with `webui.imageChoice.readPicture`, draws a canvas of at most 160 pixels a side
+  over white and makes the grey copy of 32 x 32 pixels and the thumbnail from that canvas, never from the large photo.
+  `thumbnailOf` takes less quality, then fewer pixels, until the JPEG is within the limit, else ''.
+- **Ticks**: `ticksByOutput` holds the ticked photos of each output, so they stay when another result shows. `savedRows` leaves the
+  column Drop out when Results saves, because the ticks do not show there.
+- All groups are drawn at once, since a result has at most 500 photos. The thumbnails are `data:` addresses.
 
 ## Label Texts from Examples
 

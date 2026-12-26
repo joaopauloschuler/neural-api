@@ -1484,7 +1484,8 @@
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
     synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', video_subtitle: '#subtitle-video',
     sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast',
-    find_duplicates: '#find-duplicates', match_tables: '#match-tables', text_labels: '#label-texts', group_rows: '#group-rows'
+    find_duplicates: '#find-duplicates', match_tables: '#match-tables', text_labels: '#label-texts', group_rows: '#group-rows',
+    similar_photos: '#similar-photos'
   };
 
   function datasetHash(kind, id) {
@@ -1531,7 +1532,7 @@
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
     video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, video_subtitle: true,
     sort_texts: true, text_table: true, column_prediction: true, forecast: true, find_duplicates: true, match_tables: true,
-    text_labels: true, group_rows: true
+    text_labels: true, group_rows: true, similar_photos: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
@@ -2020,7 +2021,7 @@
       // Their steps are pictures, texts or training rounds: "Picture 12 of 340".
       if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table' ||
           job.kind === 'column_prediction' || job.kind === 'forecast' || job.kind === 'find_duplicates' || job.kind === 'match_tables' ||
-          job.kind === 'text_labels' || job.kind === 'group_rows') && job.detail) {
+          job.kind === 'text_labels' || job.kind === 'group_rows' || job.kind === 'similar_photos') && job.detail) {
         return job.detail;
       }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").

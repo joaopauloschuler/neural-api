@@ -54,17 +54,18 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
 | `client/js/group-rows.js` | The Group Rows screen; see "Group Rows" |
+| `client/js/similar-photos.js` | The Find Similar Photos screen; see "Find Similar Photos" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
 | `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column and Group Rows; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Save as Excel, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/xlsx-file.js` | Excel files read in the page, for the eight screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens; see `docs/CLIENT.md` "Excel files written" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows, and read in the page, for all of these but Describe Pictures and Classify; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-write.js` | The Excel file of "Save as Excel" on these screens and Find Similar Photos; see `docs/CLIENT.md` "Excel files written" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows and Find Similar Photos, and read in the page, for all of these but Describe Pictures, Classify and Find Similar Photos; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), KaTeX, and `VENDORED.md` (versions, sources, sha256) |
@@ -159,7 +160,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#label-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#group-rows-submit-reason`, `#similar-photos-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -311,7 +312,7 @@ the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
 `#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-label-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`, `#home-tile-group-rows`,
-`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-similar-photos`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
 the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
@@ -1599,6 +1600,29 @@ navigation link "Group" after "Match". The file, its sheet, its header line, its
 | "Rename" on a card | A field in its place, at most 60 characters: Enter saves, Escape cancels, the focus returns. Empty restores "Group 2". Two groups cannot have the same name. After a change from another page: "The groups were renamed somewhere else. The names were read again; save this one once more."; the typed name stays. The first name marks the table Keep |
 | `#group-rows-group`, `#group-rows-list-rows` | "Rows of the group": a group, or "No group", and its rows with every column. `#group-rows-more`: 100 more rows |
 | `#group-rows-save` | "Save CSV": every row and column in the order of the file, then "Group", with a number behind it when the file has that name, with the name of the group; empty without one. `customers-groups.csv` without a user's name |
+
+## Find Similar Photos (`#screen-similar-photos`)
+
+Shows photos that look alike side by side, and saves a list with the ones the user ticks to drop
+([`docs/API.md`](docs/API.md#find-similar-photos)). It needs no model from Models. Navigation link "Similar" after "Describe",
+group "Pictures and video"; Home tile `#home-tile-similar-photos`, always "Ready". "Your photos stay in this browser. Only small
+copies go to the program. This page deletes nothing. No model is needed." is above the form. Stop, the error and the saved results
+work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `similar-photos` and "result" in place of "table"; Stop
+keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#similar-photos-drop` | "Drop photos here.", "Choose photos" and "Choose a folder"; then the name of the folder or "Chosen photos", "Reading photo 120 of 500…", "340 photos", "Choose other photos" and "Choose another folder". A new choice ends the reading of the one before |
+| `#similar-photos-file-error` | "3 files could not be read and are left out: a.heic, b.heic, c.jpg." (5 names, then "and 12 more"); 'Use "Choose a folder" for a folder.' after a dropped one; "This folder has no photos. Choose another one." Files of a folder that are no pictures by their type or name are not mentioned |
+| `#similar-photos-match-same`, `-similar` | "How alike?": "Same picture" at first, "Also other sizes and other qualities of it."; "Very similar", "Also photos taken right after each other, if little moved. Some are missed. Check these with care." |
+| `#similar-photos-submit`, `-submit-reason` | "Find similar photos"; "Choose photos first.", "Up to 500 photos at once. You chose 812.", "Wait until the photos have been read.", "Choose at least 2 photos." |
+| `#similar-photos-progress-text` | "Photo 120 of 500" |
+| `#similar-photos-result-detail` | "Rome · 12 groups · 340 photos · same picture" |
+| `#similar-photos-none` | "No similar photos were found among 340 photos."; the groups, the ticks, Save CSV and Save as Excel are then hidden |
+| `#similar-photos-rows` | A heading per group, "Group 1 · 3 photos", and a card per photo: a small copy, the name, its folder inside the chosen one, "4000 × 3000 · 3.2 MB", "Suggested to keep" (the first one) or "97% alike" (at most 99%), and a box "Drop", off at first. The picture of a ticked one is paler. "Every photo of this group is ticked." stops nothing |
+| `#similar-photos-tick-others`, `#similar-photos-clear` | "Tick all but the suggested ones" also takes the ticks off these; "Clear all ticks" |
+| `#similar-photos-ticked`, `#similar-photos-whole-groups` | "4 of 12 photos are ticked to drop." (of the photos in groups); "In 1 group every photo is ticked." Both are announced |
+| `#similar-photos-save`, `-save-excel` | `similar-photos.csv` or `.xlsx` without a user's name: a row per photo of a group with Group, File, Width, Height, Bytes, Alike (%), Suggested (Keep or empty) and Drop (Yes or No). A save from Results has no column Drop. "The ticks are only in the file you save on this screen; a reload loses them." Each saved result has its own ticks |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
