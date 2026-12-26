@@ -1,7 +1,7 @@
 /*
- * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
- * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast a
- * Column use its readFile, Translate its readText. See docs/CLIENT.md "Text list".
+ * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV, Excel or text
+ * file of which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast
+ * a Column use its readFile and drawSheets, Translate its readText. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -13,6 +13,9 @@
   // As many as a spreadsheet program can have.
   var FILE_MAX_COLUMNS = 16384;
   var PREVIEW_TEXTS = 3;
+  var EXCEL_NAME = /\.(xlsx|xlsm|xls)$/i;
+  var READING_TEXT = 'Reading the file…';
+  var EMPTY_FILE_TEXT = 'This file is empty. Choose another file.';
 
   function count(number, noun) {
     return number.toLocaleString('en-US') + ' ' + noun + (number === 1 ? '' : 's');
@@ -32,14 +35,19 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves the text of a file, formatName ("UTF-8 text") being what to save it as; rejects with the sentence to show.
-  function readText(chosen, maxMegabytes, formatName) {
+  // Resolves the ArrayBuffer of a file; rejects with the sentence to show.
+  function readBytes(chosen, maxMegabytes) {
     if (chosen.size > maxMegabytes * 1024 * 1024) {
       return Promise.reject(new Error('This file is larger than ' + maxMegabytes + ' MB. Split it into smaller files.'));
     }
     return chosen.arrayBuffer().catch(function () {
       throw new Error('This browser could not read this file. Choose it again.');
-    }).then(function (bytes) {
+    });
+  }
+
+  // Resolves the text of a file, formatName ("UTF-8 text") being what to save it as; rejects with the sentence to show.
+  function readText(chosen, maxMegabytes, formatName) {
+    return readBytes(chosen, maxMegabytes).then(function (bytes) {
       var text = null;
       try {
         text = new window.TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -50,7 +58,7 @@
         throw new Error('This file is not UTF-8 text. Save it as ' + formatName + ' and try again.');
       }
       if (isBlank(text)) {
-        throw new Error('This file is empty. Choose another file.');
+        throw new Error(EMPTY_FILE_TEXT);
       }
       return text;
     });
@@ -67,22 +75,87 @@
     }, 1);
   }
 
+  // filledColumnCount; throws the sentence to show for too many.
+  function readableColumnCount(rows) {
+    var columnCount = filledColumnCount(rows);
+    if (columnCount > FILE_MAX_COLUMNS) {
+      throw new Error('This file has ' + count(columnCount, 'column') + '; up to ' + FILE_MAX_COLUMNS.toLocaleString('en-US') +
+        ' can be read. Remove some in the file.');
+    }
+    return columnCount;
+  }
+
+  // An Excel file as readFile gives it. sheets: the names of its sheets, the hidden ones only when there is no other;
+  // sheetPos: the one the rows are from, at first the first one with a text; readSheet(sheetPos) promises the file with another one.
+  async function readWorkbook(chosen) {
+    if (/\.xls$/i.test(chosen.name)) {
+      throw new Error(webui.xlsxFile.OLD_FILE_TEXT);
+    }
+    var workbook = await webui.xlsxFile.read(await readBytes(chosen, FILE_MAX_MEGABYTES));
+    var shown = workbook.sheets.filter(function (sheet) { return !sheet.isHidden; });
+    shown = shown.length > 0 ? shown : workbook.sheets;
+
+    // null for an empty sheet.
+    async function fileOf(sheetPos) {
+      var rows = await workbook.rowsOf(workbook.sheets.indexOf(shown[sheetPos]));
+      function hasText(row) { return row.some(function (cell) { return !isBlank(cell); }); }
+      var firstPos = rows.findIndex(hasText);
+      if (firstPos < 0) {
+        return null;
+      }
+      while (!hasText(rows[rows.length - 1])) {
+        rows.pop();
+      }
+      rows = rows.slice(firstPos);
+      var columnCount = readableColumnCount(rows);
+      // A row of a sheet does not end early or late, so the first one is no shorter than the others.
+      while (rows[0].length < columnCount) {
+        rows[0].push('');
+      }
+      return { name: chosen.name, rows: rows, isTable: true, separator: ',', decimalMark: '.', columnCount: columnCount,
+        skippedLineCount: firstPos, sheets: shown.map(function (sheet) { return sheet.name; }), sheetPos: sheetPos,
+        readSheet: async function (otherPos) {
+          var other = await fileOf(otherPos);
+          if (!other) {
+            throw new Error('The sheet "' + shown[otherPos].name + '" is empty. Choose another sheet.');
+          }
+          return other;
+        } };
+    }
+
+    for (var sheetPos = 0; sheetPos < shown.length; sheetPos++) {
+      var file = await fileOf(sheetPos);
+      if (file) {
+        return file;
+      }
+    }
+    throw new Error(EMPTY_FILE_TEXT);
+  }
+
+  // The choice of the sheet, <prefix>-sheet, for a file with two or more.
+  function drawSheets(prefix, file) {
+    var names = file.sheets || [];
+    byId(prefix + '-sheet-box').hidden = names.length < 2;
+    byId(prefix + '-sheet').replaceChildren.apply(byId(prefix + '-sheet'), names.map(function (name, sheetPos) {
+      return new Option(name, sheetPos, false, sheetPos === file.sheetPos);
+    }));
+  }
+
   // Resolves {name, rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
-  // skippedLineCount, the empty lines before the first row of a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  // skippedLineCount, the empty lines before the first row of a table}, for an Excel file also what readWorkbook adds;
+  // rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse; the rows of an Excel file have them always.
   function readFile(chosen, keepsEmptyRows) {
+    if (EXCEL_NAME.test(chosen.name)) {
+      return readWorkbook(chosen);
+    }
     var isTable = /\.(csv|tsv)$/i.test(chosen.name);
     return readText(chosen, FILE_MAX_MEGABYTES, isTable ? 'CSV UTF-8' : 'UTF-8 text').then(function (text) {
       var rows = isTable ? webui.csvFile.parse(text, keepsEmptyRows) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }
-      var columnCount = filledColumnCount(rows);
-      if (columnCount > FILE_MAX_COLUMNS) {
-        throw new Error('This file has ' + count(columnCount, 'column') + '; up to ' + FILE_MAX_COLUMNS.toLocaleString('en-US') +
-          ' can be read. Remove some in the file.');
-      }
       return { name: chosen.name, rows: rows, isTable: isTable, separator: isTable ? webui.csvFile.separatorOf(text) : '',
-        columnCount: columnCount,
+        columnCount: readableColumnCount(rows),
         skippedLineCount: isTable ? linesOf(/^[\r\n]*/.exec(text)[0]).length - 1 : 0 };
     });
   }
@@ -96,8 +169,10 @@
     var columnSelect = byId(prefix + '-column');
     var headerBox = byId(prefix + '-header');
     var keepBox = byId(prefix + '-keep-columns');
-    var file = null;            // {name, rows, isTable, columnCount}: the texts come from it instead of the text box
+    var sheetSelect = byId(prefix + '-sheet');
+    var file = null;            // of readFile: the texts come from it instead of the text box
     var fileSerial = 0;         // a file read before the last choice is dropped
+    var isReading = false;
     var texts = [];             // the texts to send, blank ones left out
     var sourceChars = null;     // the characters of source(), counted when problem() needs them
 
@@ -230,18 +305,41 @@
       options.onChange();
     }
 
-    function takeFiles(files) {
-      var serial = ++fileSerial;
+    // Ends the reading of a file, also of one that is no longer wanted; returns the number of the next one.
+    function nextSerial(isReadingNext) {
+      isReading = isReadingNext;
       webui.setAlertText(fileError, '');
-      if (files.length !== 1) {
+      return ++fileSerial;
+    }
+
+    function takeFiles(files) {
+      if (files.length === 1) {
+        takeRead(readFile(files[0]));
+      } else {
+        nextSerial(false);
         webui.setAlertText(fileError, files.length ? 'Choose one file at a time.' : '');
-        return;
+        showSheets();
+        options.onChange();
       }
-      readFile(files[0]).then(function (read) {
+    }
+
+    function showSheets() {
+      if (file) {
+        drawSheets(prefix, file);
+      }
+    }
+
+    // reading: the promise of a file, or of another sheet of this one.
+    function takeRead(reading) {
+      var serial = nextSerial(true);
+      options.onChange();
+      reading.then(function (read) {
         if (serial !== fileSerial) {
           return;
         }
+        isReading = false;
         file = read;
+        showSheets();
         if (file.isTable) {
           headerBox.checked = file.rows.length > 1;
           renderColumns(longestColumn(file.columnCount));
@@ -250,13 +348,20 @@
         webui.announce(file.name + ' has ' + count(texts.length, 'text') + '.');
       }, function (error) {
         if (serial === fileSerial) {
+          isReading = false;
           webui.setAlertText(fileError, error.message);
+          // Back to the sheet the texts are from.
+          showSheets();
+          options.onChange();
         }
       });
     }
 
     // The sentence for the submit button about the texts and the kept columns, or ''.
     function problem(limits) {
+      if (isReading) {
+        return READING_TEXT;
+      }
       if (!texts.length) {
         return file ? 'This column has no texts. Choose another column or file.' : 'Enter the texts first.';
       }
@@ -293,11 +398,13 @@
       takeFiles(Array.from(event.dataTransfer.files));
     });
     byId(prefix + '-type').addEventListener('click', function () {
-      fileSerial++;
+      nextSerial(false);
       file = null;
-      webui.setAlertText(fileError, '');
       updateTexts();
       typedBox.focus();
+    });
+    sheetSelect.addEventListener('change', function () {
+      takeRead(file.readSheet(Number(sheetSelect.value)));
     });
     columnSelect.addEventListener('change', updateTexts);
     keepBox.addEventListener('change', updateTexts);
@@ -315,5 +422,6 @@
     };
   }
 
-  webui.textList = { create: create, count: count, charCount: charCount, readText: readText, readFile: readFile };
+  webui.textList = { create: create, count: count, charCount: charCount, readText: readText, readFile: readFile,
+    drawSheets: drawSheets, READING_TEXT: READING_TEXT };
 })();

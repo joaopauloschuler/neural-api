@@ -1,5 +1,5 @@
 /*
- * csv-table.js -- the rows of a CSV file as a table with named columns (webui.csvTable): names the server takes, the
+ * csv-table.js -- the rows of a CSV or Excel file as a table with named columns (webui.csvTable): names the server takes, the
  * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column and Forecast a
  * Column; Sort Texts and Make a Table from Texts use its csvField and uniqueName. See docs/CLIENT.md "CSV tables".
  */
@@ -90,15 +90,17 @@
   // place of each row in the file, from 1, with the line of the names.
   function create(file, hasHeader) {
     var columnPositions = Array.from({ length: file.columnCount }, function (unused, columnPos) { return columnPos; });
-    var rows = file.rows.map(function (row) {
+    function cellsOf(row) {
       return columnPositions.map(function (columnPos) { return (row[columnPos] || '').trim(); });
-    });
-    var headCells = hasHeader ? rows.shift() : columnPositions.map(function () { return ''; });
+    }
+    var rows = file.rows.slice(hasHeader ? 1 : 0);
+    var headCells = cellsOf(hasHeader ? file.rows[0] : []);
     var filledRows = [];
     var rowNumbers = [];
     rows.forEach(function (row, rowPos) {
-      if (row.length === 1 || row.some(Boolean)) {
-        filledRows.push(row);
+      // Looked at first, because a sheet can have a million empty rows.
+      if (file.columnCount === 1 || row.slice(0, file.columnCount).some(function (cell) { return cell.trim(); })) {
+        filledRows.push(cellsOf(row));
         rowNumbers.push(file.skippedLineCount + rowPos + (hasHeader ? 2 : 1));
       }
     });
@@ -115,9 +117,13 @@
     };
   }
 
-  // {mark, isCertain, example}: the decimal mark that fits the columns columnPositions of the whole table. isCertain: a cell
-  // such as 3.5 shows it; else a file with ";" between its fields has the comma. example: the first cell such as 1,234.
-  function decimalOf(table, columnPositions, separator) {
+  // {mark, isCertain, example, isFixed}: the decimal mark that fits the columns columnPositions of the whole table of file.
+  // isCertain: a cell such as 3.5 shows it; else a file with ";" between its fields has the comma. example: the first cell
+  // such as 1,234. isFixed: the file, an Excel file, has one mark, so there is nothing to choose.
+  function decimalOf(table, columnPositions, file) {
+    if (file.decimalMark) {
+      return { mark: file.decimalMark, isCertain: true, example: '', isFixed: true };
+    }
     var fittingColumns = { '.': 0, ',': 0 };
     var clearCells = { '.': 0, ',': 0 };
     var example = '';
@@ -143,7 +149,7 @@
       });
     });
     var lead = fittingColumns[','] - fittingColumns['.'] || clearCells[','] - clearCells['.'];
-    return { mark: lead > 0 || (lead === 0 && separator === ';') ? ',' : '.', isCertain: lead !== 0, example: example };
+    return { mark: lead > 0 || (lead === 0 && file.separator === ';') ? ',' : '.', isCertain: lead !== 0, example: example, isFixed: false };
   }
 
   // What the user must know about a number such as 1,234 when mark is the decimal mark; '' when it is clear.
@@ -386,13 +392,13 @@
 
   // ---------------------------------------------------------------- parts of the screens
 
-  // Reads the one CSV file of files; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  // Reads the one CSV or Excel file of files; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
   function readCsv(files, keepsEmptyRows) {
     if (files.length !== 1) {
       return Promise.reject(new Error('Choose one file at a time.'));
     }
-    if (!/\.(csv|tsv)$/i.test(files[0].name)) {
-      return Promise.reject(new Error('This is not a CSV file. In your spreadsheet program, save the table as "CSV UTF-8", then choose that file.'));
+    if (!/\.(csv|tsv|xlsx|xlsm|xls)$/i.test(files[0].name)) {
+      return Promise.reject(new Error('This is not a CSV or Excel file. In your spreadsheet program, save the table as "CSV UTF-8", then choose that file.'));
     }
     return webui.textList.readFile(files[0], keepsEmptyRows);
   }
@@ -429,7 +435,7 @@
   }
 
   function renderDecimal(prefix, table, columnPositions, decimal, mark) {
-    webui.byId(prefix + '-box').hidden = !hasMarks(table, columnPositions);
+    webui.byId(prefix + '-box').hidden = decimal.isFixed || !hasMarks(table, columnPositions);
     webui.byId(prefix).value = mark;
     webui.setTextIfChanged(webui.byId(prefix + '-note'), decimalNote(decimal, mark));
   }

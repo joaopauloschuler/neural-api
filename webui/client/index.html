@@ -298,7 +298,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Predict a Column</span>
-              <span class="home-tile-description">Fill the empty cells of a column in a CSV file, learned from its other rows. No download needed.</span>
+              <span class="home-tile-description">Fill the empty cells of a column in a CSV or Excel file, learned from its other rows. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -308,7 +308,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Forecast a Column</span>
-              <span class="home-tile-description">Continue the numbers of a CSV file, such as sales per day or month. No download needed.</span>
+              <span class="home-tile-description">Continue the numbers of a CSV or Excel file, such as sales per day or month. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -3196,6 +3196,10 @@
                 </div>
                 <p class="result-caption" id="sort-texts-file-name"></p>
                 <div id="sort-texts-file-table">
+                  <div class="mb-2" id="sort-texts-sheet-box" hidden>
+                    <label class="form-label" for="sort-texts-sheet">Sheet</label>
+                    <select class="form-select" id="sort-texts-sheet" autocomplete="off"></select>
+                  </div>
                   <label class="form-label" for="sort-texts-column">Column with the texts</label>
                   <select class="form-select mb-2" id="sort-texts-column"></select>
                   <div class="form-check mb-2">
@@ -3214,9 +3218,9 @@
               </div>
               <div class="text-list-foot">
                 <span class="form-text mt-0" id="sort-texts-count"></span>
-                <button type="button" class="text-button" id="sort-texts-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV or text file</button>
+                <button type="button" class="text-button" id="sort-texts-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV, Excel or text file</button>
               </div>
-              <input type="file" id="sort-texts-file" accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values" hidden>
+              <input type="file" id="sort-texts-file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,text/csv,text/plain,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
               <div class="form-error" id="sort-texts-file-error" role="alert"></div>
             </div>
 
@@ -3324,6 +3328,10 @@
                 </div>
                 <p class="result-caption" id="text-table-file-name"></p>
                 <div id="text-table-file-table">
+                  <div class="mb-2" id="text-table-sheet-box" hidden>
+                    <label class="form-label" for="text-table-sheet">Sheet</label>
+                    <select class="form-select" id="text-table-sheet" autocomplete="off"></select>
+                  </div>
                   <label class="form-label" for="text-table-column">Column with the texts</label>
                   <select class="form-select mb-2" id="text-table-column"></select>
                   <div class="form-check mb-2">
@@ -3342,9 +3350,9 @@
               </div>
               <div class="text-list-foot">
                 <span class="form-text mt-0" id="text-table-count"></span>
-                <button type="button" class="text-button" id="text-table-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV or text file</button>
+                <button type="button" class="text-button" id="text-table-file-choose"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Load a CSV, Excel or text file</button>
               </div>
-              <input type="file" id="text-table-file" accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values" hidden>
+              <input type="file" id="text-table-file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,text/csv,text/plain,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
               <div class="form-error" id="text-table-file-error" role="alert"></div>
             </div>
 
@@ -3429,22 +3437,26 @@
         <div class="task-layout">
           <form class="task-form" id="predict-column-form">
             <p class="form-text mt-0 mb-2">A small network learns from the rows where a column is filled, then fills its empty cells. No model is needed.</p>
-            <div class="file-choice-drop mb-3" id="predict-column-drop" data-state="empty" role="group" aria-label="CSV file">
-              <input type="file" id="predict-column-file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
+            <div class="file-choice-drop mb-3" id="predict-column-drop" data-state="empty" role="group" aria-label="CSV or Excel file">
+              <input type="file" id="predict-column-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-predict-column"/></svg>
-                <p class="file-choice-text">Drop a CSV file here.</p>
-                <button type="button" class="btn btn-outline-primary" id="predict-column-choose">Choose a CSV file</button>
+                <p class="file-choice-text">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="predict-column-choose">Choose a CSV or Excel file</button>
               </div>
               <div class="file-choice-chosen" data-show-when="chosen">
                 <span class="result-caption" id="predict-column-file-name"></span>
                 <span class="result-detail" id="predict-column-file-size"></span>
-                <button type="button" class="text-button" id="predict-column-choose-other">Choose another CSV file</button>
+                <button type="button" class="text-button" id="predict-column-choose-other">Choose another CSV or Excel file</button>
               </div>
               <div class="form-error" id="predict-column-file-error" role="alert"></div>
             </div>
 
             <div id="predict-column-table" hidden>
+              <div class="mb-2" id="predict-column-sheet-box" hidden>
+                <label class="form-label" for="predict-column-sheet">Sheet</label>
+                <select class="form-select" id="predict-column-sheet" autocomplete="off"></select>
+              </div>
               <div class="form-check mb-2">
                 <input class="form-check-input" type="checkbox" id="predict-column-header" autocomplete="off">
                 <label class="form-check-label" for="predict-column-header">The first line has the column names</label>
@@ -3513,16 +3525,20 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-save" aria-describedby="predict-column-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
-                  <button type="button" class="btn btn-outline-secondary" id="predict-column-fill-choose" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Fill another CSV file…</button>
+                  <button type="button" class="btn btn-outline-secondary" id="predict-column-fill-choose" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Fill another CSV or Excel file…</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-try-open" aria-expanded="false" aria-controls="predict-column-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg> Try your own values</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
-                <input type="file" id="predict-column-fill-file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
+                <input type="file" id="predict-column-fill-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
                 <div class="form-error" id="predict-column-fill-error" role="alert"></div>
                 <div class="predict-column-fill" id="predict-column-fill" role="group" aria-labelledby="predict-column-fill-heading" hidden>
-                  <h3 class="picture-several-heading mb-2" id="predict-column-fill-heading">Fill another CSV file</h3>
+                  <h3 class="picture-several-heading mb-2" id="predict-column-fill-heading">Fill another CSV or Excel file</h3>
                   <p class="result-caption mb-0" id="predict-column-fill-name"></p>
                   <p class="result-detail" id="predict-column-fill-detail"></p>
+                  <div class="mb-2" id="predict-column-fill-sheet-box" hidden>
+                    <label class="form-label" for="predict-column-fill-sheet">Sheet</label>
+                    <select class="form-select" id="predict-column-fill-sheet" autocomplete="off"></select>
+                  </div>
                   <div class="mb-3" id="predict-column-fill-decimal-box" hidden>
                     <label class="form-label" for="predict-column-fill-decimal">Decimal mark</label>
                     <select class="form-select" id="predict-column-fill-decimal" autocomplete="off" aria-describedby="predict-column-fill-decimal-note">
@@ -3581,22 +3597,26 @@
         <div class="task-layout">
           <form class="task-form" id="forecast-form" novalidate>
             <p class="form-text mt-0 mb-2">A small network learns how the numbers of a column go on from row to row, then continues them. No model is needed.</p>
-            <div class="file-choice-drop mb-3" id="forecast-drop" data-state="empty" role="group" aria-label="CSV file">
-              <input type="file" id="forecast-file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
+            <div class="file-choice-drop mb-3" id="forecast-drop" data-state="empty" role="group" aria-label="CSV or Excel file">
+              <input type="file" id="forecast-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-forecast"/></svg>
-                <p class="file-choice-text">Drop a CSV file here, with one row per day, month or other step.</p>
-                <button type="button" class="btn btn-outline-primary" id="forecast-choose">Choose a CSV file</button>
+                <p class="file-choice-text">Drop a CSV or Excel file here, with one row per day, month or other step.</p>
+                <button type="button" class="btn btn-outline-primary" id="forecast-choose">Choose a CSV or Excel file</button>
               </div>
               <div class="file-choice-chosen" data-show-when="chosen">
                 <span class="result-caption" id="forecast-file-name"></span>
                 <span class="result-detail" id="forecast-file-size"></span>
-                <button type="button" class="text-button" id="forecast-choose-other">Choose another CSV file</button>
+                <button type="button" class="text-button" id="forecast-choose-other">Choose another CSV or Excel file</button>
               </div>
               <div class="form-error" id="forecast-file-error" role="alert"></div>
             </div>
 
             <div id="forecast-table" hidden>
+              <div class="mb-2" id="forecast-sheet-box" hidden>
+                <label class="form-label" for="forecast-sheet">Sheet</label>
+                <select class="form-select" id="forecast-sheet" autocomplete="off"></select>
+              </div>
               <div class="form-check mb-2">
                 <input class="form-check-input" type="checkbox" id="forecast-header" autocomplete="off">
                 <label class="form-check-label" for="forecast-header">The first line has the column names</label>
@@ -6589,6 +6609,7 @@ end.</code></pre>
 <script src="js/csv-file.js"></script>
 <script src="js/cell-edit.js"></script>
 <script src="js/kept-table.js"></script>
+<script src="js/xlsx-file.js"></script>
 <script src="js/text-list.js"></script>
 <script src="js/table-job.js"></script>
 <script src="js/text-job.js"></script>

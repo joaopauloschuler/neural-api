@@ -1,5 +1,5 @@
 /*
- * predict-column.js -- the Predict a Column screen (no model from Models): a CSV file read in the page (csv-table.js), the
+ * predict-column.js -- the Predict a Column screen (no model from Models): a CSV or Excel file read in the page (csv-table.js), the
  * types of its columns, the column to predict, and a job that trains a small network on the table and fills the empty
  * cells (POST /api/predict-column, <id>/fill for another file, <id>/try for typed values). webui.tableJob follows the job
  * and shows the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Predict a Column".
@@ -42,18 +42,22 @@
   var fillPanel = byId('predict-column-fill');
   var fillMarkSelect = byId('predict-column-fill-decimal');
   var fillSubmit = byId('predict-column-fill-submit');
+  var sheetSelect = byId('predict-column-sheet');
+  var fillSheetSelect = byId('predict-column-fill-sheet');
   var tryButton = byId('predict-column-try-open');
   var tryPanel = byId('predict-column-try');
   var trySubmit = byId('predict-column-try-submit');
   var tryRowInput = byId('predict-column-try-row');
 
-  // The chosen file: {name, rows, separator, columnCount}, its table (csvTable.create), decimal (csvTable.decimalOf), mark,
+  // The chosen file of webui.textList.readFile, its table (csvTable.create), decimal (csvTable.decimalOf), mark,
   // columns (csvTable.describeColumn), userTypes by column position, target and longCell; null without one.
   var chosen = null;
-  // The file for the predictor of a saved table: {output, name, table, positions of its number columns, decimal, mark}.
+  // The file for the predictor of a saved table: {output, file, name, table, positions of its number columns, decimal, mark}.
   var fill = null;
   var fileSerial = 0;         // a file read before the last choice is dropped
   var fillSerial = 0;
+  var isReading = false;      // the file of the form
+  var isReadingFill = false;
   var shownOutput = null;     // of the drawn table
   // The values to try with the predictor of the drawn table: {output, table, encoder of encoder_url, null until it is read,
   // fields of createField, tries, newest first: {answer, confidence, cells, notedFields}, isReading, isSending}.
@@ -145,7 +149,7 @@
   function readTable() {
     var allColumns = Array.from({ length: chosen.columnCount }, function (unused, columnPos) { return columnPos; });
     chosen.table = csvTable.create(chosen, headerBox.checked);
-    chosen.decimal = csvTable.decimalOf(chosen.table, allColumns, chosen.separator);
+    chosen.decimal = csvTable.decimalOf(chosen.table, allColumns, chosen);
     chosen.mark = chosen.userMark || chosen.decimal.mark;
     describeColumns();
     if (!chosen.isTargetByUser) {
@@ -301,14 +305,18 @@
 
   // The first reason why Start is off, or ''. max: the limits of the server, null until they are read.
   function formProblem(max) {
+    if (isReading) {
+      return webui.textList.READING_TEXT;
+    }
     if (!chosen) {
-      return 'Choose a CSV file first.';
+      return 'Choose a CSV or Excel file first.';
     }
     if (!max) {
       return '';
     }
     if (chosen.columnCount < max.min_columns) {
-      return 'This file has only one column. The network needs other columns to learn from. If the file has more, save it as CSV again.';
+      return 'This file has only one column. The network needs other columns to learn from. ' +
+        (chosen.sheets ? 'Choose another one.' : 'If the file has more, save it as CSV again.');
     }
     var problem = sizeProblem(chosen.table, max);
     if (problem) {
@@ -358,14 +366,23 @@
   // ---------------------------------------------------------------- choosing files
 
   function takeFiles(files) {
+    takeRead(readCsv(files));
+  }
+
+  // reading: the promise of a file, or of another sheet of this one.
+  function takeRead(reading) {
     var serial = ++fileSerial;
+    isReading = true;
     webui.setAlertText(byId('predict-column-file-error'), '');
-    readCsv(files).then(function (file) {
+    job.renderForm();
+    reading.then(function (file) {
       if (serial !== fileSerial) {
         return;
       }
       refuseManyColumns(file);
+      isReading = false;
       chosen = Object.assign(file, { userTypes: {}, target: 0, isTargetByUser: false, userMark: '' });
+      webui.textList.drawSheets('predict-column', chosen);
       headerBox.checked = file.rows.length > 1;
       readTable();
       webui.announce(file.name + ' has ' + count(chosen.table.rows.length, 'row') + ' and ' + count(file.columnCount, 'column') + '.');
@@ -374,7 +391,13 @@
       }
     }).catch(function (error) {
       if (serial === fileSerial) {
+        isReading = false;
         webui.setAlertText(byId('predict-column-file-error'), error.message);
+        if (chosen) {
+          // Back to the sheet the table is from.
+          webui.textList.drawSheets('predict-column', chosen);
+        }
+        renderChoice();
       }
     });
   }
@@ -527,6 +550,7 @@
   function closeFill() {
     fill = null;
     fillSerial++;
+    isReadingFill = false;
     fillPanel.hidden = true;
     webui.setAlertText(byId('predict-column-fill-error'), '');
   }
@@ -553,9 +577,9 @@
     }, file.columnCount);
   }
 
-  // {table, positions, decimal, mark} of file for the predictor of settings; throws the sentence to show.
-  function fillOf(file, settings) {
-    file = Object.assign({}, file, { columnCount: fillColumnCount(file, settings) });
+  // {file, name, table, positions, decimal, mark} of file for the predictor of settings; throws the sentence to show.
+  function fillOf(read, settings) {
+    var file = Object.assign({}, read, { columnCount: fillColumnCount(read, settings) });
     var table = csvTable.create(file, true);
     var missing = missingNames(table, settings);
     if (missing.length > 0) {
@@ -572,30 +596,54 @@
     var positions = settings.columns.filter(function (column) {
       return column.type === 'number' && table.names.indexOf(column.name) >= 0;
     }).map(function (column) { return table.names.indexOf(column.name); });
-    var decimal = csvTable.decimalOf(table, positions, file.separator);
-    return { name: file.name, table: table, positions: positions, decimal: decimal, mark: decimal.mark };
+    var decimal = csvTable.decimalOf(table, positions, file);
+    return { file: read, name: file.name, table: table, positions: positions, decimal: decimal, mark: decimal.mark };
   }
 
   function takeFillFiles(files) {
-    var serial = ++fillSerial;
-    webui.setAlertText(byId('predict-column-fill-error'), '');
-    var output = shownOutput;
-    readCsv(files).then(function (file) {
-      if (serial === fillSerial) {
-        refuseManyColumns(file);
-        fill = Object.assign(fillOf(file, output.settings), { output: output });
-        renderFill();
+    takeReadFill(readCsv(files)).then(function (isTaken) {
+      if (isTaken) {
         fillPanel.scrollIntoView({ block: 'nearest' });
         (fillSubmit.disabled ? byId('predict-column-fill-cancel') : fillSubmit).focus({ preventScroll: true });
       }
+    });
+  }
+
+  // reading: the promise of a file, or of another sheet of this one. Resolves whether it was taken.
+  function takeReadFill(reading) {
+    var serial = ++fillSerial;
+    var output = shownOutput;
+    isReadingFill = true;
+    webui.setAlertText(byId('predict-column-fill-error'), '');
+    if (fill) {
+      renderFill();
+    }
+    return reading.then(function (file) {
+      if (serial !== fillSerial) {
+        return false;
+      }
+      refuseManyColumns(file);
+      fill = Object.assign(fillOf(file, output.settings), { output: output });
+      isReadingFill = false;
+      webui.textList.drawSheets('predict-column-fill', file);
+      renderFill();
+      return true;
     }).catch(function (error) {
       if (serial === fillSerial) {
+        isReadingFill = false;
         webui.setAlertText(byId('predict-column-fill-error'), error.message);
+        if (fill) {
+          webui.textList.drawSheets('predict-column-fill', fill.file);
+          renderFill();
+        }
       }
     });
   }
 
   function fillProblem() {
+    if (isReadingFill) {
+      return webui.textList.READING_TEXT;
+    }
     var max = job.limits();
     if (!max) {
       return 'Reading the limits…';
@@ -906,6 +954,9 @@
   }, function (event) {
     takeFiles(Array.from(event.dataTransfer.files));
   });
+  sheetSelect.addEventListener('change', function () {
+    takeRead(chosen.readSheet(Number(sheetSelect.value)));
+  });
   headerBox.addEventListener('change', readTable);
   markSelect.addEventListener('change', function () {
     chosen.mark = chosen.userMark = markSelect.value;
@@ -925,6 +976,9 @@
   });
   fillButton.addEventListener('click', function () { fillInput.click(); });
   wireFileInput(fillInput, takeFillFiles);
+  fillSheetSelect.addEventListener('change', function () {
+    takeReadFill(fill.file.readSheet(Number(fillSheetSelect.value)));
+  });
   fillMarkSelect.addEventListener('change', function () {
     fill.mark = fillMarkSelect.value;
     renderFill();

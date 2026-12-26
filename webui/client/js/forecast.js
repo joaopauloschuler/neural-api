@@ -1,5 +1,5 @@
 /*
- * forecast.js -- the Forecast a Column screen (no model from Models): a CSV file read in the page (csv-table.js), one of
+ * forecast.js -- the Forecast a Column screen (no model from Models): a CSV or Excel file read in the page (csv-table.js), one of
  * its number columns, the dates of its rows, and a job that continues the numbers with a small network or, when that is no
  * better, a simple method (POST /api/forecast). webui.tableJob follows the job and shows the saved tables. All texts of
  * the file are inserted as text. See docs/CLIENT.md "Forecast a Column".
@@ -33,14 +33,16 @@
   var markSelect = byId('forecast-decimal');
   var targetSelect = byId('forecast-target');
   var labelSelect = byId('forecast-label');
+  var sheetSelect = byId('forecast-sheet');
   var horizonInput = byId('forecast-horizon');
   var seasonInput = byId('forecast-season');
 
-  // The chosen file: {name, rows, separator, columnCount, skippedLineCount}, its table (csvTable.create), decimal
+  // The chosen file of webui.textList.readFile, its table (csvTable.create), decimal
   // (csvTable.decimalOf), mark, columns (csvTable.describeColumn), dates by column (csvTable.datesOf), target and label,
   // NO_COLUMN for none, and series (seriesOf); null without one.
   var chosen = null;
   var fileSerial = 0;         // a file read before the last choice is dropped
+  var isReading = false;
   var isHorizonByUser = false;
   var chart = webui.lineChart.create(byId('forecast-chart'));
 
@@ -93,7 +95,7 @@
   // Reads the table again after a new file or a change of "The first line has the column names".
   function readTable() {
     chosen.table = csvTable.create(chosen, headerBox.checked);
-    chosen.decimal = csvTable.decimalOf(chosen.table, allColumns(), chosen.separator);
+    chosen.decimal = csvTable.decimalOf(chosen.table, allColumns(), chosen);
     chosen.dates = allColumns().map(function (columnPos) { return csvTable.datesOf(cellsOf(columnPos)); });
     if (!chosen.isLabelByUser) {
       chosen.label = chosen.dates.findIndex(Boolean);
@@ -317,8 +319,11 @@
 
   // The first reason why Start is off, or ''. max: the limits of the server, null until they are read.
   function formProblem(max) {
+    if (isReading) {
+      return webui.textList.READING_TEXT;
+    }
     if (!chosen) {
-      return 'Choose a CSV file first.';
+      return 'Choose a CSV or Excel file first.';
     }
     if (chosen.table.rows.length === 0) {
       return 'This file has no rows below the column names. Choose another file.';
@@ -350,17 +355,26 @@
   }
 
   function takeFiles(files) {
+    takeRead(csvTable.readCsv(files, true));
+  }
+
+  // reading: the promise of a file, or of another sheet of this one.
+  function takeRead(reading) {
     var serial = ++fileSerial;
+    isReading = true;
     webui.setAlertText(byId('forecast-file-error'), '');
-    csvTable.readCsv(files, true).then(function (file) {
+    job.renderForm();
+    reading.then(function (file) {
       if (serial !== fileSerial) {
         return;
       }
+      isReading = false;
       if (file.columnCount > MAX_COLUMNS) {
         throw new Error('A file can have up to ' + MAX_COLUMNS.toLocaleString('en-US') + ' columns here. This file has ' +
           file.columnCount.toLocaleString('en-US') + '. Remove some in the file.');
       }
       chosen = Object.assign(file, { target: NO_COLUMN, isTargetByUser: false, label: NO_COLUMN, isLabelByUser: false, userMark: '' });
+      webui.textList.drawSheets('forecast', chosen);
       headerBox.checked = file.rows.length > 1;
       readTable();
       webui.announce(file.name + ' has ' + count(chosen.table.rows.length, 'row') + ' and ' + count(file.columnCount, 'column') + '.');
@@ -369,7 +383,13 @@
       }
     }).catch(function (error) {
       if (serial === fileSerial) {
+        isReading = false;
         webui.setAlertText(byId('forecast-file-error'), error.message);
+        if (chosen) {
+          // Back to the sheet the table is from.
+          webui.textList.drawSheets('forecast', chosen);
+        }
+        renderChoice();
       }
     });
   }
@@ -494,6 +514,9 @@
     return !screen.hidden;
   }, function (event) {
     takeFiles(Array.from(event.dataTransfer.files));
+  });
+  sheetSelect.addEventListener('change', function () {
+    takeRead(chosen.readSheet(Number(sheetSelect.value)));
   });
   headerBox.addEventListener('change', readTable);
   markSelect.addEventListener('change', function () {
