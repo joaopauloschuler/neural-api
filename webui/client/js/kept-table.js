@@ -423,7 +423,7 @@
       isLinkedMissing = false;
     }
 
-    // ------------------------------------------------------------ correcting a cell
+    // ------------------------------------------------------------ a change of the shown table
 
     // Reads the list and then the shown table, if it changed.
     function reread() {
@@ -437,58 +437,69 @@
       return corrected === (change.restore ? undefined : change.value);
     }
 
-    function takeCorrection(item, rowPos, reply) {
-      item.output = reply.output;
-      if (drawn && drawn.item === item) {
-        drawn.table.rows[rowPos] = reply.row;
-        drawn.version = versionOf(item);
-        drawn.revision = revisionOf(item.output);
-        byId(prefix + '-result-detail').textContent = options.drawRow(drawn.table, rowPos);
-      }
-      replaceOutputs([reply.output]);
+    // Posts a change of the drawn table with the revision the user sees, not that of the list, which can be newer. change:
+    // {path, body, doneText, savedText, both sentences; take(table, reply), which puts the change into the drawn table and
+    // returns the detail line; hasChange(table)}; optional changedText, the error when another change came first.
+    // Promises the sentence to announce, '' when the table was drawn again or is gone instead.
+    function sendChange(change) {
+      var item = drawn.item;
+      var before = item.output;
+      var sentRevision = drawn.revision;
+      webui.setAlertText(actionError, '');
+      return webui.api.post(change.path, Object.assign({ revision: sentRevision }, change.body)).then(function (reply) {
+        item.output = reply.output;
+        if (drawn && drawn.item === item) {
+          byId(prefix + '-result-detail').textContent = change.take(drawn.table, reply);
+          drawn.version = versionOf(item);
+          drawn.revision = revisionOf(item.output);
+        }
+        replaceOutputs([reply.output]);
+        if (reply.keep_limit_reached) {
+          webui.setAlertText(actionError, change.savedText + ', but this table is not protected: all ' + maxKeptByUser +
+            ' places for kept tables are taken. Turn off Keep on others, then press Keep here.');
+        }
+        return change.doneText + (!before.kept_by_user && reply.output.kept_by_user ? ' This table is now marked Keep.' : '');
+      }, function (error) {
+        if (error.status === 404) {
+          return reread().then(function () {
+            showGone();
+            return '';
+          });
+        }
+        if (error.code !== 'table_changed') {
+          throw error;
+        }
+        return reread().then(function () {
+          var isShown = drawn !== null && drawn.item === item;
+          if (isShown && drawn.revision === sentRevision) {
+            // The table could not be read again.
+            throw error;
+          }
+          // An earlier try whose answer was lost had arrived.
+          if (isShown && change.hasChange(drawn.table)) {
+            webui.setAlertText(actionError, '');
+            return change.doneText;
+          }
+          if (change.changedText) {
+            throw new Error(change.changedText);
+          }
+          return '';
+        });
+      });
     }
 
     function correctCell(place, change) {
-      var item = drawn.item;
-      var before = item.output;
-      var doneText = change.restore ? "The model's answer is back." : 'The correction was saved.';
-      // Not that of the list, which can be newer than the rows the user sees.
-      var body = Object.assign({ revision: drawn.revision, row: place.row }, change);
-      if (options.hasColumns) {
-        body.column = place.column;
-      }
-      webui.setAlertText(actionError, '');
-      return webui.api.post('/api/saved-tables/' + options.kind + '/' + encodeURIComponent(before.id) + '/cell', body)
-        .then(function (reply) {
-          takeCorrection(item, place.row, reply);
-          if (reply.keep_limit_reached) {
-            webui.setAlertText(actionError, 'The correction was saved, but this table is not protected: all ' + maxKeptByUser +
-              ' places for kept tables are taken. Turn off Keep on others, then press Keep here.');
-          }
-          return doneText + (!before.kept_by_user && reply.output.kept_by_user ? ' This table is now marked Keep.' : '');
-        }, function (error) {
-          if (error.status === 404) {
-            return reread().then(function () {
-              showGone();
-              return '';
-            });
-          }
-          if (error.code !== 'table_changed') {
-            throw error;
-          }
-          return reread().then(function () {
-            if (cells.isEditing()) {
-              // The table could not be read again.
-              throw error;
-            }
-            // An earlier try whose answer was lost had arrived.
-            if (drawn && drawn.item === item && hasChange(drawn.table.rows[place.row], place, change)) {
-              webui.setAlertText(actionError, '');
-              return doneText;
-            }
-            return '';
-          });
-        });
+      return sendChange({
+        path: '/api/saved-tables/' + options.kind + '/' + encodeURIComponent(drawn.item.output.id) + '/cell',
+        body: Object.assign({ row: place.row }, options.hasColumns ? { column: place.column } : {}, change),
+        doneText: change.restore ? "The model's answer is back." : 'The correction was saved.',
+        savedText: 'The correction was saved',
+        take: function (table, reply) {
+          table.rows[place.row] = reply.row;
+          return options.drawRow(table, place.row);
+        },
+        hasChange: function (table) { return hasChange(table.rows[place.row], place, change); }
+      });
     }
 
     // The table is gone, with its open field; another one shows, if there is one.
@@ -738,6 +749,7 @@
       refresh: refresh,
       add: add,
       showJob: showJob,
+      sendChange: sendChange,
       showOutput: function (output) {
         choose(findItem(output.id));
       },

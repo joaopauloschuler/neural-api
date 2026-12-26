@@ -1,7 +1,7 @@
 /*
  * typed-table.js -- one CSV or Excel file of a form with a type for each of its columns (webui.typedTable): the sheet, the
  * column names, the decimal mark, Number / Category / Leave out per column, and the reasons why the table cannot be sent.
- * Used by Predict a Column. See docs/CLIENT.md "Typed table".
+ * Used by Predict a Column and Group Rows. See docs/CLIENT.md "Typed table".
  *
  * Options of create: limits(), null until they are read; onReading(), a file is on its way; onChange(), after each render().
  * Optional: onTable(isNewFile), the columns were read again but are not drawn yet, isNewFile for another file or sheet;

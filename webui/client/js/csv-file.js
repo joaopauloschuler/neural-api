@@ -1,8 +1,8 @@
 /*
  * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
  * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js), Make a Table from Texts (text-table.js),
- * Predict a Column and Forecast a Column (csv-table.js), Find Duplicates (find-duplicates.js), Match Two Tables (match-tables.js)
- * and Label Texts from Examples (label-texts.js).
+ * Predict a Column and Forecast a Column (csv-table.js), Find Duplicates (find-duplicates.js), Match Two Tables (match-tables.js),
+ * Label Texts from Examples (label-texts.js) and Group Rows (group-rows.js).
  */
 (function () {
   'use strict';

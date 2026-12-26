@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Group Rows, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -51,6 +51,7 @@ folder.
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Group Rows](#group-rows)
 - [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
@@ -221,7 +222,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#group-rows/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1591,7 +1592,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables and Group Rows use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1815,11 +1816,14 @@ It is not the shared task screen, because a stopped or failed job also has an ou
   and again when `versionOf(item)` (address and correction revision) changes. Until `current` is drawn the table before it stays
   and its buttons are disabled. A table that cannot be read gives the reason and leaves the one before.
 - **Address**: as on a task screen; a table the user or a run chose takes its place (`leaveLink`).
+- **Change of the drawn table**: `sendChange(change)` posts it with the revision of the drawn table, puts it into that table with
+  `change.take`, and updates the list and the mark Keep. After 409 `reread` reads the list and the table; when the table then has the
+  same change (`change.hasChange`), an earlier try whose answer was lost had arrived, and it counts as saved. Otherwise it rejects with
+  `change.changedText`, or, without one, resolves with ''.
 - **Correction**, only with the option `cell`: `client/js/cell-edit.js` (`webui.cellEdit`) turns the cells made with `createButton` in `#<prefix>-rows` into
   fields; the option `cell(table, row, column)` describes one. `correctCell` posts it
-  ([route](API.md#post-apisaved-tableskindidcell)) with the revision of the drawn table, puts the row of the answer into `drawn`
-  and has only that row drawn (`drawRow`). After 409 `reread` reads the list and the table; when the table then has the same
-  correction, an earlier try whose answer was lost had arrived, and it counts as saved. A table drawn again keeps its scroll
+  ([route](API.md#post-apisaved-tableskindidcell)) with `sendChange`, puts the row of the answer into `drawn`
+  and has only that row drawn (`drawRow`). A table drawn again keeps its scroll
   position and the focused cell. Tables not on the server's disk have no buttons. A changed field
   must be saved or cancelled before another cell or saved table; when a run or an address shows another table the page says that
   the correction was not saved, and `webui.askBeforeUnload` asks while a field is changed.
@@ -1938,6 +1942,17 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
 - `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
   from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
+
+## Group Rows
+
+`client/js/group-rows.js` ([`DESIGN.md`](../DESIGN.md) "Group Rows", [`API.md`](API.md#group-rows)) has a
+[typed table](#typed-table) and the cards of the groups on the [table job](#table-job).
+
+- `rowsProblem` counts the rows and the different rows as the server does, so that a table is not sent in vain.
+- `columnParts` gives the words for one column of a card from `whole` and `groups[].columns` of the table.
+- `saveName` posts the names of all groups with `sendChange` of the [kept table](#kept-tables), one request after the other. Only
+  names change on the server, so `drawTable` leaves the cards of a table that is read again and draws the names only (`drawNames`);
+  a name that is being typed stays.
 
 ## Label Texts from Examples
 
