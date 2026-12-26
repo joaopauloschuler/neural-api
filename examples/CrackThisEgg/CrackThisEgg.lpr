@@ -6,7 +6,7 @@ A two-ton wrecking ball hangs from the trolley of a crane and is already swingin
 cracks and nothing else happens. A network of 24 tanh units reads where trolley, rope and ball are and how fast they move, and says how hard the trolley is
 pushed, twenty times a second. It learns through the simulated swing: how much the end changes with every push is carried back from the last moment to the first.
 
-  CrackThisEgg                                   one network, its blind twin and two rules: eight minutes on one core
+  CrackThisEgg                                   one network, its blind twin and two rules: seven minutes on one core
   CrackThisEgg seeds=4 longer=0.3                four networks and four blind twins, also with a rope that is 0.3 m longer than the one they learned with
   CrackThisEgg do=learn seed=1 net=net1.nn       learns and keeps the network
   CrackThisEgg do=list net=net1.nn               how the first eggs of the examination go

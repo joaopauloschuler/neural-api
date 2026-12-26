@@ -16,7 +16,7 @@ The parts:
 | driver | opened | still whole | smashed | touches at | how deep |
 |---|---|---|---|---|---|
 | plain push: as fast as it can, and brakes so that the trolley stops above the egg | 0 % | 0 % | 100 % | 255 cm/s | 176 cm |
-| four blind twins: the same network, but it does not see rope and ball | 31 to 50 % | 11 to 46 % | 9 to 10 % | 8 to 13 cm/s | up to 21 cm |
+| four blind twins: the same network, but it does not see rope and ball | 31 to 50 % | 11 to 46 % | 9 to 10 % | 8 to 13 cm/s | up to 22 cm |
 | **four networks** | **95.8, 98.2, 100 and 100 %** | 0 % | 0 % | 9 cm/s | 1.0 cm, at most 2.9 |
 | a linear quadratic regulator with the same wishes and the same motor | 99.6 % | 0 % | 0.1 % | 9 cm/s | 0.8 cm, at most 6.0 |
 
