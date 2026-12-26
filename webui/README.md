@@ -93,6 +93,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   guesses, so check them. You can correct a category, bring the
   model's answer back and use the categories again for a new list. For a CSV or Excel file, here and in Make a Table from Texts, the saved file can keep
   your other columns; they are then stored on the server with the table. The tables stay on the server: open, rename, keep or delete them there or in Results.
+- **Label Texts from Examples**: write the labels of some rows of a CSV or Excel (.xlsx) file yourself (at least 50 rows, 2 to 50 labels); a small
+  network learns from them and labels the other rows (up to 20,000 together), in any language. It says how often it was right on rows it had not
+  learned from, next to always giving the commonest label, and shows the rows it is unsure about first. The labels are guesses, so check them. Save the
+  file as CSV, with who labelled each row. What it learned can then label another file, or one text that you type. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
@@ -255,7 +259,8 @@ Ctrl+C ends it at once.
 ## Train an image classifier
 
 On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
-**Models** and **Datasets**. Home also links to all three.
+**Models** and **Datasets**. In a wide window press **All screens** when the
+row of links has no room for them. Home also links to all three.
 
 1. Open **Datasets** and choose **Image classification**. To upload pictures,
    choose **Add a dataset** → **Folder on this computer** →
@@ -413,7 +418,7 @@ dialog loses any unfinished reply.
 
 ## Synth Music
 
-Open **Synth Music** on Home or **Synth** in the navigation bar. In the
+Open **Synth Music** on Home or in **All screens**. In the
 Library, choose **Create music**. Enter a project name if you like, then
 choose how to start.
 

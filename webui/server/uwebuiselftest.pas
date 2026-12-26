@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, neuralminhash, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, uwebuilabeltexts, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -31504,6 +31504,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  function SavedCell(Table: TJSONObject; Row, Column: integer): string;
+  begin
+    Result := Table.Arrays['rows'].Arrays[Row].Strings[Column];
+  end;
+
   // Predict a Column end to end on tables of 240 rows with a known rule.
   procedure PredictColumnChecks(const ClientDir: string);
   const
@@ -31640,11 +31645,6 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Body := Server.Call('GET', Item.Get('url', ''), '');
       if Server.Code = 200 then Saved := ParseJSONObject(Body);
       Result := Saved <> nil;
-    end;
-
-    function SavedCell(Table: TJSONObject; Row, Column: integer): string;
-    begin
-      Result := Table.Arrays['rows'].Arrays[Row].Strings[Column];
     end;
 
     // The filled rows are 0, 10, 20 ... and only their target cells changed.
@@ -33221,6 +33221,522 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // Texts of three topics for Label Texts from Examples: each has some words of
+  // its topic among words that every topic uses.
+  type
+    TLabelTopic = 0..2;
+
+  const
+    csLabelTopicNames: array[TLabelTopic] of string = ('Delivery', 'Payment',
+      'Account');
+
+  function LabelTestText(Topic: TLabelTopic; Number: integer;
+    IsChinese: boolean): string;
+  const
+    csTopicWords: array[TLabelTopic] of string = (
+      'parcel courier shipping package arrived tracking warehouse late',
+      'invoice refund charged bank card price receipt money',
+      'password login email profile username settings locked address');
+    csSharedWords = 'please the my was is today again help with a not yet and' +
+      ' question about your team thanks hello since week';
+    // Parcel, courier, delivery ...; pay, invoice, refund ...; password ...
+    csChineseTopicWords: array[TLabelTopic] of string = (
+      '包裹 快递 送货 物流 仓库 运输', '付款 发票 退款 银行 价格 收据',
+      '密码 登录 邮箱 账号 用户名 设置');
+    csChineseSharedWords = '请 我的 今天 还没有 帮助 谢谢 你好 关于 问题 已经';
+  var
+    TopicWords, SharedWords: TStringArray;
+    WordPos: integer;
+    State: UInt64;
+
+    function NextWord(const Words: TStringArray): string;
+    begin
+      State := (State * 1103515245 + 12345) and $7FFFFFFF;
+      Result := Words[(State shr 12) mod UInt64(Length(Words))];
+    end;
+
+  begin
+    State := UInt64(Number) * 7919 + UInt64(Topic) + 17;
+    if IsChinese then
+    begin
+      TopicWords := string(csChineseTopicWords[Topic]).Split([' ']);
+      SharedWords := string(csChineseSharedWords).Split([' ']);
+    end
+    else
+    begin
+      TopicWords := string(csTopicWords[Topic]).Split([' ']);
+      SharedWords := string(csSharedWords).Split([' ']);
+    end;
+    Result := '';
+    for WordPos := 0 to 9 do
+    begin
+      if WordPos in [2, 6] then Result := Result + NextWord(TopicWords)
+      else Result := Result + NextWord(SharedWords);
+      if not IsChinese and (WordPos < 9) then Result := Result + ' ';
+    end;
+  end;
+
+  // The inputs of a text and the scores of a labeller, without a server.
+  procedure LabelInputChecks();
+  var
+    Inputs, OtherInputs: TWebUITextInputs;
+    Input: TWebUITextInput;
+    SquareSum: double;
+  begin
+    Inputs := TextInputsOf('Hello, big WORLD!');
+    OtherInputs := TextInputsOf(' hello  big world');
+    Check((Length(Inputs) > 15) and (Length(Inputs) = Length(OtherInputs)) and
+      CompareMem(@Inputs[0], @OtherInputs[0], Length(Inputs) *
+      SizeOf(TWebUITextInput)), 'label-texts: case, spaces and punctuation do' +
+      ' not count');
+    Check((TextInputsOf('') = nil) and (TextInputsOf(' ?! ') = nil),
+      'label-texts: a text without letters and digits sets no input');
+    // A word and its one trigram.
+    Inputs := TextInputsOf('x');
+    Check((Length(Inputs) = 2) and (Inputs[0].Value = 1) and
+      (Inputs[1].Value = 1) and (Inputs[0].Position < Inputs[1].Position),
+      'label-texts: each group of inputs has length 1');
+    // The word twice, the other one once, and three pairs once each.
+    Inputs := TextInputsOf('aa bb aa');
+    SquareSum := 0;
+    for Input in Inputs do SquareSum := SquareSum + Sqr(Input.Value);
+    Check((Length(Inputs) = 2 + 2 + 6) and (Abs(SquareSum - 3) < 1e-5),
+      Format('label-texts: words, pairs and trigrams: %d inputs, %.4f', [
+      Length(Inputs), SquareSum]));
+    Check(Length(TextInputsOf('包裹今天')) = 1 + 4,
+      'label-texts: a script without spaces has trigrams');
+  end;
+
+  // Label Texts from Examples end to end.
+  procedure LabelTextsChecks(const ClientDir: string);
+  const
+    csKind = csWebUITextLabelsKind;
+    csHead = '{"name": "my\nmails.csv", "columns": ["Id", "Mail", "Topic"],' +
+      ' "column": 1, "label_column": 2';
+    csRefusals: array[0..14, 0..3] of string = (
+      ('"top": 1, "columns"', '"columns"', '400 unknown_field', '"top"'),
+      ('"name": 1', '"name": "my\nmails.csv"', '400 name_invalid', ''),
+      ('"columns": []', '"columns": ["Id", "Mail", "Topic"]',
+      '400 columns_invalid', ''),
+      ('"column": 3', '"column": 1', '400 column_invalid', 'column to read'),
+      ('"column": null', '"column": 1', '400 column_invalid', ''),
+      ('"column": 1e999', '"column": 1', '400 column_invalid', 'too large'),
+      ('"label_column": 3', '"label_column": 2', '400 label_column_invalid',
+      '0 to 2'),
+      ('"label_column": 1', '"label_column": 2', '400 label_column_invalid',
+      'not the one with the texts'),
+      ('"label_column": "2"', '"label_column": 2', '400 label_column_invalid', ''),
+      ('"label_column": null', '"label_column": 2', '400 label_column_invalid',
+      ''),
+      ('["1", "x"]', '["1", "hello", "a"]', '400 rows_invalid', 'Row 1 '),
+      ('["1", 5, "a"]', '["1", "hello", "a"]', '400 rows_invalid', 'Row 1 '),
+      ('["1", " \u00a0", "a"]', '["1", "hello", "a"]', '400 too_few_rows',
+      'Only 49 rows'),
+      ('["1", "hello", "A"]', '["1", "hello", "a"]', '400 too_few_rows',
+      'Only 49 rows'),
+      ('"rows": [], "x"', '"rows"', '400 unknown_field', ''));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item, Info, Saved, FirstSaved: TJSONObject;
+    TempRoot, FirstId, FilledId, Body, Answer, Files: string;
+    JobId, JobCount, RefusalPos, RowPos, RightCount, FileBytesCount: integer;
+    StartTick: QWord;
+    IsRight: boolean;
+
+    procedure CheckRefusal(const Path, Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(Path, Request);
+      ErrorText := Server.Call('POST', Path, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'label-texts:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // 50 rows labelled "a" and "b" in turn, or with LabelText and their number.
+    function SmallRows(const LabelText: string = ''): string;
+    var
+      Row: integer;
+      RowLabel: string;
+    begin
+      Result := '';
+      for Row := 1 to 50 do
+      begin
+        RowLabel := StrUtils.IfThen(Odd(Row), 'a', 'b');
+        if LabelText <> '' then RowLabel := Format(LabelText, [Row]);
+        Result := Result + Format(', ["%d", "hello", "%s"]', [Row, RowLabel]);
+      end;
+      Result := '[' + Copy(Result, 3, MaxInt) + ']';
+    end;
+
+    // RowCount rows of LabelTestText. Every KeptEvery-th row has its label.
+    // IsRandom: a label that does not follow the text.
+    function TopicRows(RowCount, KeptEvery: integer; IsChinese: boolean = false;
+      IsRandom: boolean = false): string;
+    var
+      Rows: TStringArray;
+      Row: integer;
+      RowLabel: string;
+    begin
+      Rows := nil;
+      SetLength(Rows, RowCount);
+      for Row := 0 to RowCount - 1 do
+      begin
+        RowLabel := '';
+        if Row mod KeptEvery = 0 then
+          RowLabel := csLabelTopicNames[Row div KeptEvery mod 3];
+        if IsRandom then
+          RowLabel := csLabelTopicNames[FNV1a32(@Row, SizeOf(Row)) shr 8 mod 3];
+        Rows[Row] := Format('["%d", "%s", "%s"]', [Row, LabelTestText(
+          Row div KeptEvery mod 3, Row, IsChinese), RowLabel]);
+      end;
+      Result := '[' + string.Join(', ', Rows) + ']';
+    end;
+
+    function TableBody(const Rows: string): string;
+    begin
+      Result := csHead + ', "rows": ' + Rows + '}';
+    end;
+
+    function KindFiles(): string;
+    begin
+      Result := OutputFileNames(Server.Store, csKind);
+    end;
+
+    // Item is the output of a finished run, Info its info and Saved its table.
+    function RunLabels(const Path, Request: string): boolean;
+    begin
+      FreeAndNil(Saved);
+      Info := nil;
+      Item := nil;
+      JobId := Server.Submit(Path, Request);
+      Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 180000);
+      if Result then Item := Server.OutputOfJob();
+      Result := Item <> nil;
+      Check(Result, 'label-texts: a run ends with an output: ' + Copy(
+        Server.Reply.AsJSON, 1, 300));
+      if not Result then exit;
+      Info := Item.Objects['info'];
+      Saved := ParseJSONObject(Server.Call('GET', Item.Get('url', ''), ''));
+    end;
+
+    // The filled rows whose label is that of the topic of their text.
+    function RightLabelCount(KeptEvery: integer): integer;
+    var
+      FilledPos, Row: integer;
+    begin
+      Result := 0;
+      for FilledPos := 0 to Saved.Arrays['filled'].Count - 1 do
+      begin
+        Row := Saved.Arrays['filled'].Integers[FilledPos];
+        if SavedCell(Saved, Row, Saved.Integers['label_column']) =
+          csLabelTopicNames[Row div KeptEvery mod 3] then Inc(Result);
+      end;
+    end;
+
+    function FillPath(const Id: string): string;
+    begin
+      Result := csWebUILabelTextsPath + '/' + Id + '/fill';
+    end;
+
+    function TryPath(const Id: string): string;
+    begin
+      Result := csWebUILabelTextsPath + '/' + Id + '/try';
+    end;
+
+    procedure TryChecks();
+    const
+      csText = '{"text": "the courier lost my parcel"}';
+    var
+      Scores: TJSONArray;
+      Reply: TJSONObject;
+      ScorePos: integer;
+      Total: double;
+    begin
+      Reply := ParseJSONObject(Server.Call('POST', TryPath(FirstId), csText));
+      try
+        Scores := Reply.Objects['prediction'].Arrays['scores'];
+        Total := 0;
+        IsRight := Scores.Count = 3;
+        for ScorePos := 0 to Scores.Count - 1 do
+        begin
+          Total := Total + Scores.Objects[ScorePos].Floats['confidence'];
+          IsRight := IsRight and ((ScorePos = 0) or
+            (Scores.Objects[ScorePos].Floats['confidence'] <=
+            Scores.Objects[ScorePos - 1].Floats['confidence']));
+        end;
+        Check(IsRight and (Abs(Total - 1) < 0.001) and
+          (Reply.Objects['prediction'].Strings['answer'] = 'Delivery') and
+          (Scores.Objects[0].Strings['label'] = 'Delivery') and
+          (Scores.Objects[0].Floats['confidence'] =
+          Reply.Objects['prediction'].Floats['confidence']),
+          'label-texts: try gives the best three labels: ' + Reply.AsJSON);
+      finally
+        Reply.Free;
+      end;
+      Body := Server.Call('POST', TryPath(FirstId), '{"text": "Ωμέγα"}');
+      Check((Pos('"confidence" : 0,', Body) > 0) and
+        (Pos('"confidence" : 0.', Body) = 0), 'label-texts: a text without a' +
+        ' known word or trigram has confidence 0: ' + Body);
+      CheckRefusal(TryPath(FirstId), '{"text": " \u00a0"}', '400 text_invalid', '');
+      CheckRefusal(TryPath(FirstId), '{"text": 5}', '400 text_invalid', '');
+      CheckRefusal(TryPath(FirstId), '{"text": 1e999}', '400 text_invalid', '');
+      CheckRefusal(TryPath(FirstId), '{}', '400 text_invalid', '');
+      CheckRefusal(TryPath(FirstId), '{"text": "' + StringOfChar('x', 10001) +
+        '"}', '400 text_invalid', '10,000');
+      CheckRefusal(TryPath(FirstId), '{"text": "a", "x": 1}',
+        '400 unknown_field', '');
+      CheckRefusal(TryPath('20200101-000000-000'), csText, '404 unknown_output',
+        '');
+      CheckRefusal(TryPath(FilledId), csText, '409 predictor_missing', '');
+      Check(Server.Refusal(csWebUILabelTextsPath + '/' + FirstId + '/x', '{}') =
+        '404 ', 'label-texts: another address below the path is 404');
+    end;
+
+    procedure FillChecks();
+    const
+      csRows = ' "rows": [["parcel tracking late", "9", "Payment"],' +
+        ' ["my password is locked", "8", " "], ["", "7", ""],' +
+        ' ["Ωμέγα", "6", ""]]}';
+    begin
+      // Row 0 keeps its label, although the network says another one.
+      if RunLabels(FillPath(FirstId), '{"name": "next.csv", "columns": ["Text",' +
+        ' "Topic", "Label"], "column": 0, "label_column": 2,' + csRows) then
+        Check((Saved.Arrays['rows'].AsJSON = '[["parcel tracking late", "9",' +
+          ' "Payment"], ["my password is locked", "8", "Account"], ["", "7", ""],' +
+          ' ["Ωμέγα", "6", "' + SavedCell(Saved, 3, 2) + '"]]') and
+          (Saved.Arrays['filled'].AsJSON = '[1, 3]') and
+          (Saved.Arrays['confidence'].Floats[1] = 0) and
+          (Info.Get('no_text_count', 0) = 1), 'label-texts: a fill keeps labels' +
+          ' and skips a row without a text: ' + Saved.AsJSON);
+      if not RunLabels(FillPath(FirstId), '{"name": "next.csv", "columns":' +
+        ' ["Text", "Topic", "Label"], "column": 0, "label_column": null,' +
+        csRows) then exit;
+      FilledId := Item.Get('id', '');
+      Check((Saved.Arrays['columns'].AsJSON = '["Text", "Topic", "Label",' +
+        ' "Topic (2)"]') and (Saved.Integers['label_column'] = 3) and
+        (Saved.Arrays['filled'].AsJSON = '[0, 1, 3]') and
+        (SavedCell(Saved, 0, 3) = 'Delivery') and (SavedCell(Saved, 0, 2) =
+        'Payment') and (SavedCell(Saved, 2, 3) = '') and
+        (Saved.Arrays['labels'].AsJSON = FirstSaved.Arrays['labels'].AsJSON),
+        'label-texts: a fill adds a column: ' + Saved.AsJSON);
+      Check((Item.Find('companions') = nil) and (Item.Objects['settings'].AsJSON =
+        '{ "predictor" : { "id" : "' + FirstId + '", "name" : "my mails.csv" },' +
+        ' "column" : "Text", "label_column" : "Topic (2)", "source" : { "kind" :' +
+        ' "upload", "name" : "next.csv" } }') and Info.Get('is_better', false) and
+        (Info.Get('row_count', 0) = 4) and (Info.Get('filled_count', 0) = 3) and
+        (Info.Get('held_out_rows', 0) = 45) and
+        (Info.Get('held_out_repeated_rows', -1) = 0), 'label-texts: a filled table names' +
+        ' its predictor: ' + Item.AsJSON);
+      CheckRefusal(FillPath(FilledId), '{"columns": ["a"], "column": 0, "rows":' +
+        ' [["x"]]}', '409 predictor_missing', '');
+      CheckRefusal(FillPath('20200101-000000-000'), '{}', '404 unknown_output', '');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["a"], "column": 0,' +
+        ' "label_column": 0, "rows": [["x"]]}', '400 label_column_invalid', '');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["a"], "column": 1e999,' +
+        ' "rows": [["x"]]}', '400 column_invalid', '');
+      CheckRefusal(FillPath(FirstId), '{"columns": ["a"], "column": 0,' +
+        ' "rows": []}', '400 rows_invalid', '');
+    end;
+
+    procedure StopChecks();
+    var
+      PollCount: integer;
+    begin
+      Files := KindFiles();
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUILabelTextsPath, TableBody(TopicRows(600, 2)));
+      for PollCount := 1 to 200 do
+      begin
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 2,', Body) > 0 then break;
+        Sleep(20);
+      end;
+      Check(Pos('Training round 2, at most 200', Body) > 0,
+        'label-texts: the job reports its rounds: ' + Body);
+      CheckRefusal(csWebUILabelTextsPath, TableBody(SmallRows()),
+        '429 label_jobs_busy', 'another table');
+      Answer := Server.Call('POST', TryPath(FirstId), '{"text": "parcel"}');
+      Check((Server.Code = 200) and (Pos('Delivery', Answer) > 0),
+        'label-texts: try answers while a job runs: ' + Answer);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 10000);
+      Answer := KindFiles();
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'label-texts: Stop leaves no file: ' + Answer);
+      Server.Handler.Options.TestStepDelayMs := 0;
+    end;
+
+    procedure DamageChecks();
+    var
+      NetworkFile, EncoderFile, Network: string;
+    begin
+      NetworkFile := Server.Store.ItemFileName(csKind, FirstId, 'nn');
+      EncoderFile := Server.Store.ItemFileName(csKind, FirstId, 'encoder.json');
+      Network := FileBytes(NetworkFile);
+      SaveTextFile(NetworkFile, Copy(Network, 1, Length(Network) div 2));
+      CheckRefusal(TryPath(FirstId), '{"text": "a"}', '409 predictor_missing', '');
+      CheckRefusal(FillPath(FirstId), '{}', '409 predictor_missing', '');
+      SaveTextFile(NetworkFile, Network);
+      Check(Server.Refusal(FillPath(FirstId), '{}') = '400 columns_invalid',
+        'label-texts: the whole network works again');
+      SaveTextFile(EncoderFile, StringReplace(FileBytes(EncoderFile),
+        '"used_inputs" : "', '"used_inputs" : "1', []));
+      CheckRefusal(TryPath(FirstId), '{"text": "a"}', '409 predictor_missing', '');
+      Server.Call('DELETE', '/api/outputs/' + csKind + '/' + FirstId, '');
+      Check((Server.Code = 200) and (Pos(FirstId, KindFiles()) = 0),
+        'label-texts: Delete removes the predictor too: ' + KindFiles());
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-label-texts-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Saved := nil;
+    FirstSaved := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'label-texts-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUILabelTextsFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUILabelTextsPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_texts" : 1,' +
+        ' "max_texts" : 20000, "max_text_chars" : 10000, "max_total_chars" :' +
+        ' 5000000, "max_source_columns" : 50, "max_source_rows" : 20000,' +
+        ' "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_body_bytes" : 16777216, "max_labels" : 50, "max_label_chars" :' +
+        ' 200, "min_labelled_rows" : 50, "min_label_rows" : 5 }', Body) > 0),
+        'label-texts: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(csWebUILabelTextsPath, StringReplace(TableBody(SmallRows()),
+          csRefusals[RefusalPos, 1], csRefusals[RefusalPos, 0], []),
+          csRefusals[RefusalPos, 2], csRefusals[RefusalPos, 3]);
+      CheckRefusal(csWebUILabelTextsPath, TableBody('[]'), '400 rows_invalid',
+        'Label Texts from Examples needs 1 to 20,000 rows');
+      CheckRefusal(csWebUILabelTextsPath, TableBody('[["1", "' + StringOfChar('x',
+        10001) + '", ""]]'), '400 rows_invalid', 'Row 1: the text to read is' +
+        ' longer than 10,000 characters');
+      CheckRefusal(csWebUILabelTextsPath, TableBody(SmallRows('same')),
+        '400 labels_invalid', 'Only one label of the column "Topic"');
+      CheckRefusal(csWebUILabelTextsPath, TableBody(StringReplace(SmallRows(
+        'label %d'), '[[', '[["0", "x", "y"], [', [])), '400 labels_invalid',
+        'more than 50 different labels');
+      CheckRefusal(csWebUILabelTextsPath, TableBody(SmallRows(StringOfChar('x',
+        201))), '400 labels_invalid', 'Row 1: the label is longer than 200');
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'label-texts: a refused request makes no job');
+      // 300 labelled rows to learn from, 4 with a rare label and 1 without a text.
+      Body := TableBody(StringReplace(TopicRows(600, 2), '["1", ',
+        '["n", "rare one", "Rare\u2026"], ["n", "rare two", " Rare\u2026\u3000"],' +
+        ' ["n", "rare three", "Rare\u2026"], ["n", "rare four", "Rare\u2026"],' +
+        ' ["n", " ", "Payment"],' +
+        ' ["1", ', []));
+      StartTick := GetTickCount64();
+      if not RunLabels(csWebUILabelTextsPath, Body) then exit;
+      StartTick := GetTickCount64() - StartTick;
+      FirstId := Item.Get('id', '');
+      Files := KindFiles();
+      Check(Files = StringReplace('#.encoder.json,#.json,#.nn,#.table.json', '#',
+        FirstId, [rfReplaceAll]), 'label-texts: a run leaves the table, its' +
+        ' network and the record: ' + Files);
+      Check(Info.Get('is_better', false) and (Info.Get('score', 0.0) >= 0.9) and
+        (Info.Get('baseline_score', 1.0) < 0.4), Format('label-texts: topics are' +
+        ' learned from 300 rows in %d ms: %s', [StartTick, Info.AsJSON]));
+      Check((Info.Get('kind', '') = 'category') and
+        (Info.Get('baseline_value', '') = 'Account') and
+        (Info.Get('held_out_rows', 0) = 45) and
+        (Info.Get('held_out_repeated_rows', -1) = 0) and
+        (Info.Get('training_rows', 0) = 210) and
+        (string(Info.Arrays['left_out_values'].AsJSON) =
+        '["Rare'#$E2#$80#$A6'"]') and
+        (Info.Get('row_count', 0) = 605) and (Info.Get('filled_count', 0) = 300)
+        and (Info.Get('no_text_count', 0) = 1) and (Info.Get('preview', '') =
+        'Topic'), 'label-texts: the counts: ' + Info.AsJSON);
+      Check((Item.Objects['settings'].AsJSON = '{ "column" : "Mail",' +
+        ' "label_column" : "Topic", "source" : { "kind" : "upload", "name" :' +
+        ' "my mails.csv" } }') and (Item.Find('network_url') <> nil) and
+        (Item.Find('encoder_url') <> nil) and (Server.JobObject.Get('title', '') =
+        WebUIJobTitle('Label', 'Topic')), 'label-texts: the settings: ' + Item.AsJSON);
+      Check((Saved.Get('version', 0) = 1) and (Saved.Get('name', '') =
+        'my mails.csv') and (Saved.Arrays['columns'].AsJSON = '["Id", "Mail",' +
+        ' "Topic"]') and (Saved.Get('column', 0) = 1) and
+        (Saved.Get('label_column', 0) = 2) and (Saved.Arrays['labels'].AsJSON =
+        '[{ "name" : "Account", "rows" : 100 }, { "name" : "Delivery", "rows" :' +
+        ' 100 }, { "name" : "Payment", "rows" : 100 }]') and
+        (Saved.Arrays['confidence'].Count = 300), 'label-texts: the saved table: ' +
+        Copy(Saved.AsJSON, 1, 400));
+      // The rows after the five inserted ones, without the labels.
+      IsRight := (SavedCell(Saved, 1, 2) = 'Rare'#$E2#$80#$A6) and (SavedCell(Saved, 5, 1) = ' ')
+        and (SavedCell(Saved, 5, 2) = 'Payment');
+      RightCount := 0;
+      for RowPos := 1 to 599 do
+      begin
+        Answer := SavedCell(Saved, RowPos + 5, 2);
+        IsRight := IsRight and (SavedCell(Saved, RowPos + 5, 1) = LabelTestText(
+          RowPos div 2 mod 3, RowPos, false)) and (Odd(RowPos) or (Answer =
+          csLabelTopicNames[RowPos div 2 mod 3]));
+        if Odd(RowPos) and (Answer = csLabelTopicNames[RowPos div 2 mod 3]) then
+          Inc(RightCount);
+      end;
+      Check(IsRight and (RightCount >= 285), Format('label-texts: the empty cells' +
+        ' are filled, %d of 300 right, and the labels stay', [RightCount]));
+      FirstSaved := Saved;
+      Saved := nil;
+      if RunLabels(csWebUILabelTextsPath, Body) then
+        Check(Saved.AsJSON = FirstSaved.AsJSON,
+          'label-texts: the same table gives the same answers');
+      if RunLabels(csWebUILabelTextsPath, TableBody(TopicRows(1200, 2, true))) then
+      begin
+        RightCount := RightLabelCount(2);
+        Check(Info.Get('is_better', false) and (Info.Get('score', 0.0) >= 0.9) and
+          (RightCount >= 540), Format('label-texts: Chinese texts are learned, %d' +
+          ' of 600 right: %s', [RightCount, Info.AsJSON]));
+      end;
+      if RunLabels(csWebUILabelTextsPath, TableBody(TopicRows(400, 1, false,
+        true))) then
+        Check(not Info.Get('is_better', true) and (Info.Get('filled_count', 1) = 0),
+          'label-texts: random labels are not learned better: ' + Info.AsJSON);
+      // Two labels of 25 rows and one of the fewest, all with the same text.
+      if RunLabels(csWebUILabelTextsPath, TableBody(StringReplace(SmallRows(),
+        '[[', '[' + DupeString('["0", "Hello!", "c"], ', 5) + '[', []))) then
+        Check((Info.Get('training_rows', 0) = 2 * 17 + 3) and
+          (Info.Get('held_out_rows', 0) = 2 * 4 + 1) and
+          (Info.Get('held_out_repeated_rows', 0) = 9) and
+          not Info.Get('is_better', true), 'label-texts: a label of 5 rows' +
+          ' trains on 3, and repeated texts are counted: ' + Info.AsJSON);
+      FillChecks();
+      TryChecks();
+      StopChecks();
+      DamageChecks();
+      // The most rows, all labelled.
+      Body := TableBody(TopicRows(20000, 1));
+      StartTick := GetTickCount64();
+      if RunLabels(csWebUILabelTextsPath, Body) then
+      begin
+        StartTick := GetTickCount64() - StartTick;
+        FileBytesCount := Length(FileBytes(Server.Store.ItemFileName(csKind,
+          Item.Get('id', ''), 'nn')));
+        Check((Info.Get('score', 0.0) >= 0.9) and (StartTick < 120000) and
+          (FileBytesCount < 3 * 1024 * 1024), Format('label-texts: 20,000 rows' +
+          ' take %d ms, the network file has %d bytes: %s', [StartTick,
+          FileBytesCount, Info.AsJSON]));
+      end;
+    finally
+      FirstSaved.Free;
+      Saved.Free;
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -33309,6 +33825,8 @@ begin
     if (ClientDir <> '') and IsAsked('find-duplicates') then FindDuplicatesChecks(ClientDir);
     if IsAsked('match-tables') then MatchFinderChecks();
     if (ClientDir <> '') and IsAsked('match-tables') then MatchTablesChecks(ClientDir);
+    if IsAsked('label-texts') then LabelInputChecks();
+    if (ClientDir <> '') and IsAsked('label-texts') then LabelTextsChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

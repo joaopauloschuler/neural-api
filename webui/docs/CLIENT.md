@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -45,9 +45,12 @@ folder.
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
+  - [Table file](#table-file)
+  - [Prediction text](#prediction-text)
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
+- [Label Texts from Examples](#label-texts-from-examples)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Set the loudness](#set-the-loudness)
@@ -196,11 +199,15 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. Below 992 px the navigation
-bar scrolls sideways. `revealCurrentScreen()` fits whole links into the room
+takes the focus and the page scrolls to the top. `arrangeLinks()` runs after
+each change and when the width of `.app-nav-frame` changes. From 992 px
+`fitLinks()` measures the links and marks those that do not fit in one row with
+`data-overflow`. Below 992 px the navigation bar scrolls sideways:
+`revealCurrentScreen()` fits whole links into the room
 beside **All** and the scroll buttons and brings the active screen into view.
-`buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
-links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
+`buildPanelList()` fills `#screens-panel`, which **All screens** opens, from
+`PANEL_GROUPS`. A new screen needs a link in `#screen-nav` and a place in
+`PANEL_GROUPS`; a screen with `data-parent-screen` has neither: it is opened from that
 screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
 then focuses the shown screen's `h1`. `revealTask()` keeps
@@ -213,7 +220,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#label-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1582,7 +1589,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Label Texts from Examples, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1864,6 +1871,25 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
 
+### Table file
+
+`client/js/table-file.js`: `webui.tableFile.create(prefix, options)` is one CSV or Excel file of a form, with its sheet, the box for the column
+names, the column that the job reads and `problem(limits)`, the submit reason. The options are described at `create`.
+
+- The file is read with `keepsSpaces`, so the cells that `body()` sends are those of the file.
+- A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
+- `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
+  (`isColumnByUser`, `setColumnPos`), then calls `render()`.
+- `clear()` forgets the file, and one that is on its way. A file dropped on a drop area inside another one goes to the inner one only
+  (`webui.fileChoice.wireFileDrop`).
+
+### Prediction text
+
+`client/js/prediction-text.js` (`webui.predictionText`) has the sentences about the quality of a small network from the `info` of its
+output: `scoreText`, `qualityText`, `leftOutText`, `hasPredictor` (the output keeps its network) and `renderPredictorNote`, the link from a
+filled table to the one it was learned in, inside a sentence of the screen. `qualityText` takes the sentence why the network may be no better than always the same answer. From a share of
+`REPEATED_SHARE` rows with a repeated text on (`info.held_out_repeated_rows`), `scoreText` says so and does not call the rows unseen.
+
 ## Forecast a Column
 
 `client/js/forecast.js` ([`DESIGN.md`](../DESIGN.md) "Forecast a Column", [`API.md`](API.md#forecast-a-column)) has the file, the
@@ -1888,9 +1914,8 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 ## Match Two Tables
 
 `client/js/match-tables.js` ([`DESIGN.md`](../DESIGN.md) "Match Two Tables", [`API.md`](API.md#match-two-tables)) is on the
-[table job](#table-job). `createSide(prefix, title)` makes each of the two tables: its file, sheet, key column and problems.
+[table job](#table-job). Each of the two tables is a [table file](#table-file).
 
-- `csvTable.create` reads the files with `keepsSpaces`, so the saved cells are those of the file.
 - `chooseKeys` sets the key columns that the user did not choose, after each change of a table.
 - `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `csvLines` leaves their
   matches out, but not when Results saves the table, because the ticks do not show there.
@@ -1898,6 +1923,21 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   adds the names of the columns Match and Similarity (%), which `matchCells` fills.
 - `shown.positions.unused` holds rows of the second table, the other kinds rows of the first one. `renderUnused` finds them
   from `matches` and the rejected rows, again after each tick; `saveUnused` saves them.
+
+## Label Texts from Examples
+
+`client/js/label-texts.js` ([`DESIGN.md`](../DESIGN.md) "Label Texts from Examples", [`API.md`](API.md#label-texts-from-examples)) has a
+[table file](#table-file), whose column is the one with the texts, a second choice for the labels, and the result on the
+[table job](#table-job). The sentences about the quality are those of [Prediction text](#prediction-text).
+
+- `chooseColumns` sets the columns that the user did not choose, after each change of the table or a column.
+- `labelOf` cuts the same characters off a label as the server, so `countLabels` finds the same labels; `labelsProblem` checks
+  them in the page before the table is sent.
+- `shown.positions` holds the rows of each kind. A row of the table that the network labelled is in `filled`; any other row with a
+  label is the user's.
+- `fillFile` is a second table file, for the network of the drawn table; `chooseFillColumns` sets its columns.
+- `trying` belongs to the drawn table: `closeTry` starts a new one when another output is drawn. `sendTry` drops an answer for an
+  earlier table or for a text that is no longer in the box.
 
 ## Subtitles into a video
 

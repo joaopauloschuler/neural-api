@@ -1,5 +1,5 @@
 /*
- * match-tables.js -- the Match Two Tables screen (no model from Models): two CSV or Excel files read in the page (csv-table.js),
+ * match-tables.js -- the Match Two Tables screen (no model from Models): two CSV or Excel files read in the page (table-file.js),
  * the key column of each, a job that finds for each row of the first table the row of the second one with the same or the
  * most similar key (POST /api/match-tables), a CSV file with the columns of both, and one with the rows of the second table
  * that no match uses. webui.tableJob follows the job and shows the saved tables. All texts of the files are inserted as text.
@@ -18,8 +18,6 @@
 
   var PATH = '/api/match-tables';
   var ROWS_PER_STEP = 100;
-  var EXAMPLES = 3;
-  var DEFAULT_MAX_COLUMNS = 50;   // until GET /api/match-tables is answered
   // The order in which the first kind that has rows shows. 'unused' has rows of the second table, the others of the first one.
   var KINDS = ['near', 'none', 'same', 'unused'];
   // The server compares such a key with none (IsSpaceCodePoint).
@@ -74,185 +72,32 @@
 
   // ---------------------------------------------------------------- the two files
 
-  // The file, its sheet and its key column, in the elements whose ids start with prefix. title starts its problems.
+  // The file of one table, with its key column; title starts its problems.
   function createSide(prefix, title) {
-    var headerBox = byId(prefix + '-header');
-    var keySelect = byId(prefix + '-column');
-    var fileInput = byId(prefix + '-file');
-    var file = null;            // of webui.textList.readFile
-    var table = null;           // csvTable.create of it
-    var isKeyByUser = false;
-    var fileSerial = 0;         // a file read before the last choice is dropped
-    var isReading = false;
-    var charCount = null;       // of the names and cells, counted when a problem needs it
-    var keySizes = null;        // {longRow, charCount} of the key column, likewise
-
-    function refuseManyColumns(read) {
-      var most = job.limits() ? job.limits().max_source_columns : DEFAULT_MAX_COLUMNS;
-      if (read.columnCount > most) {
-        throw new Error('A table can have up to ' + most + ' columns. This file has ' + read.columnCount.toLocaleString('en-US') +
-          '. Remove some in the file.');
-      }
-    }
-
-    function keyCells() {
-      var keyPos = Number(keySelect.value);
-      return table.rows.map(function (row) { return row[keyPos]; });
-    }
-
-    // Reads the table again after a new file or a change of "The first line has the column names".
-    function readTable() {
-      var keyPos = isKeyByUser ? keySelect.value : 0;
-      table = csvTable.create(file, headerBox.checked, true);
-      charCount = null;
-      keySelect.replaceChildren.apply(keySelect, table.names.map(function (name, columnPos) {
-        return new Option(excerpt(name, 60), columnPos);
-      }));
-      keySelect.value = keyPos;
-    }
-
-    function render() {
-      byId(prefix + '-drop').setAttribute('data-state', file ? 'chosen' : 'empty');
-      byId(prefix + '-table').hidden = !file;
-      keySizes = null;
-      if (file) {
-        var examples = keyCells().filter(function (cell) { return cell.trim(); }).slice(0, EXAMPLES);
-        byId(prefix + '-file-name').textContent = file.name;
-        byId(prefix + '-file-size').textContent = count(table.rows.length, 'row') + ', ' + count(file.columnCount, 'column');
-        byId(prefix + '-file-note').textContent = csvTable.fileNote(table);
-        byId(prefix + '-column-note').textContent = examples.length === 0 ? '' : 'For example: ' +
-          examples.map(function (cell) { return excerpt(cell, 40); }).join(' · ');
-      }
-    }
-
-    function takeFiles(files) {
-      takeRead(csvTable.readCsv(files, true, refuseManyColumns));
-    }
-
-    // reading: the promise of a file, or of another sheet of this one.
-    function takeRead(reading) {
-      var serial = ++fileSerial;
-      isReading = true;
-      webui.setAlertText(byId(prefix + '-file-error'), '');
-      job.renderForm();
-      reading.then(function (read) {
-        if (serial !== fileSerial) {
-          return;
-        }
-        refuseManyColumns(read);
-        isReading = false;
-        file = read;
-        isKeyByUser = false;
-        webui.textList.drawSheets(prefix, file);
-        headerBox.checked = file.rows.length > 1;
-        readTable();
-        chooseKeys();
-        webui.announce(title + ': ' + file.name + ' has ' + count(table.rows.length, 'row') + ' and ' + count(file.columnCount, 'column') + '.');
-        if (document.activeElement === document.body) {
-          byId(prefix + '-choose-other').focus({ preventScroll: true });
-        }
-      }).catch(function (error) {
-        if (serial === fileSerial) {
-          isReading = false;
-          webui.setAlertText(byId(prefix + '-file-error'), error.message);
-          if (file) {
-            // Back to the sheet the table is from.
-            webui.textList.drawSheets(prefix, file);
-          }
-          job.renderForm();
-        }
-      });
-    }
-
-    function sizesOfKeys(maxChars) {
-      var sizes = { longRow: -1, charCount: 0 };
-      keyCells().forEach(function (cell, rowPos) {
-        var chars = webui.textList.charCount(cell);
-        sizes.charCount += chars;
-        if (chars > maxChars && sizes.longRow < 0) {
-          sizes.longRow = rowPos;
-        }
-      });
-      return sizes;
-    }
-
-    function tableProblem(limits) {
-      if (table.rows.length === 0) {
-        return 'This file has no rows below the column names. Choose another file.';
-      }
-      if (table.rows.length > limits.max_source_rows) {
-        return 'A table can have up to ' + limits.max_source_rows.toLocaleString('en-US') + ' rows. This file has ' +
-          table.rows.length.toLocaleString('en-US') + '. Split it into smaller files.';
-      }
-      keySizes = keySizes || sizesOfKeys(limits.max_text_chars);
-      if (keySizes.longRow >= 0) {
-        return 'The key of row ' + (keySizes.longRow + 1).toLocaleString('en-US') + ' is longer than ' +
-          limits.max_text_chars.toLocaleString('en-US') + ' characters. Shorten it, or choose another key column.';
-      }
-      if (keySizes.charCount > limits.max_total_chars) {
-        return 'The keys have ' + keySizes.charCount.toLocaleString('en-US') + ' characters together; up to ' +
-          limits.max_total_chars.toLocaleString('en-US') + ' can be compared. Choose another key column or a smaller file.';
-      }
-      return byId(prefix + '-column-note').textContent ? '' : 'The key column is empty. Choose another one.';
-    }
-
-    [prefix + '-choose', prefix + '-choose-other'].forEach(function (id) {
-      byId(id).addEventListener('click', function () { fileInput.click(); });
+    return webui.tableFile.create(prefix, {
+      title: title,
+      words: { item: 'key', column: 'key column', purpose: 'compared' },
+      limits: function () { return job.limits(); },
+      onReading: function () { job.renderForm(); },
+      onChange: chooseKeys
     });
-    csvTable.wireFileInput(fileInput, takeFiles);
-    // Each table takes the files dropped on it.
-    webui.fileChoice.wireFileDrop(byId(prefix + '-drop'), byId(prefix + '-drop'), function () { return true; }, function (event) {
-      takeFiles(Array.from(event.dataTransfer.files));
-    });
-    byId(prefix + '-sheet').addEventListener('change', function () {
-      takeRead(file.readSheet(Number(byId(prefix + '-sheet').value)));
-    });
-    headerBox.addEventListener('change', function () {
-      readTable();
-      chooseKeys();
-    });
-    keySelect.addEventListener('change', function () {
-      isKeyByUser = true;
-      chooseKeys();
-    });
+  }
 
-    return {
-      render: render,
-      hasFile: function () { return file !== null; },
-      isKeyByUser: function () { return isKeyByUser; },
-      // The names of the columns as chooseKeys compares them.
-      plainNames: function () { return table.names.map(function (name) { return name.toLowerCase(); }); },
-      keyPos: function () { return Number(keySelect.value); },
-      setKeyPos: function (columnPos) { keySelect.value = columnPos; },
-      cellCount: function () { return table.rows.length * table.names.length; },
-      charCount: function () {
-        charCount = charCount === null ? [table.names].concat(table.rows).reduce(function (sum, row) {
-          return sum + webui.textList.charCount(row.join(''));
-        }, 0) : charCount;
-        return charCount;
-      },
-      // The first reason why the job cannot start, or ''. limits: null until they are read.
-      problem: function (limits) {
-        var problem = isReading ? webui.textList.READING_TEXT : !file ? 'Choose a CSV or Excel file.' : limits ? tableProblem(limits) : '';
-        return problem && title + ': ' + problem;
-      },
-      // The table as the request has it.
-      body: function () {
-        return { name: webui.fileChoice.displayName(file.name), columns: table.names, column: Number(keySelect.value), rows: table.rows };
-      }
-    };
+  // The names of the columns of side as chooseKeys compares them.
+  function plainNames(side) {
+    return side.table().names.map(function (name) { return name.toLowerCase(); });
   }
 
   // Where the user chose no key column, takes one whose name both tables have, else the first one.
   function chooseKeys() {
-    if (first.hasFile() && second.hasFile() && !(first.isKeyByUser() && second.isKeyByUser())) {
-      var firstNames = first.plainNames();
-      var secondNames = second.plainNames();
-      var firstPos = first.isKeyByUser() ? first.keyPos() : second.isKeyByUser() ? firstNames.indexOf(secondNames[second.keyPos()])
+    if (first.hasFile() && second.hasFile() && !(first.isColumnByUser() && second.isColumnByUser())) {
+      var firstNames = plainNames(first);
+      var secondNames = plainNames(second);
+      var firstPos = first.isColumnByUser() ? first.columnPos() : second.isColumnByUser() ? firstNames.indexOf(secondNames[second.columnPos()])
         : firstNames.findIndex(function (name) { return secondNames.indexOf(name) >= 0; });
-      var secondPos = second.isKeyByUser() ? second.keyPos() : secondNames.indexOf(firstNames[firstPos]);
-      first.setKeyPos(Math.max(0, firstPos));
-      second.setKeyPos(Math.max(0, secondPos));
+      var secondPos = second.isColumnByUser() ? second.columnPos() : secondNames.indexOf(firstNames[firstPos]);
+      first.setColumnPos(Math.max(0, firstPos));
+      second.setColumnPos(Math.max(0, secondPos));
     }
     first.render();
     second.render();

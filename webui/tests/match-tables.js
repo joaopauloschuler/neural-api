@@ -56,13 +56,8 @@ const csvText = (lines) => '\uFEFF' + lines.join('\r\n') + '\r\n';
 
     await page.goto(new URL('#home', process.argv[2]).href);
     await page.locator('#home-tile-match-tables').click();
-    // The bar has no room for a link to it; "All screens" lists every screen that no other screen opens.
-    assert.strictEqual(await page.locator('#screen-nav a', { hasText: 'Match' }).isVisible(), false);
+    assert.strictEqual(await page.locator('#screen-nav a[aria-current="page"]:visible').textContent(), 'Match');
     assert.strictEqual(await page.locator('#screens-list a[aria-current="page"]').textContent(), 'Match Two Tables');
-    assert.deepStrictEqual(await page.locator('#screens-list a').evaluateAll((links) => links.map((link) => link.hash.slice(1)).sort()),
-      await page.locator('[data-screen]:not([data-parent-screen])').evaluateAll((screens) => screens.map((screen) => screen.dataset.screen).sort()));
-    assert.strictEqual(await page.locator('#screen-nav a:visible').evaluateAll((links) =>
-      new Set(links.map((link) => link.offsetTop)).size), 2);
     await waitText('submit-reason', 'First table: Choose a CSV or Excel file.');
 
     // A CSV file with ";", names that are empty or there twice, spaces, quotes, line breaks and an empty row; the key column is

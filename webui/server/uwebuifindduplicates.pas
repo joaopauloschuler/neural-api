@@ -126,6 +126,13 @@ type
     RowsText: string;
   end;
 
+  // What a route takes as its table, and the words of the refusals.
+  TWebUITableRule = record
+    ToolName: string;                        // 'Find Duplicates'
+    Purpose: string;                         // of the column: 'to compare'
+    MinRows, MaxTextChars, MaxTotalChars: integer;
+  end;
+
   // A job that gives FRowCount rows to a finder and reports the row at work.
   // Coded by Claude (AI).
   TWebUIDuplicateRowsJob = class(TWebUIOutputJob)
@@ -173,6 +180,7 @@ const
   csWebUIDuplicateKindNames: array[TWebUIDuplicateKind] of string =
     ('blank', 'first', 'same', 'near', 'none');
 
+function IsSpaceCodePoint(CodePoint: cardinal): boolean;
 // Text composed (NFC) and in lower case, each run of white space as one space
 // and none at the ends. Without KeepsPunctuation, punctuation is white space.
 function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
@@ -182,15 +190,21 @@ function TrigramsOf(const Text: string): TWebUITrigrams;
 function NumbersOf(const Text: string): string;
 // The trigrams both have / those at least one has.
 function TrigramSimilarity(const First, Second: TWebUITrigrams): double;
-// The name of the compared column, "Column 2" without one.
+// The name of a column, "Column 2" without one.
+function ColumnTitle(const Table: TWebUIDuplicatesTable; ColumnPos: integer):
+  string;
+// ColumnTitle of the compared column.
 function ComparedColumnTitle(const Table: TWebUIDuplicatesTable): string;
-// The limits of a table of at least MinRows rows, for a GET route.
-function DuplicatesLimitsJSON(MinRows: integer): TJSONObject;
+// The rule of a table whose texts the finder compares.
+function DuplicatesTableRule(const ToolName: string; MinRows: integer):
+  TWebUITableRule;
+// The limits of a table for a GET route.
+function TableLimitsJSON(const Rule: TWebUITableRule): TJSONObject;
 // Reads "name", "columns", "column" and "rows" of TableObject into Table; false
 // with the refusal. HasMathError: HasPendingMathError was true.
 function CheckComparedTable(TableObject: TJSONObject;
-  const Fields: array of string; HasMathError: boolean; const ToolName: string;
-  MinRows: integer; out Table: TWebUIDuplicatesTable; out Status: integer;
+  const Fields: array of string; HasMathError: boolean;
+  const Rule: TWebUITableRule; out Table: TWebUIDuplicatesTable; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 // Reads "match"; false with the refusal.
 function CheckDuplicateMatch(RequestObject: TJSONObject;
@@ -655,10 +669,16 @@ end;
 
 { TWebUIFindDuplicatesJob }
 
+function ColumnTitle(const Table: TWebUIDuplicatesTable; ColumnPos: integer):
+  string;
+begin
+  Result := WebUIOneLineStart(Table.Columns[ColumnPos], csMaxColumnNameBytes);
+  if Result = '' then Result := Format('Column %d', [ColumnPos + 1]);
+end;
+
 function ComparedColumnTitle(const Table: TWebUIDuplicatesTable): string;
 begin
-  Result := WebUIOneLineStart(Table.Columns[Table.Column], csMaxColumnNameBytes);
-  if Result = '' then Result := Format('Column %d', [Table.Column + 1]);
+  Result := ColumnTitle(Table, Table.Column);
 end;
 
 constructor TWebUIFindDuplicatesJob.Create(AStore: TWebUIOutputStore;
@@ -779,16 +799,16 @@ begin
 end;
 
 // Reads "rows" after the columns; '' or what to correct.
-function RowsProblem(Node: TJSONData; const ToolName: string; MinRows: integer;
+function RowsProblem(Node: TJSONData; const Rule: TWebUITableRule;
   var Table: TWebUIDuplicatesTable): string;
 var
   RowPos, ColumnCount, CharCount, TotalChars: integer;
 begin
   if not (Node is TJSONArray) then
     Exit('"rows" must be a list of rows.');
-  if (Node.Count < MinRows) or (Node.Count > csWebUIDuplicatesMaxRows) then
-    Exit(Format('%s needs %d to %s rows; this table has %s.', [ToolName, MinRows,
-      CountText(csWebUIDuplicatesMaxRows), CountText(Node.Count)]));
+  if (Node.Count < Rule.MinRows) or (Node.Count > csWebUIDuplicatesMaxRows) then
+    Exit(Format('%s needs %d to %s rows; this table has %s.', [Rule.ToolName,
+      Rule.MinRows, CountText(csWebUIDuplicatesMaxRows), CountText(Node.Count)]));
   ColumnCount := Length(Table.Columns);
   if Node.Count * ColumnCount > csWebUIDuplicatesMaxCells then
     Exit(Format('The table has %s cells; the limit is %s. Leave out columns or' +
@@ -805,16 +825,16 @@ begin
         [RowPos + 1, ColumnCount]));
     Table.Texts[RowPos] := Node.Items[RowPos].Items[Table.Column].AsString;
     CharCount := CodePointCount(Table.Texts[RowPos]);
-    if CharCount > csWebUIDuplicatesMaxTextChars then
-      Exit(Format('Row %d: the text to compare is longer than %s characters.' +
-        ' Shorten it, or choose another column.', [RowPos + 1,
-        CountText(csWebUIDuplicatesMaxTextChars)]));
+    if CharCount > Rule.MaxTextChars then
+      Exit(Format('Row %d: the text %s is longer than %s characters.' +
+        ' Shorten it, or choose another column.', [RowPos + 1, Rule.Purpose,
+        CountText(Rule.MaxTextChars)]));
     Inc(TotalChars, CharCount);
   end;
-  if TotalChars > csWebUIDuplicatesMaxTotalChars then
-    Exit(Format('The texts to compare have %s characters together; the limit is' +
-      ' %s. Leave out rows, or choose another column.', [CountText(TotalChars),
-      CountText(csWebUIDuplicatesMaxTotalChars)]));
+  if TotalChars > Rule.MaxTotalChars then
+    Exit(Format('The texts %s have %s characters together; the limit is %s.' +
+      ' Leave out rows, or choose another column.', [Rule.Purpose,
+      CountText(TotalChars), CountText(Rule.MaxTotalChars)]));
   if Table.SourceChars > csWebUIDuplicatesMaxSourceChars then
     Exit(Format('The table has %s characters; the limit is %s. Leave out columns' +
       ' or rows.', [CountText(Table.SourceChars),
@@ -823,9 +843,19 @@ begin
   Result := '';
 end;
 
+function DuplicatesTableRule(const ToolName: string; MinRows: integer):
+  TWebUITableRule;
+begin
+  Result.ToolName := ToolName;
+  Result.Purpose := 'to compare';
+  Result.MinRows := MinRows;
+  Result.MaxTextChars := csWebUIDuplicatesMaxTextChars;
+  Result.MaxTotalChars := csWebUIDuplicatesMaxTotalChars;
+end;
+
 function CheckComparedTable(TableObject: TJSONObject;
-  const Fields: array of string; HasMathError: boolean; const ToolName: string;
-  MinRows: integer; out Table: TWebUIDuplicatesTable; out Status: integer;
+  const Fields: array of string; HasMathError: boolean;
+  const Rule: TWebUITableRule; out Table: TWebUIDuplicatesTable; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
@@ -847,10 +877,9 @@ begin
   Node := FindRequestValue(TableObject, 'column');
   if HasMathError or not IsWebUINumberIn(Node, 0, High(Table.Columns), true) then
     Exit(Refuse('column_invalid', Format('"column" must be the position of the' +
-      ' column to compare, 0 to %d.', [High(Table.Columns)])));
+      ' column %s, 0 to %d.', [Rule.Purpose, High(Table.Columns)])));
   Table.Column := Node.AsInteger;
-  Problem := RowsProblem(FindRequestValue(TableObject, 'rows'), ToolName, MinRows,
-    Table);
+  Problem := RowsProblem(FindRequestValue(TableObject, 'rows'), Rule, Table);
   Result := (Problem = '') or Refuse('rows_invalid', Problem);
 end;
 
@@ -873,14 +902,14 @@ begin
   Result := true;
 end;
 
-function DuplicatesLimitsJSON(MinRows: integer): TJSONObject;
+function TableLimitsJSON(const Rule: TWebUITableRule): TJSONObject;
 begin
   // The shared names are those of AddListLimits.
   Result := TJSONObject.Create([
-    'min_texts', MinRows,
+    'min_texts', Rule.MinRows,
     'max_texts', csWebUIDuplicatesMaxRows,
-    'max_text_chars', csWebUIDuplicatesMaxTextChars,
-    'max_total_chars', csWebUIDuplicatesMaxTotalChars,
+    'max_text_chars', Rule.MaxTextChars,
+    'max_total_chars', Rule.MaxTotalChars,
     'max_source_columns', csWebUIDuplicatesMaxColumns,
     'max_source_rows', csWebUIDuplicatesMaxRows,
     'max_source_cells', csWebUIDuplicatesMaxCells,
@@ -908,8 +937,8 @@ procedure TWebUIFindDuplicatesFeature.HandleLimits(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 begin
-  SendJSONWithTime(AResponse, 200, 'limits', DuplicatesLimitsJSON(
-    csWebUIDuplicatesMinRows));
+  SendJSONWithTime(AResponse, 200, 'limits', TableLimitsJSON(
+    DuplicatesTableRule('Find Duplicates', csWebUIDuplicatesMinRows)));
 end;
 
 procedure TWebUIFindDuplicatesFeature.HandleFind(
@@ -930,9 +959,9 @@ begin
     // First: later code could raise the pending error.
     HasMathError := HasPendingMathError();
     if CheckComparedTable(RequestObject, csRequestFields, HasMathError,
-      'Find Duplicates', csWebUIDuplicatesMinRows, Table, Status, ErrorCode,
-      ErrorText) and CheckDuplicateMatch(RequestObject, Match, Status, ErrorCode,
-      ErrorText) then
+      DuplicatesTableRule('Find Duplicates', csWebUIDuplicatesMinRows), Table,
+      Status, ErrorCode, ErrorText) and CheckDuplicateMatch(RequestObject, Match,
+      Status, ErrorCode, ErrorText) then
       Job := TWebUIFindDuplicatesJob.Create(FStore, Table, Match,
         Handler.Options.TestStepDelayMs);
   finally
