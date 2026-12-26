@@ -2220,6 +2220,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Translate, subtitle files (`webui/client/js/subtitle-cues.js`, `subtitle-video.js`): rolling captions keep their
       repeated lines; two different files with the same name count as one film in "Add to a video…"; an SRT that
       Transcribe made comes early when the sound of its video starts late.
+- [ ] The server frees the transfer slot of a table or list only after it sent the answer, so requests that follow
+      each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
+      (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
 - [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
 
 ### Features to add in `webui/`
