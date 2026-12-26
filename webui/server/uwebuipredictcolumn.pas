@@ -34,8 +34,8 @@ Coded by Claude (AI).
 interface
 
 uses
-  SysUtils, SyncObjs, Types, fpjson, fphttpserver, neuralvolume, neuralnetwork,
-  neuralfit, uwebuihttp, uwebuijobs, uwebuioutputs;
+  SysUtils, Types, fpjson, fphttpserver, neuralvolume, neuralnetwork,
+  uwebuihttp, uwebuijobs, uwebuioutputs, uwebuismallnetworks;
 
 const
   csWebUIPredictColumnPath = '/api/predict-column';
@@ -51,7 +51,6 @@ const
   csWebUIPredictMaxValues = 50;        // of a category target
   csWebUIPredictMinValueRows = 5;      // rarer target values are left out
   csWebUIPredictMaxBodyBytes = 16 * 1024 * 1024;
-  csWebUIMaxActivePredictJobs = 1;
 
 type
   TWebUIPredictColumnType = (wpcNumber, wpcCategory, wpcIgnore);
@@ -136,7 +135,7 @@ type
 
   // The jobs of this unit: each fills the empty target cells of its table with
   // its predictor and saves the table.
-  TWebUIColumnPredictionJob = class(TWebUIOutputJob)
+  TWebUIColumnPredictionJob = class(TWebUISmallNetworkJob)
   protected
     FTable: TWebUIPredictTable;
     FPredictor: TWebUIColumnPredictor;   // owned
@@ -154,7 +153,6 @@ type
   TWebUIColumnTrainingJob = class(TWebUIColumnPredictionJob)
   private
     FClassValues, FLeftOutValues: TStringArray;
-    procedure Train(const Training, Stopping: TWebUIEncodedSamples);
     procedure Measure(const TrainingRows, HeldOutRows: TIntegerDynArray;
       Info: TJSONObject);
   protected
@@ -181,11 +179,8 @@ type
   end;
 
   // The routes of Predict a Column; the store is not owned.
-  TWebUIPredictColumnFeature = class(TWebUIFeature)
+  TWebUIPredictColumnFeature = class(TWebUISmallNetworkFeature)
   private
-    FStore: TWebUIOutputStore;
-    FSubmitLock: TCriticalSection;   // counts the active jobs and adds one
-    FBodySlots: TWebUIBodySlots;
     procedure HandleLimits(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePredict(ARequest: TFPHTTPConnectionRequest;
@@ -198,12 +193,8 @@ type
     // The job of a request to fill a table with the predictor of output Id.
     function CreateFillJob(const Id: string; RequestObject: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): TWebUIJob;
-    // Submits Job unless another one is active, and answers; nil: sends the refusal.
-    procedure SubmitAndAnswer(AResponse: TFPHTTPConnectionResponse;
-      Job: TWebUIJob; Status: integer; const ErrorCode, ErrorText: string);
   public
     constructor Create(AStore: TWebUIOutputStore);
-    destructor Destroy; override;
     procedure RegisterRoutes(); override;
   end;
 
@@ -212,15 +203,10 @@ const
   csWebUIPredictColumnTypeNames: array[TWebUIPredictColumnType] of string =
     ('number', 'category', 'ignore');
 
-// Reads an optional sign, digits with at most one DecimalMark, and an optional
-// exponent; false for any other text and beyond +-1e30.
-function ParsePredictNumber(const Text: string; DecimalMark: char;
-  out Value: double): boolean;
-
 implementation
 
 uses
-  Classes, Math, StrUtils, md5, Generics.Collections, neuralchathttp,
+  Classes, Math, StrUtils, md5, Generics.Collections,
   neuralhftokenizer, uwebuicheckpoints, uwebuidatasets, uwebuisavedtables;
 
 const
@@ -240,117 +226,33 @@ const
   csEncoderCompanion = 'encoder';
   csEncoderExtension = 'encoder.json';
   csEncoderVersion = 1;
-  csMaxNumber = 1e30;
   // Of each eligible row: the share that ends the training early, and the
   // share the predictor is measured on.
   csHeldOutShare = 0.15;
-  // The same table gives the same rows, first weights and order.
-  csSeed = 20261225;
   csMaxCategoryInputs = 50;
   // An outlier must not decide the training alone.
   csMaxStandardised = 10;
-  csLearningRate = 0.001;
-  csBatchSize = 32;
   csMaxEpochs = 200;
-  csPatienceEpochs = 15;
-  csMaxTargetDecimals = 15;
-  csBodyTimeMs = 120 * 1000;
-  csMaxBodies = 2;
   csCancelCheckRows = 256;
 
 type
-  // The fit on encoded rows: each epoch takes every training row once.
+  // The fit on encoded rows.
   // Coded by Claude (AI).
-  TWebUIColumnFit = class(TNeuralDataLoadingFit)
+  TWebUIColumnFit = class(TWebUISmallNetworkFit)
   private
     FPredictor: TWebUIColumnPredictor;   // not owned
     FTraining, FStopping: TWebUIEncodedSamples;
-    FOrder: TIntegerDynArray;
-    FEpochStartStep: integer;
     procedure LoadSample(const Sample: TWebUIEncodedSample;
       pInput, pOutput: TNNetVolume);
-    procedure GetTrainingSample(Idx, ThreadId: integer;
-      pInput, pOutput: TNNetVolume);
-    procedure GetStoppingSample(Idx, ThreadId: integer;
-      pInput, pOutput: TNNetVolume);
-    function SquaredErrorLoss(ExpectedOutput, FoundOutput: TNNetVolume;
-      ThreadId: integer): TNeuralFloat;
+  protected
+    procedure LoadTrainingSample(SamplePos: integer;
+      pInput, pOutput: TNNetVolume); override;
+    procedure LoadStoppingSample(SamplePos: integer;
+      pInput, pOutput: TNNetVolume); override;
   public
-    procedure ShuffleTraining(Epoch: integer);
-    procedure FitPredictor(APredictor: TWebUIColumnPredictor;
-      const ATraining, AStopping: TWebUIEncodedSamples);
+    constructor Create(APredictor: TWebUIColumnPredictor;
+      const ATraining, AStopping: TWebUIEncodedSamples); reintroduce;
   end;
-
-  // Reports the epochs of the fit and ends it when the job is stopped.
-  TWebUIColumnTrainingCallback = class(TNeuralFitCallback)
-  private
-    FJob: TWebUIColumnTrainingJob;
-  public
-    constructor Create(AJob: TWebUIColumnTrainingJob);
-    procedure OnEpochBegin(Sender: TNeuralFitBase; Epoch: integer); override;
-    procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
-  end;
-
-function ParsePredictNumber(const Text: string; DecimalMark: char;
-  out Value: double): boolean;
-var
-  CharPos, DigitCount, ExponentDigits, ErrorPos: integer;
-  Plain: string;
-  Parsed: extended;
-
-  function CountDigits(): integer;
-  begin
-    Result := 0;
-    while (CharPos <= Length(Plain)) and (Plain[CharPos] in ['0'..'9']) do
-    begin
-      Inc(CharPos);
-      Inc(Result);
-    end;
-  end;
-
-  function SkipOneOf(const Chars: TSysCharSet): boolean;
-  begin
-    Result := (CharPos <= Length(Plain)) and (Plain[CharPos] in Chars);
-    if Result then Inc(CharPos);
-  end;
-
-begin
-  Value := 0;
-  Plain := Text;
-  CharPos := 1;
-  SkipOneOf(['+', '-']);
-  DigitCount := CountDigits();
-  if SkipOneOf([DecimalMark]) then
-  begin
-    Plain[CharPos - 1] := '.';
-    Inc(DigitCount, CountDigits());
-  end;
-  if DigitCount = 0 then Exit(false);
-  if SkipOneOf(['e', 'E']) then
-  begin
-    SkipOneOf(['+', '-']);
-    ExponentDigits := CountDigits();
-    // Three digits cannot overflow the parser.
-    if (ExponentDigits = 0) or (ExponentDigits > 3) then Exit(false);
-  end;
-  if CharPos <= Length(Plain) then Exit(false);
-  Val(Plain, Parsed, ErrorPos);
-  Result := (ErrorPos = 0) and (Abs(Parsed) <= csMaxNumber);
-  if Result then Value := Parsed;
-end;
-
-// The digits after the decimal mark of a number text; its exponent moves it.
-function DecimalsOf(const Text: string; DecimalMark: char): integer;
-var
-  MarkPos, ExponentPos: integer;
-begin
-  ExponentPos := Pos('e', LowerCase(Text));
-  if ExponentPos = 0 then ExponentPos := Length(Text) + 1;
-  Result := 0;
-  MarkPos := Pos(DecimalMark, Text);
-  if MarkPos > 0 then Result := ExponentPos - MarkPos - 1;
-  Dec(Result, StrToIntDef(Copy(Text, ExponentPos + 1, MaxInt), 0));
-end;
 
 type
   TValueCount = record
@@ -469,8 +371,8 @@ var
   RowPos, FilledCount: integer;
   Value, Lowest, Highest, Sum, SquareSum: double;
 begin
-  Lowest := csMaxNumber;
-  Highest := -csMaxNumber;
+  Lowest := csWebUIMaxTableNumber;
+  Highest := -csWebUIMaxTableNumber;
   Sum := 0;
   SquareSum := 0;
   FilledCount := 0;
@@ -540,9 +442,7 @@ begin
   for RowPos in TrainingRows do
     FTargetDecimals := Max(FTargetDecimals, DecimalsOf(
       Table.Rows[RowPos][Table.Target], Table.DecimalMark));
-  if FTarget.Scale > 0 then
-    FTargetDecimals := Min(FTargetDecimals, 5 - Floor(Log10(FTarget.Scale)));
-  FTargetDecimals := EnsureRange(FTargetDecimals, 0, csMaxTargetDecimals);
+  FTargetDecimals := LimitedDecimals(FTargetDecimals, FTarget.Scale);
 end;
 
 procedure TWebUIColumnPredictor.BuildNetwork();
@@ -775,7 +675,6 @@ function TWebUIColumnPredictor.Predict(const Row: TWebUIEncodedRow;
 var
   ClassPos: integer;
   Value: double;
-  Settings: TFormatSettings;
 begin
   FillInput(Row, FInput);
   FNetwork.Compute(FInput);
@@ -788,12 +687,7 @@ begin
   if FTarget.ColumnType = wpcCategory then Exit(FTarget.Values[ClassPos]);
   Value := Confidence * FTarget.Scale + FTarget.Mean;
   Confidence := 0;
-  Settings := DefaultFormatSettings;
-  Settings.DecimalSeparator := '.';
-  Result := FloatToStrF(Value, ffFixed, 18, FTargetDecimals, Settings);
-  // "-0.00"
-  if (Result[1] = '-') and (Result.Trim(['-', '.', '0']) = '') then
-    System.Delete(Result, 1, 1);
+  Result := FormatTableNumber(Value, FTargetDecimals, '.');
 end;
 
 { TWebUIColumnFit }
@@ -814,78 +708,31 @@ begin
   pOutput.Tag := Round(Sample.Target);
 end;
 
-procedure TWebUIColumnFit.GetTrainingSample(Idx, ThreadId: integer;
-  pInput, pOutput: TNNetVolume);
-var
-  OrderPos: integer;
-begin
-  // The fit runs on one thread; Idx counts from 1 in a batch.
-  OrderPos := (FCurrentStep - FEpochStartStep) * FBatchSize + Idx - 1;
-  LoadSample(FTraining[FOrder[OrderPos]], pInput, pOutput);
-end;
-
-procedure TWebUIColumnFit.GetStoppingSample(Idx, ThreadId: integer;
-  pInput, pOutput: TNNetVolume);
-begin
-  LoadSample(FStopping[Idx], pInput, pOutput);
-end;
-
-function TWebUIColumnFit.SquaredErrorLoss(ExpectedOutput,
-  FoundOutput: TNNetVolume; ThreadId: integer): TNeuralFloat;
-begin
-  Result := Sqr(ExpectedOutput.FData[0] - FoundOutput.FData[0]);
-end;
-
-procedure TWebUIColumnFit.ShuffleTraining(Epoch: integer);
-begin
-  FOrder := ShuffledPositions(Length(FTraining), csSeed + Epoch + 1);
-  FEpochStartStep := FCurrentStep;
-end;
-
-procedure TWebUIColumnFit.FitPredictor(APredictor: TWebUIColumnPredictor;
+constructor TWebUIColumnFit.Create(APredictor: TWebUIColumnPredictor;
   const ATraining, AStopping: TWebUIEncodedSamples);
 begin
+  inherited Create();
   FPredictor := APredictor;
   FTraining := ATraining;
   FStopping := AStopping;
-  // Without a hit function the fit counts no validation row, so its
-  // validation loss would stay 0.
-  if FPredictor.Target.ColumnType = wpcNumber then
-  begin
-    LossFn := @SquaredErrorLoss;
-    EnableRegressionComparison();
-  end
+  if FPredictor.Target.ColumnType = wpcNumber then EnableSquaredError()
   else
   begin
     EnableDefaultLoss();
     EnableClassComparison();
   end;
-  FitLoading(FPredictor.Network, Length(FTraining), Length(FStopping), 0,
-    Min(csBatchSize, Length(FTraining)), csMaxEpochs, @GetTrainingSample,
-    @GetStoppingSample, nil);
 end;
 
-{ TWebUIColumnTrainingCallback }
-
-constructor TWebUIColumnTrainingCallback.Create(AJob: TWebUIColumnTrainingJob);
+procedure TWebUIColumnFit.LoadTrainingSample(SamplePos: integer;
+  pInput, pOutput: TNNetVolume);
 begin
-  inherited Create;
-  FJob := AJob;
+  LoadSample(FTraining[SamplePos], pInput, pOutput);
 end;
 
-procedure TWebUIColumnTrainingCallback.OnEpochBegin(Sender: TNeuralFitBase;
-  Epoch: integer);
+procedure TWebUIColumnFit.LoadStoppingSample(SamplePos: integer;
+  pInput, pOutput: TNNetVolume);
 begin
-  TWebUIColumnFit(Sender).ShuffleTraining(Epoch);
-  // Raises on a Stop, which ends the fit; so does CheckCancelled below.
-  FJob.ReportStep(Epoch / csMaxEpochs, Epoch + 1, csMaxEpochs,
-    Format('Training round %d, at most %d', [Epoch + 1, csMaxEpochs]));
-end;
-
-procedure TWebUIColumnTrainingCallback.OnStepEnd(Sender: TNeuralFitBase;
-  GlobalStep: integer);
-begin
-  FJob.CheckCancelled();
+  LoadSample(FStopping[SamplePos], pInput, pOutput);
 end;
 
 { TWebUIColumnPredictionJob }
@@ -988,53 +835,6 @@ begin
   inherited Create(AStore, ATable, TJSONObject.Create(), AStepDelayMs);
   FClassValues := AClassValues;
   FLeftOutValues := ALeftOutValues;
-end;
-
-procedure TWebUIColumnTrainingJob.Train(const Training,
-  Stopping: TWebUIEncodedSamples);
-var
-  Fit: TWebUIColumnFit;
-  Optimizer: TNeuralOptimizerAdam;
-  Callback: TWebUIColumnTrainingCallback;
-  EarlyStopping: TNeuralFitEarlyStopping;
-begin
-  Optimizer := nil;
-  Callback := nil;
-  EarlyStopping := nil;
-  Fit := TWebUIColumnFit.Create();
-  try
-    Optimizer := TNeuralOptimizerAdam.Create();
-    Callback := TWebUIColumnTrainingCallback.Create(Self);
-    EarlyStopping := TNeuralFitEarlyStopping.Create(csPatienceEpochs);
-    Fit.HideMessages();
-    Fit.Verbose := false;
-    Fit.FileNameBase := CompanionTempName('fit');
-    Fit.InitialLearningRate := csLearningRate;
-    // A rate that changes makes the fit restart the optimizer at each epoch.
-    Fit.LearningRateDecay := 0;
-    Fit.AvgWeightEpochCount := 1;
-    // More threads are no faster on so small a network, and one thread gives
-    // the same table the same answers.
-    Fit.MaxThreadNum := 1;
-    Fit.SaveBest := SaveBestLoss;
-    Fit.LoadBestAtEnd := true;
-    Fit.TestBestAtEnd := false;
-    Fit.TargetAccuracy := 2;
-    Fit.Optimizer := Optimizer;
-    Fit.AddCallback(Callback);
-    Fit.AddCallback(EarlyStopping);
-    try
-      Fit.FitPredictor(FPredictor, Training, Stopping);
-    finally
-      DeleteFile(Fit.FileNameBase + '.nn');
-      DeleteFile(Fit.FileNameBase + '.csv');
-    end;
-  finally
-    Fit.Free;
-    Optimizer.Free;
-    Callback.Free;
-    EarlyStopping.Free;
-  end;
 end;
 
 procedure TWebUIColumnTrainingJob.Measure(const TrainingRows,
@@ -1141,22 +941,17 @@ begin
       Eligible[EligibleCount] := RowPos;
       Inc(EligibleCount);
     end;
-  Order := ShuffledPositions(EligibleCount, csSeed);
+  Order := ShuffledPositions(EligibleCount, csWebUISmallNetworkSeed);
   PartCount := Round(EligibleCount * csHeldOutShare);
   HeldOutRows := PartOf(0, PartCount);
   StoppingRows := PartOf(PartCount, PartCount);
   TrainingRows := PartOf(2 * PartCount, EligibleCount - 2 * PartCount);
   FPredictor := TWebUIColumnPredictor.Create;
   FPredictor.LearnEncoding(FTable, TrainingRows, FClassValues);
-  RestartRandSeed(csSeed);
-  try
-    FPredictor.BuildNetwork();
-  finally
-    // The next job on this thread must not get the numbers of this seed.
-    Randomize();
-  end;
-  Train(FPredictor.EncodeRows(FTable, TrainingRows),
-    FPredictor.EncodeRows(FTable, StoppingRows));
+  BuildWithFixedSeed(@FPredictor.BuildNetwork);
+  Train(TWebUIColumnFit.Create(FPredictor, FPredictor.EncodeRows(FTable,
+    TrainingRows), FPredictor.EncodeRows(FTable, StoppingRows)),
+    FPredictor.Network, Length(TrainingRows), Length(StoppingRows), csMaxEpochs);
   CheckCancelled();
   // The stored network is the one that is measured and fills the table.
   StoredNetwork := FPredictor.NetworkText();
@@ -1214,31 +1009,16 @@ end;
 
 constructor TWebUIPredictColumnFeature.Create(AStore: TWebUIOutputStore);
 begin
-  inherited Create;
-  FStore := AStore;
-  FSubmitLock := TCriticalSection.Create;
-  FBodySlots := TWebUIBodySlots.Create(csMaxBodies);
-end;
-
-destructor TWebUIPredictColumnFeature.Destroy;
-begin
-  FBodySlots.Free;
-  FSubmitLock.Free;
-  inherited Destroy;
+  inherited Create(AStore, csWebUIColumnPredictionKind, 'predict_jobs_busy',
+    'Another column is being predicted or waiting. Wait until it is done, or' +
+    ' stop it, then try again.');
 end;
 
 procedure TWebUIPredictColumnFeature.RegisterRoutes();
 var
   Rule: TWebUIBodyRule;
 begin
-  Rule := WebUIJSONBodyRule();
-  Rule.MaxBodyBytes := csWebUIPredictMaxBodyBytes;
-  Rule.MaxBodyMs := csBodyTimeMs;
-  Rule.TooLargeText := Format('The table is larger than %d MB. Leave out' +
-    ' columns or rows, then try again.', [csWebUIPredictMaxBodyBytes div
-    (1024 * 1024)]);
-  Rule.Slots := FBodySlots;
-  Rule.BusyText := 'Other tables are being sent right now. Try again in a moment.';
+  Rule := TableBodyRule(csWebUIPredictMaxBodyBytes, 'Leave out columns or rows');
   Handler.AddRoute('GET', csWebUIPredictColumnPath, @HandleLimits);
   Handler.AddRoute('POST', csWebUIPredictColumnPath, @HandlePredict, Rule);
   Handler.AddRoute('POST', csWebUIPredictColumnPath + '/', @HandleFill, Rule);
@@ -1260,39 +1040,6 @@ begin
     'max_values', csWebUIPredictMaxValues,
     'min_value_rows', csWebUIPredictMinValueRows,
     'max_body_bytes', csWebUIPredictMaxBodyBytes]));
-end;
-
-// Reads "name" and "decimal" and refuses a field that is not one of Fields.
-function CheckTableFields(RequestObject: TJSONObject;
-  const Fields: array of string; var Table: TWebUIPredictTable;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
-var
-  UnknownField, Mark: string;
-  Node: TJSONData;
-begin
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
-  UnknownField := FirstUnknownField(RequestObject, Fields);
-  if UnknownField <> '' then
-    Exit(WebUIRefuse(400, 'unknown_field', Format('"%s" is not a field of this' +
-      ' request. Leave it out.', [UnknownField]), Status, ErrorCode, ErrorText));
-  Node := FindRequestValue(RequestObject, 'name');
-  if (Node <> nil) and not (Node is TJSONString) then
-    Exit(WebUIRefuse(400, 'name_invalid', '"name" must be the name of the' +
-      ' table''s file.', Status, ErrorCode, ErrorText));
-  if Node <> nil then
-    Table.SourceName := WebUIOneLineStart(Node.AsString,
-      csWebUISavedTablePreviewBytes);
-  Node := FindRequestValue(RequestObject, 'decimal');
-  Mark := '.';
-  if Node is TJSONString then Mark := Node.AsString;
-  if ((Node <> nil) and not (Node is TJSONString)) or
-    ((Mark <> '.') and (Mark <> ',')) then
-    Exit(WebUIRefuse(400, 'decimal_invalid', '"decimal" must be "." or ",".',
-      Status, ErrorCode, ErrorText));
-  Table.DecimalMark := Mark[1];
-  Result := true;
 end;
 
 // Adds a column named NameNode to Table; '' or what to correct.
@@ -1517,8 +1264,8 @@ var
 begin
   Result := nil;
   Table := Default(TWebUIPredictTable);
-  if not CheckTableFields(RequestObject, csTrainingFields, Table, Status,
-    ErrorCode, ErrorText) then exit;
+  if not CheckTableFields(RequestObject, csTrainingFields, Table.SourceName,
+    Table.DecimalMark, Status, ErrorCode, ErrorText) then exit;
   Problem := ColumnsProblem(FindRequestValue(RequestObject, 'columns'), Table);
   if Problem <> '' then
   begin
@@ -1608,8 +1355,8 @@ begin
       exit;
     end;
     Table := Default(TWebUIPredictTable);
-    if not CheckTableFields(RequestObject, csFillFields, Table, Status,
-      ErrorCode, ErrorText) then exit;
+    if not CheckTableFields(RequestObject, csFillFields, Table.SourceName,
+      Table.DecimalMark, Status, ErrorCode, ErrorText) then exit;
     Columns := FindRequestValue(RequestObject, 'columns');
     Problem := '';
     if not IsColumnCount(Columns, 1) then
@@ -1658,40 +1405,6 @@ begin
     Predictor.Free;
     Item.Free;
   end;
-end;
-
-procedure TWebUIPredictColumnFeature.SubmitAndAnswer(
-  AResponse: TFPHTTPConnectionResponse; Job: TWebUIJob; Status: integer;
-  const ErrorCode, ErrorText: string);
-var
-  JobId: integer;
-  Snapshot: TJSONObject;
-begin
-  if Job = nil then
-  begin
-    SendError(AResponse, Status, ErrorText, ErrorCode);
-    exit;
-  end;
-  JobId := 0;
-  FSubmitLock.Enter;
-  try
-    if Handler.JobSystem.Jobs.ActiveCount(csWebUIColumnPredictionKind) <
-      csWebUIMaxActivePredictJobs then
-      JobId := Handler.JobSystem.Submit(Job)
-    else Job.Release();
-  finally
-    FSubmitLock.Leave;
-  end;
-  if JobId = 0 then
-  begin
-    SendError(AResponse, 429, 'Another column is being predicted or waiting.' +
-      ' Wait until it is done, or stop it, then try again.', 'predict_jobs_busy');
-    exit;
-  end;
-  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
-  if Snapshot = nil then
-    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
-  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
 end;
 
 procedure TWebUIPredictColumnFeature.HandlePredict(

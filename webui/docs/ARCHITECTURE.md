@@ -1044,18 +1044,23 @@ too. The main file cannot have the extension `json`, because `<id>.json` is the 
 it changes the row's `corrected` and gives the whole table to
 `TWebUIOutputStore.ReplaceItemFiles`, which checks the revision again under its lock.
 
-**Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
-`TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUIOutputJob`s without a checkpoint. `TWebUIColumnPredictor`
-holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
-linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
-`TWebUIColumnFit`, a `TNeuralDataLoadingFit`, fills a volume from it for each sample. An input that no training row used
-stays 0, because its weights are random. The fit takes each training row once per epoch.
+**Small networks (`server/uwebuismallnetworks.pas`)**: what the jobs that train on a user's table share: the number
+texts, the fit, the job and the submit of one job at a time. `TWebUISmallNetworkFit`, a `TNeuralDataLoadingFit`, takes
+each training sample once per epoch; a subclass loads the samples. `TWebUISmallNetworkJob.Train` runs it.
 Three rules of `TNeuralDataLoadingFit` matter here: without a hit function it counts no validation row, so its validation
 loss stays 0 and early stopping ends the run; a learning rate that changes restarts Adam at every epoch; and it writes
 `<FileNameBase>.nn` and `.csv`, which the job deletes. The callback raises on a Stop, which ends the fit. The fit
-uses one thread: more are no faster on so small a network, and one gives the same table the same answers. The job
-measures and uses the network it has read back from the text it stores. The encoder holds the MD5 of that
-text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill becomes a job. `RestartRandSeed` fixes the first weights.
+uses one thread: more are no faster on so small a network, and one gives the same table the same answers.
+`RestartRandSeed` fixes the first weights.
+
+**Predict a Column (`server/uwebuipredictcolumn.pas`)**: the [routes](API.md#predict-a-column) submit a
+`TWebUIColumnTrainingJob` or a `TWebUIColumnFillJob`, both `TWebUISmallNetworkJob`s. `TWebUIColumnPredictor`
+holds the encoding, learned from the training rows only, and the network (64 and 32 ReLU neurons, then a softmax or one
+linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
+`TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
+weights are random. The job measures and uses the network it has read back from the text it stores. The encoder holds
+the MD5 of that text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill
+becomes a job.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
