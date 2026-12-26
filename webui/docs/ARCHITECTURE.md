@@ -10,6 +10,7 @@ browser code is in [`CLIENT.md`](CLIENT.md). Paths such as `server/` and
 
 - [Words and folders](#words-and-folders)
 - [Threading model](#threading-model)
+- [Replacing a file](#replacing-a-file)
 - [The model list while the server runs](#the-model-list-while-the-server-runs)
 - [Extending the server](#extending-the-server)
 
@@ -40,6 +41,19 @@ reach it.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
+
+## Replacing a file
+
+A file is written under a temporary name, then renamed. `server/uwebuisettings.pas`
+has two routines for the rename:
+
+- `ReplaceFileDurably`, for records the user is told are saved: it flushes the
+  temporary file, renames it, then flushes the folder. `WriteFileReplacing`
+  writes a text this way.
+- `ReplaceFileWith`, for pictures, uploads and caches: it only renames.
+
+A folder that is renamed as a whole needs `FlushFileToDisk` for its record
+before the rename and `FlushFolderToDisk` for the parent folder after it.
 
 ## The model list while the server runs
 
@@ -494,7 +508,7 @@ The server generates session ids (`YYYYMMDD-HHMMSS-xxxx`) without using the
 compute lane's `RandSeed` and checks each id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);
-`session.json` is replaced with `ReplaceFileWith`. A refusal is
+`session.json` is replaced with `ReplaceFileDurably`. A refusal is
 `ESynthStudioRefused` (status, code, sentence, problems). The studio stores
 temporary renders as outputs of kind
 `synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
@@ -1234,7 +1248,7 @@ held-out accuracy is the best so far, and after the last epoch calls
 `TWebUIJob.EndCancel`, so a late Stop leaves the job done. A failure after a
 saved epoch (`FBestEpoch` > 0) sets `FEarlyEndReason` and goes on as a normal
 end. The job writes `categories.json` before it trains. `SaveBestNetwork` writes
-`classifier.nn.tmp` and `training.json.tmp`, then renames the network and last
+`classifier.nn.tmp` and `training.json.tmp`, flushes both, then renames the network and last
 the record; the order tells a start which record belongs to the network after a
 crash. `Publish` writes the final `training.json`, renames the folder and lists
 it with `TWebUICheckpointCatalogue.AddTrainedEntry`

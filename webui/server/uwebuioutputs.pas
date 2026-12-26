@@ -1560,12 +1560,17 @@ var
   Sidecar, CompanionNames: TJSONObject;
   FileName, MediaName, SidecarName, SidecarTemp: string;
   CompanionPos: integer;
-  IsRenamed: boolean;
+  AreFilesOnDisk, IsRenamed: boolean;
 begin
   MediaName := Id + '.' + Extension;
   FileName := KindDir(Kind) + MediaName;
   SidecarName := KindDir(Kind) + Id + csSidecarExtension;
   SidecarTemp := SidecarName + csTempExtension;
+  // Before the lock: a long file takes a while to reach the disk.
+  AreFilesOnDisk := FlushFileToDisk(TempFileName(Kind, Id, Extension));
+  for CompanionPos := 0 to High(Companions) do
+    AreFilesOnDisk := AreFilesOnDisk and FlushFileToDisk(TempFileName(Kind, Id,
+      Companions[CompanionPos].Extension));
   FLock.Enter;
   try
     if not FileExists(TempFileName(Kind, Id, Extension)) then
@@ -1594,7 +1599,8 @@ begin
       CopyRecordingFields(Kind, Sidecar);
       SaveTextFile(SidecarTemp, Sidecar.FormatJSON());
       // The sidecar last: an item is listed only once all its files are there.
-      IsRenamed := RenameFile(TempFileName(Kind, Id, Extension), FileName);
+      IsRenamed := AreFilesOnDisk and FlushFileToDisk(SidecarTemp) and
+        RenameFile(TempFileName(Kind, Id, Extension), FileName);
       for CompanionPos := 0 to High(Companions) do
         IsRenamed := IsRenamed and RenameFile(TempFileName(Kind, Id,
           Companions[CompanionPos].Extension), KindDir(Kind) + Id + '.' +
@@ -1616,6 +1622,7 @@ begin
   finally
     FLock.Leave;
   end;
+  FlushFolderToDisk(KindDir(Kind));
 end;
 
 procedure TWebUIOutputStore.Discard(const Kind, Id: string);
@@ -1868,6 +1875,8 @@ begin
               NewNames.Add(Format('%s.r%d.%s', [Id, Revision + 1,
                 Files[FilePos].Extension]));
               SaveTextFile(KindDir(Kind) + NewNames[FilePos], Files[FilePos].Text);
+              if not FlushFileToDisk(KindDir(Kind) + NewNames[FilePos]) then
+                raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
               if Files[FilePos].Name <> '' then
                 Companions.Add(Files[FilePos].Name, NewNames[FilePos])
               else

@@ -782,7 +782,7 @@ begin
     // Last and whole: a start deletes a folder without it, and lists the others.
     ModelFile := PartialFolder + csWebUIClassifierModelFile;
     Zip.Files[tcfNetwork].SaveToFile(ModelFile + '.tmp');
-    RequireSaved(RenameFile(ModelFile + '.tmp', ModelFile) and
+    RequireSaved(ReplaceFileDurably(ModelFile + '.tmp', ModelFile) and
       RenameFile(ExcludeTrailingPathDelimiter(PartialFolder),
       ExcludeTrailingPathDelimiter(FinalFolder)));
     Item := TrainedClassifierItem(FinalFolder, Facts.Name, Facts);

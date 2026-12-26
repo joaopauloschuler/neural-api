@@ -94,7 +94,7 @@ implementation
 
 uses
   StrUtils, neuralsafetensors, neuralpretrained, uwebuihttp, uwebuijobs,
-  uwebuicheckpoints, uwebuioutputs, uwebuidatasets;
+  uwebuicheckpoints, uwebuioutputs, uwebuidatasets, uwebuisettings;
 
 const
   csStyleFile = 'style.safetensors';
@@ -308,8 +308,10 @@ begin
   try
     try
       SaveTextFile(Stage + PathDelim + csStyleRecord, Result.AsJSON);
-      if not RenameFile(Stage, FFolder + PathDelim + Id) then
+      if not FlushFileToDisk(Stage + PathDelim + csStyleRecord) or
+        not RenameFile(Stage, FFolder + PathDelim + Id) then
         raise EWebUIDatasetSaveError.Create('Cannot save the style.');
+      FlushFolderToDisk(FFolder);
     except
       Result.Free;
       raise;

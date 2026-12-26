@@ -1969,8 +1969,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       option that keeps a reply out of the slots. Read in the code.
 - [ ] Table from texts (`webui/client/js/text-table.js`): a column named "Text" or "Problem" gives two equal headings in
       the CSV file; the hint of the type "Number" is not linked to its field for screen readers.
-- [ ] Datasets: `WriteFileReplacing` does not flush to disk, so a power cut can leave `dataset.json` unreadable on some
-      file systems: the pictures stay, but the dataset leaves the list. Read in the code.
 - [ ] Datasets: a picture list or picture-by-position request that overlaps the end of a move or removal can answer
       409 `dataset_changed` although nothing is wrong; a retry works (`uwebuidatasets.pas`).
 - [ ] Datasets, "Check with held-out pictures" (`webui/client/js/dataset-pictures.js`) names pictures by position, and
@@ -2113,10 +2111,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
-- [ ] Too many open connections (no file handle left for `accept`) end the
-      program with exit code 1 and the text "cannot use port": fcl-web's
-      `DoAcceptError` raises for every accept error (`uwebuihttp.pas`,
-      `WebUIServer.lpr`). Seen with 200 connections under `ulimit -n 64`.
 - [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
       sent: a request can put terminal control characters there (`SendError`,
       `neuralchathttp.pas`).

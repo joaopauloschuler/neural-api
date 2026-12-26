@@ -3071,6 +3071,55 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // What the accept loop does after a failed accept. No server runs here.
+  procedure AcceptErrorChecks();
+  var
+    Handler: TWebUIHTTPHandler;
+    Failure: Exception;
+
+    // AcceptError after a real failed accept: the bad handle gives EBADF.
+    function ActionAfterBadHandle(): TAcceptErrorAction;
+    begin
+      Result := aeaStop;
+      fpAccept(-1, nil, nil);
+      Handler.AcceptError(nil, -1, Failure, Result);
+    end;
+
+  begin
+    Failure := Exception.Create('');
+    Handler := TWebUIHTTPHandler.Create(Default(TWebUIOptions), nil);
+    try
+      Check(not Handler.HasAnnouncedListening,
+        'server: a new handler has announced no port');
+      Handler.AcceptIdle(nil);
+      Check(Handler.HasAnnouncedListening,
+        'server: the first call of the accept loop announces the port');
+      Check(ActionAfterBadHandle() = aeaIgnore,
+        'server: accept goes on after a first error');
+      Handler.AcceptGiveUpMs := 50;   // less than the pause after each error
+      Handler.AcceptIdle(nil);
+      Check(ActionAfterBadHandle() = aeaIgnore,
+        'server: a working accept loop restarts the time to give up');
+      Check((Handler.ActionAfterAcceptError(EsockEMFILE) = aeaIgnore) and
+        (Handler.ActionAfterAcceptError(EsockEMFILE) = aeaIgnore) and
+        (Handler.ActionAfterAcceptError(EsockENOBUFS) = aeaIgnore),
+        'server: accept never gives up for a shortage of file handles');
+      Check(ActionAfterBadHandle() = aeaIgnore,
+        'server: the time of a shortage does not count towards giving up');
+      Check((ActionAfterBadHandle() = aeaRaise) and
+        (Failure.Message = SysErrorMessage(EsockEBADF)),
+        'server: accept gives up after the time limit and names the reason: ' +
+        Failure.Message);
+      Handler.RequestStop();
+      Check((ActionAfterBadHandle() = aeaStop) and
+        (Handler.ActionAfterAcceptError(EsockEMFILE) = aeaStop),
+        'server: a failed accept ends the loop after a stop request');
+    finally
+      Handler.Free;
+      Failure.Free;
+    end;
+  end;
+
   // Freeing the server ends connections that stand still and lets a reply
   // that makes progress arrive whole.
   procedure ServerStopChecks(const ClientDir: string);
@@ -9400,6 +9449,30 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Info.Free;
       Store.Free;
       RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure DurableReplaceChecks();
+  var
+    Folder, FileName: string;
+  begin
+    Folder := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-replace-%d', [GetProcessID()]);
+    FileName := Folder + PathDelim + 'record.json';
+    ForceDirectories(Folder);
+    try
+      WriteTextFile(FileName, 'old');
+      Check(not FlushFileToDisk(FileName + '.tmp') and
+        not ReplaceFileDurably(FileName + '.tmp', FileName) and
+        (Trim(ReadTextFile(FileName)) = 'old'), 'outputs: without its temporary' +
+        ' file ReplaceFileDurably fails and leaves the old file');
+      WriteTextFile(FileName + '.tmp', 'new');
+      Check(ReplaceFileDurably(FileName + '.tmp', FileName) and
+        (Trim(ReadTextFile(FileName)) = 'new') and
+        not FileExists(FileName + '.tmp'),
+        'outputs: ReplaceFileDurably replaces a file');
+    finally
+      RemoveFolderTree(Folder);
     end;
   end;
 
@@ -34611,6 +34684,7 @@ begin
       LoopbackChecks(ClientDir);
       AllNetworksHostChecks(ClientDir);
       DefaultPortChecks(ClientDir);
+      AcceptErrorChecks();
       ServerStopChecks(ClientDir);
     end;
     if IsAsked('catalogue') then CatalogueChecks();
@@ -34622,6 +34696,7 @@ begin
     if (ClientDir <> '') and IsAsked('chat') then ChatLoopbackChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('missing-files') then MissingFilesChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('coder') then CoderChecks(ClientDir);
+    if IsAsked('outputs') then DurableReplaceChecks();
     if IsAsked('outputs') then OutputStoreChecks();
     if IsAsked('outputs') then CorrectedOutputChecks();
     if IsAsked('kept-outputs') then KeptOutputChecks();

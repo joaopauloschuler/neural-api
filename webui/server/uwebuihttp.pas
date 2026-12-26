@@ -59,6 +59,9 @@ const
   csWebUIStreamSendTimeoutMs = 30 * 1000;
   // At the stop, open connections get this long to end by themselves.
   csWebUIStopGraceMs = 2000;
+  // The program ends when accepting fails this long for another reason than a
+  // shortage (IsAcceptShortage), with no connection accepted in between.
+  csWebUIAcceptGiveUpMs = 60 * 1000;
   // The request line and headers must arrive within this time.
   csWebUIRequestHeadTimeMs = 30 * 1000;
   // A refused request's body up to this size is read and dropped, so the
@@ -219,6 +222,7 @@ type
   protected
     function CreateRequest: TFPHTTPConnectionRequest; override;
     function CreateConnection(Data: TSocketStream): TFPHTTPConnection; override;
+    procedure DoConnect(Sender: TObject; Data: TSocketStream); override;
     // The thread touches nothing of the server once ConnectionCount is lowered.
     function CreateConnectionThread(
       Conn: TFPHTTPConnection): TFPHTTPConnectionThread; override;
@@ -247,6 +251,9 @@ type
     FAcceptedHosts: TStringList;   // lower case "host:port"
     FStartedMs: int64;
     FHasAnnouncedListening: boolean;
+    // Accept thread only. When accepting began to fail for another reason than
+    // a shortage, and when the last warning was printed; 0 = not, never.
+    FAcceptFailingSinceTicks, FAcceptWarningTicks: QWord;
     // Options.Host is csWebUIAllNetworksHost.
     function ListensOnAllNetworks(): boolean;
     function IsAcceptedHost(const HostPort: string): boolean;
@@ -282,8 +289,10 @@ type
     // Match the resolved folder so escaped output URLs use the same handler.
     HandledOutputDir: string;
     OutputFileHandler: TWebUIRouteHandler;
-    // Printed once by the first AcceptIdle, when the port is bound.
+    // Printed once by the accept loop, when the port is bound.
     ListeningText: string;
+    // Default csWebUIAcceptGiveUpMs; the selftest sets less.
+    AcceptGiveUpMs: integer;
     constructor Create(const AOptions: TWebUIOptions;
       AJobSystem: TWebUIJobSystem);
     destructor Destroy; override;
@@ -325,9 +334,17 @@ type
     // EngineSettings.SettingsJSON with now_ms, reload_pending and
     // loaded_checkpoint (the id reload_pending is about, or null).
     function SettingsReplyJSON(): TJSONObject;
-    // TFPHTTPServer.OnAcceptIdle: prints ListeningText the first time; ends
-    // the accept loop after RequestStop.
+    // TFPHTTPServer.OnAcceptIdle, also called at each connection: prints
+    // ListeningText the first time; ends the accept loop after RequestStop.
     procedure AcceptIdle(Sender: TObject);
+    // TSocketServer.OnAcceptError: keeps the accept loop running through a
+    // shortage of file handles; when it gives up, E.Message is the reason.
+    procedure AcceptError(Sender: TObject; ASocket: longint; E: Exception;
+      var ErrorAction: TAcceptErrorAction);
+    // AcceptError for the socket error ErrorCode; waits before a new attempt.
+    function ActionAfterAcceptError(ErrorCode: integer): TAcceptErrorAction;
+    // The port was bound: a later failure is not about the port.
+    property HasAnnouncedListening: boolean read FHasAnnouncedListening;
     // Any thread, signal handlers included: Server.Active := true returns
     // within AcceptIdleTimeout.
     procedure RequestStop();
@@ -784,6 +801,13 @@ begin
   finally
     FConnectionsLock.Leave;
   end;
+end;
+
+procedure TWebUIHTTPServer.DoConnect(Sender: TObject; Data: TSocketStream);
+begin
+  // Under a flood of connections the accept loop is never idle.
+  if Handler <> nil then Handler.AcceptIdle(Sender);
+  inherited DoConnect(Sender, Data);
 end;
 
 function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
@@ -1259,6 +1283,7 @@ begin
   Options := AOptions;
   EngineSettings := TWebUIEngineSettings.Create(AOptions);
   JobSystem := AJobSystem;
+  AcceptGiveUpMs := csWebUIAcceptGiveUpMs;
   FStartedMs := WebUIUnixMs();
   OutputsDir := IncludeTrailingPathDelimiter(Options.DataDir) +
     csWebUIOutputsFolder;
@@ -1581,6 +1606,10 @@ end;
 
 procedure TWebUIHTTPHandler.AcceptIdle(Sender: TObject);
 begin
+  FAcceptFailingSinceTicks := 0;
+  // fcl-web's own handler ends the loop at every error and cannot be overridden.
+  if Sender is TSocketServer then
+    TSocketServer(Sender).OnAcceptError := @AcceptError;
   if not FHasAnnouncedListening then
   begin
     FHasAnnouncedListening := true;
@@ -1592,6 +1621,55 @@ begin
   end;
   if StopRequested() and (Sender is TSocketServer) then
     TSocketServer(Sender).StopAccepting(false);
+end;
+
+procedure TWebUIHTTPHandler.AcceptError(Sender: TObject; ASocket: longint;
+  E: Exception; var ErrorAction: TAcceptErrorAction);
+var
+  ErrorCode: integer;
+begin
+  ErrorCode := SocketError;   // first: a later socket call replaces it
+  ErrorAction := ActionAfterAcceptError(ErrorCode);
+  if ErrorAction = aeaRaise then E.Message := SysErrorMessage(ErrorCode);
+end;
+
+// Ends once connections close or other programs free what they hold.
+function IsAcceptShortage(ErrorCode: integer): boolean;
+begin
+  Result := (ErrorCode = EsockEMFILE) or (ErrorCode = EsockENOBUFS)
+    {$IFDEF UNIX}or (ErrorCode = ESysENFILE) or (ErrorCode = ESysENOMEM){$ENDIF};
+end;
+
+function TWebUIHTTPHandler.ActionAfterAcceptError(
+  ErrorCode: integer): TAcceptErrorAction;
+const
+  csRetryPauseMs = 100;
+  csWarningIntervalMs = 60 * 1000;
+var
+  NowTicks: QWord;
+  Advice: string;
+begin
+  if StopRequested() then Exit(aeaStop);
+  NowTicks := GetTickCount64();
+  if IsAcceptShortage(ErrorCode) then FAcceptFailingSinceTicks := 0
+  else if FAcceptFailingSinceTicks = 0 then FAcceptFailingSinceTicks := NowTicks
+  else if NowTicks - FAcceptFailingSinceTicks >= QWord(AcceptGiveUpMs) then
+    Exit(aeaRaise);
+  if (FAcceptWarningTicks = 0) or
+    (NowTicks - FAcceptWarningTicks >= csWarningIntervalMs) then
+  begin
+    FAcceptWarningTicks := NowTicks;
+    Advice := '';
+    if IsAcceptShortage(ErrorCode) then
+      Advice := ' Close browser tabs that you do not need, or raise the limit' +
+        ' of open files.';
+    WriteLn(StdErr, Format('Warning: a new connection could not be accepted' +
+      ' (%s). The program keeps trying.%s', [SysErrorMessage(ErrorCode), Advice]));
+    Flush(StdErr);
+  end;
+  // The waiting connection makes the next attempt start at once.
+  Sleep(csRetryPauseMs);
+  Result := aeaIgnore;
 end;
 
 procedure TWebUIHTTPHandler.RequestStop();

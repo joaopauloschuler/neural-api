@@ -125,7 +125,7 @@ implementation
 uses
   Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
   neuralpretrained, neuralgguf, neuralhftokenizer, neuralchatengine,
-  uwebuiuploads, uwebuijobs, ncapproval {$ifdef unix}, BaseUnix {$endif};
+  uwebuiuploads, uwebuijobs, uwebuisettings, ncapproval {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
@@ -368,8 +368,10 @@ begin
   Require(not IsSymbolicLink(Root) and not IsSymbolicLink(Stage),
     'The dataset folder cannot be a link.');
   SaveTextFile(Stage + PathDelim + csRecord, RecordData.AsJSON);
-  if not RenameFile(Stage, Root + PathDelim + RecordData.Get('id', '')) then
+  if not FlushFileToDisk(Stage + PathDelim + csRecord) or
+    not RenameFile(Stage, Root + PathDelim + RecordData.Get('id', '')) then
     raise EWebUIDatasetSaveError.Create('Cannot save the dataset.');
+  FlushFolderToDisk(Root);
 end;
 
 constructor TWebUIFolderImports.CreateAt(const Route, Root: string);
