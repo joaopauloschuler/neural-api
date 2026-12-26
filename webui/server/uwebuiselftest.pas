@@ -34656,9 +34656,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   end;
 
   // A grey copy of soft waves; another Seed gives another picture. Every pixel
-  // moves by up to Noise, which GreyNoiseSeed draws.
+  // moves by up to Noise, which GreyNoiseSeed draws. Shift moves the picture.
   function GreyWaves(Seed: integer; Contrast, Brightness: double;
-    Noise: integer = 0; GreyNoiseSeed: cardinal = 1): string;
+    Noise: integer = 0; GreyNoiseSeed: cardinal = 1;
+    Shift: integer = 0): string;
   var
     PixelPos, WavePos: integer;
     Value: double;
@@ -34679,7 +34680,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Value := 0;
       for WavePos := 1 to 5 do
         Value := Value + Sin(6.3 * Draw(WavePos) + 0.6 * (Draw(WavePos + 10) - 0.5) *
-          (PixelPos mod csWebUISimilarPhotosSide) + 0.6 * (Draw(WavePos + 20) - 0.5) *
+          (PixelPos mod csWebUISimilarPhotosSide + Shift) + 0.6 * (Draw(WavePos + 20) - 0.5) *
           (PixelPos div csWebUISimilarPhotosSide));
       Generator := (UInt64(Generator) * 1103515245 + 12345) and $7FFFFFFF;
       Value := Brightness + Contrast * Value;
@@ -34788,6 +34789,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Add(Base, 300, 400);
     // The largest photo comes first.
     CheckGroups('other shapes', '3|2|1 0|4', '3|2 1 0|4');
+    Add(Base); Add(GreyWaves(1, 25, 128, 0, 1, 2)); Add(GreyWaves(1, 25, 128, 0, 1, -2));
+    Add(GreyWaves(1, 25, 128, 0, 1, 8));
+    CheckGroups('copies moved by 2, -2 and 8 pixels', '0|1|2|3', '0 1 2|3');
     // Few differences are left in dark photos and in small objects on white.
     Add(GreyWaves(1, 1.5, 8)); Add(GreyWaves(2, 1.5, 8));
     CheckGroups('two dark photos', '0|1', '0|1');

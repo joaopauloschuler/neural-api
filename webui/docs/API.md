@@ -3842,7 +3842,13 @@ the result, or an empty text.
 | Difference in width / height, at most | 2% | 10% |
 
 A nearly blank photo (standard deviation of its grey copy below 2) belongs only to photos with an equal grey copy.
-Copies turned by 90 degrees and mirrored copies are not found. Small objects on the same plain background can look alike in 32 x 32 pixels.
+Copies turned by 90 degrees and mirrored copies are not found. Small objects on the same plain background can look alike
+in 32 x 32 pixels.
+
+When a pair fails the limits of `similar`, the server moves one grey copy by up to 2 pixels each way, takes the shift with
+the best correlation and tests the overlapping parts once more, with a correlation of at least 0.95. That finds most
+photos whose view moved by up to about 5% of the picture. Photos in which people or things moved, or the view moved
+further, are often not found.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `similar_photos` titled "Similar photos · Rome", or "Similar photos ·
 340 photos" without a name.
@@ -3868,7 +3874,8 @@ finished job has its [output](#outputs) in `result.output`. Its main file is `<i
 
 Only groups of two or more photos and their pictures are saved, without the grey copies. `picture` is the position in
 `pictures`. The first photo of a group is the suggested one to keep: the one with the most pixels, then the most bytes,
-then the first of the request. `similarity`, the SSIM from 0 to 1, compares a photo with the first one of its group, never
+then the first of the request. `similarity`, the SSIM from 0 to 1 (of the overlapping parts when a
+shift was needed), compares a photo with the first one of its group, never
 with the others. A photo joins the group whose first photo is the most similar.
 
 | Item field | Holds |

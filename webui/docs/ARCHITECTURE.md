@@ -1136,9 +1136,11 @@ the corrected cells of Sort Texts and Make a Table from Texts do.
 
 **Find Similar Photos (`server/uwebuisimilarphotos.pas`)**: the [route](API.md#find-similar-photos) submits a
 `TWebUISimilarPhotosJob`. `TWebUISimilarPhotoFinder` takes the photos in the order of `KeepOrderOf`, the best one to keep
-first, and compares each with the first photo of every group, so groups do not chain. The cheap tests (shape, mean
-difference, correlation) come before `ComputeSSIM`. The correlation is there because the windows of SSIM call two dark
-photos, or two small objects on white, alike. The limits are in `csMatchLimits`. The job drops the copies when it ends,
+first, and compares each with the first photo of every group, so groups do not chain. The cheap tests (shape,
+correlation, mean difference) come before `ComputeSSIM`. For `similar`, `SimilarityOf` tries small shifts of a pair that
+fails. The correlation is there because the windows of SSIM call two dark
+photos, or two small objects on white, alike. The limits are in `csMatchLimits` and
+`csLeastShiftedCorrelation`. The job drops the copies when it ends,
 because the job list keeps finished jobs.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an

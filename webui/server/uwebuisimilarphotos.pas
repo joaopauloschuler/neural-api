@@ -65,7 +65,7 @@ type
 
   TWebUIPhotoGroup = record
     // Of the first photo, which AddPhoto compares with later ones.
-    AspectRatio, Mean, Deviation: double;
+    AspectRatio: double;
     Grey: string;
     Pixels: TIMDoubleArray;
     Members: array of TWebUIPhotoGroupMember;
@@ -79,7 +79,11 @@ type
     FMatch: TWebUIPhotoMatch;
     FGroups: array of TWebUIPhotoGroup;
     function GetGroup(GroupPos: integer): TWebUIPhotoGroup;
-    // -1 when the two do not belong together.
+    // The SSIM of the parts that overlap when Group is moved by the shift, or
+    // -1 when they do not belong together.
+    function SimilarityAt(const Candidate, Group: TWebUIPhotoGroup; ShiftX,
+      ShiftY: integer; LeastCorrelation: double): double;
+    // SimilarityAt without a shift; when that is -1, with the best one.
     function SimilarityOf(const Candidate, Group: TWebUIPhotoGroup): double;
   public
     constructor Create(AMatch: TWebUIPhotoMatch);
@@ -136,6 +140,7 @@ uses
 type
   TPhotoMatchLimits = record
     LeastSSIM, LeastCorrelation, MostGreyDifference, MostRatioFactor: double;
+    MostShift: integer;                      // in pixels of the grey copy
   end;
 
 const
@@ -148,9 +153,11 @@ const
   // correlation of the whole copy does not.
   csMatchLimits: array[TWebUIPhotoMatch] of TPhotoMatchLimits = (
     (LeastSSIM: 0.95; LeastCorrelation: 0.99; MostGreyDifference: 16;
-      MostRatioFactor: 1.02),
+      MostRatioFactor: 1.02; MostShift: 0),
     (LeastSSIM: 0.75; LeastCorrelation: 0.9; MostGreyDifference: 25;
-      MostRatioFactor: 1.1));
+      MostRatioFactor: 1.1; MostShift: 2));
+  // Higher than without a shift: the best of many shifts fits by chance sooner.
+  csLeastShiftedCorrelation = 0.95;
   // Below this standard deviation a photo is nearly blank, and what is left of
   // it is mostly rounding: only an equal grey copy is alike.
   csBlankDeviation = 2;
@@ -202,35 +209,103 @@ begin
   Result := Length(FGroups);
 end;
 
+// The part of Pixels that overlaps a copy moved by the shift.
+function OverlapOf(const Pixels: TIMDoubleArray; ShiftX, ShiftY: integer):
+  TIMDoubleArray;
+var
+  Row, Width, Height: integer;
+begin
+  Result := nil;
+  Width := csWebUISimilarPhotosSide - Abs(ShiftX);
+  Height := csWebUISimilarPhotosSide - Abs(ShiftY);
+  SetLength(Result, Width * Height);
+  for Row := 0 to Height - 1 do
+    Move(Pixels[(Row + Max(0, ShiftY)) * csWebUISimilarPhotosSide +
+      Max(0, ShiftX)], Result[Row * Width], Width * SizeOf(Pixels[0]));
+end;
+
+// The correlation of two overlaps; 0 when one of them is nearly blank.
+function CorrelationOf(const First, Second: TIMDoubleArray): double;
+var
+  PixelPos, PixelCount: integer;
+  FirstPixel, SecondPixel, FirstSum, SecondSum, FirstSquares, SecondSquares,
+    Products, FirstVariance, SecondVariance: double;
+begin
+  FirstSum := 0;
+  SecondSum := 0;
+  FirstSquares := 0;
+  SecondSquares := 0;
+  Products := 0;
+  PixelCount := Length(First);
+  for PixelPos := 0 to PixelCount - 1 do
+  begin
+    FirstPixel := First[PixelPos];
+    SecondPixel := Second[PixelPos];
+    FirstSum := FirstSum + FirstPixel;
+    SecondSum := SecondSum + SecondPixel;
+    FirstSquares := FirstSquares + FirstPixel * FirstPixel;
+    SecondSquares := SecondSquares + SecondPixel * SecondPixel;
+    Products := Products + FirstPixel * SecondPixel;
+  end;
+  FirstVariance := FirstSquares / PixelCount - Sqr(FirstSum / PixelCount);
+  SecondVariance := SecondSquares / PixelCount - Sqr(SecondSum / PixelCount);
+  if Min(FirstVariance, SecondVariance) < Sqr(csBlankDeviation) then Exit(0);
+  Result := (Products / PixelCount - FirstSum / PixelCount * SecondSum /
+    PixelCount) / Sqrt(FirstVariance * SecondVariance);
+end;
+
+function TWebUISimilarPhotoFinder.SimilarityAt(const Candidate,
+  Group: TWebUIPhotoGroup; ShiftX, ShiftY: integer;
+  LeastCorrelation: double): double;
+var
+  First, Second: TIMDoubleArray;
+  PixelPos: integer;
+  DifferenceSum: double;
+begin
+  Result := -1;
+  First := OverlapOf(Candidate.Pixels, ShiftX, ShiftY);
+  Second := OverlapOf(Group.Pixels, -ShiftX, -ShiftY);
+  if CorrelationOf(First, Second) < LeastCorrelation then exit;
+  DifferenceSum := 0;
+  for PixelPos := 0 to High(First) do
+    DifferenceSum := DifferenceSum + Abs(First[PixelPos] - Second[PixelPos]);
+  if DifferenceSum > csMatchLimits[FMatch].MostGreyDifference * Length(First) then
+    exit;
+  Result := ComputeSSIM(First, Second, csWebUISimilarPhotosSide - Abs(ShiftY),
+    csWebUISimilarPhotosSide - Abs(ShiftX), 1, 255);
+  if Result < csMatchLimits[FMatch].LeastSSIM then Result := -1
+  else Result := Min(Result, 1);
+end;
+
 function TWebUISimilarPhotoFinder.SimilarityOf(const Candidate,
   Group: TWebUIPhotoGroup): double;
 var
   Limits: TPhotoMatchLimits;
-  PixelPos: integer;
-  DifferenceSum, ProductSum: double;
+  ShiftX, ShiftY, BestShiftX, BestShiftY: integer;
+  Correlation, BestCorrelation: double;
 begin
-  Result := -1;
   Limits := csMatchLimits[FMatch];
   if Max(Candidate.AspectRatio, Group.AspectRatio) > Limits.MostRatioFactor *
-    Min(Candidate.AspectRatio, Group.AspectRatio) then exit;
+    Min(Candidate.AspectRatio, Group.AspectRatio) then Exit(-1);
   if Candidate.Grey = Group.Grey then Exit(1);
-  if Min(Candidate.Deviation, Group.Deviation) < csBlankDeviation then exit;
-  DifferenceSum := 0;
-  ProductSum := 0;
-  for PixelPos := 0 to csGreyBytes - 1 do
-  begin
-    DifferenceSum := DifferenceSum + Abs(Candidate.Pixels[PixelPos] -
-      Group.Pixels[PixelPos]);
-    ProductSum := ProductSum + Candidate.Pixels[PixelPos] *
-      Group.Pixels[PixelPos];
-  end;
-  if (DifferenceSum > Limits.MostGreyDifference * csGreyBytes) or
-    (ProductSum / csGreyBytes - Candidate.Mean * Group.Mean <
-    Limits.LeastCorrelation * Candidate.Deviation * Group.Deviation) then exit;
-  Result := ComputeSSIM(Candidate.Pixels, Group.Pixels, csWebUISimilarPhotosSide,
-    csWebUISimilarPhotosSide, 1, 255);
-  if Result < Limits.LeastSSIM then Result := -1
-  else Result := Min(Result, 1);
+  Result := SimilarityAt(Candidate, Group, 0, 0, Limits.LeastCorrelation);
+  if (Result >= 0) or (Limits.MostShift = 0) then exit;
+  BestCorrelation := 0;
+  BestShiftX := 0;
+  BestShiftY := 0;
+  for ShiftY := -Limits.MostShift to Limits.MostShift do
+    for ShiftX := -Limits.MostShift to Limits.MostShift do
+    begin
+      Correlation := CorrelationOf(OverlapOf(Candidate.Pixels, ShiftX, ShiftY),
+        OverlapOf(Group.Pixels, -ShiftX, -ShiftY));
+      if Correlation <= BestCorrelation then continue;
+      BestCorrelation := Correlation;
+      BestShiftX := ShiftX;
+      BestShiftY := ShiftY;
+    end;
+  if BestCorrelation >= csLeastShiftedCorrelation then
+    Result := SimilarityAt(Candidate, Group, BestShiftX, BestShiftY,
+      csLeastShiftedCorrelation);
 end;
 
 procedure TWebUISimilarPhotoFinder.AddPhoto(const Photo: TWebUISimilarPhoto;
@@ -239,21 +314,14 @@ var
   Candidate: TWebUIPhotoGroup;
   Member: TWebUIPhotoGroupMember;
   PixelPos, GroupPos, BestGroupPos: integer;
-  Similarity, SquareSum: double;
+  Similarity: double;
 begin
   Candidate := Default(TWebUIPhotoGroup);
   Candidate.AspectRatio := Photo.Width / Photo.Height;
   Candidate.Grey := Photo.Grey;
   SetLength(Candidate.Pixels, csGreyBytes);
-  SquareSum := 0;
   for PixelPos := 0 to csGreyBytes - 1 do
-  begin
     Candidate.Pixels[PixelPos] := Ord(Photo.Grey[PixelPos + 1]);
-    Candidate.Mean := Candidate.Mean + Candidate.Pixels[PixelPos] / csGreyBytes;
-    SquareSum := SquareSum + Sqr(Candidate.Pixels[PixelPos]);
-  end;
-  Candidate.Deviation := Sqrt(Max(0, SquareSum / csGreyBytes -
-    Sqr(Candidate.Mean)));
   Member.PhotoPos := PhotoPos;
   Member.Similarity := -1;
   BestGroupPos := -1;
