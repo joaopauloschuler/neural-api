@@ -50,7 +50,9 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
-| `client/js/match-tables.js` | The Match Two Tables screen, on `csv-table.js` too; see "Match Two Tables" |
+| `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
+| `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, for both files of Match Two Tables; see `docs/CLIENT.md` "Table file" |
+| `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
 | `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |

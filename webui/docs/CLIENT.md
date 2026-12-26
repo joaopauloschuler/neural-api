@@ -45,6 +45,8 @@ folder.
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
+  - [Table file](#table-file)
+  - [Prediction text](#prediction-text)
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
 - [Match Two Tables](#match-two-tables)
@@ -1868,6 +1870,22 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
 
+### Table file
+
+`client/js/table-file.js`: `webui.tableFile.create(prefix, options)` is one CSV or Excel file of a form, with its sheet, the box for the column
+names, the column that the job reads and `problem(limits)`, the submit reason. The options are described at `create`.
+
+- The file is read with `keepsSpaces`, so the cells that `body()` sends are those of the file.
+- A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
+- `onChange` runs after each change of the table or the column. The owner sets the columns that the user did not choose
+  (`isColumnByUser`, `setColumnPos`), then calls `render()`.
+
+### Prediction text
+
+`client/js/prediction-text.js` (`webui.predictionText`) has the sentences about the quality of a small network from the `info` of its
+output: `scoreText`, `qualityText`, `leftOutText` and `renderPredictorNote`, the link from a filled table to the one it was
+learned in. `qualityText` takes the sentence why the network may be no better than always the same answer.
+
 ## Forecast a Column
 
 `client/js/forecast.js` ([`DESIGN.md`](../DESIGN.md) "Forecast a Column", [`API.md`](API.md#forecast-a-column)) has the file, the
@@ -1892,9 +1910,8 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 ## Match Two Tables
 
 `client/js/match-tables.js` ([`DESIGN.md`](../DESIGN.md) "Match Two Tables", [`API.md`](API.md#match-two-tables)) is on the
-[table job](#table-job). `createSide(prefix, title)` makes each of the two tables: its file, sheet, key column and problems.
+[table job](#table-job). Each of the two tables is a [table file](#table-file).
 
-- `csvTable.create` reads the files with `keepsSpaces`, so the saved cells are those of the file.
 - `chooseKeys` sets the key columns that the user did not choose, after each change of a table.
 - `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `csvLines` leaves their
   matches out, but not when Results saves the table, because the ticks do not show there.

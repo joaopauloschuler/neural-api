@@ -16,8 +16,10 @@
   var readCsv = csvTable.readCsv;
   var wireFileInput = csvTable.wireFileInput;
   var renderDecimal = csvTable.renderDecimal;
-  var amountText = csvTable.amountText;
   var addCell = csvTable.addCell;
+  var predictionText = webui.predictionText;
+  var percentOf = predictionText.percentOf;
+  var scoreText = predictionText.scoreText;
 
   var PATH = '/api/predict-column';
   var SHOWN_ROWS = 200;
@@ -408,51 +410,8 @@
     return Boolean(output && output.network_url && output.encoder_url);
   }
 
-  // Never 100% or 0% for a share that is not.
-  function percentText(share) {
-    var percent = Math.round(share * 100);
-    return (percent === 100 && share < 1 ? 99 : percent === 0 && share > 0 ? 1 : percent) + '%';
-  }
-
-  function constantText(info, mark) {
-    return info.kind === 'number' ? info.baseline_value.replace(/[.,]/, mark) : '“' + excerpt(info.baseline_value, 60) + '”';
-  }
-
-  function scoreText(info, mark) {
-    var constant = constantText(info, mark);
-    return info.kind === 'number'
-      ? 'Off by ' + amountText(info.score, mark) + ' on average in ' + count(info.held_out_rows, 'row') + ' it had not seen. Always answering ' +
-        constant + ' would be off by ' + amountText(info.baseline_score, mark) + '.'
-      : 'Right in ' + percentText(info.score) + ' of ' + count(info.held_out_rows, 'row') + ' it had not seen. Always answering ' +
-        constant + ' would be right in ' + percentText(info.baseline_score) + '.';
-  }
-
   function qualityText(info, mark) {
-    return info.is_better ? scoreText(info, mark) : 'This did not work: the predictions are no better than always answering ' +
-      constantText(info, mark) + '. The other columns may not tell enough, or there are too few rows.';
-  }
-
-  function leftOutText(info) {
-    var values = info.left_out_values || [];
-    return values.length === 0 ? '' : 'Never predicted, because fewer than ' + (limits().min_value_rows || 5) + ' rows have ' +
-      (values.length === 1 ? 'it' : 'them') + ': ' + values.slice(0, 10).map(function (value) { return excerpt(value, 40); }).join(', ') +
-      (values.length > 10 ? ' and ' + (values.length - 10) + ' more' : '') + '.';
-  }
-
-  function renderPredictorNote(output) {
-    var predictor = (output.settings || {}).predictor;
-    var link = document.createElement('a');
-    byId('predict-column-predictor').hidden = !predictor;
-    if (predictor) {
-      link.href = webui.outputHash('column_prediction', predictor.id);
-      link.textContent = predictor.name || 'an earlier table';
-      byId('predict-column-predictor').replaceChildren('Filled with the predictor of ', link,
-        '. The figures are those of that predictor, measured when it was trained.');
-    }
-  }
-
-  function percentOf(confidence) {
-    return Math.floor(confidence * 100) + '%';
+    return predictionText.qualityText(info, mark, 'The other columns may not tell enough, or there are too few rows.');
   }
 
   // The row number, the predicted column, the confidence of a category, then the other columns.
@@ -521,10 +480,10 @@
     quality.classList.toggle('alert-warning', !info.is_better);
     byId('predict-column-quality-text').textContent = qualityText(info, table.decimal);
     byId('predict-column-quality-figures').textContent = info.is_better ? '' : scoreText(info, table.decimal);
-    byId('predict-column-left-out').textContent = leftOutText(info);
+    byId('predict-column-left-out').textContent = predictionText.leftOutText(info, limits().min_value_rows || 5);
     byId('predict-column-guess-note').textContent = filledCount > 0 ? GUESS_TEXT
       : 'No cell of the column was empty, so nothing was filled.';
-    renderPredictorNote(output);
+    predictionText.renderPredictorNote(byId('predict-column-predictor'), 'column_prediction', output);
     showButton.hidden = info.is_better || filledCount === 0;
     setPredictionsShown(info.is_better && filledCount > 0);
     drawRows(table);
