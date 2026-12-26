@@ -48,7 +48,8 @@ error.
  "variants": [
    {"id": "qwen2.5-0.5b-instruct", "variant": "0.5B",
     "name": "Qwen2.5 0.5B Instruct", "recommended": true,
-    "size_bytes": 995137675, "ram_bytes": 2500000000, "sources": [...]},
+    "size_bytes": 995137675, "ram_bytes": 2500000000,
+    "ram_bytes_fp32": 9500000000, "sources": [...]},
    {"id": "qwen2.5-3b-instruct", "variant": "3B", "name": "Qwen2.5 3B Instruct",
     "size_bytes": 6179002426,
     "licence": "Licence: research and non-commercial use only (Qwen Research).",
@@ -57,8 +58,8 @@ error.
 
 `version`, `group`, `name`, `maker`, `task` and `family` belong to the group
 only. `id`, `variant` (optional; absent when the group has one unnamed
-size), `name`, `recommended`, `size_bytes` and `ram_bytes` belong to a variant
-only. Every other field of an entry (`description`, `licence`,
+size), `name`, `recommended`, `size_bytes`, `ram_bytes` and
+`ram_bytes_fp32` belong to a variant only. Every other field of an entry (`description`, `licence`,
 `licence_kind`, `ram_bytes_is_lower_bound`, `sources`, `sources_from`,
 `voices`, `sizes`, `defaults`, `can_edit`, `attachments`) may stand on the group, the variant or both: a
 variant's field replaces the group's (a variant's `sources` or
@@ -109,6 +110,8 @@ id is never `.` or `..`, and one source never lists the same file twice
                                            // works, an estimate (see below)
   "ram_bytes_is_lower_bound": false,       // optional: true when ram_bytes
                                            // counts only part of the use
+  "ram_bytes_fp32": 9500000000,            // optional, chat only: the same at
+                                           // the precision fp32
   "licence": "Licence: ...",               // optional: the full sentence the
                                            // page shows before Download
   "sources": [{
@@ -369,24 +372,31 @@ Hugging Face name (see "Models the user adds").
 
 `ram_bytes` is the memory a checkpoint needs while it makes an output, as an
 estimate; `ram_bytes_is_lower_bound` (default false) marks one that counts
-only part of the use. The client rounds it and `total_ram_bytes` of
+only part of the use. A chat entry's `ram_bytes` is for int4 weights, and
+`ram_bytes_fp32` for fp32. The page works out the need at the chosen
+precision (`memoryNeed` in `client/js/checkpoints.js`): at int8 `ram_bytes`,
+as a lower bound; at fp32 the larger of `ram_bytes` and `ram_bytes_fp32`, or
+without `ram_bytes_fp32` the larger of `ram_bytes` and `size_bytes`, as a
+lower bound. The client rounds the need and `total_ram_bytes` of
 `GET /api/system` to GB as it shows them (one decimal below 10 GB, else
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
 while it works (an estimate)." ("needs at least about <ram> GB of memory
 while it works." for a lower bound) followed by "The server has <total>
 GB. The program may become very slow or stop. Choose a smaller model, or use
-a computer with more memory." in the checkpoint panel (before the download),
+a computer with more memory." (Chat at int8 and fp32 names the precision,
+and proposes int4 where that can fit) in the checkpoint panel (before the download),
 for the entry's size in the Models detail pane, and above the submit button of each
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
 that checkpoint is the chosen one. Download, Send (in Chat every action that
-starts an answer), Speak and Generate then ask once per model and page load
+starts an answer), Speak and Generate then ask once per model (in Chat, per
+model and precision) and page load
 through the confirm dialog ("Try anyway" / "Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
-for memory. Where the two image numbers come from:
+for memory. Where the numbers come from:
 
 | Entry | `ram_bytes` | Source |
 | --- | --- | --- |
-| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`), and from the first image that starts from a picture also the FP32 VAE encoder, whose weights the download size counts; activations come on top, so the real need is higher. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.2 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
+| `stable-diffusion-1.5` | 7230000000, `ram_bytes_is_lower_bound` | The peak RSS of a fresh server's first 256 x 256 image (below); the page's sizes start at 512 x 512, so the real need is higher. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`), and from the first image that starts from a picture also the FP32 VAE encoder. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.23 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
 | `qwen-image-2.1` | 17000000000 | The web UI server process's peak (VmHWM) after each picture, with the parts kept loaded (task Q6 of `tasklist.md`, 2026-12-19, Colab L4, OpenCL on, int4 transformer and int8 text encoder, 18 steps): 16535272, 16560616 and 16581900 KiB for 1024 x 1024, 1024 x 1024 and 256 x 256 pictures in one server (16.98 GB at most), in the image decoder's stage with all three parts resident. A CPU-only run was not measured |
 | `ddcolor-paper-tiny` | 4600000000 | The peak RSS of `examples/ColorizePhoto` (which does not share layer outputs) at `--size 256` on a 941 × 518 photo: 4366 MB (AVX2, CPU). The server exceeds a 3 GB address-space cap while it loads the model |
 | `depth-anything-v2-small` | 1840000000 | The server's peak RSS while it blurs a 2720 × 1497 photo, the load included (AVX2, CPU). The model's input has at most 141,120 pixels, whatever the picture's size |
@@ -397,9 +407,20 @@ for memory. Where the two image numbers come from:
 | `retinaface-mobilenet0.25` | 1250000000 | The server's peak RSS (VmHWM) while it finds faces in photos of up to 2048 × 2048, the load included: 1,166,108 KiB, 1.19 GB (AVX2, CPU). The 1280 × 1280 net takes most of it; a picture of at most 640 pixels a side does not need it and stays at 231,852 KiB |
 | `blip-image-captioning-base` | 2450000000 | The server's peak RSS (VmHWM) while it describes a 2048 × 2048 photo, the load included: 2,387,016 KiB, 2.44 GB (AVX2, CPU); 2,340,992 KiB for a 941 × 518 photo. Every picture is resized to the model's 384 × 384 input |
 | `opus-mt-*` | 950000000 | The server's peak RSS (VmHWM) while it translates sentences of up to 235 tokens with Spanish to English, then English to German, the loads included: 885,000 KiB, 0.91 GB (AVX2, CPU). Short sentences stay near 0.75 GB |
+| `musicgen-small` | 19700000000 | The server's peak RSS (VmHWM) for one 8 s clip at the page defaults (conditions below) |
+| `qwen3-0.6b` | 7200000000 | 7.13 GB, at the default context of 32768 tokens (conditions below) |
+| `qwen3.5-0.8b`, `qwen3.5-4b` | 2300000000, 6600000000 | 2.23 and 6.55 GB (conditions below) |
+| `qwen2.5-0.5b-instruct` | `ram_bytes_fp32` 9500000000 | 9.5 GB at fp32 (conditions below), with the whole net in main memory. On the graphics card the loader now uploads fp32 weights part by part, which needs less; on the CPU the net stays whole |
+| `kokoro-82m` | 820000000 | 0.81 GB (conditions below) |
 
-The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
-came with the catalogue and have no recorded source.
+"Conditions below": `VmHWM` of a fresh server per model with the page defaults
+(int4 unless said, graphics card on, prefill window 16), Colab L4, 12 threads,
+2026-12-14. A CPU-only run can need another amount.
+
+The `ram_bytes` of Qwen2.5 0.5B, 1.5B and 3B, SmolLM2 and TinyLlama (2.5, 7,
+14, 7.5 and 5 GB) came with the catalogue and have no recorded source. They
+are above the peaks measured under the same conditions (1.68, 3.38, 5.09,
+4.32 and 1.32 GB).
 
 ## Disk states: when the server reads the checkpoint folder
 

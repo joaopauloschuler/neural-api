@@ -262,6 +262,15 @@
     }
   }
 
+  // Fills a <ul> or <ol> with one line for each text.
+  function setListTexts(list, texts) {
+    list.replaceChildren.apply(list, texts.map(function (text) {
+      var line = document.createElement('li');
+      line.textContent = text;
+      return line;
+    }));
+  }
+
   // Jobs and saved downloads omit the code. Match the diagnosis after a sentence or prefix,
   // so a model or clip named "OpenSSL missing" does not turn a network error into a link.
   function isDependencyError(text, code) {
@@ -653,9 +662,9 @@
   }
 
   // The shared confirm dialog: resolves true when the user presses the accept button,
-  // 'other' for the button options.otherLabel adds. Focus goes back unless the caller moved it.
+  // 'other' for the button options.otherLabel adds. A change of the screen answers false.
   function confirmAction(options) {
-    var openerElement = document.activeElement;
+    var openerElement = document.activeElement || document.body;
     var dialogElement = byId('confirm-dialog');
     var acceptButton = byId('confirm-dialog-accept');
     var otherButton = byId('confirm-dialog-other');
@@ -669,6 +678,8 @@
     return new Promise(function (resolve) {
       var answer = false;
       var isShown = false;
+      var isScreenChanged = false;
+      var isWithdrawn = false;    // by a change of the screen before an answer
       // Bootstrap ignores hide() while the dialog still fades in.
       function onShown() {
         isShown = true;
@@ -676,12 +687,38 @@
         if (!dialogElement.contains(document.activeElement)) {
           dialogElement.focus();
         }
-        if (answer) {
+        if (answer || isWithdrawn) {
           dialog.hide();
+        }
+      }
+      function onRoute(event) {
+        if (event.detail.isScreenChange) {
+          isScreenChanged = true;
+          isWithdrawn = !answer;
+          if (isShown) {
+            dialog.hide();
+          }
+        }
+      }
+      // Gives the focus back unless the caller moved it.
+      function restoreFocus() {
+        var focused = document.activeElement;
+        if (focused && focused !== document.body && !dialogElement.contains(focused) && focused !== openerElement) {
+          return;
+        }
+        if (openerElement !== document.body && openerElement.getClientRects().length > 0) {
+          // Nothing happens while it is disabled: the caller, at work, gives it the focus later.
+          openerElement.focus();
+        } else if ((isScreenChanged || openerElement !== document.body) &&
+            !document.querySelector('[aria-modal="true"]:not([hidden] *), dialog[open]:not([hidden] *)')) {
+          document.querySelector('[data-screen]:not([hidden]) h1').focus({ preventScroll: true });
         }
       }
       function answerWith(value) {
         return function () {
+          if (isWithdrawn) {
+            return;
+          }
           answer = value;
           if (isShown) {
             dialog.hide();
@@ -695,21 +732,16 @@
         otherButton.removeEventListener('click', onOther);
         dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
+        document.removeEventListener('webui:route', onRoute);
         resolve(answer);
         // After the callers' then-handlers, which may focus something else.
-        window.setTimeout(function () {
-          var focused = document.activeElement;
-          var isUnmoved = !focused || focused === document.body || dialogElement.contains(focused) || focused === openerElement;
-          if (isUnmoved && openerElement && openerElement.isConnected && openerElement !== document.body &&
-              !openerElement.disabled && typeof openerElement.focus === 'function') {
-            openerElement.focus();
-          }
-        }, 0);
+        window.setTimeout(restoreFocus, 0);
       }
       acceptButton.addEventListener('click', onAccept);
       otherButton.addEventListener('click', onOther);
       dialogElement.addEventListener('shown.bs.modal', onShown);
       dialogElement.addEventListener('hidden.bs.modal', onHidden);
+      document.addEventListener('webui:route', onRoute);
       dialog.show();
     });
   }
@@ -828,6 +860,7 @@
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.setListTexts = setListTexts;
   webui.svgElement = svgElement;
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
@@ -1449,8 +1482,9 @@
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe', translation: '#translate',
     cutout: '#cutout', colorize: '#colorize', blur: '#blur', detect: '#detect', erase: '#erase', describe: '#describe', classify: '#classifiers/classify', classify_explanation: '#classifiers/classify',
     video_upscale: '#enlarge/video', video_cutout: '#cutout/video', video_detect: '#detect/video', synth: '#synth-music', synth_sound: '#synth-sound',
-    synth_render: '#synth-music', sound_check: '#sound-check', video_subtitle: '#subtitle-video',
-    sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast'
+    synth_render: '#synth-music', sound_check: '#sound-check', sound_loudness: '#sound-loudness', video_subtitle: '#subtitle-video',
+    sort_texts: '#sort-texts', text_table: '#text-table', column_prediction: '#predict-column', forecast: '#forecast',
+    find_duplicates: '#find-duplicates'
   };
 
   function datasetHash(kind, id) {
@@ -1495,8 +1529,8 @@
   var RESULT_ADDRESS_KINDS = {
     speech: true, music: true, synth_sound: true, image: true, upscale: true, cutout: true,
     colorize: true, blur: true, detect: true, erase: true, describe: true, video_upscale: true, video_cutout: true,
-    video_detect: true, transcript: true, translation: true, sound_check: true, video_subtitle: true,
-    sort_texts: true, text_table: true, column_prediction: true, forecast: true
+    video_detect: true, transcript: true, translation: true, sound_check: true, sound_loudness: true, video_subtitle: true,
+    sort_texts: true, text_table: true, column_prediction: true, forecast: true, find_duplicates: true
   };
 
   // The address of an output on its screen; without outputId the screen's own. Ids need no encoding.
@@ -1984,7 +2018,7 @@
     if (job.state === 'running' || job.state === 'failed') {
       // Their steps are pictures, texts or training rounds: "Picture 12 of 340".
       if ((job.kind === 'classifier_check' || job.kind === 'sort_texts' || job.kind === 'text_table' ||
-          job.kind === 'column_prediction' || job.kind === 'forecast') && job.detail) {
+          job.kind === 'column_prediction' || job.kind === 'forecast' || job.kind === 'find_duplicates') && job.detail) {
         return job.detail;
       }
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
@@ -2167,6 +2201,42 @@
     }, { once: true });
   }
 
+  // A side panel closed while it opens (a double click, Escape) closes once it is open: Bootstrap would
+  // otherwise leave its focus trap on, and the panel would not take the focus the next time.
+  function guardOpeningPanel(panel) {
+    var opener = null;
+    function hide() {
+      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
+    }
+    function onOpenerKey(event) {
+      if (event.key === 'Escape') {
+        hide();
+      }
+    }
+    panel.addEventListener('hide.bs.offcanvas', function (event) {
+      if (panel.classList.contains('showing')) {
+        event.preventDefault();
+        // A link that also changes the screen: the open panel takes the focus from the new heading.
+        keepFocusAfterHide(panel);
+        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
+      }
+    });
+    // The opener keeps the focus until the panel is open, so the panel misses an early Escape.
+    panel.addEventListener('show.bs.offcanvas', function (event) {
+      opener = event.relatedTarget;
+      if (opener) {
+        opener.addEventListener('keydown', onOpenerKey);
+      }
+    });
+    panel.addEventListener('shown.bs.offcanvas', function () {
+      if (opener) {
+        opener.removeEventListener('keydown', onOpenerKey);
+      }
+    });
+  }
+
+  webui.guardOpeningPanel = guardOpeningPanel;
+
   // Before an address is opened from Activity or a notification.
   function closeActivity() {
     if (isJobsPanelOpen) {
@@ -2204,23 +2274,7 @@
 
   function startScreensPanel() {
     var panel = byId('screens-panel');
-    function hide() {
-      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
-    }
-    // Close, Escape or a second tap on "All" (it meets the backdrop) while the panel opens:
-    // hidden now, the panel would not take the focus the next time it opens.
-    panel.addEventListener('hide.bs.offcanvas', function (event) {
-      if (panel.classList.contains('showing')) {
-        event.preventDefault();
-        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
-      }
-    });
-    // "All" keeps the focus until the panel is open, so the panel misses an early Escape.
-    byId('screens-open').addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        hide();
-      }
-    });
+    guardOpeningPanel(panel);
     panel.addEventListener('hidden.bs.offcanvas', function () {
       isScreensPanelClosing = false;
     });
@@ -2495,6 +2549,7 @@
     byId('jobs-clear-recent').addEventListener('click', function () {
       jobsStore.clearRecent();
     });
+    guardOpeningPanel(byId('jobs-panel'));
     byId('jobs-panel').addEventListener('show.bs.offcanvas', function () {
       isJobsPanelOpen = true;
       renderActivity();

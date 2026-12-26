@@ -33,6 +33,8 @@ them too. The request checks every route passes are in
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
 - [Forecast a Column](#forecast-a-column)
+- [Find Duplicates](#find-duplicates)
+- [Match Two Tables](#match-two-tables)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -44,6 +46,7 @@ them too. The request checks every route passes are in
   - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
 - [Sound check](#sound-check)
+- [Sound loudness](#sound-loudness)
 - [Coder](#coder)
 - [Debug](#debug)
 
@@ -86,6 +89,7 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "cpu_threads": 8, "debug_endpoints": false,
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
+  "precision": "int4",
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
   "catalogue_version": "3f0c2a9e5b1d7c44",
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
@@ -98,7 +102,8 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
 `catalogue_version` is the one of `GET /api/catalogue` (a feature adds its
 fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
-(not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+(not Linux). `precision` is the one the next Chat model loads with (`int4`,
+`int8` or `fp32`; start-up flags included). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart. Job ids rise by 1 within a run and have at most 9 digits; each
 start begins at another number, so an id of an earlier run answers 404.
@@ -215,7 +220,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`, `sound_check`, `sound_loudness` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -263,7 +268,7 @@ body stays the same.
    "group_name": "Qwen2.5 Instruct", "variant": "3B",
    "name": "Qwen2.5 3B Instruct", "task": "chat", "family": "chat-engine", "maker": "Qwen",
    "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
-   "ram_bytes_is_lower_bound": false,
+   "ram_bytes_is_lower_bound": false, "ram_bytes_fp32": null,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
    "licence_kind": "non-commercial", "recommended": false,
    "added_by_user": false, "bundled": false, "trained_by_user": false,
@@ -278,8 +283,8 @@ any entry may have changed, also those only in `GET /api/checkpoints/<id>`
 With models the user added, it is the first 16 hex digits of the MD5 of that
 value and their `added-models.json` items, so it changes on each add, rename
 and remove and comes back when they are all removed.
-`variant`, `maker`, `licence_kind` (version 1 files), `licence` and
-`ram_bytes` are null when not given. `repo` is the first source's repository,
+`variant`, `maker`, `licence_kind` (version 1 files), `licence`,
+`ram_bytes` and `ram_bytes_fp32` are null when not given. `repo` is the first source's repository,
 null for a model that is part of the program; `bundled` is true for such a
 model (see `bundled_file` in
 [`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
@@ -564,7 +569,7 @@ id is listed or held by a left-out item of the file; `group` = the id and
 `family` `chat-engine`; `maker` = the owner as written; `description` "A chat
 model from Hugging Face (<repo>)."; `licence` "Licence on Hugging Face:
 <tag>." or "No licence is stated on Hugging Face."; `licence_kind` null;
-`ram_bytes` null; `recommended` false; `added_by_user` true; `sources` like a
+`ram_bytes` and `ram_bytes_fp32` null; `recommended` false; `added_by_user` true; `sources` like a
 shipped chat entry: `[{"repo", "revision", "model_repo": true, "files":
 ["tokenizer.json"], "optional_files": [the optional files it has]}]`.
 `size_bytes` is the sum of the known file sizes. The entry's disk state is read
@@ -988,7 +993,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `sound_loudness` (`POST /api/sound-loudness`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`), `match_tables` (`POST /api/match-tables`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `sound_loudness`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`, `match_tables`) has no
 `checkpoint`.
 
 ```json
@@ -2935,7 +2940,7 @@ routes and for Erase itself.
 
 ### `POST /api/translate`
 
-Translates a text, or a transcript with its subtitle times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+Translates a text, or a transcript or subtitle file with its times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
 model translates from one language into another: `defaults.source_language` and
 `defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
 translation can be wrong.
@@ -2945,10 +2950,13 @@ translation can be wrong.
  "model": "opus-mt-en-de"}                // optional: the recommended model
 {"transcript": "<id>", "model": "opus-mt-en-de"}  // instead of "text"; at most 20000 characters
                                           // (limits.max_transcript_chars)
+{"subtitles": {"name": "film.srt",        // instead of "text"; name: optional
+  "cues": [{"start_ms": 500, "end_ms": 1200, "text": "The cat"}]},  // the same limit
+ "model": "opus-mt-en-de"}
 ```
 
 The job has the kind `translation` and the title "Translate · <text, or name of the
-transcript>". Its `detail` is
+transcript or subtitle file>". Its `detail` is
 "Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
 
 How it computes: the server keeps the line breaks, the spaces and list or heading marks at
@@ -2958,7 +2966,7 @@ nearest to its middle, or at its middle when it has no space. The decoder takes 
 times the tokens of the source plus 20, and never more than 511.
 
 Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
-`{"text", "source_language", "target_language"}`, and more for a transcript. `info`:
+`{"text", "source_language", "target_language"}`, and more for a transcript or a subtitle file. `info`:
 
 ```json
 {"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
@@ -2984,11 +2992,21 @@ transcript, else its sound file's; absent when it has neither) and the transcrip
 `part_start_seconds` when it has one: the subtitle times count from there. `info` adds
 `cue_count`.
 
+**Subtitle files.** The client reads the file and sends its cues, sorted by start. Times are
+whole milliseconds below 100 hours. The server makes each cue text one line of at most 500
+characters, and joins the lines with line breaks, which count towards the limit of 20000. It then
+translates and saves them like a transcript, with `"source": {"kind": "upload", "name"}` in
+`settings` (`name` absent when it was not sent). The language of the file is not checked. Cues may
+overlap: a cue that starts with the one before it, or ends no later, is another text, such as a sign
+over speech, and is not translated as part of the same sentence.
+
 | Status, `error.code` | When |
 | --- | --- |
-| 400 `source_invalid` | Both `text` and `transcript` are there, or `transcript` is not a text |
+| 400 `source_invalid` | More than one of `text`, `transcript` and `subtitles` is there, or `transcript` is not a text |
 | 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
-| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript |
+| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript or a subtitle file: "The subtitles have 48,210 characters; the limit is 20,000. Split the file into smaller parts." |
+| 400 `subtitles_invalid` | No cues, or a cue the message names ("Subtitle 3 must end after its start."): a wrong time, a start before that of the cue above it, no text, or more than 500 characters |
+| 400 `name_invalid` | `subtitles.name` is not a file name of 1 to 255 characters without control characters |
 | 404 `unknown_output` | The transcript does not exist |
 | 409 `transcript_without_subtitles` | The transcript has no subtitles, or they do not match its text |
 | 400 `language_mismatch` | "This text is in German, and OPUS-MT English to German translates from English. Choose another model." |
@@ -3328,6 +3346,25 @@ for each of them; it is `null` for a number. A predicted number has as many deci
 of its spread. The item also gives `network_url` (`<id>.nn`, a file of `TNNet.SaveToFile`) and `encoder_url`
 (`<id>.encoder.json`), together the predictor.
 
+The encoder says what the predictor reads:
+
+```json
+{"version": 1, "network_md5": "...",
+ "target": {"name": "Stayed", "type": "category", "values": ["Yes", "No"], "has_other": false, "has_missing": false},
+ "inputs": [{"name": "Age", "type": "number", "mean": 41.3, "scale": 12.8, "has_missing": true},
+  {"name": "City", "type": "category", "values": ["Rome", "Oslo"], "has_other": false, "has_missing": false}]}
+```
+
+| Field of an input | Holds |
+| --- | --- |
+| `name`, `type` | The column, in the order of the table; `number` or `category`, never `ignore` |
+| `mean`, `scale` | Of a number in the training rows. A number more than 10 times `scale` from `mean` counts as one at that distance; with `scale` 0 the column has no effect |
+| `values` | The categories the network knows, at most 50, the most frequent first. Upper and lower case are different |
+| `has_other` | Whether it also learned from rows with another category. If not, an unknown category tells it nothing |
+| `has_missing` | Whether it learned from rows with an empty cell. If not, an empty cell tells it nothing |
+
+A `target` of the type `number` also has `decimals`, those of the answer.
+
 | Item field | Holds |
 | --- | --- |
 | `settings` | `columns`, `target`, `source` (`{"kind": "upload", "name"}`); of a [fill](#post-apipredict-columnidfill) also `predictor` (`{id, name}`) |
@@ -3363,6 +3400,21 @@ Its output has no predictor of its own, and its `info` repeats how good the pred
 | 409 | `predictor_missing` | the output is itself a fill, or its predictor is damaged |
 | 400 | `columns_missing` | columns the predictor needs are not there; names them |
 | 400, 413, 429 | as above | also `columns_invalid` for not 1 to 50 columns |
+
+### `POST /api/predict-column/<id>/try`
+
+Predicts one row at once with the predictor of output `<id>`. It makes no job and no output, and works while a job runs.
+
+```json
+{"decimal": ",", "columns": ["City", "Age"], "rows": [["Oslo", "28,5"]]}
+```
+
+Answer: `{"now_ms", "prediction": {"answer": "Yes", "confidence": 0.8731}}`, the same as a [fill](#post-apipredict-columnidfill)
+gives for the row. A number has the decimal mark of the request, and `confidence` is then `null`. A cell of the column to
+predict may be sent and does not change the answer.
+
+The refusals are those of a fill, but for `predict_jobs_busy`. `rows_invalid` is also the answer to not exactly one row, and
+`unknown_field` to a `name`.
 
 ## Forecast a Column
 
@@ -3433,6 +3485,137 @@ and strong noise can hide a season; send `season` when it is known.
 
 `horizon` is at most `max_horizon` and rows / `rows_per_step`; `season` is at most `max_season` and rows /
 `season_repeats`, both rounded down.
+
+## Find Duplicates
+
+Finds the rows of a table whose texts in one column are the same or nearly the same. It needs no model from the Models
+screen.
+
+### `POST /api/find-duplicates`
+
+```json
+{"name": "customers.csv", "columns": ["Id", "Name"], "column": 1, "match": "loose",
+ "rows": [["1", "Jon Smith"], ["2", "Mary Evans"], ["3", "John Smith"], ["4", "JON SMITH"]]}
+```
+
+`column` is the position of the column to compare, from 0. `name` (the file name, for the result) is optional. Every
+cell is a text and stays as it was sent. `match` says which texts belong together:
+
+| `match` | Texts belong together when |
+| --- | --- |
+| `same` | they are equal when upper and lower case do not count and punctuation and spaces between words count as one space |
+| `near` | they are the `same`, or share at least 70% of their trigrams (runs of three characters) |
+| `loose` | they are the `same`, or share at least 50%: for names with a typing error. "Maria Silva" and "Mario Silva" then belong together too |
+
+A text with fewer than 8 letters, digits and single spaces belongs only to equal texts, and its punctuation counts: "C++"
+is not "C#". Blank cells are in no group. Accents count: "José" and "Jose" are different short texts. Long texts that
+differ only in a number are nearly the same.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `find_duplicates` titled "Duplicates · Name". A column without a name
+is "Column 2" there. A message counts the rows from 1.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `columns_invalid` | not a list of 1 to 50 texts; a name may be empty or repeated |
+| 400 | `column_invalid` | not the position of a column |
+| 400 | `match_invalid` | not `same`, `near` or `loose` |
+| 400 | `rows_invalid` | not 2 to 20,000 rows; more than 500,000 cells; a row without exactly one text per column; a compared text above 2,000 characters, or more than 2,000,000 in all of them; more than 5,000,000 characters in the table |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `duplicates_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Row 640 of 20,000" in `detail`, `step` and `step_count`. Stop keeps nothing. A finished job has its
+[output](#outputs) in `result.output`. Its main file is `<id>.table.json`, the request with `version` and `groups`:
+
+```json
+{"version": 1, "name": "customers.csv", "columns": ["Id", "Name"], "column": 1, "match": "loose",
+ "groups": [{"rows": [{"row": 0, "kind": "first", "similarity": 1}, {"row": 2, "kind": "near", "similarity": 0.5},
+  {"row": 3, "kind": "same", "similarity": 1}]}],
+ "rows": [["1", "Jon Smith"], ["2", "Mary Evans"], ["3", "John Smith"], ["4", "JON SMITH"]]}
+```
+
+Only groups of two or more rows are listed, in the order of their first rows. `row` counts from 0. `kind` and
+`similarity`, the shared part of the trigrams from 0 to 1, compare a row with the first row of its group, never with the
+others, so two rows of a group can be less similar to each other. A row joins the most similar first row, the earliest
+of equally similar ones. Among thousands of rows that look alike but are not similar enough, some near matches can be
+missed.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `column` (its name), `match`, `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.group_count`, `info.repeat_count`, `info.preview` | All rows; the groups; the rows in groups without the first of each; the name of the column |
+
+### `GET /api/find-duplicates`
+
+`{"now_ms", "limits": {"min_texts": 2, "max_texts": 20000, "max_text_chars": 2000, "max_total_chars": 2000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216}}`
+
+The texts are the cells of the compared column, one per row; the source is the whole table.
+
+## Match Two Tables
+
+Finds for each row of a first table the row of a second one whose key, the text in one column, is the same or the most
+similar. It needs no model from the Models screen.
+
+### `POST /api/match-tables`
+
+```json
+{"match": "loose",
+ "first": {"name": "orders.csv", "columns": ["Customer", "Amount"], "column": 0,
+  "rows": [["Jon Smithson", "5"], ["Mary Evans", "6"], ["", "7"]]},
+ "second": {"name": "customers.csv", "columns": ["Name", "City"], "column": 0,
+  "rows": [["John Smithson", "Rome"], ["Mary Evans", "Oslo"], ["MARY EVANS", "Bonn"]]}}
+```
+
+`column` is the position of the key column of its table, from 0. `name` is optional. Every cell is a text and stays as
+it was sent. `match` and the comparison of two keys are those of [Find Duplicates](#find-duplicates): keys with fewer
+than 8 letters, digits and single spaces match only equal ones.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `match_tables` titled "Match · Customer", after the key column of the
+first table.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | another field, in the request or in a table |
+| 400 | `match_invalid` | not `same`, `near` or `loose` |
+| 400 | `table_invalid` | `first` or `second` is not an object |
+| 400 | `name_invalid`, `columns_invalid`, `column_invalid` | as in Find Duplicates |
+| 400 | `rows_invalid` | not 1 to 20,000 rows; a row without exactly one text per column; a key above 2,000 characters, or more than 2,000,000 in all keys of a table; more than 500,000 cells or 5,000,000 characters in both tables together |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `match_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other requests of this route are being sent |
+
+A message about one table starts with "First table: " or "Second table: ".
+
+The job reports "Row 640 of 25,000" in `detail`, `step` and `step_count`: the rows of the second table, then those of the
+first. Stop keeps nothing. A finished job has its [output](#outputs) in `result.output`. Its main file is
+`<id>.table.json`, the request with `version`, `matches` and `repeats`:
+
+```json
+{"version": 1, "match": "loose", "first": {…}, "second": {…},
+ "matches": [{"kind": "near", "row": 0, "similarity": 0.6154}, {"kind": "same", "row": 1, "similarity": 1},
+  {"kind": "blank", "row": null, "similarity": null}],
+ "repeats": [{"row": 2, "first_row": 1}]}
+```
+
+`matches` has one entry per row of the first table. `row` is the row of the second table, from 0. `kind` is `same`,
+`near`, `none` (no row is similar enough) or `blank` (the row has no key). An equal key comes before a similar one; of
+equally similar rows the earliest is taken. Several rows of the first table can have the same match. `repeats` lists the
+rows of the second table whose key equals that of an earlier row; the earlier one is used. Equal keys are always found,
+but among many look-alike keys a similar one can be missed.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `match`, `column` and `second_column` (the names of the key columns), `second_name`, `source` (`{"kind": "upload", "name"}` of the first table) |
+| `info.row_count`, `info.second_row_count` | The rows of each table |
+| `info.same_count`, `info.near_count`, `info.none_count`, `info.blank_count` | The rows of the first table of each kind |
+| `info.repeat_count`, `info.preview` | The entries of `repeats`; the name of the key column of the first table |
+
+### `GET /api/match-tables`
+
+`{"now_ms", "limits"}` with the names and values of [`GET /api/find-duplicates`](#get-apifind-duplicates), except
+`min_texts`, which is 1. `max_source_cells`, `max_source_chars` and `max_body_bytes` are for both tables together, the
+others for each.
 
 ## Datasets
 
@@ -6213,11 +6396,50 @@ file.", "The server ran out of memory while checking the sound. Choose a shorter
 sound.", "The sound could not be checked (<reason>). Choose another sound file,
 or save this one again."
 
+## Sound loudness
+
+`server/uwebuisoundcheck.pas` writes one sound again at a chosen loudness, as a
+WAV file with its own sample rate and channels. It needs no model.
+
+### `POST /api/sound-loudness`
+
+Body `{"upload": "<id>", "name": "talk.wav", "level_db": 0, "target_lufs": -16}`:
+`upload`, `name` and `level_db` as in `POST /api/sound-check`; `target_lufs`
+(required, -30 to -10) is the integrated loudness to set. The answer is
+`{"now_ms", "job"}`: a compute job of kind `sound_loudness`, title
+`Loudness · <name>`, details `Reading the sound`, `Measuring the sound` and
+`Writing the sound`. The upload is deleted when the job ends.
+
+The whole sound gets one gain: `target_lufs` minus its loudness, or less when its
+highest peak would go over -1 dBTP.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `target_lufs_out_of_range` | `target_lufs` is missing or not a number from -30 to -10 |
+| other | the refusals of `POST /api/sound-check` |
+
+The output is a 16-bit WAV with `settings` `{"target_lufs", "level_db",
+"source": {"kind": "upload", "name"}}` and `info`:
+
+| Field | Meaning |
+| --- | --- |
+| `loudness_before_lufs`, `true_peak_before_dbtp` | As `loudness_lufs` and `true_peak_dbtp` of a sound check, `level_db` undone |
+| `gain_db` | The gain, from the sound with `level_db` undone |
+| `loudness_after_lufs`, `true_peak_after_dbtp` | The figures before plus `gain_db` |
+| `peak_limited` | true when the peak keeps the sound 0.05 dB or more under `target_lufs` |
+| `duration_seconds`, `sample_rate`, `channels` | Of the WAV file as sent, and of the output |
+
+Failures: "This sound is silent, so its loudness cannot be set. Choose another
+file.", "This sound is too short or too quiet to measure its loudness, so it
+cannot be set.", "The server ran out of memory while setting the loudness. Choose
+a shorter sound.", "The loudness could not be set (<reason>). Choose another sound
+file, or save this one again."
+
 ## Subtitles into a video
 
 ### `POST /api/subtitle-video`
 
-`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript, into the video they were made
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript or subtitle file, into the video they were made
 from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
 
 ```jsonc
@@ -6228,7 +6450,8 @@ from, as a text track that a player can turn on. It needs ffmpeg but no model. B
 
 The lines are read at the request, corrections included. Each transcript or translation starts at its
 `settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
-sound, so all lines move by the time that sound starts late. They are sorted by time; those
+sound, so all lines move by the time that sound starts late; the lines of a translated subtitle
+file (`settings.source.kind` is `upload`) are on the time of the video and stay. They are sorted by time; those
 that start after the end of the video are left out, and the last ones end with it. The track
 shows one line at a time, so a line also ends when the next one starts; lines that start in the
 same millisecond are shown together.

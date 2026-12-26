@@ -26,7 +26,9 @@ Coded by Claude (AI).
 //   ParsePredictNumber ... FormatTableNumber  the number texts of a table;
 //   TWebUISmallNetworkFit      the fit, on samples a subclass loads;
 //   TWebUISmallNetworkJob      an output job that trains a network with it;
-//   TWebUISmallNetworkFeature  the body rule and the submit of their routes.
+//   TWebUISmallNetworkFeature  the body rule and the submit of their routes,
+//                              and of those of Find Duplicates and
+//                              Match Two Tables.
 
 {$mode objfpc}{$H+}
 
@@ -88,9 +90,10 @@ type
     FBodySlots: TWebUIBodySlots;
   protected
     FStore: TWebUIOutputStore;
-    // Advice: how to make the table smaller, as the start of a sentence.
-    function TableBodyRule(MaxBodyBytes: integer; const Advice: string):
-      TWebUIBodyRule;
+    // Advice: how to make the table smaller, as the start of a sentence, like
+    // Subject, which says what is too large.
+    function TableBodyRule(MaxBodyBytes: integer; const Advice: string;
+      const Subject: string = 'The table is'): TWebUIBodyRule;
     // Submits Job unless another one is active, and answers; nil: sends the refusal.
     procedure SubmitAndAnswer(AResponse: TFPHTTPConnectionResponse;
       Job: TWebUIJob; Status: integer; const ErrorCode, ErrorText: string);
@@ -416,13 +419,13 @@ begin
 end;
 
 function TWebUISmallNetworkFeature.TableBodyRule(MaxBodyBytes: integer;
-  const Advice: string): TWebUIBodyRule;
+  const Advice, Subject: string): TWebUIBodyRule;
 begin
   Result := WebUIJSONBodyRule();
   Result.MaxBodyBytes := MaxBodyBytes;
   Result.MaxBodyMs := csBodyTimeMs;
-  Result.TooLargeText := Format('The table is larger than %d MB. %s, then try' +
-    ' again.', [MaxBodyBytes div (1024 * 1024), Advice]);
+  Result.TooLargeText := Format('%s larger than %d MB. %s, then try again.',
+    [Subject, MaxBodyBytes div (1024 * 1024), Advice]);
   Result.Slots := FBodySlots;
   Result.BusyText := 'Other tables are being sent right now. Try again in a' +
     ' moment.';

@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Check a Sound, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -41,12 +41,15 @@ folder.
 - [Transcribe](#transcribe)
 - [Translate](#translate)
 - [Sort Texts](#sort-texts)
+  - [Excel files](#excel-files)
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
 - [Forecast a Column](#forecast-a-column)
+- [Find Duplicates](#find-duplicates)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
+- [Set the loudness](#set-the-loudness)
 - [Datasets](#datasets)
 - [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
@@ -57,6 +60,7 @@ folder.
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
 - [Sound player (`client/js/sound-player.js`)](#sound-player-clientjssound-playerjs)
+- [Sound choice (`client/js/sound-choice.js`)](#sound-choice-clientjssound-choicejs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -79,6 +83,7 @@ scripts loaded after it.
 | `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models, Chat and the recent lists) |
 | `webui.newId(prefix)` | A new id that starts with `prefix`; works on plain HTTP, where `crypto.randomUUID` is missing |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
+| `webui.setListTexts(list, texts)` | Fills a `<ul>` or `<ol>` with one line for each text |
 | `webui.svgElement(name, attributes, text)` | A new SVG element, for the charts |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.videoTimeText(seconds)` | "0:02.5": a time in a video or sound, to a hundredth of a second (the Video modes and Transcribe) |
@@ -86,7 +91,8 @@ scripts loaded after it.
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Music and Image) |
 | `webui.defaultedSlider(slider, onInput, preservePrecision)` | `.setDefault(v)` moves the slider until the user moves it or `.setChosen(v)` restores a value. Speak, Music and Synth Sound pass `true` for `preservePrecision`. If the browser rounds the value to a step, the helper sets `step="any"` until the next slider input. |
-| `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
+| `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). A change of the screen before an answer closes it and resolves `false`; another part of the same screen keeps it. Then, unless the caller moved the focus, it goes back to the element that had it before, or, when that is hidden or gone and no other dialog is open, to the `h1` of the shown screen |
+| `webui.guardOpeningPanel(panel)` | A side panel that is closed while it opens (a double click, Escape while its button still has the focus) closes once it is open, so that it takes the focus the next time. Used by **All screens**, Activity, the settings panel and the conversation sidebar |
 | `webui.openScreen(screenName, onShown)` | Opens a screen by its hash and calls `onShown` once `webui-shell.js` has focused the heading, so that `onShown` can put the focus elsewhere; at once when the screen is open already |
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll); while the tab is hidden they wait until it shows |
 | `webui.askBeforeUnload(isNeeded)` | The browser asks before the page closes or reloads while any registered `isNeeded()` is true; a route change never asks |
@@ -116,7 +122,7 @@ catalogue entry, in catalogue order:
 { // GET /api/catalogue, read once per page load and again only when
   // catalogue_version of GET /api/system changes:
   id, group, group_name, variant, name, task, family, maker, description, size_bytes,
-  ram_bytes, ram_bytes_is_lower_bound, licence, licence_kind, recommended,
+  ram_bytes, ram_bytes_is_lower_bound, ram_bytes_fp32, licence, licence_kind, recommended,
   added_by_user, trained_by_user, bundled, model_folder, external, repo,
   // GET /api/checkpoint-states; an entry the reply leaves out is missing:
   state, disk_state, bytes_on_disk, job_id, download_error, unusable_message,
@@ -144,8 +150,10 @@ catalogue entry, in catalogue order:
 | `.videoEntry(task)` | The model of the task's Video mode among those with `takes_video`: of those on disk the remembered, the recommended or the first one; else the one downloading; else the one to download |
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.pointerTo(task, purpose, isWanted)` | " <purpose>, choose <name> under Model." for the task's first model for which `isWanted(entry)` is true ("in More models." when it is not on disk, "in Models." while the task has none there), or `''` without such a model. The notes of Cut Out and Find Objects end with it |
-| `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
-| `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
+| `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size known to fit (a lower bound does not count), the largest of those (by download size) |
+| `.memoryNeed(entry)` | `{bytes, isLowerBound}` at the precision in use ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)), or null when nothing is known |
+| `.memoryConditions()` | A text that changes when the server's memory or the precision does: `needsMoreMemory` can then answer otherwise |
+| `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `memoryNeed` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
 | `.diskWarning(entry)` | The warning for a missing or partly downloaded model whose remaining bytes exceed `.reply.free_bytes` (the server's own rule for refusing a download), or an empty string. |
 | `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
@@ -194,8 +202,7 @@ beside **All** and the scroll buttons and brings the active screen into view.
 links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
 screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
-then focuses the shown screen's `h1`. A close asked for while the panel opens
-waits until it is open. `revealTask()` keeps
+then focuses the shown screen's `h1`. `revealTask()` keeps
 the selected Models task or Datasets type visible on route changes, focus,
 selection and changes to the label widths.
 
@@ -205,7 +212,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#subtitle-video/<id>` and `#sound-check/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -264,8 +271,8 @@ per sort order; a search or filter change then walks one of those arrays (no
 sorting) and builds DOM only for the rows shown: the first 50 (plus 50 per
 "Show more") and the local groups; rows are kept per group and reused. A store
 change (download progress each second) redraws only the local rows, the disk
-line and the open pane; a new catalogue or a new `total_ram_bytes` filters
-again. The search waits 150 ms after the last key. The screen does nothing
+line and the open pane; a new catalogue, `total_ram_bytes` or `precision`
+filters again. The search waits 150 ms after the last key. The screen does nothing
 while it is hidden. Filters other than the search and the task stay in
 `localStorage` `webui.models.filters.v1`. A download started in the pane that
 ends `done` becomes the model of its task and is announced ("<name> is now
@@ -332,7 +339,8 @@ server's sentence goes under the field it concerns: in step 1 under the
 name field; in step 2 `name_invalid` under the name, `licence_not_accepted`
 under the licence box, any other under the result. The page never shows the
 code. The page never guesses a licence class and shows no memory
-estimate: an added model reads "Memory use not known".
+estimate: an added model reads "Memory use not known", at fp32 at least its
+download size.
 
 ## Chat
 
@@ -416,7 +424,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate and Check a Sound screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Check a Sound and Set the loudness screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -429,13 +437,14 @@ Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Obje
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
-| Optional: `playerId` | The `<audio>` element on Speak, Music or Synth Sound. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
+| Optional: `playerId` | The `<audio>` element on Speak, Music, Synth Sound or Set the loudness. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
+| Optional: `isNewResultSilent` | A new result does not start to play in `playerId` (Set the loudness) |
 | Optional: `compareClips` | Music and Synth Sound use `tpl-clip-comparison` and the row's `data-action="compare"` with the result player. Both pause playback on leaving the screen and only autoplay a new result on the visible screen. |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`), its base through `webui.taskScreen.savedBase` |
 | Optional: `saveFile(output)` | Saves a result chosen in [Results](#results) in place of the output's own file (Describe Pictures: the text) |
 | Optional: `nameLineId` | The line that shows the user's name above the text or description (Speak, Music, Image, Translate); the component fills or hides it |
-| Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
+| Optional: `hasMp3` | Save as MP3 (Speak, Music, Synth Sound and Set the loudness): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptNoun` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the plural of the results in the note under the list ("clips": "The server holds up to 200 clips and deletes the oldest automatically. Clips marked Keep stay (3 of at most 100)."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
@@ -1572,7 +1581,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1707,6 +1716,11 @@ selects one on disk. While none is on disk and the screen shows, it pins one wit
 offers it. The catalogue does not tell a model's languages, so `modelsWithLanguage` reads the details of
 all translation models, only for a transcript. The user can then choose another model; the submit reason says when it does not fit.
 
+`takeFiles` takes the chosen or dropped file. `subtitles` holds the cues of a subtitle file, never together with `transcript`; it
+is not in the saved form, because films would fill `localStorage`. `subtitlesReason` checks the limits of the server first: its
+refusals count the cues sent, not those of the file, and a request over 1 MiB gets only a general one. `fileSerial` drops a file
+whose reading ends after another choice. `#translate-file-wait` is apart from `#translate-file-error`, so that it goes with the job.
+
 ## Sort Texts
 
 `client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") has the categories, the rows and the CSV file; the
@@ -1719,13 +1733,38 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 
 ### Text list
 
-`client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
+`client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint, blankRowWords})` drives the elements
 `#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
-out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `problem(limits)`
+out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, a `.xlsx` or `.xlsm` file as an [Excel file](#excel-files), any
+other file by its lines, up to 20 MB. While a file or a sheet is read, `problem` gives "Reading the file…".
+`readFile` gives its `columnCount` up to the last column with a cell that is not blank, also in the first row, so a column with
+only a name counts; the rows can have blank cells behind it. It refuses a table of more than 16,384 columns. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
+also for Translate. `problem(limits)`
 is the submit reason about the texts. The owner calls `update()` once at the start.
 
-With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file as
+With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
+Find Duplicates sends its `columns` and `rows` with `column()`, the place of the column with the texts, and `columnName()`; `fileName()` is '' for typed texts.
+
+### Excel files
+
+`client/js/xlsx-file.js` (`webui.xlsxFile`, loaded before `text-list.js`) reads the ZIP file and its XML without a library.
+`read(bytes)` promises `{sheets: [{name, isHidden}], rowsOf(sheetPos)}`, the worksheets only; `rowsOf` promises the cells as texts.
+
+- **Limits**: 64 MB unpacked per part, 100 MB for the shared parts and one sheet, 1,000,000 filled cells with 100 million characters, 20,000,000 cells for
+  the filled rows times the width. The unpacked bytes are counted; the size that the file states is not used.
+- **XML**: `scan` goes through the text of a part, compares names without their prefix, refuses `<!DOCTYPE` and lets the page react every 40 ms.
+- **Cells**: whole numbers with every digit, and with the leading zeros of a number format of zeros only (`01234` for 1234 under `00000`), others with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula; a sheet
+  with a formula without one is refused, because its cells would look empty. The number format of the style (`dateKindOf`) decides whether a number is written as `2024-01-31`, `2024-01-31 14:05:00` or
+  `14:05:00`, so every date of a column looks the same. Elapsed time (`[h]:mm`) stays a number of days.
+- **Refusals** are the sentences at the top of the script; any other error means a damaged file.
+
+`readFile` gives such a file as a table with `decimalMark` `.`, `sheets`, `sheetPos` and `readSheet(sheetPos)`, which promises the same file with
+another sheet. Hidden sheets are left out unless there is no other. The first sheet with a text is chosen for which
+`refuse(file)` of the screen does not throw: Predict a Column and Forecast a Column pass over one with too many columns, and a fill file over one
+without the columns of the predictor. When none is left, the first refusal is shown. Empty rows between others stay.
+`drawSheets(prefix, file)` fills `#<prefix>-sheet` and hides its box for fewer than two sheets. A sheet that is refused leaves the one before, and
+the screens drop a sheet or file read before the last choice.
 
 ### Text job
 
@@ -1799,13 +1838,22 @@ file, the columns and the result on the [table job](#table-job); training and fi
 `chosen` is the file for the training, `fill` the one for a stored predictor; a file read before the last choice is dropped.
 `formProblem` and `fillProblem` check what the server checks, so that a wrong table is told before it is sent.
 
+"Try your own values" (`trying`) belongs to the drawn table: `renderTryFor` starts a new one when another output is drawn, and a
+reply for an earlier one is dropped. Its fields come from `encoder_url`, their first values and number ranges from the table.
+`fieldNote` tells what the encoder says about a value ([fields](API.md#predict-a-column)); `<id>/try` gets only the columns of the
+encoder. A category is a `select`, because a `datalist` shows only the values that match a filled field.
+
 ### CSV tables
 
 `client/js/csv-table.js` (`webui.csvTable`) reads the rows of `webui.textList.readFile` as a table:
 
 - `create(file, hasHeader)`: trimmed cells, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
   equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
-- `decimalOf(table, columnPositions, separator)`: the mark for the whole file. Columns, then cells, such as 3.5 or 1.234,5 decide;
+  Its time grows with the number of cells, whatever the names.
+- **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
+  `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
+  A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
+- `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.
 - `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,
@@ -1826,6 +1874,16 @@ number, each with its row number in the file; its `labelAt(step)` names a row to
 wide as `box`, and a `ResizeObserver` draws it again when that width changes, also when a hidden screen is shown. `drawChart` of
 `forecast.js` chooses the rows and writes the `aria-label` with the last number and its range. Colours are classes of `webui.css`.
 
+## Find Duplicates
+
+`client/js/find-duplicates.js` ([`DESIGN.md`](../DESIGN.md) "Find Duplicates", [`API.md`](API.md#find-duplicates)) has a
+[text list](#text-list), the groups and the ticks on the [table job](#table-job). Without the other columns it sends one column, with its name in the file or "Text".
+
+- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `csvLines` leaves
+  them out, but not when Results saves the table, because the ticks do not show there.
+- `addGroups` and `addMembers` append the next groups and rows and leave those on the page; ticks and warnings are
+  counted over the whole table, also for rows that are not drawn.
+
 ## Subtitles into a video
 
 `client/js/subtitle-video.js` ([`DESIGN.md`](../DESIGN.md) "Add subtitles to a video") is the screen
@@ -1833,7 +1891,7 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 [`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
 that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe and Translate calls
 `webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared, but stays between a
-transcript and its translation (`isSameSound`). The dialog
+transcript and its translation, and between translations of a subtitle file of one name (`isSameSound`, `originOf`). The dialog
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
 The saved form holds the text's kind (absent: `transcript`) and id and the choice "Whole recording" or "This section", so both survive a
@@ -1848,29 +1906,24 @@ route reports it; WebM and MKV files are refused by their name before they are s
 Check a Sound (`client/js/sound-check.js`, [`DESIGN.md`](../DESIGN.md)
 "Check a Sound"): a tile on Home, the navigation link "Check" and the screen
 `#sound-check`, on the shared task screen (`task` null, output `kind`
-`sound_check`, `POST /api/sound-check`) with a file choice (prefix
-`sound-check`, `uploadPath` `/api/uploads/audio`, no paste) and the shared
-[`webui.soundFile`](#sound-file-clientjssound-filejs).
-
-`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
-and one longer than 10 minutes by `headerFields`, before the decode. When the header
-tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
-("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
-so is any long file whose start the browser cannot decode alone. It decodes a WAV or
-FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
-48,000 Hz, since resampling would round off the flat tops of a clipped sound.
-A sound with a sample above full scale is turned down to fit 16 bits; the
-request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
-More than two channels, less than a tenth of a second and more than 40 dB above
-full scale are refused too. The limits are constants of the script: no route
-reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
-leaves the screen.
+`sound_check`, `POST /api/sound-check`) with a
+[sound choice](#sound-choice-clientjssound-choicejs). "Set the loudness…" shows while
+the chosen sound can go and calls `webui.soundLoudnessScreen.openFile(file)`.
 
 `loudnessText`, `peakText`, `clippingText` and `voiceTexts` make the sentences from
 the output's `info`; a figure that is null is left out, except a loudness that could not be
 measured. The rows are `tpl-transcript-row` with the figures as the preview.
 The result is a picture, but not one of the picture screens: it has no Enlarge,
 Edit or Ask in Chat, and Home and Results show the tool's icon.
+
+## Set the loudness
+
+`client/js/sound-loudness.js` ([`DESIGN.md`](../DESIGN.md) "Set the loudness") is the screen
+`#sound-loudness` (`data-parent-screen` `sound-check`), on the shared task screen (`task` null, output `kind`
+`sound_loudness`, [`POST /api/sound-loudness`](API.md#post-apisound-loudness), `hasMp3`) with a
+[sound choice](#sound-choice-clientjssound-choicejs). `openFile(file)` opens the screen and chooses the file, unless it
+is the chosen one already; while another sound is being sent, it takes the file after that. The saved form holds the target; the file is lost at a reload.
+The result player and the player of the chosen file pause each other, and leaving the screen pauses both.
 
 ## Datasets
 
@@ -2180,7 +2233,7 @@ kept from the browser); the file choice's CSS classes for the drop area; `webui.
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe and Check a Sound. The
+the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Image edit) and the sound of Transcribe, Check a Sound and Set the loudness. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -2432,12 +2485,13 @@ Loaded before `speak.js`, `translate.js` and `transcribe.js`. `webui.subtitleCue
 | Name | Does |
 | --- | --- |
 | `parseCues(vtt, offsetSeconds)` | The cues `{startSeconds, text}` of a VTT file as the server writes it, `offsetSeconds` later than in the file; throws when there are none |
+| `parseFile(text)` | `{cues: [{start_ms, end_ms, text}], leftOutCount}` of an SRT or VTT file of any program, sorted by start, each text one line without markup. A cue starts at its times line, so missing or extra empty lines and numbers do no harm; a line of digits is the next cue's number only where its place or value says so. `leftOutCount`: the cues without text, duration or readable times |
 | `cueLine(cue, onPlay)` | The `.transcript-cue` line of a cue: a button that calls `onPlay(cue)`, or a plain line without `onPlay`. The text goes in as text, never as HTML |
 | `setSaveLinks(screen, output, baseName)` | Points `#<screen>-save-srt` and `#<screen>-save-vtt` at the output's `srt_url` and `vtt_url`, saved as `<baseName>.srt` and `<baseName>.vtt` |
 
 ## Sound file (`client/js/sound-file.js`)
 
-Loaded before `chat.js`, `transcribe.js` and `sound-check.js`. `webui.soundFile` reads a sound
+Loaded before `chat.js`, `transcribe.js` and `sound-choice.js`. `webui.soundFile` reads a sound
 in the page for the three: `decode(file, sampleRate)` (a file above `FILE_BYTES_MAX`, 1 GB,
 gives `{isFileTooLarge: true}` unread; else `decodeAudioData` of an
 `OfflineAudioContext` at `sampleRate`, default 16,000 Hz, which resamples while it decodes),
@@ -2451,7 +2505,7 @@ known), `wavFile(channels, sampleRate, gain)` (each sample times `gain`, clamped
 decoding: the rate of WAV and FLAC files, else 0; the length of WAV, FLAC and MP4 files, else NaN),
 `estimatedSeconds(file)` (a promise of the length that the decoded first MB suggests; NaN when the file
 is not longer than that or its start cannot be decoded alone), `lengthText(seconds)` ("0:31", rounded up so a
-refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
+refused length never reads as the limit), `decibelText(value)` ("−18.3"), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and
 sends at most its model's `limits.seconds_max`, Chat checks against `attachment_limits.sound_seconds_max`.
@@ -2479,7 +2533,7 @@ Loaded after `sound-file.js`, before `transcribe.js`.
 
 ## Sound player (`client/js/sound-player.js`)
 
-Loaded after `sound-file.js`, before `transcribe.js` and `sound-check.js`.
+Loaded after `sound-file.js`, before `transcribe.js` and `sound-choice.js`.
 `webui.createSoundPlayer({prefix, seconds(), makeBuffer(audioContext), onRender(isPlaying)})` runs the
 elements `<prefix>-player`, `-play`, `-seek` and `-play-time` of a sound decoded in the page. It plays with
 Web Audio, because the CSP allows no `blob:` media. `seconds()` is 0 while there is no sound, which hides the
@@ -2487,6 +2541,29 @@ player; `makeBuffer` gives the `AudioBuffer` at the first Play; `onRender` is op
 made at the first Play and suspended while nothing plays.
 It returns `render()`, `play(seconds, onRefused)`, `pause()`, `rewind()`, `position()` and `forget()` (the
 sound is gone: frees the buffer).
+
+## Sound choice (`client/js/sound-choice.js`)
+
+Loaded after `file-choice.js` and `sound-player.js`, before `sound-check.js` and `sound-loudness.js`.
+`webui.createSoundChoice({screen, onChange(), onPlayerRender(isPlaying)})` is a [file choice](#file-choice-clientjsfile-choicejs)
+(prefix `screen`, `uploadPath` `/api/uploads/audio`, no paste) with the [sound player](#sound-player-clientjssound-playerjs) of
+the chosen file; `onPlayerRender` is optional. It returns the functions of the file choice and `validate()` (the
+sentence that blocks the submit button, or `''`), `requestBody()` (uploads the sound: a promise of
+`{upload, name, level_db}`), `formFocus()` and `pausePlayer()`.
+
+`readSound` runs when the file is chosen. It refuses a file above 1 GB unread
+and one longer than 10 minutes by `headerFields`, before the decode. When the header
+tells no length (MP3, Ogg, WebM), `estimatedSeconds` refuses a file from about 30 minutes on
+("This sound is about 2:00:01 long"), and one between 10 and 30 minutes is refused after the decode;
+so is any long file whose start the browser cannot decode alone. It decodes a WAV or
+FLAC file at the rate of its header when that is 8,000 to 48,000 Hz, else at
+48,000 Hz, since resampling would round off the flat tops of a clipped sound.
+A sound with a sample above full scale is turned down to fit 16 bits; the
+request says by how much (`level_db`). The item keeps the WAV to send and the decoded sound for the player.
+More than two channels, less than a tenth of a second and more than 40 dB above
+full scale are refused too. The limits are constants of the script: no route
+reports them. The [sound player](#sound-player-clientjssound-playerjs) goes back to the start when the user
+leaves the screen.
 
 ## Job indicator and listeners
 

@@ -49,7 +49,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisettings, uwebuisavedtables, neuralsafetensors,
-  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, neuraldecision, neuralanyjev,
+  uwebuipicturetransform, uwebuisorttexts, uwebuitextlists, uwebuitexttables, uwebuismallnetworks, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables, neuralminhash, neuraldecision, neuralanyjev,
   uwebuinetworks, uwebuicoder, ncbackend, ncfiles, ncprompt, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldecode, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -2690,6 +2690,10 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Format('Host: localhost:%d'#13#10#13#10, [Port]));
       Check(RawStatusCode(RawReply) = 200,
         Format('requests: Host localhost:<port> is accepted (%d)', [RawStatusCode(RawReply)]));
+      RawReply := RawHttpExchange(Port, 'GET /api/system HTTP/1.1'#13#10 +
+        Format('Host: 192.168.1.5:%d'#13#10#13#10, [Port]));
+      Check(RawStatusCode(RawReply) = 403,
+        Format('requests: another IPv4 address as Host is 403 (%d)', [RawStatusCode(RawReply)]));
       RawReply := RawHttpExchange(Port, 'POST /api/debug/job HTTP/1.1'#13#10 +
         HostLine + 'Content-Type: application/json'#13#10 +
         'Content-Length: 2000000'#13#10#13#10);
@@ -2753,6 +2757,150 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       DeleteFile(PartFile);
       RemoveDir(Handler.OutputsDir);
       RemoveDir(Opt.DataDir);
+      Handler.Free;
+      JobSystem.Free;
+    end;
+  end;
+
+  // The Host and Origin checks of --host 0.0.0.0. The handler has that host;
+  // the socket listens on 127.0.0.1 only.
+  procedure AllNetworksHostChecks(const ClientDir: string);
+  var
+    Opt: TWebUIOptions;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    PortText, LanHost: string;
+    Attempt: integer;
+
+    // The reply to a GET, or with Origin <> '-' to a POST that starts a job
+    // ('' = no Origin header).
+    function Exchange(const Host: string; const Origin: string = '-'): string;
+    const
+      csJobBody = '{"seconds":0.1}';
+    begin
+      if Origin = '-' then
+        Exit(RawHttpExchange(Opt.Port, 'GET /api/system HTTP/1.1'#13#10 +
+          'Host: ' + Host + #13#10#13#10));
+      Result := 'POST /api/debug/job HTTP/1.1'#13#10'Host: ' + Host + #13#10;
+      if Origin <> '' then Result := Result + 'Origin: ' + Origin + #13#10;
+      Result := RawHttpExchange(Opt.Port, Result +
+        'Content-Type: application/json'#13#10'Content-Length: ' +
+        IntToStr(Length(csJobBody)) + #13#10#13#10 + csJobBody);
+    end;
+
+    procedure CheckHost(const Host: string; WantedCode: integer);
+    var
+      Code: integer;
+    begin
+      Code := RawStatusCode(Exchange(Host));
+      Check(Code = WantedCode, Format('all networks: Host "%s" is %d (%d)',
+        [Host, WantedCode, Code]));
+    end;
+
+    procedure CheckOrigin(const Host, Origin: string; WantedCode: integer);
+    var
+      Code: integer;
+    begin
+      Code := RawStatusCode(Exchange(Host, Origin));
+      Check(Code = WantedCode, Format('all networks: a POST to %s from Origin' +
+        ' "%s" is %d (%d)', [Host, Origin, WantedCode, Code]));
+    end;
+
+    // error.message of a refusal, or ''.
+    function RefusalMessage(const RawReply: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Reply := ParseJSONObject(Copy(RawReply, Pos(#13#10#13#10, RawReply) + 4,
+        MaxInt));
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Reply.Objects['error'].Get('message', '');
+      Reply.Free;
+    end;
+
+  begin
+    Opt := Default(TWebUIOptions);
+    Opt.Host := csWebUIAllNetworksHost;
+    Opt.Port := FindFreeLoopbackPort();
+    Opt.DataDir := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-networks-%d', [GetProcessID()]);
+    Opt.ClientDir := ClientDir;
+    Opt.DebugEndpoints := true;
+    PortText := IntToStr(Opt.Port);
+    LanHost := '192.168.1.5:' + PortText;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUIDebugFeature.Create);
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, '127.0.0.1', Opt.Port);
+    ServerThread.Start;
+    try
+      Attempt := 0;
+      while (RawStatusCode(Exchange('127.0.0.1:' + PortText)) < 0) and
+        (Attempt < 60) do
+      begin
+        Inc(Attempt);
+        Sleep(50);
+      end;
+      CheckHost('127.0.0.1:' + PortText, 200);
+      CheckHost('LocalHost:' + PortText, 200);
+      CheckHost('[::1]:' + PortText, 200);
+      CheckHost(LanHost, 200);
+      CheckHost('192.168.1.5:' + IntToStr(Opt.Port + 1), 403);
+      CheckHost('192.168.1.5:0' + PortText, 403);
+      CheckHost(LanHost + ':' + PortText, 403);
+      CheckHost('192.168.1.5:', 403);
+      CheckHost('192.168.1.5', 403);
+      CheckHost('attacker.example:' + PortText, 403);
+      CheckHost('1.2.3.4.evil.com:' + PortText, 403);
+      CheckHost('010.0.0.1:' + PortText, 403);
+      CheckHost('10.1:' + PortText, 403);
+      CheckHost('192.168.1.256:' + PortText, 403);
+      CheckHost('192.168.1.5.:' + PortText, 403);
+      CheckHost(':' + PortText, 403);
+      CheckHost('', 403);
+
+      CheckOrigin(LanHost, 'http://' + LanHost, 200);
+      CheckOrigin('localhost:' + PortText, 'http://LOCALHOST:' + PortText, 200);
+      CheckOrigin(LanHost, '', 200);
+      CheckOrigin(LanHost, 'http://192.168.1.66:' + PortText, 403);
+      CheckOrigin(LanHost, 'http://192.168.1.5:' + IntToStr(Opt.Port + 1), 403);
+      CheckOrigin(LanHost, 'http://192.168.1.5', 403);
+      CheckOrigin(LanHost, 'https://' + LanHost, 403);
+      CheckOrigin(LanHost, 'http://127.0.0.1:' + PortText, 403);
+      CheckOrigin(LanHost, 'null', 403);
+      CheckOrigin('attacker.example:' + PortText,
+        'http://attacker.example:' + PortText, 403);
+
+      Check(RefusalMessage(Exchange('pc.example:' + PortText)) =
+        'This program answers only requests addressed to an IPv4 address of' +
+        ' this computer, 127.0.0.1 or localhost, with port ' + PortText +
+        '; this one was addressed to "pc.example:' + PortText +
+        '". Open http://127.0.0.1:' + PortText + '/ on this computer, or use' +
+        ' its IPv4 address on another one.',
+        'all networks: the Host refusal says which addresses work');
+      Check(RefusalMessage(Exchange(LanHost, 'null')) =
+        'This request came from the page "null", which is not this' +
+        ' program''s page. Only the page at http://' + LanHost +
+        '/ may change things here.',
+        'all networks: the Origin refusal names the page of this request''s Host');
+      Check((WebUIListeningText('0.0.0.0', 8090) = 'Ready: open' +
+        ' http://127.0.0.1:8090/ in a browser on this computer, or' +
+        ' http://<its IPv4 address>:8090/ on another one (Ctrl+C stops)') and
+        (WebUIListeningText('127.0.0.1', 8090) = 'Ready: open' +
+        ' http://127.0.0.1:8090/ in a browser (Ctrl+C stops)'),
+        'all networks: the Ready line names addresses a browser can open');
+    finally
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      Check(ServerThread.RunError = '', 'all networks: the server stopped' +
+        ' cleanly ' + ServerThread.RunError);
+      ServerThread.Server.Free;
+      ServerThread.Free;
       Handler.Free;
       JobSystem.Free;
     end;
@@ -2998,12 +3146,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
         (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'describe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
-        (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
+        (Catalogue.FindById('qwen3-0.6b').RamBytes = 7200000000) and
+        (Catalogue.FindById('qwen3-0.6b').RamBytesFP32 = 0) and
+        (QwenSmallEntry.RamBytesFP32 = 9500000000) and
+        (Catalogue.Recommended('music').RamBytes = 19700000000) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), describe last; Qwen3 has' +
-        ' no ram_bytes; version ' + Catalogue.Version);
+        ' pictures and sounds), describe last; the measured' +
+        ' memory of Qwen3, MusicGen and Qwen2.5 0.5B at fp32; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
       IsSame := (MusicEntry <> nil) and
@@ -3047,7 +3198,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   const
     csChatGroupCount = 999;
     // Changes to the text of GroupText('chat', ..., 'g0002', ...).
-    csBadGroupCases: array[0..7, 0..2] of string = (
+    csBadGroupCases: array[0..9, 0..2] of string = (
       ('"variant": "2B",', '"variant": "2B", "group": "x",', 'variant 2, field "group" is not known'),
       ('"maker": "Maker",', '', 'top level, field "maker" is missing'),
       ('"licence_kind": "open"', '"licence_kind": "free"', 'variant 1 ("g0002-v1"), field "licence_kind" must be "open"'),
@@ -3055,7 +3206,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ('"group": "g0002"', '"group": "G G"', 'top level, field "group" may hold only'),
       ('"variants": [', '"variants": [], "sources": [', 'field "variants" must be a list with at least one'),
       ('"id": "g0002-v2"', '"id": "g0002-v1"', 'variant 2 ("g0002-v1"), field "id" is used by an earlier entry'),
-      ('"size_bytes": 1000, ', '', 'variant 1 ("g0002-v1"), field "size_bytes" is missing'));
+      ('"size_bytes": 1000, ', '', 'variant 1 ("g0002-v1"), field "size_bytes" is missing'),
+      ('"size_bytes": 1000, ', '"size_bytes": 1000, "ram_bytes_fp32": 0, ', 'variant 1 ("g0002-v1"), field "ram_bytes_fp32" must be a whole number'),
+      ('"maker": "Maker",', '"maker": "Maker", "ram_bytes_fp32": 1000,', 'top level, field "ram_bytes_fp32" is not known'));
   var
     Opt: TWebUIOptions;
     Catalogue: TWebUICheckpointCatalogue;
@@ -4904,6 +5057,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         SettingField('prefill_tail_window', 'value');
     end;
 
+    function SystemPrecision(): string;
+    var
+      SystemReply: TJSONObject;
+      SystemCode: integer;
+    begin
+      Result := '';
+      SystemReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/system',
+        '', SystemCode, Headers));
+      if SystemReply <> nil then Result := SystemReply.Get('precision', '');
+      SystemReply.Free;
+    end;
+
     function GraphicsCardState(): string;
     begin
       Result := '';
@@ -5027,14 +5192,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (SettingField('precision', 'flag') = '"--fp32"') and
           (SettingField('use_graphics_card', 'flag') = '"--cpu"') and
           (SettingField('prefill_window', 'flag') = 'null') and
-          (GraphicsCardState() = 'off'),
+          (GraphicsCardState() = 'off') and (SystemPrecision() = 'fp32'),
           'settings: a flag wins over the file at start and is named in "flag";' +
-          ' the graphics card is "off": ' + ValuesText());
+          ' the graphics card is "off"; GET /api/system has the "precision" in' +
+          ' use: ' + ValuesText());
         HttpCall('POST', BaseURL + '/api/settings', '{"precision": "int4"}', Code,
           Headers);
         ReadSettings();
         FileText := ReadFileText();
         Check((Code = 200) and (ValuesText() = '"int4",false,32,8') and
+          (SystemPrecision() = 'int4') and
           (Pos('"precision" : "int4"', FileText) > 0) and
           (Pos('"use_graphics_card" : true', FileText) > 0),
           'settings: a change from the page wins over a flag and is saved; the' +
@@ -6341,6 +6508,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for FilePos := 0 to High(csNestedFiles) do
         CheckNestedModelFile(csNestedFiles[FilePos]);
       CheckFailedChatLoads();
+
+      Check(Pos('field "ram_bytes_fp32" belongs to a "chat" entry.',
+        CatalogueError('{"version": 1, "checkpoints": [{"id": "s", "name": "S",' +
+        ' "task": "speech", "family": "kokoro", "description": "d",' +
+        ' "recommended": true, "size_bytes": 1, "ram_bytes_fp32": 1,' +
+        ' "sources": [{"repo": "a/b", "files": ["c.json"]}], "voices":' +
+        ' {"default": "af_heart", "ids": ["af_heart"]}}]}')) > 0,
+        'chat: only a chat entry may give "ram_bytes_fp32"');
 
       // Attachments: the catalogue field, the files' answer, the refusals.
       Check((Pos('field "attachments" belongs to a "chat" entry.',
@@ -16410,32 +16585,69 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   procedure SoundCheckChecks(const ClientDir: string);
   const
     csPath = '/api/sound-check';
+    csLoudnessPath = '/api/sound-loudness';
   var
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
     Output, Info: TJSONObject;
-    TempRoot, Texts, Phases, UploadId, Body: string;
-    JobId, Port: integer;
+    TempRoot, Texts, Phases, UploadId, Body, PeakyWav: string;
+    JobId, Port, SecondPos: integer;
     StartTick: QWord;
     IsDone: boolean;
     Picture: TNNetVolume;
 
-    // Checks Wav (Fields: more of the request) until the job ends in State:
-    // Output, Info and Phases.
-    function CheckSound(const Wav, Fields, State: string): boolean;
+    // Posts Wav to Path (Fields: more of the request) until the job ends in
+    // State: Output, Info and Phases.
+    function RunSound(const Path, Wav, Fields, State: string): boolean;
     begin
       UploadId := Server.PostUpload(Wav, csWebUIAudioUploadsPath);
-      Result := Server.RunJob(csPath, '{"upload": "' + UploadId + '"' + Fields +
+      Result := Server.RunJob(Path, '{"upload": "' + UploadId + '"' + Fields +
         '}', State, JobId, Output, Phases);
       Info := nil;
       if Output <> nil then Info := Output.Objects['info'];
+    end;
+
+    function CheckSound(const Wav, Fields, State: string): boolean;
+    begin
+      Result := RunSound(csPath, Wav, Fields, State);
+    end;
+
+    // Sets the loudness of Wav; Texts: the item, Body: the WAV served.
+    function SetLoudness(const Wav, Fields: string): boolean;
+    begin
+      Result := RunSound(csLoudnessPath, Wav, Fields, 'done');
+      Texts := Phases;
+      Body := '';
+      if not Result then exit;
+      Texts := Output.AsJSON;
+      Body := Server.Call('GET', Output.Get('url', ''), '');
     end;
 
     function IsNear(const Name: string; Expected, Tolerance: double): boolean;
     begin
       Result := (Info <> nil) and (Info.Find(Name) is TJSONNumber) and
         (Abs(Info.Floats[Name] - Expected) <= Tolerance);
+    end;
+
+    // Presses Stop when the job of Path shows Detail; true when the job ends
+    // cancelled and leaves neither its upload nor a part file.
+    function StopsAt(const Path, Fields, Detail: string): boolean;
+    begin
+      Server.Handler.Options.TestStepDelayMs := 300;
+      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
+      JobId := Server.Submit(Path, '{"upload": "' + UploadId + '"' + Fields + '}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos(Detail, Body) > 0) or (GetTickCount64() - StartTick > 10000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Result := Server.WaitJob(JobId, 'cancelled', 10000) and
+        (Pos(Detail, Body) > 0) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav') and
+        (Server.Store.RemoveStaleTempFiles() = 0);
+      Server.Handler.Options.TestStepDelayMs := 0;
     end;
 
   begin
@@ -16448,6 +16660,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     try
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUISoundCheckFeature.Create(Server.Store,
+        Uploads));
+      Server.Handler.AddFeature(TWebUISoundLoudnessFeature.Create(Server.Store,
         Uploads));
       Server.Start('sound_check');
       // 997 Hz at -20 dBFS on both sides: -20 LUFS (EBU Tech 3341).
@@ -16500,20 +16714,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' measure. Choose another file.', Phases) > 0) and
         (Uploads.WaitingCount() = 0), 'sound check: a silent sound fails with' +
         ' a sentence: ' + Phases);
-      Server.Handler.Options.TestStepDelayMs := 300;
-      UploadId := Server.PostUpload(SampleWav(48000, 2, 48000), csWebUIAudioUploadsPath);
-      JobId := Server.Submit(csPath, '{"upload": "' + UploadId + '"}');
-      StartTick := GetTickCount64();
-      repeat
-        Sleep(20);
-        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
-      until (Pos('Measuring the sound', Body) > 0) or
-        (GetTickCount64() - StartTick > 10000);
-      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
-      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
-      Server.Handler.Options.TestStepDelayMs := 0;
-      Check(IsDone and (Pos('Measuring the sound', Body) > 0) and
-        not FileExists(Uploads.UploadsDir + UploadId + '.wav'),
+      Check(StopsAt(csPath, '', 'Measuring the sound'),
         'sound check: Stop between two measures ends the job and deletes the upload');
       UploadId := Server.PostUpload(SampleWav(8000, 1, 1600), csWebUIAudioUploadsPath);
       Texts := Server.Refusal(csPath, '{"upload": "' + UploadId +
@@ -16523,6 +16724,74 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound check:' +
         ' refuses a level_db of 41 or as text and a request without a sound,' +
         ' and leaves the upload waiting: ' + Texts);
+      Texts := Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId + '"}') +
+        ', ' + Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId +
+        '", "target_lufs": -9.9}') + ', ' + Server.Refusal(csLoudnessPath,
+        '{"upload": "' + UploadId + '", "target_lufs": "-16"}') + ', ' +
+        Server.Refusal(csLoudnessPath, '{"upload": "' + UploadId +
+        '", "target_lufs": -16, "level_db": -1}') + ', ' +
+        Server.Refusal(csLoudnessPath, '{"target_lufs": -30}');
+      Check((Texts = '400 target_lufs_out_of_range, 400 target_lufs_out_of_range,' +
+        ' 400 target_lufs_out_of_range, 400 level_db_out_of_range,' +
+        ' 400 source_missing') and (Uploads.WaitingCount() = 1), 'sound loudness:' +
+        ' refuses a target that is missing, -9.9 or text, a level_db of -1 and' +
+        ' a request without a sound, and leaves the upload waiting: ' + Texts);
+      IsDone := SetLoudness(SampleWav(44100, 2, 220500, 997, 3276.7),
+        ', "name": "tone.wav", "target_lufs": -16');
+      Check(IsDone and (Output.Get('kind', '') = 'sound_loudness') and
+        (Output.Find('checkpoint') = nil) and
+        (Output.Objects['settings'].AsJSON = '{ "target_lufs" : -16, "level_db"' +
+        ' : 0, "source" : { "kind" : "upload", "name" : "tone.wav" } }') and
+        IsNear('loudness_before_lufs', -20, 0.1) and
+        IsNear('loudness_after_lufs', -16, 0) and
+        IsNear('true_peak_before_dbtp', -20, 0.1) and
+        IsNear('true_peak_after_dbtp', -16, 0.1) and IsNear('gain_db', 4, 0.1) and
+        not Info.Get('peak_limited', true) and
+        IsNear('duration_seconds', 5, 0) and IsNear('sample_rate', 44100, 0) and
+        IsNear('channels', 2, 0) and (Uploads.WaitingCount() = 1) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.wav'), 'sound' +
+        ' loudness: a tone of -20 LUFS set to -16, without a model or the' +
+        ' file''s place, and the upload is deleted: ' + Texts);
+      Check(IsDone and CheckSound(Body, '', 'done') and
+        IsNear('loudness_lufs', -16, 0.1) and IsNear('true_peak_dbtp', -16, 0.1) and
+        IsNear('sample_rate', 44100, 0) and IsNear('channels', 2, 0) and
+        IsNear('duration_seconds', 5, 0), 'sound loudness: the WAV written has' +
+        ' -16 LUFS and the sample rate, channels and length of the upload');
+      IsDone := SetLoudness(SampleWav(48000, 1, 240000, 997, 3276.7),
+        ', "target_lufs": -23');
+      Check(IsDone and IsNear('gain_db', -3, 0.1) and
+        CheckSound(Body, '', 'done') and IsNear('loudness_lufs', -23, 0.1) and
+        IsNear('sample_rate', 48000, 0) and IsNear('channels', 1, 0),
+        'sound loudness: a mono tone of -20 LUFS set to -23: ' + Texts);
+      IsDone := SetLoudness(SampleWav(44100, 2, 220500, 997, 3276.7 / 2),
+        ', "level_db": 6.0206, "target_lufs": -16');
+      Check(IsDone and IsNear('loudness_before_lufs', -20, 0.1) and IsNear('gain_db', 4, 0.1) and
+        CheckSound(Body, '', 'done') and IsNear('loudness_lufs', -16, 0.1),
+        'sound loudness: a tone sent 6 dB lower with level_db 6.0206 gets the' +
+        ' same loudness: ' + Texts);
+      // A quiet tone with one sample at half scale in every second.
+      PeakyWav := SampleWav(48000, 1, 240000, 997, 300);
+      for SecondPos := 0 to 4 do
+        PWord(@PeakyWav[Length(PeakyWav) - 1 - 2 * (24000 + 48000 * SecondPos)])^ :=
+          16384;
+      IsDone := SetLoudness(PeakyWav, ', "target_lufs": -14');
+      Check(IsDone and Info.Get('peak_limited', false) and IsNear('true_peak_after_dbtp', -1, 0) and
+        (Info.Floats['loudness_after_lufs'] < -20) and
+        CheckSound(Body, '', 'done') and (Info.Floats['true_peak_dbtp'] <= -0.9) and
+        (Info.Floats['true_peak_dbtp'] >= -1.1), 'sound loudness: a quiet sound' +
+        ' with high peaks stays under the target, its peak at -1 dBTP: ' + Texts);
+      IsDone := RunSound(csLoudnessPath, SampleWav(48000, 2, 48000, 440, 0),
+        ', "target_lufs": -16', 'failed');
+      Texts := Phases;
+      IsDone := RunSound(csLoudnessPath, SampleWav(8000, 1, 1600),
+        ', "target_lufs": -16', 'failed') and IsDone;
+      Check(IsDone and (Pos('This sound is silent, so its loudness cannot be' +
+        ' set. Choose another file.', Texts) > 0) and (Pos('This sound is too short or too quiet to measure its loudness, so' +
+        ' it cannot be set.', Phases) > 0) and (Uploads.WaitingCount() = 1),
+        'sound loudness: silence and 0.2 seconds fail with a sentence: ' +
+        Texts + Phases);
+      Check(StopsAt(csLoudnessPath, ', "target_lufs": -16', 'Writing the sound'),
+        'sound loudness: Stop while the sound is written deletes the upload and the part file');
       Port := StrToInt(Copy(Server.BaseURL, RPos(':', Server.BaseURL) + 1, 10));
       Body := RawHttpExchange(Port, 'POST ' + csWebUIAudioUploadsPath +
         ' HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
@@ -20628,6 +20897,44 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' start at' + Found);
     end;
 
+    // The groups of cues "a", "b", ... at Times (start, end, start, ...).
+    procedure CheckTimedGroups(const Times: array of double; const Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      CuePos, GroupStart: integer;
+      Found: string;
+    begin
+      SetLength(Cues, Length(Times) div 2);
+      SetLength(Separators, Length(Cues));
+      for CuePos := 0 to High(Cues) do
+      begin
+        Cues[CuePos].Text := Chr(Ord('a') + CuePos);
+        Cues[CuePos].StartSeconds := Times[2 * CuePos];
+        Cues[CuePos].EndSeconds := Times[2 * CuePos + 1];
+        Separators[CuePos] := #10;
+      end;
+      Found := '';
+      for GroupStart in GroupCuesBySentence(Cues, Separators) do
+        Found := Found + ' ' + IntToStr(GroupStart);
+      Check(Trim(Found) = Expected, 'translate: groups of overlapping cues start' +
+        ' at' + Found + ' (expected ' + Expected + ')');
+    end;
+
+    // An empty cue that ends first does not shorten the one that takes its time.
+    procedure CheckKeptEnd();
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+    begin
+      MakeCues('one|two', Cues, Separators);
+      Cues[0].EndSeconds := 5;
+      ShareTextOverCues('Donaudampfschiff', Cues, 0, 1);
+      Check((Cues[0].Text <> '') and (Cues[1].Text = '') and
+        (Cues[0].EndSeconds = 5), 'translate: a cue without words that ends' +
+        ' first does not shorten its neighbour');
+    end;
+
     // Expected: "start-end text" of each cue left.
     procedure CheckShares(const Lines, Text, Expected: string);
     var
@@ -20657,6 +20964,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     CheckGroups('a|b|c|d|e|f|g|h|i|j', '0 8');
     CheckGroups('one|♪|two|three', '0 1 2');
     CheckGroups('one', '0');
+    // Partly over each other; the same time; the same start.
+    CheckTimedGroups([0, 2, 1, 3, 2.5, 4], '0');
+    CheckTimedGroups([0, 2, 0, 2, 2, 4], '0 1');
+    CheckTimedGroups([0, 2, 0, 3], '0 1');
+    // A sign inside a line that goes on after it; a sign over several lines.
+    CheckTimedGroups([0, 4, 2, 3, 4, 6], '0 1 2');
+    CheckTimedGroups([0, 9, 1, 3, 3, 5, 5, 7], '0 1');
+    CheckKeptEnd();
     CheckShares('the cat|sat on|the mat.', 'the cat sat on the mat.',
       '0-1 the cat|1-2 sat on|2-3 the mat.');
     CheckShares('a much longer line|short', 'eins zwei drei vier fünf',
@@ -20953,6 +21268,145 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'translate: Stop leaves no file of a transcript''s translation');
     end;
 
+    // Translations of the cues of a subtitle file: the files, the record, the
+    // refusals, the limits.
+    procedure SubtitleChecks();
+    const
+      csCue = '{"start_ms": 0, "end_ms": 1000, "text": "a"}';
+      csCues = '{"start_ms": 500, "end_ms": 1200, "text": " the\ncat "},' +
+        ' {"start_ms": 1100, "end_ms": 2000, "text": "sat."},' +
+        ' {"start_ms": 1100, "end_ms": 1900, "text": "a cat."},' +
+        ' {"start_ms": 359999000, "end_ms": 359999999, "text": "♪"}';
+      csText = 'the cat'#10'sat.'#10'a cat.'#10'♪'#10;
+      csVtt = 'WEBVTT'#10#10'00:00:00.500 --> 00:00:01.200'#10'the cat'#10#10 +
+        '00:00:01.100 --> 00:00:02.000'#10'sat.'#10#10 +
+        '00:00:01.100 --> 00:00:01.900'#10'a cat.'#10#10 +
+        '99:59:59.000 --> 99:59:59.999'#10'♪'#10#10;
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      Restarted: TWebUIOutputStore;
+      Item: TJSONObject;
+      Text, Vtt, FullCue, FullCues: string;
+      CuePos: integer;
+
+      function CuesBody(const CueList: string; const Name: string = 'film.srt'): string;
+      begin
+        Result := '{"subtitles": {"name": "' + Name + '", "cues": [' + CueList +
+          ']}, "model": "worded-marian"}';
+      end;
+
+      function CueText(const StartMs, EndMs, TextJSON: string): string;
+      begin
+        Result := '{"start_ms": ' + StartMs + ', "end_ms": ' + EndMs +
+          ', "text": ' + TextJSON + '}';
+      end;
+
+      // The request is refused with ExpectedCode and a sentence with Sentence.
+      procedure CheckRefusal(const RequestBody, ExpectedCode, Sentence: string);
+      var
+        Reply: string;
+      begin
+        Reply := Server.Call('POST', csWebUITranslatePath, RequestBody);
+        Check((Server.Code = 400) and (Pos('"' + ExpectedCode + '"', Reply) > 0)
+          and (Pos(Sentence, Reply) > 0), 'translate: subtitles: ' + ExpectedCode +
+          ' "' + Sentence + '": ' + Copy(Reply, 1, 300));
+      end;
+
+    begin
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/worded-marian', csWebUIMarianVocabFile, csRevision));
+      Check(SplitTranscriptAtCues(csText, csVtt, Cues, Separators),
+        'translate: the expected cues are readable');
+      ShareTextOverCues(Reference('the cat sat.'), Cues, 0, 1);
+      ShareTextOverCues(Reference('a cat.'), Cues, 2, 2);
+      Expected := JoinCueLines(Cues, Separators);
+      IsDone := Server.RunJob(csWebUITranslatePath, CuesBody(csCues), 'done',
+        JobId, Output, Phases);
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Vtt := FileBytes(OutputDir + Id + '.vtt');
+      Check(IsDone and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Vtt = VttText(Cues)) and
+        (FileBytes(OutputDir + Id + '.srt') = SrtText(Cues)) and
+        (Length(Cues) = 4) and
+        (Pos('00:00:01.100 --> 00:00:02.000', Vtt) > 0) and
+        (Pos('00:00:01.100 --> 00:00:01.900', Vtt) > 0) and
+        (Pos('99:59:59.000 --> 99:59:59.999'#10'♪', Vtt) > 0),
+        'translate: a subtitle file gives the text and both files with its' +
+        ' times: ' + Vtt + Phases);
+      Text := '';
+      if IsDone then Text := Output.Objects['settings'].AsJSON;
+      Check((Text = '{ "text" : "the cat\nsat.\na cat.\n♪\n", "source" : {' +
+        ' "kind" : "upload", "name" : "film.srt" }, "source_language" : "en",' +
+        ' "target_language" : "de" }') and
+        (Output.Objects['info'].Get('cue_count', 0) = 4) and
+        (Pos('Translate · film.srt', Phases) > 0), 'translate: the record of a' +
+        ' translated subtitle file: ' + Text);
+      Restarted := TWebUIOutputStore.Create(Server.Handler.Options.DataDir +
+        '/' + csWebUIOutputsFolder);
+      try
+        Item := Restarted.ItemWithTexts(csWebUITranslationKind, Id, 'vtt', Text,
+          Body);
+        Check((Item <> nil) and (Text = Expected) and (Body = Vtt) and
+          (Item.Objects['settings'].AsJSON = Output.Objects['settings'].AsJSON),
+          'translate: a translated subtitle file is there after a restart');
+        Item.Free;
+      finally
+        Restarted.Free;
+      end;
+
+      CheckRefusal('{"text": "a", "subtitles": {"cues": [' + csCue + ']}}',
+        'source_invalid', 'Send only one of');
+      CheckRefusal('{"transcript": "x", "subtitles": {"cues": [' + csCue + ']}}',
+        'source_invalid', 'Send only one of');
+      CheckRefusal('{"subtitles": 5}', 'subtitles_invalid', 'no subtitles');
+      CheckRefusal('{"subtitles": {"name": "a.srt"}}', 'subtitles_invalid',
+        'no subtitles');
+      CheckRefusal(CuesBody(''), 'subtitles_invalid', 'no subtitles');
+      CheckRefusal(CuesBody(csCue, 'a\nb'), 'name_invalid', 'subtitle file');
+      CheckRefusal(CuesBody(csCue + ', 5'), 'subtitles_invalid',
+        'Subtitle 2 must be an object');
+      CheckRefusal(CuesBody(CueText('0.5', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs a start and an end in whole milliseconds');
+      CheckRefusal(CuesBody(CueText('"0"', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs');
+      CheckRefusal(CuesBody(CueText('-1', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs');
+      CheckRefusal(CuesBody(csCue + ', ' + CueText('5', '360000000', '"a"')),
+        'subtitles_invalid', 'Subtitle 2 needs');
+      CheckRefusal(CuesBody(CueText('0', '1e999', '"a"')), 'subtitles_invalid',
+        'too large');
+      CheckRefusal(CuesBody(CueText('9', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 must end after its start.');
+      CheckRefusal(CuesBody(CueText('9', '10', '"a"') + ', ' + csCue),
+        'subtitles_invalid', 'Subtitle 2 starts before the one above it.');
+      CheckRefusal(CuesBody(csCue + ', ' + CueText('0', '9', '" \n "')),
+        'subtitles_invalid', 'Subtitle 2 has no text.');
+      CheckRefusal(CuesBody(CueText('0', '9', '5')), 'subtitles_invalid',
+        'Subtitle 1 has no text.');
+      CheckRefusal(CuesBody(CueText('0', '9', '"' + StringOfChar('a',
+        csWebUITranscriptLineMaxChars + 1) + '"')), 'subtitles_invalid',
+        'Subtitle 1 has 501 characters; the limit is 500.');
+
+      // 40 cues of 500 characters, each line break one of them.
+      FullCue := StringOfChar('-', csWebUITranscriptLineMaxChars - 1);
+      FullCues := '';
+      for CuePos := 1 to csWebUITranslateMaxTranscriptChars div
+        csWebUITranscriptLineMaxChars do
+        FullCues := FullCues + CueText(IntToStr(CuePos), '99999', '"' + FullCue +
+          '"') + ', ';
+      IsDone := Server.RunJob(csWebUITranslatePath, CuesBody(Copy(FullCues, 1,
+        Length(FullCues) - 2)), 'done', JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['info'].Get('cue_count', 0) = 40),
+        'translate: 20,000 characters of subtitles are taken: ' + Phases);
+      CheckRefusal(CuesBody(StringReplace(FullCues, '--"', '---"', []) +
+        CueText('41', '42', '"é"')), 'text_too_long', 'The subtitles have 20,003' +
+        ' characters; the limit is 20,000. Split the file into smaller parts.');
+      CheckRefusal(CuesBody(StringReplace(Copy(FullCues, 1, Length(FullCues) - 2),
+        '--"', '---"', [])), 'text_too_long', 'have 20,001 characters');
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -21139,6 +21593,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'translate: after Stop the kept model translates as before');
 
       TranscriptChecks();
+      SubtitleChecks();
 
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
         HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
@@ -29469,7 +29924,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((ErrorText = '400 transcripts_invalid|404 unknown_output|404' +
         ' unknown_output|409 transcript_without_subtitles') and
         (Pos('This translation has no subtitles. Translate a text of Transcribe' +
-        ' instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
+        ' or a subtitle file instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
         ' refusals of a translation: ' + ErrorText);
       IsDone := Server.RunJob(csPath, TranslationBody(UploadId, FirstId), 'done',
         JobId, Output, Phases);
@@ -29486,6 +29941,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei', Phases) > 0),
         'video: the translation of a part is at the time of its recording: ' +
         Phases);
+      // The sound of this clip starts at 0.5 s.
+      for PartPos := 0 to 1 do
+      begin
+        PartId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+          'vier'#10, csVtt + '00:00:00.250 --> 00:00:01.000'#10'vier'#10#10,
+          '{"source": {"kind": "' + IfThen(PartPos = 0, 'upload', 'transcript') +
+          '"}}', '{}');
+        IsDone := Server.RunJob(csPath, TranslationBody(PostVideo(LateSoundClip),
+          PartId), 'done', JobId, Output, Phases);
+        if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
+        Check(IsDone and (Pos(IfThen(PartPos = 0, '00:00.250 --> 00:01.000',
+          '00:00.750 --> 00:01.500') + #10'vier', Phases) > 0), 'video: the' +
+          ' lines of a subtitle file follow the video, those of a transcript its' +
+          ' late sound: ' + Phases);
+      end;
 
       // A file damaged after its check: the job fails and leaves nothing.
       ResultFile := FilesIn(Dir, '');
@@ -31298,6 +31768,161 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Result := csWebUIPredictColumnPath + '/' + Id + '/fill';
     end;
 
+    function TryPath(const Id: string): string;
+    begin
+      Result := csWebUIPredictColumnPath + '/' + Id + '/try';
+    end;
+
+    // The "prediction" of one row; '' after a refusal.
+    function TryAnswer(const Id, RequestBody: string): string;
+    var
+      Reply: TJSONObject;
+    begin
+      Result := '';
+      Body := Server.Call('POST', TryPath(Id), RequestBody);
+      if Server.Code <> 200 then exit;
+      Reply := ParseJSONObject(Body);
+      try
+        Result := Reply.Objects['prediction'].AsJSON;
+      finally
+        Reply.Free;
+      end;
+    end;
+
+    // Fills Rows with the predictor of output Id, then tries each row.
+    procedure CheckTryLikeFill(const Id, Head: string; const Rows: array of string;
+      TargetColumn: integer);
+    var
+      RowPos, SameCount, TryJobCount: integer;
+      Expected, TryFiles, FillId: string;
+      Confidence: TJSONData;
+    begin
+      if not RunPredict(FillPath(Id), Head + ', "rows": [' + string.Join(', ',
+        Rows) + ']}') then exit;
+      FillId := Item.Get('id', '');
+      TryJobCount := Server.JobSystem.Jobs.Count();
+      TryFiles := KindFiles();
+      SameCount := 0;
+      for RowPos := 0 to High(Rows) do
+      begin
+        if Saved.Nulls['confidence'] then Confidence := TJSONNull.Create
+        else Confidence := Saved.Arrays['confidence'].Items[RowPos].Clone;
+        with TJSONObject.Create(['answer', SavedCell(Saved, RowPos, TargetColumn),
+          'confidence', Confidence]) do
+        try
+          Expected := AsJSON;
+        finally
+          Free;
+        end;
+        Answer := TryAnswer(Id, Head + ', "rows": [' + Rows[RowPos] + ']}');
+        if Answer = Expected then Inc(SameCount)
+        else Check(false, 'predict-column: try answers ' + Expected + ': ' + Body);
+      end;
+      Check(SameCount = Length(Rows), Format('predict-column: try answers as fill,' +
+        ' %d of %d rows', [SameCount, Length(Rows)]));
+      Check((TryJobCount = Server.JobSystem.Jobs.Count()) and
+        (TryFiles = KindFiles()), 'predict-column: try makes no job and no output');
+      CheckRefusal(TryPath(FillId), Head + ', "rows": [' + Rows[0] + ']}',
+        '409 predictor_missing', '');
+    end;
+
+    // The text of a network with biases that lead to no finite answer. A bias
+    // stands before each ']'.
+    function HugeBiases(const Network: string): string;
+    var
+      CharPos: integer;
+      IsBias: boolean;
+    begin
+      Result := '';
+      IsBias := false;
+      for CharPos := Length(Network) downto 1 do
+      begin
+        if IsBias and (Network[CharPos] in ['[', '!', #10]) then IsBias := false;
+        if not IsBias then Result := Network[CharPos] + Result;
+        if Network[CharPos] = ']' then
+        begin
+          IsBias := true;
+          Result := '3.3e38' + Result;
+        end;
+      end;
+    end;
+
+    procedure TryChecks();
+    const
+      csTryHead = '{"columns": ["Colour", "Size"]';
+      csTryRow = csTryHead + ', "rows": [["red", "50"]]}';
+    var
+      NetworkFile, EncoderFile, Network, Encoder, Huge: string;
+      PollCount, NextNumber: integer;
+    begin
+      CheckTryLikeFill(FirstId, csTryHead + ', "decimal": ","', ['["red", "50,5"]',
+        '["blue", "12,25"]', '["", "50"]', '["red", " "]', '["", ""]',
+        '["pink", "99,9"]', '["Red", "-1e9"]'], 2);
+      CheckTryLikeFill(NumberId, '{"decimal": ",", "columns": ["Note", "Size",' +
+        ' "Caf\u00e9", "Colour"]', ['["x", "50,5", "", "blue"]',
+        '["", "12,25", "", "red"]', '["", "", "", "green"]', '["", "7", "", ""]',
+        '["", "1000000", "", "pink"]'], 2);
+      Answer := TryAnswer(NumberId, csTryRow);
+      Check((Pos('.', Answer) > 0) and (Pos('"confidence" : null', Answer) > 0) and
+        (Answer = TryAnswer(NumberId, '{"columns": ["Caf\u00e9", "Colour",' +
+        ' "Size"], "rows": [["-3.5", "red", "50"]]}')),
+        'predict-column: a sent cell of the target does not change the answer: ' +
+        Body);
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": []}',
+        '400 rows_invalid', 'exactly one row');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", "1"],' +
+        ' ["red", "2"]]}', '400 rows_invalid', 'exactly one row');
+      CheckRefusal(TryPath(FirstId), csTryHead + '}', '400 rows_invalid', '');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "name": "a", "rows": [["red",' +
+        ' "1"]]}', '400 unknown_field', '');
+      CheckRefusal(TryPath(FirstId), '{"columns": ["Size"], "rows": [["1"]]}',
+        '400 columns_missing', '\"Colour\"');
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", "1,5"]]}',
+        '400 number_invalid', 'column \"Size\"');
+      // A number too large for a double does not hide the stored predictor.
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", 1e999]]}',
+        '400 rows_invalid', 'must be a text');
+      CheckRefusal(FillPath(FirstId), csTryHead + ', "rows": [["red", 1e999]]}',
+        '400 rows_invalid', 'must be a text');
+      CheckRefusal(TryPath('20200101-000000-000'), csTryRow, '404 unknown_output', '');
+      Check(Server.Refusal(csWebUIPredictColumnPath + '/' + FirstId + '/x/try',
+        '{}') = '404 ', 'predict-column: an address below try is 404');
+      // No job runs, so this thread may use the random numbers.
+      RestartRandSeed(5);
+      NextNumber := Random(MaxInt);
+      RestartRandSeed(5);
+      Answer := TryAnswer(FirstId, csTryRow);
+      Check((Answer <> '') and (Random(MaxInt) = NextNumber), 'predict-column:' +
+        ' try leaves the random numbers of the compute lane alone');
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIPredictColumnPath, TableBody('category'));
+      for PollCount := 1 to 200 do
+      begin
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Training round 1,', Body) > 0 then break;
+        Sleep(20);
+      end;
+      Check((Pos('Training round 1,', Body) > 0) and (Answer <> '') and
+        (TryAnswer(FirstId, csTryRow) = Answer), 'predict-column: try answers' +
+        ' while a job runs: ' + Body);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Check(Server.WaitJob(JobId, 'cancelled', 10000), 'predict-column: the job' +
+        ' beside try stops');
+      Server.Handler.Options.TestStepDelayMs := 0;
+      // Weights that overflow, with the checksum that fits them.
+      NetworkFile := Server.Store.ItemFileName(csKind, NumberId, 'nn');
+      EncoderFile := Server.Store.ItemFileName(csKind, NumberId, 'encoder.json');
+      Network := FileBytes(NetworkFile);
+      Encoder := FileBytes(EncoderFile);
+      Huge := HugeBiases(Network);
+      SaveTextFile(NetworkFile, Huge);
+      SaveTextFile(EncoderFile, StringReplace(Encoder, MD5Print(MD5String(Network)),
+        MD5Print(MD5String(Huge)), []));
+      CheckRefusal(TryPath(NumberId), csTryRow, '409 predictor_missing', '');
+      SaveTextFile(NetworkFile, Network);
+      SaveTextFile(EncoderFile, Encoder);
+    end;
+
     // The rows of RowsJSON of the category rule for the predictor: other column
     // order, one more column and no column to predict.
     function FillBody(): string;
@@ -31486,6 +32111,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Check((SavedCell(Saved, 0, 0) = '7.25') and (Saved.Arrays['filled'].AsJSON =
           '[1]') and (Abs(StrToFloatDef(SavedCell(Saved, 1, 0), 1e6) - 190) < 60),
           'predict-column: a fill keeps the filled cells: ' + Saved.AsJSON);
+      TryChecks();
       CheckRefusal(FillPath('20200101-000000-000'), FillBody(),
         '404 unknown_output', '');
       CheckRefusal(FillPath(FirstId), '{"columns": ["Colour"], "rows": [["red"]]}',
@@ -31907,6 +32533,666 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     end;
   end;
 
+  // The groups of texts for Find Duplicates, without a server.
+  procedure DuplicateFinderChecks();
+  const
+    csTimedRowCount = 20000;
+    // Names with a typing error, then names of different people and companies.
+    csSameNames: array[0..11, 0..1] of string = (
+      ('Jon Smith', 'John Smith'), ('Maria Gonzalez', 'Maria Gonzales'),
+      ('Michael Johnson', 'Micheal Johnson'), ('Stephen Miller', 'Steven Miller'),
+      ('Katherine Brown', 'Catherine Brown'), ('Sarah Connor', 'Sara Connor'),
+      ('Joao Pereira', 'Jo'#$C3#$A3'o Pereira'), ('Rachel Green', 'Rachael Green'),
+      ('Daniel Fischer', 'Daniel Fisher'), ('Nicholas Evans', 'Nicolas Evans'),
+      ('Acme Trading Ltd', 'Acme Tradng Ltd'), ('Smith, John', 'Smith John'));
+    csOtherNames: array[0..9, 0..1] of string = (
+      ('John Smith', 'Jane Smith'), ('John Smith', 'John Smart'),
+      ('Michael Johnson', 'Michael Jackson'), ('Sarah Connor', 'Sean Connor'),
+      ('Robert Wilson', 'Robert Watson'), ('David Miller', 'Daniel Miller'),
+      ('Laura Martinez', 'Carlos Martinez'), ('Mark Evans', 'Mary Evans'),
+      ('Christopher Lee', 'Christine Lee'), ('Alice Walker', 'Alan Walker'));
+    csBase = 'the quick brown fox jumps over the lazy dog';
+  var
+    Finder: TWebUIDuplicateFinder;
+    Match: TWebUIDuplicateMatch;
+    Texts: TStringArray;
+    Words: array[0..1999] of string;
+    Generator: cardinal;
+    PairPos, RowPos, WordPos, FoundCount, PlantedCount: integer;
+    StartTick: QWord;
+
+    // Each row as its first row and the first letter of its kind.
+    function GroupsOf(Match: TWebUIDuplicateMatch;
+      const Texts: array of string): string;
+    var
+      Finder: TWebUIDuplicateFinder;
+      TextPos: integer;
+    begin
+      Result := '';
+      Finder := TWebUIDuplicateFinder.Create(Match, Length(Texts), nil);
+      try
+        for TextPos := 0 to High(Texts) do Finder.AddRow(Texts[TextPos]);
+        for TextPos := 0 to High(Texts) do
+          Result := Result + Format(' %d%s', [Finder.Rows[TextPos].FirstRow,
+            csWebUIDuplicateKindNames[Finder.Rows[TextPos].Kind][1]]);
+      finally
+        Finder.Free;
+      end;
+      Result := Trim(Result);
+    end;
+
+    procedure CheckGroups(Match: TWebUIDuplicateMatch;
+      const Texts: array of string; const Expected, Name: string);
+    var
+      Found: string;
+    begin
+      Found := GroupsOf(Match, Texts);
+      Check(Found = Expected, Format('find-duplicates: %s, %s: %s', [Name,
+        csWebUIDuplicateMatchNames[Match], Found]));
+    end;
+
+    procedure CheckSignature(const Text, Shingles: string);
+    var
+      Row, Whole: TNeuralMinHashSignature;
+      HashPos: integer;
+      IsRight: boolean;
+    begin
+      Row := Finder.SignatureOf(TrigramsOf(Text));
+      Whole := Finder.Hasher.ComputeSignature(Shingles);
+      IsRight := Length(Row) = Length(Whole);
+      for HashPos := 0 to High(Whole) do
+        IsRight := IsRight and (Row[HashPos] = Whole[HashPos]);
+      Check(IsRight, 'find-duplicates: the signature of "' + Text + '" is that of' +
+        ' all its trigrams at once');
+    end;
+
+    function NextNumber(Limit: integer): integer;
+    begin
+      Generator := (int64(Generator) * 48271) mod 2147483647;
+      Result := Generator mod cardinal(Limit);
+    end;
+
+  begin
+    Check((ComparableText('  A-b,'#$C2#$A0#$E2#$80#$94'"C"'#9'D'#$C3#$89' ',
+      false) = 'a b c d'#$C3#$A9) and (ComparableText(' C++  X ', true) =
+      'c++ x') and (ComparableText(' '#$C2#$A0#9, true) = ''),
+      'find-duplicates: case, spaces and punctuation do not count');
+    CheckGroups(wdmSame, ['Hello, big World!', 'hello  big world', 'Hello big word',
+      '', '"HELLO" (big) world', ' '#$C2#$A0], '0f 0s 2f 3b 0s 5b',
+      'equal and blank texts');
+    // Composed and decomposed accents, the final sigma, and punctuation of
+    // Latin-1 and Chinese.
+    CheckGroups(wdmSame, ['Jos'#$C3#$A9' Andrade', 'JOSE'#$CC#$81' ANDRADE',
+      #$CF#$83#$CE#$BF#$CF#$86#$CE#$BF#$CF#$82,
+      #$CE#$A3#$CE#$9F#$CE#$A6#$CE#$9F#$CE#$A3, #$C2#$AB'good morning'#$C2#$BB,
+      'good'#$EF#$BC#$8C'morning'#$EF#$BC#$81], '0f 0s 2f 2s 4f 4s',
+      'texts written in other ways');
+    for Match in TWebUIDuplicateMatch do
+    begin
+      CheckGroups(Match, ['C++', 'C#', 'c++ ', 'C', 'Maria', 'Marie', 'MARIA',
+        '---', '?', '---'], '0f 1f 0s 3f 4f 5f 4s 7f 8f 7s',
+        'short texts are only equal');
+      CheckGroups(Match, [#$C3#$89'COLE sup'#$C3#$A9'rieure',
+        #$C3#$A9'cole SUP'#$C3#$89'RIEURE', '"Say ""hi"" to all',
+        'say hi to all'''], '0f 0s 2f 2s', 'accents and quotes');
+    end;
+    CheckGroups(wdmNear, [csBase + ' today', csBase + ' todxy',
+      'Quite another text about boats', 'jon smith', 'john smith'],
+      '0f 0n 2f 3f 4f', 'nearly equal texts');
+    CheckGroups(wdmLoose, ['jon smith', 'another person', 'john smith',
+      'JOHN SMITH'], '0f 1f 0n 0n', 'an equal text joins the group of the first');
+    for PairPos := 0 to High(csSameNames) do
+      CheckGroups(wdmLoose, csSameNames[PairPos], StrUtils.IfThen(PairPos =
+        High(csSameNames), '0f 0s', '0f 0n'), csSameNames[PairPos, 1]);
+    for PairPos := 0 to High(csOtherNames) do
+      CheckGroups(wdmLoose, csOtherNames[PairPos], '0f 1f', csOtherNames[PairPos, 0] +
+        ' and ' + csOtherNames[PairPos, 1]);
+    // A~B and B~C, but not A~C.
+    Texts := TStringArray.Create('morning ' + csBase, 'at noon ' + csBase,
+      'at noon ' + csBase + ' last night');
+    Check((TrigramSimilarity(TrigramsOf(Texts[0]), TrigramsOf(Texts[1])) >= 0.7) and
+      (TrigramSimilarity(TrigramsOf(Texts[1]), TrigramsOf(Texts[2])) >= 0.7) and
+      (TrigramSimilarity(TrigramsOf(Texts[0]), TrigramsOf(Texts[2])) < 0.7),
+      'find-duplicates: the texts of the chain are as similar as meant');
+    CheckGroups(wdmNear, Texts, '0f 0n 2f', 'groups do not chain');
+    // The third text shares 8 of its 14 trigrams with each of the others.
+    CheckGroups(wdmLoose, ['abcdefghij', 'ghijklmnop', 'abcdefghijklmnop'],
+      '0f 1f 0n', 'the earliest of two first rows');
+    CheckGroups(wdmLoose, ['abcdefghij', 'fghijklmnop', 'abcdefghijklmnop'],
+      '0f 1f 1n', 'the most similar first row');
+    Finder := TWebUIDuplicateFinder.Create(wdmNear, 1, nil);
+    try
+      CheckSignature('john smith', 'joh ohn hn_ n_s _sm smi mit ith');
+      CheckSignature('caf'#$C3#$A9' '#$E6#$97#$A5' '#$F0#$9F#$98#$80,
+        'caf af'#$C3#$A9' f'#$C3#$A9'_ '#$C3#$A9'_'#$E6#$97#$A5' _'#$E6#$97#$A5'_ ' +
+        #$E6#$97#$A5'_'#$F0#$9F#$98#$80);
+    finally
+      Finder.Free;
+    end;
+    // Rows of 7 invented words; every fourth repeats an earlier row with one
+    // letter changed.
+    Generator := 20261226;
+    for WordPos := 0 to High(Words) do
+    begin
+      Words[WordPos] := '';
+      for PairPos := 1 to 2 + NextNumber(3) do
+        Words[WordPos] := Words[WordPos] + 'bcdfglmnprst'[1 + NextNumber(12)] +
+          'aeiou'[1 + NextNumber(5)];
+    end;
+    SetLength(Texts, csTimedRowCount);
+    PlantedCount := 0;
+    for RowPos := 0 to High(Texts) do
+      if RowPos mod 4 = 3 then
+      begin
+        Texts[RowPos] := Texts[RowPos - 1 - 4 * NextNumber(RowPos div 4 + 1)];
+        Texts[RowPos][1 + NextNumber(Length(Texts[RowPos]))] := 'x';
+        Inc(PlantedCount);
+      end
+      else
+      begin
+        Texts[RowPos] := Words[NextNumber(2000)];
+        for WordPos := 2 to 7 do
+          Texts[RowPos] := Texts[RowPos] + ' ' + Words[NextNumber(2000)];
+      end;
+    for Match := wdmNear to wdmLoose do
+    begin
+      StartTick := GetTickCount64();
+      Finder := TWebUIDuplicateFinder.Create(Match, csTimedRowCount, nil);
+      try
+        FoundCount := 0;
+        for RowPos := 0 to High(Texts) do
+        begin
+          Finder.AddRow(Texts[RowPos]);
+          if (RowPos mod 4 = 3) and (Finder.Rows[RowPos].Kind <> wdkFirst) then
+            Inc(FoundCount);
+        end;
+        StartTick := GetTickCount64() - StartTick;
+        Check((FoundCount >= 0.99 * PlantedCount) and (StartTick < 15000), Format(
+          'find-duplicates: %d rows, %s: %d of %d repeats found in %d ms',
+          [csTimedRowCount, csWebUIDuplicateMatchNames[Match], FoundCount,
+          PlantedCount, StartTick]));
+      finally
+        Finder.Free;
+      end;
+    end;
+  end;
+
+  // Find Duplicates end to end.
+  procedure FindDuplicatesChecks(const ClientDir: string);
+  const
+    csGood = '{"name": "my\nlist.csv", "columns": ["Id", ""], "rows": [["1",' +
+      ' " Jon Smith"], ["2", ""], ["3", "Bob \"B\" Brown"], ["4", "john smith"],' +
+      ' ["5", "JON SMITH"], ["6", "Someone else"]], "column": 1, "match":' +
+      ' "loose"}';
+    csFieldRefusals: array[0..15, 0..2] of string = (
+      ('"top": 1, "column"', '"column"', '400 unknown_field'),
+      ('"decimal": ".", "column"', '"column"', '400 unknown_field'),
+      ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid'),
+      ('"columns": "Id"', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": []', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": ["Id", 2]', '"columns": ["Id", ""]', '400 columns_invalid'),
+      ('"columns": ["Id"]', '"columns": ["Id", ""]', '400 column_invalid'),
+      ('"column": -1', '"column": 1', '400 column_invalid'),
+      ('"column": 2', '"column": 1', '400 column_invalid'),
+      ('"column": 0.5', '"column": 1', '400 column_invalid'),
+      ('"column": "1"', '"column": 1', '400 column_invalid'),
+      ('"column": 1e999', '"column": 1', '400 column_invalid'),
+      ('"match": "Near"', '"match": "loose"', '400 match_invalid'),
+      ('"match": null', '"match": "loose"', '400 match_invalid'),
+      ('["2"]', '["2", ""]', '400 rows_invalid'),
+      ('["2", 5]', '["2", ""]', '400 rows_invalid'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    IsRight: boolean;
+
+    // RowCount rows of ColumnCount cells: Text in the first, OtherText in the
+    // others.
+    function TableBody(RowCount, ColumnCount: integer;
+      const Text, OtherText: string): string;
+    var
+      Row, Columns: string;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + OtherText + '"', ColumnCount -
+        1) + ']';
+      Columns := '["a"' + DupeString(',"b"', ColumnCount - 1) + ']';
+      Result := '{"columns": ' + Columns + ', "column": 0, "match": "near",' +
+        ' "rows": [' + Row + DupeString(',' + Row, RowCount - 1) + ']}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIFindDuplicatesPath, Request);
+      ErrorText := Server.Call('POST', csWebUIFindDuplicatesPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(Sentence,
+        ErrorText) > 0)), 'find-duplicates: refused with ' + Expected + ', "' + Sentence + '": ' +
+        Refused + ' ' + Copy(ErrorText, 1, 300));
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-duplicates-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'duplicates-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIFindDuplicatesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIFindDuplicatesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_texts" : 2,' +
+        ' "max_texts" : 20000, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 2000000, "max_source_columns" : 50, "max_source_rows" : 20000,' +
+        ' "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_body_bytes" : 16777216 }', Body) > 0),
+        'find-duplicates: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csFieldRefusals) do
+        CheckRefusal(StringReplace(csGood, csFieldRefusals[RefusalPos, 1],
+          csFieldRefusals[RefusalPos, 0], []), csFieldRefusals[RefusalPos, 2], '');
+      CheckRefusal('{"columns": ["a"], "column": 0, "match": "same"}',
+        '400 rows_invalid', 'must be a list of rows');
+      CheckRefusal(TableBody(2, 51, 'x', ''), '400 columns_invalid', '1 to 50');
+      CheckRefusal(TableBody(1, 1, 'x', ''), '400 rows_invalid',
+        'needs 2 to 20,000 rows; this table has 1.');
+      CheckRefusal(TableBody(20001, 1, 'x', ''), '400 rows_invalid',
+        'this table has 20,001.');
+      CheckRefusal(TableBody(10001, 50, 'x', ''), '400 rows_invalid',
+        '500,050 cells; the limit is 500,000');
+      CheckRefusal(TableBody(2, 1, StringOfChar('x', 2001), ''),
+        '400 rows_invalid', 'Row 1: the text to compare is longer than 2,000');
+      CheckRefusal(TableBody(1001, 1, StringOfChar('x', 2000), ''),
+        '400 rows_invalid', '2,002,000 characters together; the limit is 2,000,000');
+      CheckRefusal(TableBody(1000, 2, 'x', StringOfChar('y', 5000)),
+        '400 rows_invalid', '5,001,002 characters; the limit is 5,000,000');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIFindDuplicatesPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('larger than 16 MB', Answer) >
+        0), 'find-duplicates: a body above 16 MB is 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'find-duplicates: a refused request makes no job');
+      // A run.
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, csGood);
+      Item := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', 10000) then
+        Item := Server.OutputOfJob();
+      Check(Item <> nil, 'find-duplicates: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "name" :' +
+        ' "my list.csv", "columns" : ["Id", ""], "column" : 1, "match" : "loose",' +
+        ' "groups" : [{ "rows" : [{ "row" : 0, "kind" : "first", "similarity" : 1' +
+        ' }, { "row" : 3, "kind" : "near", "similarity" : 0.5 }, { "row" : 4,' +
+        ' "kind" : "same", "similarity" : 1 }] }], "rows" : [["1", " Jon Smith"],' +
+        ' ["2", ""], ["3", "Bob \"B\" Brown"], ["4", "john smith"], ["5",' +
+        ' "JON SMITH"], ["6", "Someone else"]] }'),
+        'find-duplicates: the saved table: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "column" : "Column 2",' +
+        ' "match" : "loose", "source" : { "kind" : "upload", "name" :' +
+        ' "my list.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 6, "group_count" : 1, "repeat_count" : 2, "preview" :' +
+        ' "Column 2" }') and (Pos('Column 2', Server.JobObject.Get('title', '')) >
+        0), 'find-duplicates: the settings and the info: ' + Item.AsJSON);
+      // The most cells.
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, TableBody(10000, 50,
+        'the same text', 'other'));
+      IsRight := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000);
+      Item := nil;
+      if IsRight then Item := Server.OutputOfJob();
+      Check((Item <> nil) and (Item.Objects['info'].Get('repeat_count', 0) = 9999),
+        'find-duplicates: a table of 500,000 cells works');
+      // Stop and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIFindDuplicatesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := TableBody(6400, 1, 'the same text', '');
+      JobId := Server.Submit(csWebUIFindDuplicatesPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,400', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,400', Answer) > 0,
+        'find-duplicates: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 duplicates_jobs_busy', 'another table');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIFindDuplicatesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'find-duplicates: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The lookups of Match Two Tables in the finder, without a server.
+  procedure MatchFinderChecks();
+  const
+    csTimedRowCount = 20000;
+  var
+    Finder: TWebUIDuplicateFinder;
+    Match: TWebUIDuplicateMatch;
+    RowPos, SameCount, NearCount: integer;
+    StartTick: QWord;
+
+    // The found row of each of Keys and the first two letters of its kind.
+    procedure CheckLookups(Match: TWebUIDuplicateMatch;
+      const Indexed, Keys: array of string; const Expected, Name: string);
+    var
+      Text, Found: string;
+      Row: TWebUIDuplicateRow;
+    begin
+      Found := '';
+      Finder := TWebUIDuplicateFinder.Create(Match, Length(Indexed), nil);
+      try
+        for Text in Indexed do Finder.IndexRow(Text);
+        for Text in Keys do
+        begin
+          Row := Finder.FindRow(Text);
+          Found := Found + Format(' %d%s', [Row.FirstRow, Copy(
+            csWebUIDuplicateKindNames[Row.Kind], 1, 2)]);
+        end;
+        Check((Trim(Found) = Expected) and (Finder.RowCount = Length(Indexed)),
+          Format('match-tables: %s, %s:%s', [Name, csWebUIDuplicateMatchNames[
+          Match], Found]));
+      finally
+        Finder.Free;
+      end;
+    end;
+
+    // An invented name of its own for each number, all of them look-alikes.
+    function LookAlike(Number: integer): string;
+    begin
+      Result := Format('customer account number %.5d', [Number]);
+    end;
+
+  begin
+    CheckLookups(wdmLoose, ['john smith', 'jon smith', 'JOHN SMITH'],
+      ['Jon Smith', 'John, Smith', 'john smith jr', 'jon smith jr'],
+      '1sa 0sa 0ne 1ne', 'similar rows both stay findable');
+    CheckLookups(wdmLoose, ['abcdefghij', 'ghijklmnop', 'fghijklmnop'],
+      ['abcdefghijklmnop'], '2ne', 'the most similar row');
+    CheckLookups(wdmLoose, ['ghijklmnop', 'abcdefghij'],
+      ['abcdefghijklmnop'], '0ne', 'the earliest of equally similar rows');
+    CheckLookups(wdmLoose, ['john smith'], ['jon smith', 'jon smith',
+      'jon smith x', 'jon smith'], '0ne 0ne -1no 0ne', 'a lookup adds nothing');
+    CheckLookups(wdmSame, ['john smith', 'mary evans'], ['jon smith',
+      'Mary  Evans'], '-1no 1sa', 'only equal keys');
+    for Match in TWebUIDuplicateMatch do
+      CheckLookups(Match, ['', 'Maria', 'C++', '00123', ' '], ['Marie', 'MARIA',
+        'C#', 'c++', '123', '00123', '', '  '],
+        '-1no 1sa -1no 2sa -1no 3sa -1bl -1bl', 'short and blank keys');
+    // Far more look-alike keys than a bucket holds: each equal key is found.
+    for Match in TWebUIDuplicateMatch do
+    begin
+      StartTick := GetTickCount64();
+      Finder := TWebUIDuplicateFinder.Create(Match, csTimedRowCount, nil);
+      try
+        for RowPos := 0 to csTimedRowCount - 1 do
+          Finder.IndexRow(LookAlike(RowPos));
+        SameCount := 0;
+        NearCount := 0;
+        for RowPos := csTimedRowCount - 1 downto 0 do
+        begin
+          if (Finder.FindRow(UpperCase(LookAlike(RowPos))).Kind = wdkSame) and
+            (Finder.FindRow(LookAlike(RowPos)).FirstRow = RowPos) then
+            Inc(SameCount);
+          // No key of the index: a similar one is found, or none.
+          if Finder.FindRow(LookAlike(RowPos) + 'x').Kind = wdkNear then
+            Inc(NearCount);
+        end;
+        StartTick := GetTickCount64() - StartTick;
+        Check((SameCount = csTimedRowCount) and ((NearCount > 0) = (Match <>
+          wdmSame)) and (StartTick < 30000), Format('match-tables: %d look-alike' +
+          ' keys, %s: %d equal and %d similar ones found in %d ms', [
+          csTimedRowCount, csWebUIDuplicateMatchNames[Match], SameCount, NearCount,
+          StartTick]));
+      finally
+        Finder.Free;
+      end;
+    end;
+  end;
+
+  // Match Two Tables end to end.
+  procedure MatchTablesChecks(const ClientDir: string);
+  const
+    csFirst = '{"name": "my\norders.csv", "columns": ["Customer", "Amount"],' +
+      ' "column": 0, "rows": [["Jon Smithson", "5"], ["mary evans", "6"],' +
+      ' ["", "7"], ["Someone else", "8"]]}';
+    csSecond = '{"name": "customers.csv", "columns": ["City", ""], "column": 1,' +
+      ' "rows": [["Rome", "John Smithson"], ["Oslo", " "], ["Bonn",' +
+      ' "Mary Evans"], ["Kyiv", "MARY EVANS"]]}';
+    csGood = '{"match": "loose", "first": ' + csFirst + ', "second": ' +
+      csSecond + '}';
+    csRefusals: array[0..19, 0..3] of string = (
+      ('"top": 1, "match"', '"match"', '400 unknown_field', '"top"'),
+      ('"match": "Near"', '"match": "loose"', '400 match_invalid', ''),
+      ('"match": null', '"match": "loose"', '400 match_invalid', ''),
+      ('"first": []}', '"first": ' + csFirst + ', "second": ' + csSecond + '}',
+      '400 table_invalid', 'First table: '),
+      ('"first": ' + csFirst + '}', '"first": ' + csFirst + ', "second": ' +
+      csSecond + '}', '400 table_invalid', 'Second table: '),
+      ('"second": null', '"second": ' + csSecond, '400 table_invalid',
+      'Second table: '),
+      ('"match": "near", "columns": ["Customer"', '"columns": ["Customer"',
+      '400 unknown_field', 'First table: '),
+      ('"decimal": ".", "columns": ["City"', '"columns": ["City"',
+      '400 unknown_field', 'Second table: '),
+      ('"name": 1', '"name": "my\norders.csv"', '400 name_invalid',
+      'First table: '),
+      ('"name": []', '"name": "customers.csv"', '400 name_invalid',
+      'Second table: '),
+      ('"columns": []', '"columns": ["Customer", "Amount"]',
+      '400 columns_invalid', 'First table: '),
+      ('"columns": ["City", 2]', '"columns": ["City", ""]',
+      '400 columns_invalid', 'Second table: '),
+      ('"column": 2', '"column": 0', '400 column_invalid', 'First table: '),
+      ('"column": -1', '"column": 1', '400 column_invalid', 'Second table: '),
+      ('"column": 0.5', '"column": 1', '400 column_invalid', 'Second table: '),
+      ('"column": 1e999', '"column": 1', '400 column_invalid', 'too large'),
+      ('["mary evans"]', '["mary evans", "6"]', '400 rows_invalid',
+      'First table: Row 2 '),
+      ('["Oslo", 5]', '["Oslo", " "]', '400 rows_invalid', 'Second table: Row 2 '),
+      ('"rows": 5}}', '"rows": [["Rome", "John Smithson"], ["Oslo", " "],' +
+      ' ["Bonn", "Mary Evans"], ["Kyiv", "MARY EVANS"]]}}', '400 rows_invalid',
+      'Second table: '),
+      ('"rows": []}}', '"rows": [["Rome", "John Smithson"], ["Oslo", " "],' +
+      ' ["Bonn", "Mary Evans"], ["Kyiv", "MARY EVANS"]]}}', '400 rows_invalid',
+      'needs 1 to 20,000 rows; this table has 0.'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Item: TJSONObject;
+    TempRoot, Body, Answer, Files, OneRow: string;
+    JobId, JobCount, RefusalPos, PollCount: integer;
+    StartTick: QWord;
+    IsRight: boolean;
+
+    // RowCount rows of ColumnCount cells: Text in the first, OtherText in the
+    // others.
+    function TableText(RowCount, ColumnCount: integer;
+      const Text, OtherText: string): string;
+    var
+      Row: string;
+    begin
+      Row := '["' + Text + '"' + DupeString(',"' + OtherText + '"', ColumnCount -
+        1) + ']';
+      Result := '{"columns": ["a"' + DupeString(',"b"', ColumnCount - 1) + '],' +
+        ' "column": 0, "rows": [' + Row + DupeString(',' + Row, RowCount - 1) +
+        ']}';
+    end;
+
+    // RowCount different keys, each with a letter of its own table.
+    function DifferentKeys(RowCount: integer; const Mark: string): string;
+    var
+      Rows: TStringArray;
+      RowPos: integer;
+    begin
+      Rows := nil;
+      SetLength(Rows, RowCount);
+      for RowPos := 0 to RowCount - 1 do
+        Rows[RowPos] := Format('["%s%d %s%d"]', ['person', RowPos * 7919 mod
+          100003, 'street' + Mark, RowPos * 104729 mod 1000003]);
+      Result := '{"columns": ["a"], "column": 0, "rows": [' + string.Join(',',
+        Rows) + ']}';
+    end;
+
+    function RequestOf(const First, Second: string): string;
+    begin
+      Result := '{"match": "loose", "first": ' + First + ', "second": ' + Second +
+        '}';
+    end;
+
+    procedure CheckRefusal(const Request, Expected, Sentence: string);
+    var
+      Refused, ErrorText: string;
+    begin
+      Refused := Server.Refusal(csWebUIMatchTablesPath, Request);
+      ErrorText := Server.Call('POST', csWebUIMatchTablesPath, Request);
+      Check((Refused = Expected) and ((Sentence = '') or (Pos(StringReplace(
+        Sentence, '"', '\"', [rfReplaceAll]), ErrorText) > 0)), 'match-tables:' +
+        ' refused with ' + Expected + ', "' + Sentence + '": ' + Refused + ' ' +
+        Copy(ErrorText, 1, 300));
+    end;
+
+    // The output of a run of Request; nil when it does not end well.
+    function RunMatch(const Request: string; TimeoutMs: integer): TJSONObject;
+    begin
+      JobId := Server.Submit(csWebUIMatchTablesPath, Request);
+      Result := nil;
+      if (JobId > 0) and Server.WaitJob(JobId, 'done', TimeoutMs) then
+        Result := Server.OutputOfJob();
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-match-tables-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''),
+        'match-tables-test.json');
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIMatchTablesFeature.Create(Server.Store));
+      Server.Start('speech');
+      Body := Server.Call('GET', csWebUIMatchTablesPath, '');
+      Check((Server.Code = 200) and (Pos('"limits" : { "min_texts" : 1,' +
+        ' "max_texts" : 20000, "max_text_chars" : 2000, "max_total_chars" :' +
+        ' 2000000, "max_source_columns" : 50, "max_source_rows" : 20000,' +
+        ' "max_source_cells" : 500000, "max_source_chars" : 5000000,' +
+        ' "max_body_bytes" : 16777216 }', Body) > 0),
+        'match-tables: GET gives the limits: ' + Body);
+      // The refusals.
+      JobCount := Server.JobSystem.Jobs.Count();
+      for RefusalPos := 0 to High(csRefusals) do
+        CheckRefusal(StringReplace(csGood, csRefusals[RefusalPos, 1],
+          csRefusals[RefusalPos, 0], []), csRefusals[RefusalPos, 2],
+          csRefusals[RefusalPos, 3]);
+      OneRow := TableText(1, 1, 'x', '');
+      CheckRefusal(RequestOf(OneRow, TableText(1, 51, 'x', '')),
+        '400 columns_invalid', 'Second table: ');
+      CheckRefusal(RequestOf(OneRow, TableText(20001, 1, 'x', '')),
+        '400 rows_invalid', 'this table has 20,001.');
+      CheckRefusal(RequestOf(TableText(1, 1, StringOfChar('x', 2001), ''), OneRow),
+        '400 rows_invalid', 'First table: Row 1: the text to compare is longer');
+      CheckRefusal(RequestOf(OneRow, TableText(1001, 1, StringOfChar('x', 2000),
+        '')), '400 rows_invalid', '2,002,000 characters together');
+      CheckRefusal(RequestOf(TableText(5000, 50, 'x', ''), TableText(5001, 50,
+        'x', '')), '400 rows_invalid', 'The two tables have 500,050 cells' +
+        ' together; the limit is 500,000.');
+      CheckRefusal(RequestOf(TableText(500, 2, 'x', StringOfChar('y', 5000)),
+        TableText(500, 2, 'x', StringOfChar('y', 5000))), '400 rows_invalid',
+        'The two tables have 5,001,004 characters together; the limit is' +
+        ' 5,000,000.');
+      Answer := RawHttpExchange(Server.Handler.Options.Port, 'POST ' +
+        csWebUIMatchTablesPath + ' HTTP/1.1'#13#10 + Format(
+        'Host: 127.0.0.1:%d'#13#10, [Server.Handler.Options.Port]) +
+        'Content-Type: application/json'#13#10'Content-Length: 16777217' +
+        #13#10#13#10);
+      Check((RawStatusCode(Answer) = 413) and (Pos('The two tables are together' +
+        ' larger than 16 MB', Answer) > 0), 'match-tables: a body above 16 MB is' +
+        ' 413: ' + Copy(Answer, 1, 300));
+      Check(JobCount = Server.JobSystem.Jobs.Count(),
+        'match-tables: a refused request makes no job');
+      // A run.
+      Item := RunMatch(csGood, 10000);
+      Check(Item <> nil, 'match-tables: a run ends with an output: ' +
+        Copy(Server.Reply.AsJSON, 1, 300));
+      if Item = nil then exit;
+      Body := Server.Call('GET', Item.Get('url', ''), '');
+      Check((Server.Code = 200) and (Body = '{ "version" : 1, "match" : "loose",' +
+        ' "first" : { "name" : "my orders.csv", "columns" : ["Customer",' +
+        ' "Amount"], "column" : 0, "rows" : [["Jon Smithson", "5"],' +
+        ' ["mary evans", "6"], ["", "7"], ["Someone else", "8"]] }, "second" :' +
+        ' { "name" : "customers.csv", "columns" : ["City", ""], "column" : 1,' +
+        ' "rows" : [["Rome", "John Smithson"], ["Oslo", " "], ["Bonn",' +
+        ' "Mary Evans"], ["Kyiv", "MARY EVANS"]] }, "matches" : [{ "kind" :' +
+        ' "near", "row" : 0, "similarity" : 0.6154 }, { "kind" : "same", "row" :' +
+        ' 2, "similarity" : 1 }, { "kind" : "blank", "row" : null, "similarity" :' +
+        ' null }, { "kind" : "none", "row" : null, "similarity" : null }],' +
+        ' "repeats" : [{ "row" : 3, "first_row" : 2 }] }'),
+        'match-tables: the saved tables: ' + Body);
+      Check((Item.Objects['settings'].AsJSON = '{ "match" : "loose", "column" :' +
+        ' "Customer", "second_column" : "Column 2", "second_name" :' +
+        ' "customers.csv", "source" : { "kind" : "upload", "name" :' +
+        ' "my orders.csv" } }') and (Item.Objects['info'].AsJSON =
+        '{ "row_count" : 4, "second_row_count" : 4, "same_count" : 1,' +
+        ' "near_count" : 1, "none_count" : 1, "blank_count" : 1,' +
+        ' "repeat_count" : 1, "preview" : "Customer" }') and (Pos('Customer',
+        Server.JobObject.Get('title', '')) > 0),
+        'match-tables: the settings and the info: ' + Item.AsJSON);
+      // The most cells, then the most rows.
+      Item := RunMatch(RequestOf(TableText(5000, 50, 'the same text', 'other'),
+        TableText(5000, 50, 'the same text', 'other')), 30000);
+      Check((Item <> nil) and (Item.Objects['info'].Get('same_count', 0) = 5000)
+        and (Item.Objects['info'].Get('repeat_count', 0) = 4999),
+        'match-tables: tables of 500,000 cells work');
+      StartTick := GetTickCount64();
+      Item := RunMatch(RequestOf(DifferentKeys(20000, 'x'), DifferentKeys(20000,
+        '')), 30000);
+      StartTick := GetTickCount64() - StartTick;
+      Check((Item <> nil) and (Item.Objects['info'].Get('near_count', 0) > 19000),
+        Format('match-tables: 20,000 against 20,000 rows take %d ms', [StartTick]));
+      // Stop, in the rows of table one, and the limit of one job.
+      Files := OutputFileNames(Server.Store, csWebUIMatchTablesKind);
+      Server.Handler.Options.TestStepDelayMs := 100;
+      Body := RequestOf(TableText(6400, 1, 'the same text', ''), TableText(64, 1,
+        'the same text', ''));
+      JobId := Server.Submit(csWebUIMatchTablesPath, Body);
+      for PollCount := 1 to 200 do
+      begin
+        Answer := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        if Pos('Row 128 of 6,464', Answer) > 0 then break;
+        Sleep(10);
+      end;
+      Check(Pos('Row 128 of 6,464', Answer) > 0,
+        'match-tables: the job reports its rows: ' + Answer);
+      CheckRefusal(Body, '429 match_jobs_busy', 'Two other tables');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsRight := Server.WaitJob(JobId, 'cancelled', 5000);
+      Answer := OutputFileNames(Server.Store, csWebUIMatchTablesKind);
+      Check(IsRight and (Answer = Files) and (Server.OutputOfJob() = nil),
+        'match-tables: Stop leaves no file: ' + Answer);
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   // True when section Name is to run.
   function IsAsked(const Name: string): boolean;
   begin
@@ -31931,7 +33217,11 @@ begin
     if IsAsked('content-types') then ContentTypeChecks();
     if IsAsked('jobs') then JobChecks();
     if IsAsked('slot') then SlotChecks();
-    if (ClientDir <> '') and IsAsked('server') then LoopbackChecks(ClientDir);
+    if (ClientDir <> '') and IsAsked('server') then
+    begin
+      LoopbackChecks(ClientDir);
+      AllNetworksHostChecks(ClientDir);
+    end;
     if IsAsked('catalogue') then CatalogueChecks();
     if (ClientDir <> '') and IsAsked('catalogue-folder') then CatalogueFolderChecks(ClientDir);
     if (ClientDir <> '') and IsAsked('models') then CheckpointLoopbackChecks(ClientDir);
@@ -31987,6 +33277,10 @@ begin
     if (ClientDir <> '') and IsAsked('predict-column') then PredictColumnChecks(ClientDir);
     if IsAsked('forecast') then ForecasterChecks();
     if (ClientDir <> '') and IsAsked('forecast') then ForecastChecks(ClientDir);
+    if IsAsked('find-duplicates') then DuplicateFinderChecks();
+    if (ClientDir <> '') and IsAsked('find-duplicates') then FindDuplicatesChecks(ClientDir);
+    if IsAsked('match-tables') then MatchFinderChecks();
+    if (ClientDir <> '') and IsAsked('match-tables') then MatchTablesChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

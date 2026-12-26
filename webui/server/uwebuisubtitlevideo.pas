@@ -26,7 +26,7 @@ Coded by Claude (AI).
 //                              "transcripts": ["<id>", ...] or
 //                              "translation": "<id>"} -> the job
 // The HTTP thread reads the lines of the transcripts (corrections included) or
-// of one translated transcript, puts them on the time of the video and takes the
+// of one translated transcript or subtitle file, puts them on the time of the video and takes the
 // upload (POST /api/uploads/subtitle-video). A TWebUISubtitleVideoJob (kind
 // "video_subtitle") then runs ffmpeg once: an MP4 with the picture as it was
 // and the lines as a text track the player can turn on.
@@ -84,9 +84,11 @@ type
     FUploads: TWebUIUploadStore;
     FFfmpeg: TWebUIFfmpeg;
     // Every line of the request's transcripts or translation, each on the time of
-    // its recording. TextField: which of the two fields it has.
+    // its recording. TextField: which of the two fields it has; IsOnVideoTime: time
+    // 0 of the lines is the start of the video, not of its sound.
     function ReadLines(RequestObject: TJSONObject; out TextField: string;
-      out Cues: TWebUITimedTexts; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+      out Cues: TWebUITimedTexts; out IsOnVideoTime: boolean; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   protected
     function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
       out Status: integer; out ErrorCode, ErrorText: string;
@@ -259,10 +261,10 @@ begin
 end;
 
 function TWebUISubtitleVideoFeature.ReadLines(RequestObject: TJSONObject;
-  out TextField: string; out Cues: TWebUITimedTexts; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out TextField: string; out Cues: TWebUITimedTexts; out IsOnVideoTime: boolean;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Item: TJSONObject;
+  Item, ItemSettings: TJSONObject;
   IdsNode, TranslationNode: TJSONData;
   Ids: TStringList;
   IdPos, CuePos: integer;
@@ -271,6 +273,7 @@ var
   PartStart: double;
 begin
   Cues := nil;
+  IsOnVideoTime := false;
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
@@ -285,7 +288,7 @@ begin
     TextField := 'translation';
     Kind := csWebUITranslationKind;
     NoSubtitlesText := 'This translation has no subtitles. Translate a text of' +
-      ' Transcribe instead.';
+      ' Transcribe or a subtitle file instead.';
   end;
   Ids := TStringList.Create;
   try
@@ -312,7 +315,14 @@ begin
         Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
       PartStart := 0;
       if Item.Find('settings') is TJSONObject then
-        PartStart := Item.Objects['settings'].Get('part_start_seconds', 0.0);
+      begin
+        ItemSettings := Item.Objects['settings'];
+        PartStart := ItemSettings.Get('part_start_seconds', 0.0);
+        // Only a translation has the times of a file; a transcript's upload is sound.
+        IsOnVideoTime := (Kind = csWebUITranslationKind) and
+          (ItemSettings.Find('source') is TJSONObject) and
+          (ItemSettings.Objects['source'].Get('kind', '') = 'upload');
+      end;
       Item.Free;
       if not ParseVttText(SubtitleText, ItemCues) then
         Exit(WebUIRefuse(409, 'transcript_without_subtitles', NoSubtitlesText,
@@ -344,14 +354,15 @@ var
   Cues: TWebUITimedTexts;
   Lines: TWebUIVideoLines;
   TextField: string;
+  IsOnVideoTime: boolean;
 begin
   Job := nil;
   Details := nil;
   if VideoUnavailableText(FFfmpeg) <> '' then
     Exit(WebUIRefuse(409, 'ffmpeg_missing', VideoUnavailableText(FFfmpeg),
       Status, ErrorCode, ErrorText));
-  if not ReadLines(RequestObject, TextField, Cues, Status, ErrorCode,
-    ErrorText) then Exit(false);
+  if not ReadLines(RequestObject, TextField, Cues, IsOnVideoTime, Status,
+    ErrorCode, ErrorText) then Exit(false);
   Lines := Default(TWebUIVideoLines);
   UploadNode := FindRequestValue(RequestObject, 'upload');
   // An upload that is not there is refused when it is taken.
@@ -362,6 +373,7 @@ begin
       Exit(WebUIRefuse(400, 'video_codec_not_supported', 'Subtitles cannot be' +
         ' added to this kind of video. Save it as an MP4 video with H.264' +
         ' first, then choose it again.', Status, ErrorCode, ErrorText));
+    if IsOnVideoTime then Upload.Video.SoundDelaySeconds := 0;
     Lines := LinesForVideo(Cues, Upload.Video);
     if Lines.Cues = nil then
       Exit(WebUIRefuse(400, 'subtitles_outside_video', 'Every line of the text' +

@@ -20,7 +20,8 @@
 
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
-  // output), which returns the detail line; heading(isNewest); csvLines(table); csvName(output), without extension;
+  // output), which returns the detail line; heading(isNewest); csvLines(table, output, isFromResults); csvName(output,
+  // isFromResults), without extension, isFromResults being whether the Results screen saves;
   // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
@@ -499,12 +500,13 @@
 
     // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
 
-    function saveCsv(table, output, isQuiet) {
-      webui.csvFile.save(options.csvLines(table), fileName(output), isQuiet);
+    // isFromResults: also quiet, because Results announces the saves of all ticked results once.
+    function saveCsv(table, output, isFromResults) {
+      webui.csvFile.save(options.csvLines(table, output, isFromResults), fileName(output, isFromResults), isFromResults);
     }
 
-    function fileName(output) {
-      var name = options.csvName(output);
+    function fileName(output, isFromResults) {
+      var name = options.csvName(output, isFromResults);
       return (output ? taskScreen.savedBase(output, name) : name) + '.csv';
     }
 
@@ -650,7 +652,7 @@
       keepButton.addEventListener('click', toggleKept);
       removeButton.addEventListener('click', deleteCurrent);
       saveButton.addEventListener('click', function () {
-        saveCsv(drawn.table, drawn.item.output);
+        saveCsv(drawn.table, drawn.item.output, false);
         drawn.item.isSavedAsFile = true;
         options.onChange();
       });
@@ -706,10 +708,9 @@
         thumbnailUrl: function () {
           return '';
         },
-        fileName: fileName,
+        fileName: function (output) { return fileName(output, true); },
         saveFile: function (output) {
           return webui.api.get(output.url).then(function (table) {
-            // Results announces the saves of all ticked results once.
             saveCsv(table, output, true);
           });
         },

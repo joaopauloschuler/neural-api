@@ -35,6 +35,8 @@ const
   csWebUIProgramName = 'WebUIServer';
   csWebUIVersion = '0.1.0';
   csWebUIDefaultHost = '127.0.0.1';
+  // --host with this value listens on every IPv4 network of the computer.
+  csWebUIAllNetworksHost = '0.0.0.0';
   // ChatServer listens on 8080 by default; the web UI uses the next free decade.
   csWebUIDefaultPort = 8090;
   csWebUIDataEnvVar = 'NEURAL_API_WEBUI_DATA';
@@ -54,7 +56,7 @@ const
   // of activations per layer).
   csWebUIMaxPrefillWindow = 256;
   // The parts of --selftest, in the order they run (RunWebUISelfTest).
-  csWebUISelfTestSections: array[0..47] of string = (
+  csWebUISelfTestSections: array[0..49] of string = (
     'options', 'paths', 'content-types', 'jobs', 'slot', 'server',
     'catalogue', 'catalogue-folder', 'models', 'added-models', 'settings',
     'chat', 'missing-files', 'coder', 'outputs', 'kept-outputs', 'generate',
@@ -63,7 +65,8 @@ const
     'upscale', 'image-edit', 'whisper-parts', 'subtitles', 'transcribe', 'sound-check', 'cutout',
     'colorize', 'blur', 'detect', 'erase', 'translate', 'describe', 'datasets',
     'folder-uploads', 'classifiers', 'classifier-files', 'hub-datasets',
-    'sort-texts', 'text-tables', 'predict-column', 'forecast');
+    'sort-texts', 'text-tables', 'predict-column', 'forecast',
+    'find-duplicates', 'match-tables');
 
 type
   // The engine settings the page can change; a flag gives the start value.

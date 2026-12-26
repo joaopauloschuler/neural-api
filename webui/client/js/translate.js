@@ -1,6 +1,6 @@
 /*
  * translate.js -- the Translate screen on webui.createTaskScreen (taskscreen.js): POST /api/translate
- * translates the typed text, or a text of Transcribe with its subtitles, with the model of the chosen
+ * translates the typed text, or a text of Transcribe or a subtitle file with its times, with the model of the chosen
  * languages; the original and the translation show side by side. Results: GET /api/outputs/translation.
  * See docs/CLIENT.md "Translate".
  */
@@ -12,6 +12,8 @@
 
   var ANNOUNCE_EVERY_MS = 60 * 1000;
   var PREVIEW_CHARS = 200; // of a row; CSS cuts it to two lines
+  var FILE_MAX_MEGABYTES = 2;
+  var MAX_CUE_CHARS = 500; // of the server; no route reports it
   var languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
   var store = webui.checkpoints;
   var outputSource = webui.taskScreen.outputSource;
@@ -19,6 +21,9 @@
   var screen = byId('screen-translate');
   var textBox = byId('translate-text');
   var typeButton = byId('translate-type-text');
+  var fileInput = byId('translate-file');
+  var fileError = byId('translate-file-error');
+  var fileWait = byId('translate-file-wait');
   var taskScreen = null;
   var limits = null;                     // "limits" of the model in GET /api/checkpoints/<id>
   var modelLanguage = '';                // the language that model translates from
@@ -26,6 +31,10 @@
   // The text of Transcribe to translate in place of the typed one, or null: {id, url, name, preview, language
   // ('' when unknown), charCount (0 when unknown)}.
   var transcript = null;
+  // The subtitle file to translate in place of the typed text, or null: {name, cues, leftOutCount}. Never with a
+  // transcript, and not in the saved form: after a reload the typed text is back.
+  var subtitles = null;
+  var fileSerial = 0;                    // a file read before the last choice is dropped
   var mustFitModel = false;              // a transcript was taken and its model is not chosen yet
   var announced = { jobId: null, ms: 0 }; // the progress last read out
 
@@ -47,7 +56,7 @@
   }
 
   function countText(count, singular) {
-    return count + ' ' + singular + (count === 1 ? '' : 's');
+    return count.toLocaleString('en-US') + ' ' + singular + (count === 1 ? '' : 's');
   }
 
   function cutText(count) {
@@ -120,14 +129,37 @@
     }
   }
 
+  function linesText(count) {
+    return countText(count, 'line') + ' of subtitles';
+  }
+
+  function subtitlesPreview() {
+    return webui.taskScreen.excerpt(subtitles.cues.slice(0, PREVIEW_CHARS).map(function (cue) {
+      return cue.text;
+    }).join(' '));
+  }
+
   function renderSource() {
-    byId('translate-source').hidden = !transcript;
-    byId('translate-text-field').hidden = Boolean(transcript);
+    var source = transcript || subtitles;
+    byId('translate-source').hidden = !source;
+    byId('translate-text-field').hidden = Boolean(source);
+    byId('translate-source-link').hidden = !transcript;
+    byId('translate-file-hint').hidden = Boolean(source); // the source says it itself
+    byId('translate-source-lines').hidden = !subtitles;
+    byId('translate-source-language').hidden = !subtitles;
+    if (source) {
+      webui.setTextIfChanged(byId('translate-source-heading'), transcript ? 'Text from Transcribe' : 'Subtitle file');
+      webui.setTextIfChanged(byId('translate-source-name'), source.name || 'Your file');
+      webui.setTextIfChanged(byId('translate-source-preview'), transcript ? transcript.preview : subtitlesPreview());
+      byId('translate-source-preview').lang = transcript ? transcript.language : '';
+    }
     if (transcript) {
-      webui.setTextIfChanged(byId('translate-source-name'), transcript.name);
-      webui.setTextIfChanged(byId('translate-source-preview'), transcript.preview);
-      byId('translate-source-preview').lang = transcript.language;
       byId('translate-source-link').href = webui.outputHash('transcript', transcript.id);
+    }
+    if (subtitles) {
+      var left = subtitles.leftOutCount;
+      webui.setTextIfChanged(byId('translate-source-lines'), linesText(subtitles.cues.length) + (!left ? '' : '. ' +
+        countText(left, 'line') + ' without text or time ' + (left === 1 ? 'was' : 'were') + ' left out.'));
     }
   }
 
@@ -140,12 +172,20 @@
     taskScreen.validate();
   }
 
+  // Another text takes the place of the file, also of one still being read.
+  function dropFile() {
+    fileSerial++;
+    subtitles = null;
+    webui.setAlertText(fileError, '');
+  }
+
   // Opens the screen with this text of Transcribe (text: the whole text, null while unread) and starts nothing.
   // Returns why it cannot, or ''.
   function takeTranscript(output, text) {
     if (taskScreen.isBusy() || taskScreen.isSending()) {
       return 'Wait until Translate has finished, or press Stop on its screen.';
     }
+    dropFile();
     setTranscript(output, Array.from(text || '').length);
     mustFitModel = true;
     webui.openScreen(TASK, function () {});
@@ -165,12 +205,131 @@
     }
   });
 
-  typeButton.addEventListener('click', function () {
+  // Back to the text box: no transcript, no file.
+  function showTextBox() {
+    dropFile();
     setTranscript(null);
     mustFitModel = false;
     fitModel();
+  }
+
+  typeButton.addEventListener('click', function () {
+    showTextBox();
     textBox.focus();
   });
+
+  // ------------------------------------------------------------ a file
+
+  function isAccepting() {
+    return !screen.hidden && !taskScreen.isBusy() && !taskScreen.isSending();
+  }
+
+  // The sentence goes with the job.
+  function refuseFile() {
+    webui.setAlertText(fileWait, 'Wait until the translation has finished, or press Stop. Then choose the file.');
+  }
+
+  function takeSubtitles(name, text) {
+    var parsed = webui.subtitleCues.parseFile(text);
+    if (parsed.cues.length === 0) {
+      throw new Error('This file has no subtitles that can be read. Choose an SRT or VTT file.');
+    }
+    var wasTyping = document.activeElement === textBox; // which is hidden below
+    showTextBox(); // also lets the model of a transcript go
+    subtitles = { name: name, cues: parsed.cues, leftOutCount: parsed.leftOutCount };
+    renderSource();
+    if (wasTyping) {
+      typeButton.focus();
+    }
+    taskScreen.validate();
+    webui.announce([name || 'Your file', byId('translate-source-lines').textContent].join(': '));
+  }
+
+  // The text of a file in the text box, after a question when that has other text.
+  async function takeText(text, serial) {
+    var typed = textBox.value;
+    var fileText = text.replace(/\r\n?/g, '\n'); // as a text box gives it back
+    var isAccepted = typed.trim() === '' || typed === fileText || await webui.confirm({
+      title: 'Replace the text you typed?',
+      text: 'The text of the file takes its place in the text box.',
+      acceptLabel: 'Replace'
+    });
+    if (isAccepted && serial === fileSerial) {
+      textBox.value = fileText;
+      showTextBox();
+      textBox.scrollTop = 0;
+      textBox.focus();
+    }
+  }
+
+  function takeFiles(files) {
+    var serial = ++fileSerial;
+    webui.setAlertText(fileError, '');
+    if (files.length === 0) {
+      return;
+    }
+    if (files.length > 1) {
+      webui.setAlertText(fileError, 'Choose one file at a time.');
+      return;
+    }
+    if (!isAccepting()) {
+      refuseFile();
+      return;
+    }
+    var extension = (/\.(srt|vtt|txt)$/i.exec(files[0].name) || ['', ''])[1].toLowerCase();
+    if (!extension) {
+      webui.setAlertText(fileError, 'This file cannot be used here. Choose an SRT, VTT or TXT file.');
+      return;
+    }
+    webui.textList.readText(files[0], FILE_MAX_MEGABYTES, 'UTF-8 text').then(function (text) {
+      if (serial !== fileSerial) {
+        return null;
+      }
+      if (!isAccepting()) {
+        return refuseFile();
+      }
+      return extension === 'txt' ? takeText(text, serial)
+        : takeSubtitles(webui.fileChoice.displayName(files[0].name), text);
+    }).catch(function (error) {
+      if (serial === fileSerial) {
+        webui.setAlertText(fileError, error.message);
+      }
+    });
+  }
+
+  byId('translate-file-choose').addEventListener('click', function () {
+    fileInput.click();
+  });
+  fileInput.addEventListener('change', function () {
+    takeFiles(Array.from(fileInput.files));
+    // The same file can be chosen again after a correction.
+    fileInput.value = '';
+  });
+  webui.fileChoice.wireFileDrop(screen, byId('translate-input'), isAccepting, function (event) {
+    takeFiles(Array.from(event.dataTransfer.files));
+  }, refuseFile);
+  byId('translate-form').addEventListener('submit', function () {
+    webui.setAlertText(fileError, '');
+    webui.setAlertText(fileWait, '');
+  });
+
+  // The limits of the server, whose own refusal would count the lines it got, not those of the file.
+  function subtitlesReason() {
+    var charCount = webui.textList.charCount;
+    var longCue = subtitles.cues.find(function (cue) {
+      return charCount(cue.text) > MAX_CUE_CHARS;
+    });
+    // The line break after each line counts, also after the last.
+    var totalChars = subtitles.cues.reduce(function (sum, cue) {
+      return sum + charCount(cue.text) + 1;
+    }, 0);
+    if (limits && totalChars > limits.max_transcript_chars) {
+      return 'The subtitles have ' + totalChars.toLocaleString('en-US') + ' characters; the limit is ' +
+        limits.max_transcript_chars.toLocaleString('en-US') + '. Split the file into smaller parts.';
+    }
+    return longCue ? webui.tooLongReason('The subtitle at ' + webui.formatClock(longCue.start_ms), charCount(longCue.text),
+      MAX_CUE_CHARS, 'Split it into shorter ones.') : '';
+  }
 
   function transcriptReason() {
     if (transcript.language && modelLanguage && transcript.language !== modelLanguage) {
@@ -185,6 +344,9 @@
   function validate(values) {
     if (transcript) {
       return transcriptReason();
+    }
+    if (subtitles) {
+      return subtitlesReason();
     }
     var charCount = Array.from(values.text).length; // code points, as the server counts them
     if (values.text.trim() === '') {
@@ -247,7 +409,7 @@
     renderText('translate-result-translation', output.settings.target_language, translationOf(output));
     webui.setTextIfChanged(byId('translate-result-detail'), [
       outputSource(output).name, countText(info.sentence_count, 'sentence'),
-      output.vtt_url && countText(info.cue_count, 'line') + ' of subtitles', (output.checkpoint || {}).name,
+      output.vtt_url && linesText(info.cue_count), (output.checkpoint || {}).name,
       webui.taskScreen.tookText(info.elapsed_seconds)
     ].filter(Boolean).join(' · '));
     webui.setTextIfChanged(note, cutText(info.cut_sentence_count));
@@ -297,10 +459,14 @@
         textBox.value = values.text;
       }
       transcript = values.transcript && typeof values.transcript.id === 'string' ? values.transcript : null;
+      subtitles = null;
       renderSource();
     },
     validate: validate,
     requestBody: function (values) {
+      if (subtitles) {
+        return { subtitles: Object.assign({ cues: subtitles.cues }, subtitles.name && { name: subtitles.name }) };
+      }
       return values.transcript ? { transcript: values.transcript.id } : { text: values.text };
     },
     onRefused: function (body, error) {
@@ -308,7 +474,7 @@
         ? 'The text is no longer on the server. Open another text in Transcribe, or type a text.' : '';
     },
     formFocus: function () {
-      return transcript ? typeButton : textBox;
+      return transcript || subtitles ? typeButton : textBox;
     },
     resultBodyId: 'translate-result-body',
     recentListId: 'translate-list',

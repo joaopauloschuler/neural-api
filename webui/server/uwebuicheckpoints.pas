@@ -281,6 +281,7 @@ type
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
     IsRamLowerBound: boolean;     // RamBytes counts only part of the use
+    RamBytesFP32: int64;          // chat: at --fp32; 0 = unknown
     // ImageConfigFacts's cache, guarded by its lock: the disk stamp it was
     // read at (-2: never) and the facts.
     ImageFactsStamp: int64;
@@ -991,9 +992,9 @@ const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..16] of string = ('id', 'name', 'task', 'family',
+  csEntryFields: array[0..17] of string = ('id', 'name', 'task', 'family',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
-    'ram_bytes_is_lower_bound', 'licence',
+    'ram_bytes_is_lower_bound', 'ram_bytes_fp32', 'licence',
     'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit',
     'attachments');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
@@ -1002,9 +1003,10 @@ const
     'task', 'family', 'description', 'licence', 'licence_kind',
     'ram_bytes_is_lower_bound', 'sources', 'sources_from', 'voices', 'sizes',
     'defaults', 'variants', 'can_edit', 'attachments');
-  csVariantFields: array[0..16] of string = ('id', 'variant', 'name',
+  csVariantFields: array[0..17] of string = ('id', 'variant', 'name',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
-    'ram_bytes_is_lower_bound', 'licence', 'licence_kind', 'sources',
+    'ram_bytes_is_lower_bound', 'ram_bytes_fp32', 'licence',
+    'licence_kind', 'sources',
     'sources_from', 'voices', 'sizes', 'defaults', 'can_edit', 'attachments');
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
@@ -2280,6 +2282,9 @@ begin
     Result.Add('ram_bytes', TJSONInt64Number.Create(RamBytes))
   else Result.Add('ram_bytes', TJSONNull.Create());
   Result.Add('ram_bytes_is_lower_bound', IsRamLowerBound);
+  if RamBytesFP32 > 0 then
+    Result.Add('ram_bytes_fp32', TJSONInt64Number.Create(RamBytesFP32))
+  else Result.Add('ram_bytes_fp32', TJSONNull.Create());
   Result.Add('licence', TextOrNullJSON(Licence));
   Result.Add('licence_kind', TextOrNullJSON(LicenceKind));
   Result.Add('recommended', IsRecommended);
@@ -2917,6 +2922,9 @@ var
     Entry.RamBytes := NeedBytes(EntryObject, 'ram_bytes', false);
     Entry.IsRamLowerBound := (EntryObject.Find('ram_bytes_is_lower_bound') <> nil)
       and NeedBoolean(EntryObject, 'ram_bytes_is_lower_bound', '');
+    Entry.RamBytesFP32 := NeedBytes(EntryObject, 'ram_bytes_fp32', false);
+    if (Entry.RamBytesFP32 > 0) and (Entry.Task <> 'chat') then
+      Fail('field "ram_bytes_fp32" belongs to a "chat" entry.');
     SourcesFrom := NeedString(EntryObject, 'sources_from', '', false);
     if (SourcesFrom <> '') and (EntryObject.Find('sources') <> nil) then
       Fail('give either "sources" or "sources_from", not both.');

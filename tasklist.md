@@ -1932,15 +1932,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       took 79.9 s with 30.5 s of load; the second 84.1 s, of which 34.2 s
       went to the phases "Reading the T5 text encoder" and "Reading the
       MusicGen decoder", so the second request saved nothing.
-- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) is unmeasured. Stable Diffusion
-      1.5 carries the size of its FP32 weights (4266665305, a lower bound;
-      the page says "at least about"). Qwen-Image 2.1 carries 13600000000,
-      from the 12.7 GB measured in `examples/QwenImage/README.md` with int4,
-      OpenCL and 12 threads; a CPU-only peak was never measured. The six chat
-      and speech figures (2.5e9, 7e9, 14e9, 7.5e9, 5e9, 0.7e9) have no
-      recorded source. Music's need is unknown: with guidance on, the decoder
-      weights are held up to three times, plus T5 and EnCodec. Measure peak
-      RSS per entry and replace the figures.
+- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) of Chat, Speak, Music and Image: no CPU-only
+      peak was measured. Five chat figures (Qwen2.5 2.5e9, 7e9, 14e9; SmolLM2
+      7.5e9; TinyLlama 5e9) have no recorded source. Stable Diffusion 1.5
+      carries its 256 x 256 peak, a lower bound for the page's sizes. Gemma 4
+      and the 27B models have none. Measure peak RSS per entry and replace
+      the figures.
 - [ ] The web UI loads Stable Diffusion with `LoadComponents` in FP32 and keeps
       every component (about 4.2 GB of weights plus activations). On a 4 GB
       machine Generate most likely swaps heavily or the kernel kills
@@ -1982,8 +1979,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
       to the same class at that moment can be counted as the missing one, so one picture is skipped.
-- [ ] Memory question before a load (`needsMoreMemory`, `webui/client/js/checkpoints.js`): an entry without `ram_bytes`
-      (Music) never asks, and the fp32 precision setting is ignored, so the system can end the program without a warning.
+- [ ] Memory question at fp32 (`memoryNeed`, `webui/client/js/checkpoints.js`): the need depends on where the model runs,
+      which the page does not take into account. On the CPU the weights take twice the size of a 16-bit file (Qwen3.5 4B:
+      about 17 GB without its picture part), so the bound `size_bytes` is too low. On the graphics card, Llama-type
+      models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`) and
+      Qwen3.5 0.8B peaked at 1.55 GB, so `size_bytes`, and the 9.5 GB of Qwen2.5 0.5B measured before that, are too high.
+      Remedy: give the page the graphics card state, and use twice the size only for the CPU.
+- [ ] Find Duplicates and the other table screens drop completely empty lines of a CSV file without a message.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
@@ -2045,14 +2047,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       at 400 px width the picture is above the button, so the map can appear
       outside the visible part of the page.
 - [ ] Check a Sound: the loudness in the text and in the picture can differ by
-      0.1, because the text rounds twice (`webui/client/js/sound-check.js`
+      0.1, because the text rounds twice (`webui/client/js/sound-file.js`
       rounds the two decimals that the server sends).
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Browser Back leaves an open question (`confirmAction`,
-      `webui/client/js/webui.js`) over the next screen; the focus is lost after
-      the answer.
+- [ ] Browser Back with the settings panel open (`#chat-settings`, `webui/client/index.html`)
+      leaves the panel over the next screen.
 - [ ] After a question over another dialog (Correct text), Tab can leave that
       dialog for the page behind it: Bootstrap removes the focus trap of both
       when the question closes (`confirmAction`, `webui/client/js/webui.js`).
@@ -2082,10 +2083,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `webui/client/js/taskscreen.js`). Read in the code.
 - [ ] Studio Variations: when the server finds nothing to vary, the button is
       disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
-- [ ] A double click on **Activity** or a settings button hides the panel while
-      it opens; the panel then does not take the focus the next time it opens,
-      so Escape does not close it (Bootstrap leaves its focus trap on;
-      `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).
@@ -2120,9 +2117,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
-- [ ] With `--host 0.0.0.0`, a browser that uses the machine's LAN address
-      gets 403: the Host check accepts only the loopback names and the literal
-      `--host` value.
+- [ ] With `--port 80` every page gets 403: browsers leave `:80` out of `Host`
+      and `Origin`, and the checks want it (`IsAcceptedHost`,
+      `uwebuihttp.pas`).
+- [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
+      sent: a request can put terminal control characters there (`SendError`,
+      `neuralchathttp.pas`).
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
 - [ ] The card of a video above 2 GB in "Recent" still offers "Save video"
@@ -2213,6 +2213,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       month names, plain years, AM/PM times and `20200131` are not read as dates (`datesOf`, `webui/client/js/csv-table.js`).
 - [ ] Forecast a Column: the season search misses a pattern whose noise is about 30% of its size, and one far outlier in
       the learned rows removes decimals from the forecast (`webui/server/uwebuiforecast.pas`).
+- [ ] Translate, subtitle files (`webui/client/js/subtitle-cues.js`, `subtitle-video.js`): rolling captions keep their
+      repeated lines; two different files with the same name count as one film in "Add to a video…"; an SRT that
+      Transcribe made comes early when the sound of its video starts late.
+- [ ] The server frees the transfer slot of a table or list only after it sent the answer, so requests that follow
+      each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
+      (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
+- [ ] Predict a Column, "Try your own values": categories that differ only in inner spaces look the same in the list.
 
 ### Features to add in `webui/`
 
@@ -2238,7 +2245,13 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Proposal: counts per category, word search and sortable headings on the tables of Sort Texts and Make a Table.
       `drawRow` in both screens finds a row by its position, so sorting needs the stored row number.
 - [ ] Proposal: "Use in…" for several selected pictures in Results (`wireSelection`, `takeFiles`).
-- [ ] Proposal: find near-duplicate texts in a list or a CSV column (`TNeuralMinHasher`, `neural/neuralminhash.pas`).
+- [ ] Proposal: "Find unusual rows" of a CSV file with a small autoencoder (`examples/AnomalyAutoencoder`, the encoder of
+      `webui/server/uwebuipredictcolumn.pas`).
+- [ ] Proposal: "Pronunciation" in Speak: show the words whose sound is guessed and let the user respell them
+      (`TNeuralEnglishG2P`, `SpeakPhonemesToWav`).
+- [ ] Proposal: Synth Music downloads its separate tracks as a ZIP file (`SynthMixTrackStems`).
+- [ ] Proposal: "Summarize" a long text or transcript in parts with the chat model (`TWebUIChatEngineJob`).
+- [ ] Owner decision: whether the 20,000 characters of Translate should rise for the subtitles of whole films.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
@@ -2327,8 +2340,7 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
             Diffusion pipeline retries a VAE pass that fails in halved tiles.
 - [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
       clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
-      `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the
-      page warns nobody; on a 16 GB computer it cannot run. Not investigated.
+      `POST /api/unload`; on a 16 GB computer it cannot run.
 - [ ] Memory is not given back after a model is unloaded (RSS, shown as
       "Memory: x of 53 GB" in the status line): SmolLM2 1.7B 4.32 -> 3.01 GB,
       Qwen2.5 3B 5.09 -> 3.88 GB, Qwen3.5 4B 6.55 -> 3.89 GB, Stable
@@ -2377,21 +2389,15 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       "Qwen3.5 0.8B (in memory".
 - [ ] The narrow footer (status line) cuts the model name. Found by a code
       review; not measured on the VM.
-- [ ] The memory warning does not change with the chat precision: the need
-      ("Needs about 2.3 GB of memory") comes from the catalogue's `ram_bytes`
-      whatever int4, int8 or fp32 is chosen under Speed and memory, although
-      fp32 Qwen2.5 0.5B peaked at 9.5 GB against 1.7 GB with int4.
 - [ ] Not a defect, figures for `ram_bytes`: peak RSS with the page defaults,
       one fresh server per model: Qwen2.5 0.5B 1.68 GB, Qwen3 0.6B 7.13 GB
       (the default context 32768: model and prefill twin caches hold 1.98
       GB), Qwen3.5 0.8B 2.23 GB, TinyLlama 1.1B 1.32 GB, Qwen2.5 1.5B 3.38 GB,
       SmolLM2 1.7B 4.32 GB, Qwen2.5 3B 5.09 GB, Qwen3.5 4B 6.55 GB, Kokoro
       0.81 GB, Qwen-Image 2.1 at 1024 x 1024 10.3 GB, Stable Diffusion 1.5 at
-      256 x 256 17.0 GB with int8 (23.9 GB with fp32). Two catalogue values
-      are far off: Stable Diffusion 1.5 says 4.27 GB ("at least") against
-      more than 53 GB at 512 x 512; MusicGen small has none against 19.7 GB.
-      Every chat `ram_bytes` is above the measured peak. The owner said no
-      memory estimates for new entries.
+      256 x 256 7.23 GB with int8; Qwen2.5 0.5B with fp32 9.5 GB. Every chat
+      `ram_bytes` is above the measured peak. The owner said no memory
+      estimates for new entries.
 - [ ] GPT-2 runs past its 1024 positions and crashes. `ParseArgs`' context
       default (`neural/neuralchatengine.pas` about 2577-2585) reads only
       `max_position_embeddings`; GPT-2's `config.json` names it `n_positions`

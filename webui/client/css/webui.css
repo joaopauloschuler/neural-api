@@ -3074,6 +3074,64 @@ h4[tabindex="-1"]:focus {
   gap: 0.5rem;
 }
 
+.predict-column-try-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.predict-column-try-row .form-control {
+  width: 7rem;
+}
+
+/* Many fields scroll here, so that Predict and the answer stay near. A shadow at an edge tells that more fields follow:
+   the first two layers move with the fields and cover it at the ends. */
+.predict-column-try-fields {
+  --edge-shadow: rgba(var(--bs-body-color-rgb), 0.25);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
+  gap: 0.75rem;
+  max-height: 26rem;
+  margin-block: 0.75rem;
+  padding: 0.75rem;
+  overflow-y: auto;
+  background:
+    linear-gradient(var(--bs-body-bg) 50%, transparent) top / 100% 1.5rem no-repeat local,
+    linear-gradient(transparent, var(--bs-body-bg) 50%) bottom / 100% 1.5rem no-repeat local,
+    linear-gradient(var(--edge-shadow), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--edge-shadow)) bottom / 100% 0.75rem no-repeat scroll;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.predict-column-try-field {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.predict-column-try-answer {
+  margin-top: 0.75rem;
+}
+
+.predict-column-try-value {
+  margin-bottom: 0.25rem;
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.predict-column-try-answer.is-old .predict-column-try-value {
+  color: var(--bs-secondary-color);
+}
+
+#predict-column-tries-box {
+  margin-top: 1rem;
+}
+
+.predict-column-tries.text-job-table td {
+  overflow-wrap: break-word;
+}
+
 /* Many columns scroll sideways instead of becoming too narrow to read. */
 .predict-column-table th,
 .predict-column-table td {
@@ -3086,7 +3144,7 @@ h4[tabindex="-1"]:focus {
   min-width: 3rem;
 }
 
-.predict-column-table td:first-child {
+.predict-column-table:not(.predict-column-tries) td:first-child {
   color: var(--bs-secondary-color);
 }
 
@@ -3098,6 +3156,73 @@ h4[tabindex="-1"]:focus {
   display: block;
   color: var(--bs-primary-text-emphasis);
   font-size: 0.75rem;
+}
+
+/* ---------- Find Duplicates ---------- */
+
+.find-duplicates-tools,
+.find-duplicates-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.find-duplicates-foot {
+  margin: 0.5rem 0;
+}
+
+/* The frame shows that a row at its edge goes on. */
+#find-duplicates-box {
+  padding-inline: 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+}
+
+.find-duplicates-group {
+  padding: 0.5rem 0.25rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.find-duplicates-group-heading {
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.find-duplicates-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.find-duplicates-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+
+.find-duplicates-row .form-check {
+  flex: none;
+}
+
+.find-duplicates-words {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The texts keep their line breaks. */
+.find-duplicates-text {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.find-duplicates-warning {
+  margin: 0.25rem 0 0;
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 600;
 }
 
 /* ---------- Forecast a Column ---------- */
@@ -3336,9 +3461,9 @@ button.transcript-cue .transcript-cue-time {
   font-weight: 500;
 }
 
-/* ---------- Check a Sound ---------- */
+/* ---------- Check a Sound, Set the loudness ---------- */
 
-.sound-check-figures {
+.sound-figures {
   margin: 0.75rem 0;
   padding-inline-start: 1.25rem;
 }

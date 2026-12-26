@@ -411,7 +411,8 @@
         return recommendedEntry;
       }
       var fitting = this.groupOf(recommendedEntry).filter(function (entry) {
-        return entry.ram_bytes && !needsMoreMemory(entry);
+        var need = memoryNeed(entry);
+        return need && !need.isLowerBound && !needsMoreMemory(entry);
       }).sort(function (entryA, entryB) {
         return entryB.size_bytes - entryA.size_bytes;
       });
@@ -819,8 +820,11 @@
     }
   };
 
-  // Ids of the models the user chose "Try anyway" for, this page load.
-  var memoryConfirmedIds = newMap();
+  // The models (memoryConfirmKey) the user chose "Try anyway" for, this page load.
+  var memoryConfirmedKeys = newMap();
+
+  // The words of the settings panel for the precisions above 4-bit.
+  var PRECISION_LABELS = { int8: 'Balanced (8-bit)', fp32: 'Full (32-bit)' };
 
   // Bytes in GB as formatBytes shows them: one decimal below 10 GB, else whole.
   function shownGB(bytes) {
@@ -828,11 +832,41 @@
     return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
   }
 
-  // True when the entry's ram_bytes is above the server's memory as both are shown.
-  function needsMoreMemory(entry) {
+  // The precision a Chat model loads with; '' for the models of the other tasks.
+  function precisionOf(entry) {
+    return entry.task === 'chat' && webui.system ? webui.system.precision || '' : '';
+  }
+
+  // { bytes, isLowerBound } at the entry's precision, or null when nothing is known. The catalogue's
+  // ram_bytes is for 4-bit, so it is the least that 8-bit and 32-bit need; 32-bit weights also
+  // take at least the size of their files.
+  function memoryNeed(entry) {
+    var precision = precisionOf(entry);
+    var bytes = entry.ram_bytes || 0;
+    var isLowerBound = entry.ram_bytes_is_lower_bound;
+    if (precision === 'int8') {
+      isLowerBound = true;
+    } else if (precision === 'fp32') {
+      bytes = Math.max(bytes, entry.ram_bytes_fp32 || entry.size_bytes);
+      isLowerBound = !entry.ram_bytes_fp32;
+    }
+    return bytes > 0 ? { bytes: bytes, isLowerBound: isLowerBound } : null;
+  }
+
+  function isAboveServerMemory(bytes) {
     var system = webui.system;
-    return Boolean(entry && entry.ram_bytes && system && system.total_ram_bytes &&
-      shownGB(entry.ram_bytes) > shownGB(system.total_ram_bytes));
+    return Boolean(system && system.total_ram_bytes && shownGB(bytes) > shownGB(system.total_ram_bytes));
+  }
+
+  // True when the entry's memoryNeed is above the server's memory as both are shown.
+  function needsMoreMemory(entry) {
+    var need = entry ? memoryNeed(entry) : null;
+    return Boolean(need && isAboveServerMemory(need.bytes));
+  }
+
+  // Changes when needsMoreMemory can answer otherwise for the same entry.
+  function memoryConditions() {
+    return webui.system ? webui.system.total_ram_bytes + ' ' + webui.system.precision : '';
   }
 
   // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
@@ -840,13 +874,17 @@
     if (!needsMoreMemory(entry)) {
       return '';
     }
-    var need = webui.formatBytes(entry.ram_bytes);
-    var have = webui.formatBytes(webui.system.total_ram_bytes);
-    return entry.name + (entry.ram_bytes_is_lower_bound
-      ? ' needs at least about ' + need + ' of memory while it works.'
-      : ' needs about ' + need + ' of memory while it works (an estimate).') +
-      ' The server has ' + have + '. The program may become very slow or stop.' +
-      ' Choose a smaller model, or use a computer with more memory.';
+    var need = memoryNeed(entry);
+    var precisionLabel = PRECISION_LABELS[precisionOf(entry)];
+    var canFitAt4Bit = precisionLabel && !isAboveServerMemory(entry.ram_bytes || 0);
+    return entry.name + ' needs ' + (need.isLowerBound ? 'at least ' : '') + 'about ' +
+      webui.formatBytes(need.bytes) + ' of memory' +
+      (precisionLabel ? ' at ' + precisionLabel : ' while it works' + (need.isLowerBound ? '' : ' (an estimate)')) +
+      '. The server has ' + webui.formatBytes(webui.system.total_ram_bytes) +
+      '. The program may become very slow or stop.' +
+      (canFitAt4Bit
+        ? ' Choose Smallest (4-bit) under Speed and memory in the Chat settings, or a smaller model.'
+        : ' Choose a smaller model, or use a computer with more memory.');
   }
 
   // "This needs about 6.2 GB more disk space ..." when the server would refuse the
@@ -862,11 +900,16 @@
       ' free. The download cannot start until there is enough room.';
   }
 
+  function memoryConfirmKey(entry) {
+    return entry.id + ' ' + precisionOf(entry);
+  }
+
   // Resolves true at once when the entry fits or the user already chose "Try
-  // anyway" for it; else asks through the confirm dialog.
+  // anyway" for it at this precision; else asks through the confirm dialog.
   function confirmMemory(entry) {
     var text = memoryWarning(entry);
-    if (!text || memoryConfirmedIds[entry.id]) {
+    var confirmKey = memoryConfirmKey(entry);
+    if (!text || memoryConfirmedKeys[confirmKey]) {
       return Promise.resolve(true);
     }
     return webui.confirm({
@@ -876,7 +919,7 @@
       cancelLabel: 'Cancel'
     }).then(function (isAccepted) {
       if (isAccepted) {
-        memoryConfirmedIds[entry.id] = true;
+        memoryConfirmedKeys[confirmKey] = true;
       }
       return isAccepted;
     });
@@ -969,6 +1012,8 @@
   webui.checkpoints = store;
   store.confirmMemory = confirmMemory;
   store.memoryWarning = memoryWarning;
+  store.memoryNeed = memoryNeed;
+  store.memoryConditions = memoryConditions;
   store.diskWarning = diskWarning;
   store.needsMoreMemory = needsMoreMemory;
 
@@ -1426,11 +1471,10 @@
         store.notify();
       }
     });
-    var totalRamBytes = null;
+    var shownMemoryConditions = null;
     webui.onSystem(function (system) {
-      // The memory warnings compare with this number.
-      if (system.total_ram_bytes !== totalRamBytes) {
-        totalRamBytes = system.total_ram_bytes;
+      if (memoryConditions() !== shownMemoryConditions) {
+        shownMemoryConditions = memoryConditions();
         if (store.reply) {
           store.notify();
         }

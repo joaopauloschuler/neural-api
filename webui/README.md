@@ -83,30 +83,34 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Translate**: translates a text of up to 5,000 characters on this computer with OPUS-MT, between English and
   German, French or Spanish; English is always one side. Each direction is a download of about 300 MB. The original
   and the translation show side by side; copy the translation or save it as a text file. A text of Transcribe
-  (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video. It can be wrong, so check
+  (up to 20,000 characters) keeps the times of its subtitles: save them as SRT or VTT, or add them to a video.
+  So does a subtitle file (SRT or VTT) that you choose or drop, with the same limit; most films are longer, so split their files.
+  A TXT file fills the text box. The translation can be wrong, so check
   it. A long text can take more than a minute on the CPU; the page shows the sentence it is at, and Stop ends it.
-- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV or text file) into one
+- **Sort Texts**: a chat model puts each text of a list (up to 500, typed, pasted or from a CSV, Excel or text file) into one
   of your 2 to 26 categories, for example customer messages into praise, complaint and question. The table shows how
   clearly the model preferred the category, can show only the unsure rows, and is saved as a CSV file. The answers are
   guesses, so check them. You can correct a category, bring the
-  model's answer back and use the categories again for a new list. For a CSV file, here and in Make a Table from Texts, the saved file can keep
+  model's answer back and use the categories again for a new list. For a CSV or Excel file, here and in Make a Table from Texts, the saved file can keep
   your other columns; they are then stored on the server with the table. The tables stay on the server: open, rename, keep or delete them there or in Results.
 - **Make a Table from Texts**: a chat model reads each text of a list (up to 500) and fills in one row of your own columns:
   text, number, yes or no, or one of your choices, for example the product and the price of each message. The rows appear
   while it works; save the table as a CSV file. The answers are guesses, so check them. You can correct each cell and use the columns again;
   the tables stay on the server, as those of Sort Texts do.
-- **Predict a Column**: a small network learns from the rows of a CSV file (50 to 20,000) whose cell of one column is
+- **Predict a Column**: a small network learns from the rows of a CSV or Excel (.xlsx) file (50 to 20,000) whose cell of one column is
   filled, then fills the empty cells: a number, or one of up to 50 categories. It says how often it was right on rows it
   had not seen, next to always giving the same answer, and says so when it is no better. The predictions are guesses, so check them. Save the
-  filled file as CSV, or use the same predictor for another file. It needs no download; the tables stay on the server, as those of Sort Texts do.
-- **Forecast a Column**: a small network continues a number column of a CSV file with one row per day, month or other step
+  filled file as CSV, use the same predictor for another file, or type values and see what it answers. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Forecast a Column**: a small network continues a number column of a CSV or Excel (.xlsx) file with one row per day, month or other step
   (100 to 20,000 rows), up to 200 rows ahead, with the dates of the new rows and a likely range. It says how far off it was on the newest
   rows, which it had not seen, next to repeating the last value or the last season; when it is no better, the forecast is that simple
   repetition. Save the history and the forecast as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
+- **Find Duplicates**: shows the rows of a list, or of a CSV or Excel (.xlsx) file (up to 20,000), whose texts are the same, nearly the same or differ by a typing error; tick the ones to remove and save the rest as CSV. It needs no download; the tables stay on the server, as those of Sort Texts do.
 - **Check a Sound**: measures a sound file of up to 10 minutes and tells in words how loud
   it is (LUFS), its highest peak, whether it is clipped and where it could cover a voice
   spoken over it, with a picture of its low and high sounds over time. It needs no model and does not
-  change the sound.
+  change the sound. **Set the loudness…** writes the sound again as a WAV file at the loudness for streaming, podcasts
+  or broadcast (−14, −16 or −23 LUFS), or as near as its highest peak allows; it can be saved as MP3 too.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, or behind any main subject (a person, an animal or a thing) with
   BiRefNet lite, which is slower and needs about 6 GB of memory. With CLIPSeg you type what to cut
@@ -585,7 +589,7 @@ The main command line options:
 
 | Option | Meaning |
 | --- | --- |
-| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning: other computers can then use the program, and it has no login |
+| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning: other computers can then use the program, and it has no login. With `0.0.0.0` they open `http://<IPv4 address of this computer>:<port>/` |
 | `--port N` | Listen port. Default `8090` |
 | `--checkpoint-dir DIR` | Folder for the downloaded models. Default `~/.cache/neural-api/hub` (see below) |
 | `--data-dir DIR` | Folder for the results. Default `~/.local/share/neural-api/webui` (see below) |

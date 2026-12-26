@@ -36,7 +36,7 @@ reach it.
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, colorize, blur, detect, erase, translation, describe, training, classify, classify_explanation, dataset_transform, classifier_check, sort_texts, text_table, column_prediction, forecast, find_duplicates, match_tables, sound_check, sound_loudness) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
 7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves, `ChangePicture`'s record writes and rename, and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing, finishing or changing, first).
@@ -395,19 +395,23 @@ CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
 the tests read.
 
-**Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` (a
-`TWebUIOutputFeature`) serves `POST /api/sound-check`; `AcceptRequest` takes the
-upload with `CheckUploadSourceRequest`. `TWebUISoundCheckJob` (a `TWebUIOutputJob`,
-no model) reads the WAV with `SynthReadWav`, whose `Int16Scale` undoes `level_db`,
-measures it with `SynthCheckRecording` and writes `SynthCheckPicture`.
-`SynthCheckRecording` counts flat tops and finds the true peak at the sound's own
-rate, resamples each channel in place to 48 kHz, then measures loudness
-(`SynthRecordingLoudness`) and bands. It gives figures only: the verdict of
-`SynthCheckAudio` is about music under narration.
+**Sound check (`server/uwebuisoundcheck.pas`)**: `TWebUISoundCheckFeature` serves
+`POST /api/sound-check` and `TWebUISoundLoudnessFeature` `POST /api/sound-loudness`;
+`AcceptRequest` of their parent `TWebUISoundFileFeature` (a `TWebUIOutputFeature`)
+takes the upload with `CheckUploadSourceRequest`. Their jobs share
+`TWebUISoundFileJob` (a `TWebUIOutputJob`, no model), which reads the WAV with
+`SynthReadWav`, whose `Int16Scale` undoes `level_db`. `TWebUISoundCheckJob` measures it with `SynthCheckRecording` and writes `SynthCheckPicture`.
+`SynthCheckRecording` counts flat tops, calls `SynthMeasureRecordingLevels`, then
+measures bands. `SynthMeasureRecordingLevels` finds the true peak at the sound's own
+rate, resamples each channel in place to 48 kHz and measures loudness
+(`SynthRecordingLoudness`). `SynthCheckRecording` gives figures only: the verdict of
+`SynthCheckAudio` is about music under narration. `TWebUISoundLoudnessJob` calls only
+`SynthMeasureRecordingLevels`, frees the samples and writes the output from the
+uploaded 16-bit file a block at a time, so it never holds two copies.
 
 **Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
 serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts or the translation, puts their lines on the
-video's time (`LinesForVideo`) and takes a `wukSubtitleVideo` upload, which a second
+video's time (`LinesForVideo`; the lines of a translated subtitle file are on it already) and takes a `wukSubtitleVideo` upload, which a second
 `TWebUIVideoProber` with `AIsCopyOnly` probed. It counts against the bound on video jobs with
 `ReserveVideoStart` of `uwebuivideo`. `TWebUISubtitleVideoJob` (a `TWebUIOutputJob`, no model) runs
 ffmpeg once.
@@ -988,8 +992,8 @@ mask, so the translator keeps one encoder and decoder that own the weights and a
 pair of the current sentence's length that borrows them; memory stays near one model.
 `DecodeSeq2SeqForcedPrefixCached` calls the job after each token, which reports progress
 and lets Stop end the job inside a sentence. `SplitForTranslation` splits the text into
-sentences and the text between them. For a transcript, `CheckRequest` puts its text and `.vtt`
-text into the settings and the job's constructor takes the latter out as cues.
+sentences and the text between them. For a transcript (`ReadTranscript`) or the cues of a
+subtitle file (`ReadSubtitles`), `CheckRequest` puts the text and `.vtt` text into the settings and the job's constructor takes the latter out as cues.
 `GroupCuesBySentence` joins the cues of a sentence, `SplitForTranslation` splits each group, and
 `ShareTextOverCues` gives the translated words back to its cues; `JoinCueLines` and
 `SaveSubtitleFiles` of `uwebuitranscribe` then write the files. The selftest compares the translations of
@@ -1059,8 +1063,9 @@ holds the encoding, learned from the training rows only, and the network (64 and
 linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
 `TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
 weights are random. The job measures and uses the network it has read back from the text it stores. The encoder holds
-the MD5 of that text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill
-becomes a job.
+the MD5 of that text: `TNNet.LoadDataFromString` does not refuse a damaged text, so `LoadNetwork` compares it, and the
+layers, before a fill becomes a job. `<id>/try` answers one row on the request's thread, with its own predictor:
+`LoadNetwork` makes the layers without random start weights, because `RandSeed` belongs to the job that runs.
 
 **Forecast a Column (`server/uwebuiforecast.pas`)**: the [route](API.md#forecast-a-column) submits a
 `TWebUIForecastJob`, a `TWebUISmallNetworkJob`. `TWebUIForecaster` holds the numbers and splits them by time: training
@@ -1070,6 +1075,23 @@ the last rows, at least 16 and at least a season, as differences from the newest
 from it. Inputs and answers have a scale each: over a long season the inputs differ far more than the next row does, and
 one scale would cut them off. `FindSeason` takes a peak of the autocorrelation of the changes from row to row. The
 network that was measured makes the forecast; it is not trained again on the newest rows.
+
+**Find Duplicates (`server/uwebuifindduplicates.pas`)**: the [route](API.md#find-duplicates) submits a
+`TWebUIFindDuplicatesJob`. `TWebUIDuplicateFinder` takes the rows in their order. A dictionary finds equal texts first.
+Any other text of at least 8 characters gets the set of its trigrams and a MinHash signature of 128 values. Rows that
+share a band of the signature (32 bands of 4 values for `near`, 64 of 2 for `loose`) are compared by their exact share of
+common trigrams. Only the first rows of groups enter the bands, so groups do not chain, and at most 100 per band value;
+more look-alike rows can hide a near match. `TNeuralMinHasher.ComputeSignature` runs once per trigram, and the smallest
+value at each position is the signature of the row: the same as hashing the whole row, without computing repeated
+trigrams again. It gets trigrams with `_` for a space and no punctuation, because `Shingle` splits at spaces and treats
+quotes specially. The finder keeps at most 100,000 trigram signatures (100 MB). The job holds the rows as JSON text and
+drops them when it ends or is stopped while it waits, because the job list keeps finished jobs.
+
+**Match Two Tables (`server/uwebuimatchtables.pas`)**: the [route](API.md#match-two-tables) submits a
+`TWebUIMatchTablesJob`, which shares `TWebUIDuplicateRowsJob` (the row count), `CheckComparedTable` and
+`TWebUIDuplicateFinder` with Find Duplicates. `IndexRow` enters every different key of the second table into the bands,
+also when similar keys are there, and `FindRow` looks up each key of the first table without adding it. The dictionary
+finds equal keys, so the limit of 100 rows per band value (`csMaxBucketRows`) can hide only a similar key.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

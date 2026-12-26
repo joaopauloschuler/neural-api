@@ -69,7 +69,7 @@
       return !output.vtt_url;
     });
     return !withoutFile ? ''
-      : isTranslation() ? 'This translation has no subtitles. Translate a text of Transcribe instead.'
+      : isTranslation() ? 'This translation has no subtitles. Translate a text of Transcribe or a subtitle file instead.'
       : (isWhole() ? 'The text of ' + join.rangeText(text.entries.find(function (entry) {
         return entry.output === withoutFile;
       })) : 'This text') + ' has no subtitles. Transcribe the sound again.';
@@ -143,9 +143,11 @@
     }
   }
 
-  // The id of the transcript that a text is or was translated from.
-  function transcriptIdOf(output) {
-    return output.kind === 'translation' ? outputSource(output).id : output.id;
+  // What a text is or was translated from: the id of a transcript, or the name of a subtitle file, which has no id.
+  function originOf(output) {
+    var source = outputSource(output);
+    return output.kind !== 'translation' ? output.id
+      : source.kind !== 'upload' ? source.id : source.name ? 'upload:' + source.name : output.id;
   }
 
   // Whether output comes from the same recording as the text on the screen.
@@ -154,7 +156,7 @@
     var known = text && text.output && recordingOf(text.output);
     return Boolean(text && text.output) && ((recording && known && recording.id === known.id) ||
       [text].concat(text.entries).some(function (entry) {
-        return entry.output && transcriptIdOf(entry.output) === transcriptIdOf(output);
+        return entry.output && originOf(entry.output) === originOf(output);
       }));
   }
 

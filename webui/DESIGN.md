@@ -25,18 +25,19 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video and Check a Sound share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/video-choice.js`, `client/js/subtitle-video.js`, `client/js/cutout.js`, `client/js/colorize.js`, `client/js/blur.js`, `client/js/detect.js`, `client/js/erase.js`, `client/js/describe.js`, `client/js/transcribe.js`, `client/js/translate.js`, `client/js/transcript-texts.js`, `client/js/transcript-join.js`, `client/js/transcript-edit.js`, `client/js/sound-check.js`, `client/js/sound-loudness.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Add subtitles to a video, Check a Sound and Set the loudness share `webui.createTaskScreen`. Image Enlarge, Cut Out and Find Objects use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Classify, one picture in and one picture (or a sentence, or a list of classes) out (`webui.createPictureScreen`), and the Enlarge, Cut out, Ask in Chat, Classify and Use in… actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/file-several.js` | The list of 2 to 20 files chosen at once and the entries of its run, for any kind of file (`webui.createFileSeveral`); see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects and Describe Pictures (`webui.createPictureSeveral`): reading, checking and uploading the pictures of that list; see `docs/CLIENT.md` "Picture screens" |
-| `client/js/subtitle-cues.js` | The lines and times of a subtitle file and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
-| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat and Check a Sound; see `docs/CLIENT.md` "Sound file" |
+| `client/js/subtitle-cues.js` | The lines and times of a subtitle file, the server's or the user's, and the links that save it, shared by Speak, Transcribe and Translate; see `docs/CLIENT.md` "Subtitle cues" |
+| `client/js/sound-file.js` | A sound file read in the page (decode, 16-bit WAV, length; for Transcribe and Chat at 16 kHz with the channels averaged), shared by Transcribe, Chat, Check a Sound and Set the loudness; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe and Check a Sound; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-player.js` | Play, Pause and position for a sound decoded in the page, shared by Transcribe, Check a Sound and Set the loudness; see `docs/CLIENT.md` "Sound player" |
+| `client/js/sound-choice.js` | The sound file of Check a Sound and Set the loudness: the file choice with its player, the limits and their sentences; see `docs/CLIENT.md` "Sound choice" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-picture-change.js`, `client/js/dataset-add.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures, adding, moving or removing pictures, and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-file.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classify-explanation.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
-| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe and Check a Sound; see `docs/CLIENT.md` "File choice" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and the sound of Transcribe, Check a Sound and Set the loudness; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/image-styles.js` | The Style box and the dialog "Add a style" (`#add-style-dialog`) of the Image screen; see `docs/CLIENT.md` "Image" |
@@ -48,12 +49,14 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
+| `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column and Forecast a Column; see `docs/CLIENT.md` "Table job" |
-| `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column and Find Duplicates; see `docs/CLIENT.md` "Table job" |
+| `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column, and read in the page, for the last four; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the five screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates, and read in the page, for the last five; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -81,7 +84,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-cutout-video`, `#screen-colorize`, `#screen-blur`, `#screen-detect`, `#screen-detect-video`, `#screen-erase`, `#screen-describe`, `#screen-transcribe`, `#screen-translate`, `#screen-subtitle-video`, `#screen-sound-check`, `#screen-sound-loudness` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -111,7 +114,7 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list`, `#sound-loudness-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
 | `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
@@ -127,6 +130,7 @@ The item id goes in the attribute named in the table.
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
 | `tpl-predict-column` | `#predict-column-columns` | none |
+| `tpl-predict-column-try` | `#predict-column-try-fields` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -146,7 +150,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -157,8 +161,8 @@ A disabled submit button always has a sentence in its reason element
 `#cutout-edit-reason`, `#colorize-edit-reason`, `#blur-edit-reason`, `#detect-edit-reason` and `#erase-edit-reason`, Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
 and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
-Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
-`#synth-sound-mp3-reason`, which the rows' MP3 buttons name too).
+Music, Synth Sound and Set the loudness `#speak-mp3-reason`, `#music-mp3-reason`,
+`#synth-sound-mp3-reason` and `#sound-loudness-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" and "Making the JPEG…" disable without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -297,7 +301,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -341,7 +345,7 @@ uses `data-state="bundled"` for trained classifiers and folder imports.
 
 `#home-results` ("Recent results"), below the tiles, lists the 6 newest results
 of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos), Colorize,
-Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table and Check a Sound, newest first. It is hidden while there are none. Each item is one
+Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table, Check a Sound and Set the loudness, newest first. It is hidden while there are none. Each item is one
 link that opens the result on its screen without playing it:
 
 | Part | Shows |
@@ -396,7 +400,7 @@ the tools, with these differences:
 ## Search in the recent lists
 
 Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
-Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Classify) has a search
+Enlarge, Cut Out and Find Objects with their Video modes, Colorize, Blur Background, Erase, Describe Pictures, Transcribe, Translate, Check a Sound, Set the loudness, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. The box shows when the server keeps more than 8 results, or
 while it holds text or the focus; "Kept only" does not depend on that number.
@@ -503,8 +507,8 @@ has not gone on to something else.
 
 Checkpoint panel (clone of `tpl-checkpoint-panel`), offered for the recommended
 checkpoint of the task; when that one needs more memory than the server has
-(its known `ram_bytes` above `total_ram_bytes`, rounded as the memory warning
-rounds) and its group has a size known to fit, for the largest such size
+(its known need at the precision in use above `total_ram_bytes`, rounded as the
+memory warning rounds) and its group has a size known to fit, for the largest such size
 instead:
 
 | Part | Shows / sends |
@@ -1096,7 +1100,7 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-highres` | Below the number of images, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while a picture is chosen). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), `#image-style-box` (only for a model that takes styles, Stable Diffusion): the select "Style" ("None" first), the slider "Style strength" (0.1 to 2, only with a style), the hint "A style is a LoRA file for Stable Diffusion. Changing the style or its strength reads the model again, so the next image takes longer.", "Add a style" and "Delete style" (disabled at None), seed (hint as in Music) |
-| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 17 GB of memory while it works (an estimate). The server has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above the server's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"), in Chat also Regenerate, "Continue the answer" and Send again; Cancel sends nothing, keeps an open edit box and puts the focus back |
+| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 17 GB of memory while it works (an estimate). The server has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 6.7 GB of memory while it works." for an entry whose number is a lower bound; in Chat above 4-bit "Qwen2.5 0.5B Instruct needs about 8.8 GB of memory at Full (32-bit). The server has 7.6 GB. The program may become very slow or stop. Choose Smallest (4-bit) under Speed and memory in the Chat settings, or a smaller model.", with the usual last sentence when 4-bit does not fit either) while the chosen model's estimate is above the server's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model (in Chat, for such a model and precision) in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"), in Chat also Regenerate, "Continue the answer" and Send again; Cancel sends nothing, keeps an open edit box and puts the focus back |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
@@ -1348,7 +1352,7 @@ corrected somewhere else meanwhile, Save stays disabled and the sentence says to
 
 ## Translate (`#screen-translate`)
 
-Type a text, or open one from Transcribe, press Translate, read the translation beside the original. The server part is
+Type a text, choose a file, or open a text from Transcribe, press Translate, read the translation beside the original. The server part is
 `POST /api/translate` ([`docs/API.md`](docs/API.md#translate)). Navigation link "Translate" after "Text"; Home tile
 `#home-tile-translate` ("Translate a text between English and German, French or Spanish."). Loading, Rename, Keep
 and the model in memory are as on the other task screens.
@@ -1361,16 +1365,19 @@ and the model in memory are as on the other task screens.
 | `#translate-checkpoint-choice`, `#translate-checkpoint-select` | "Languages": the models on disk as "English to German"; "More languages" opens `#checkpoints/translate`. Hidden while the checkpoint panel shows |
 | `#translate-text` | "Text"; the placeholder ends with "(Ctrl+Enter translates it)". Its `lang` is the model's source language |
 | `#translate-source` | Instead of the text box, for a text of Transcribe: "Text from Transcribe", its name ("Sound file" without one), its first words, "Open this text", "The translation keeps the times of the subtitles." and "Type a text instead" (`#translate-type-text`), which brings the typed text back. A model that translates from its language is chosen; when none is on disk, the checkpoint panel offers one |
-| `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it."; for a text of Transcribe "This text is in German. Choose a model that translates from German.", "The text has 20,999 characters; the limit is 20,000. Transcribe a shorter part of the sound." |
+| `#translate-source` (a file) | For an SRT or VTT file: "Subtitle file", its name ("Your file" when it cannot be shown), "412 lines of subtitles", with "2 lines without text or time were left out.", its first words, "Choose the language of this file under Languages." and "Type a text instead". After a reload the typed text is back |
+| `#translate-file-choose`, `#translate-file-hint` | "Choose a file…" (SRT, VTT, TXT, up to 2 MB; UTF-8), or drop one on the screen: `#translate-input` gets a dashed outline. "SRT and VTT keep their times.", only beside the text box. A TXT file fills the text box, after "Replace the text you typed?" when that has other text. Hidden while a translation runs |
+| `#translate-file-error`, `#translate-file-wait` | "This file has no subtitles that can be read. Choose an SRT or VTT file.", "This file cannot be used here. Choose an SRT, VTT or TXT file.", "This file is not UTF-8 text. Save it as UTF-8 text and try again.", "Choose one file at a time."; what was there stays. A drop while a translation runs: "Wait until the translation has finished, or press Stop. Then choose the file." |
+| `#translate-submit`, `#translate-stop`, `#translate-submit-reason` | "Translate" / "Stop"; reasons: "Type the text to translate first.", "The text has 5,001 characters; the limit is 5,000. Shorten it."; for a text of Transcribe "This text is in German. Choose a model that translates from German.", "The text has 20,999 characters; the limit is 20,000. Transcribe a shorter part of the sound."; for a subtitle file "The subtitles have 48,210 characters; the limit is 20,000. Split the file into smaller parts.", "The subtitle at 1:23 has 612 characters; the limit is 500. Split it into shorter ones." |
 | `#translate-progress-text`, `#translate-progress-eta`, `#translate-progress-bar` | "Sentence 3 of 12", the elapsed time and the time left. Not a live region: the first sentence is read out, then one at most once a minute. After Stop "Stopping… nothing of this translation is kept." |
 | `#translate-error` | "The text was not translated." and the server's sentence, or "The text is no longer on the server. Open another text in Transcribe, or type a text." |
 | `#translate-result-empty` | "Your translation appears here." |
 | `#translate-result-original`, `#translate-result-translation` | Two focusable regions with the `lang` of their text, headed "Original · English" and "Translation · German"; side by side, on a phone one above the other. The translation takes the focus after a result |
-| `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s"; for a text of Transcribe "interview.m4a · 12 sentences · 24 lines of subtitles · ...". `#translate-result-part-note`: "Times in the saved subtitles count from the start of the part." for a part of a recording |
+| `#translate-result-detail` | "12 sentences · OPUS-MT English to German · took 3 s"; for a text of Transcribe or a subtitle file "interview.m4a · 12 sentences · 24 lines of subtitles · ...". `#translate-result-part-note`: "Times in the saved subtitles count from the start of the part." for a part of a recording |
 | `#translate-result-note` | "2 sentences were cut because their translation became too long." ("1 sentence was cut because its translation became too long."); else `hidden` |
-| `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe "interview (German).txt"), "Delete" |
+| `#translate-copy`, `#translate-download`, `#translate-delete` | "Copy" (the translation), "Save" (`translation-<id>.txt`, or the user's name; for a text of Transcribe or a subtitle file "interview (German).txt"), "Delete" |
 | `#translate-subtitles`, `#translate-add-to-video` | Only with subtitles: "Save subtitles" with the menu of Transcribe ("interview (German).srt", `.vtt`), and "Add to a video…" |
-| `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe, the start of the translation, "English to German" |
+| `#translate-list` | "Recent translations": the start of the original, or the name of the text of Transcribe or the file, the start of the translation, "English to German" |
 
 ## Sort Texts (`#screen-sort-texts`)
 
@@ -1382,9 +1389,10 @@ The screen state is `ready` or `generating`; without a chat model `#sort-texts-n
 | Element | Shows / sends |
 | --- | --- |
 | `#sort-texts-input`, `#sort-texts-count` | "Texts, one per line"; "340 texts", blank lines not counted |
-| `#sort-texts-file-choose` | "Load a CSV or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
-| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
-| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again."; the texts from before stay |
+| `#sort-texts-file-choose` | "Load a CSV, Excel or text file"; a file dropped on the screen does the same. The file takes the place of the text box: its name, for a CSV or Excel file "Column with the texts" (first the column with the longest texts) and "The first line has the column names", the first 3 texts, how many rows without a text are left out (with the other columns kept: "2 rows without a text get no answer; they stay in the saved CSV file."), and a warning when a row has more columns than the first line. "Type texts instead" brings the text box back with its text |
+| `#sort-texts-sheet` | "Sheet", only for an Excel file with two or more: its sheets, without the hidden ones, at first the first one with a text. A change takes the texts of that sheet; an empty one is refused: "The sheet "Notes" is empty. Choose another sheet." |
+| `#sort-texts-keep-columns` | "Keep the other columns", on at first; only for a CSV or Excel file with 2 or more columns: "The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them." A file that is too large is a submit reason: "This file has 80 columns; up to 50 can be kept. Turn off Keep the other columns, or remove some in the file." |
+| `#sort-texts-file-error` | "This file is not UTF-8 text. Save it as CSV UTF-8 and try again." or "This file has 20,000 columns; up to 16,384 can be read. Remove some in the file."; for an Excel file "This is an old Excel file (.xls). …", "This Excel file is protected with a password. …", "… could not be read. It may be damaged. …", "This sheet has formulas without results. …" or "… is too large when unpacked. …"; the texts from before stay. While a file or sheet is read, the submit reason is "Reading the file…" |
 | `#sort-texts-categories` | Rows of "Name" and "Description (optional)". "Remove" (a cross) shows from three rows on; "Add category" stops at the most the server takes |
 | `#sort-texts-checkpoint-choice` | The model, the same choice as in Chat |
 | `#sort-texts-careful` | "More careful": "Reads each text once per category, with the categories in another order each time. Takes about 6 times as long.", with the number of categories |
@@ -1424,16 +1432,17 @@ with the prefix `text-table`.
 
 ## Predict a Column (`#screen-predict-column`)
 
-A small network learns from the rows of a CSV file whose cell of one column is filled, and fills the empty ones
+A small network learns from the rows of a CSV or Excel file whose cell of one column is filled, and fills the empty ones
 ([`docs/API.md`](docs/API.md#predict-a-column)). It needs no model from Models. Navigation link "Predict" after "Table";
 Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the saved tables work as in
 [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `predict-column`; a cell cannot be corrected, and Stop keeps nothing.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#predict-column-drop` | "Drop a CSV file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV file". `#predict-column-file-error`: "This is not a CSV file. …" and the sentences of Sort Texts |
+| `#predict-column-drop` | "Drop a CSV or Excel file here."; with a file its name, "200 rows, 6 columns" and "Choose another CSV or Excel file". `#predict-column-file-error`: "This is not a CSV or Excel file. …", "A table can have up to 50 columns. This file has 60. Remove some in the file." and the sentences of Sort Texts; the file chosen before stays. Empty columns at the end do not count |
+| `#predict-column-sheet` | "Sheet", as in Sort Texts, but at first the first one that does not have too many columns; a change reads the columns again |
 | `#predict-column-header` | "The first line has the column names". `#predict-column-file-note` tells about empty rows left out, changed names ("Column 3", "Price (2)") and rows longer than the first line |
-| `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
+| `#predict-column-decimal` | "Decimal mark", "Point (3.5)" or "Comma (3,5)", for the whole file; only when a number has one, and never for an Excel file. The page chooses the mark that fits the file. Its note tells how a number such as 1,234 is read when the file leaves that open |
 | `#predict-column-columns` | Per column the name, three examples, a type and a note. Types: "Number" when every filled cell is one, "Category" up to 50 values, "Leave out" with "Too many different values", "Looks like a row number or name", "The same value in every row", "Every cell is empty" or, for the column "Predicted" of a saved CSV file, "Tells which cells were predicted before". The user can change each |
 | `#predict-column-target` | "Column to predict": first the one with the most empty cells. `#predict-column-plan`: "Learns from 171 rows and fills 29 empty cells." |
 | `#predict-column-submit`, `-submit-reason` | "Start"; the reason names the first thing the server would refuse |
@@ -1445,18 +1454,23 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-left-out` | "Never predicted, because fewer than 5 rows have them: …" |
 | `#predict-column-rows` | At most 200 rows, the filled ones first: the row number, counted from 1 without the column names, the predicted column with the word "Predicted", the confidence of a category, the other columns |
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
-| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." |
+| `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV or Excel file…", on a table with its predictor: the file, its sheet (at first the first one with the columns of the predictor), its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." A refused file leaves the one before |
+| `#predict-column-try-open`, `#predict-column-try` | "Try your own values", on a table with its predictor: opens a form with one field per column the predictor reads, filled from row 1; "Fill from row" takes another. A category is a list of the values it knows, with "– (empty)" and "Another value" |
+| `#predict-column-try-fields` | Under a field a note, which does not stop "Predict": "The table has numbers from 0 to 100. The answer may be wrong for 150.", "Every larger number gives the same answer.", "The predictor has not learned “green”, so this tells it nothing.", "Never empty in the rows the predictor learned from, so an empty field tells it nothing.". Only a wrong number stops it |
+| `#predict-column-try-answer` | "Stayed: **Yes**", the confidence of a category, how good the predictor is and which fields have notes. When it is no better than always the same answer, that sentence comes first. After a change: "The values have changed since this answer." |
+| `#predict-column-tries` | "Your tries": the newest 20, newest first, until another table is opened |
 | `#predict-column-delete` | "The table is deleted from the server. Its predictor is deleted too." |
 
 ## Forecast a Column (`#screen-forecast`)
 
-Continues the numbers of one column of a CSV file, one row per step of time
+Continues the numbers of one column of a CSV or Excel file, one row per step of time
 ([`docs/API.md`](docs/API.md#forecast-a-column)). It needs no model from Models. Navigation link "Forecast" after "Predict";
-Home tile `#home-tile-forecast`, always "Ready". The file, its header line, its decimal mark, Stop, the error and the saved tables
+Home tile `#home-tile-forecast`, always "Ready". The file, its sheet, its header line, its decimal mark, Stop, the error and the saved tables
 work as in [Predict a Column](#predict-a-column-screen-predict-column), with the prefix `forecast`.
 
 | Element | Shows / sends |
 | --- | --- |
+| `#forecast-file-error` | As in Predict a Column, but up to 1,000 columns: "A file can have up to 1,000 columns here. This file has 1,200. Remove some in the file." |
 | `#forecast-target` | "Column to forecast": the number columns. `#forecast-target-note`: "Not in this list, because a cell is not a number: Sales (row 7 of the file has "n/a")." |
 | `#forecast-label` | "Dates or names of the rows": "None" or a column, first the first one with dates. `#forecast-label-note`: "The newest row is first in this file, so the rows are read from the bottom up."; "The dates are not evenly spaced, so each row counts as one step."; without dates "The newest row must be the last one." |
 | `#forecast-horizon` | "Rows to forecast", at first 12, or fewer for a short file |
@@ -1470,9 +1484,29 @@ work as in [Predict a Column](#predict-a-column-screen-predict-column), with the
 | `#forecast-range-note` | "In the last 120 rows, about 8 of 10 values were inside a range this wide. The future can differ more. Those rows also chose the method, so expect somewhat larger errors on new rows." |
 | `#forecast-save` | "Save CSV": the history, then the forecast, with the columns of the table and the forecast column of the file; `sales-forecast.csv` without a user's name |
 
+## Find Duplicates (`#screen-find-duplicates`)
+
+Shows the rows whose texts are the same or nearly the same, and saves the list without the rows the user ticks
+([`docs/API.md`](docs/API.md#find-duplicates)). It needs no model from Models. Navigation link "Duplicates" after "Forecast";
+Home tile `#home-tile-find-duplicates`, always "Ready". The texts, the file, its sheet and column, "Keep the other columns", Stop, the error
+and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), with the prefix `find-duplicates`; Stop keeps nothing.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#find-duplicates-match-near`, `-loose`, `-same` | "What counts as a duplicate": "Nearly the same text" at first; "Also names with a typing error", with "This also joins more texts that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation" |
+| `#find-duplicates-submit`, `-submit-reason` | "Find duplicates"; the reasons about the texts and the file, "Comparing needs at least 2 texts." |
+| `#find-duplicates-progress-text` | "Row 640 of 20,000" |
+| `#find-duplicates-result-detail` | "Name · 2 groups in 340 rows · nearly the same text · customers.csv" |
+| `#find-duplicates-none` | "No duplicates were found in 340 rows."; the groups, the ticks and Save CSV are then hidden |
+| `#find-duplicates-rows` | A heading per group, "Group 1 · 3 rows", and its rows: a box "Remove", off at first, the text, "Row 4 · 87% alike" ("First", "Same"; a text that is only nearly the same has at most 99%) and the filled cells of the other columns, shortened. A group shows 20 rows, then "Show 200 more rows". When every row is ticked: "Every row of this group is ticked, so none of them stays in the file."; it stops nothing |
+| `#find-duplicates-more` | "Show more": 100 more groups, with "100 of 340 groups are shown." |
+| `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
+| `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
+| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", then what gets an apostrophe, and "The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
+
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
-Puts a text of Transcribe, or its translation, into the video it was made from, without a model. It is opened from Transcribe, Translate,
+Puts a text of Transcribe, its translation or a translated subtitle file into its video, without a model. It is opened from Transcribe, Translate,
 Activity and Results, has no navigation link or Home tile, and "Text" stays the current link. Progress, error,
 Rename, Keep and the list are those of the other task screens.
 
@@ -1481,7 +1515,7 @@ Rename, Keep and the list are those of the other task screens.
 | `#subtitle-video-text` | The text's name, its first words and "Open this text" |
 | `#subtitle-video-no-text` | Instead of it: "Open a text in Transcribe or Translate, then press "Add to a video…"." and the links "Open Transcribe" and "Open Translate"; a deleted text adds "The text is no longer on the server." |
 | `#subtitle-video-scope` | Only for a text of Transcribe from a recording sent in sections: "Whole recording" (default) or "This section (0:15 to 0:20)". `#subtitle-video-missing-note`: "No text for 20:00 to 29:41." for missing sections; one without speech is left out |
-| `#subtitle-video-note` | "Choose the video this text was made from (MP4 or MOV, up to 512 MB). Picture and sound stay as they are." |
+| `#subtitle-video-note` | "Choose the video this text belongs to (MP4 or MOV, up to 512 MB). Picture and sound stay as they are." |
 | `#subtitle-video-drop` | The file choice of the Video modes: "640 × 360 · 0:45 · with sound" |
 | `#subtitle-video-submit`, `-submit-reason` | "Add subtitles"; reasons: "Choose a text first.", "Choose a video first.", "WebM and MKV videos cannot be used here. Save the video as MP4 first.", or the server's sentence |
 | `#subtitle-video-error` | "The subtitles were not added." and the server's sentence |
@@ -1502,8 +1536,8 @@ list are those of the other task screens.
 | Element | Shows / sends |
 | --- | --- |
 | `#sound-check-note` | "Measures how loud a sound is and shows its picture. No model is needed, and the sound is not changed." |
-| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position) and "Choose another sound file" |
-| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; the check reads at most 10:00. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; the check reads one or two. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
+| `#sound-check-drop` | The file choice: "Drop a sound file here, up to 10 minutes long."; with a file its name, its length, the player `#sound-check-player` (Play or Pause, position), "Choose another sound file" and, once the sound can go, `#sound-check-set-loudness` "Set the loudness…", which opens [Set the loudness](#set-the-loudness-screen-sound-loudness) with the same file |
+| `#sound-check-submit`, `#sound-check-submit-reason` | "Check"; reasons: "Choose a sound file first.", "Wait until the sound has been read.", or why the file cannot go: "This sound is 11:00 long; at most 10:00 can be read here. Choose a shorter sound, or cut this one first." ("about 2:00:01 long" for an estimate), "This sound has 6 channels; only one or two can be read here. Choose another file.", the sentences of Transcribe for a file the browser cannot read and for one without sound. Nothing is sent before Check |
 | `#sound-check-progress-text` | "Reading the sound", "Measuring the sound" |
 | `#sound-check-error` | "The sound was not checked." and the server's sentence, for a silent file "This sound is silent, so there is nothing to measure. Choose another file." |
 | `#sound-check-result-detail` | "3:12 · stereo" or "3:12 · mono, measured as played on both speakers" |
@@ -1511,6 +1545,27 @@ list are those of the other task screens.
 | `#sound-check-result-image` | The picture at full size, scrolled sideways in its frame when it is wider; its text names the figures. `#sound-check-result-picture-note` explains it |
 | `#sound-check-download`, `#sound-check-delete` | "Save picture" ("song-check.png"; takes the focus after a result), "Delete" |
 | `#sound-check-list` | "Recent checks": name, "−18.3 LUFS · peak −1.2 dBTP · no clipping found", length |
+
+## Set the loudness (`#screen-sound-loudness`)
+
+Writes one sound file again at a chosen loudness, without a model. The server part is `POST /api/sound-loudness`
+([`docs/API.md`](docs/API.md#sound-loudness)). It is opened with "Set the loudness…" on Check a Sound, from
+Activity and Results, has no navigation link or Home tile, and "Check" stays the current link. Progress, error,
+Rename, Keep and the list are those of the other task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#sound-loudness-note` | "Makes a whole sound louder or quieter and saves it as a new WAV file. No model is needed, and your file is not changed." |
+| `#sound-loudness-drop` | The file choice of Check a Sound, with its player |
+| `#sound-loudness-target` | "How loud": "Streaming (−14 LUFS)" (default), "Podcast (−16 LUFS)", "Broadcast (−23 LUFS)"; the choice is remembered |
+| `#sound-loudness-submit`, `-submit-reason` | "Set the loudness"; the reasons of Check a Sound |
+| `#sound-loudness-progress-text` | "Reading the sound", "Measuring the sound", "Writing the sound" |
+| `#sound-loudness-error` | "The loudness was not set." and the server's sentence, for a silent file "This sound is silent, so its loudness cannot be set. Choose another file." |
+| `#sound-loudness-result-detail` | "0:05 · stereo" |
+| `#sound-loudness-result-figures` | One line each: "Loudness: −23.1 → −16.0 LUFS."; "Highest peak: −1.4 dBTP."; when the peak holds the sound back "It stays quieter than −14 LUFS: louder, its highest peak would go over −1 dBTP." |
+| `#sound-loudness-result-player` | Plays the result; a new result does not play by itself. It and the player of the chosen file pause each other |
+| `#sound-loudness-download`, `-save-mp3`, `-delete` | "Save WAV" ("talk-14LUFS.wav"; takes the focus after a result), "Save as MP3" as in Speak, "Delete" |
+| `#sound-loudness-list` | "Recent sounds": Play, name, "−23.1 → −16.0 LUFS", length |
 
 ## Cut Out (`#screen-cutout`)
 
@@ -2602,7 +2657,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
 | `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Colorize", "Blur Background", "Find Objects", "Erase", "Describe Pictures", "Transcribe", "Translate", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
-| `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
+| `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose need at the precision in use, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without a known need stays ("Memory use not known"). When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
 | `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder on the server: <path>" |
 | `#checkpoints-free-space` | "Free up space…" opens the dialog below. Hidden while no model can be listed there |
@@ -2687,7 +2742,7 @@ that and has "Check for missing files", which also gets what it finds; when
 nothing is missing `note` says "No file is missing."
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
-`memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
+`memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 6.7 GB of
 memory" for a lower bound, "Memory use not known"), `description` (only when
 it differs from the group's), `details` (from the detail reply: "12 voices",
 "Image sizes: 512 × 512, 768 × 512"), `memory-warning`,

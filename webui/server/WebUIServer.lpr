@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuisoundcheck, uwebuicutout, uwebuicolorize, uwebuiblur, uwebuidetect, uwebuierase, uwebuitranslate, uwebuidescribe, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassifierfiles, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuisubtitlevideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuipredictcolumn, uwebuiforecast,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuiimagestyles, uwebuisavedtables, uwebuisorttexts, uwebuitexttables, uwebuipredictcolumn, uwebuiforecast, uwebuifindduplicates, uwebuimatchtables,
   uwebuinetworks, uwebuidependencies, uwebuicoder,
   {$IFDEF UNIX}nccommand,{$ENDIF} uwebuiselftest;
 
@@ -256,6 +256,7 @@ begin
   Handler.AddFeature(TWebUITranscribeFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUISoundCheckFeature.Create(OutputStore, UploadStore));
+  Handler.AddFeature(TWebUISoundLoudnessFeature.Create(OutputStore, UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIColorizeFeature.Create(Catalogue, OutputStore,
@@ -295,6 +296,8 @@ begin
   Handler.AddFeature(TWebUISavedTablesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIPredictColumnFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIForecastFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUIFindDuplicatesFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUIMatchTablesFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
     OutputsFeature));
   Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));
@@ -310,8 +313,7 @@ begin
   Handler.AddFeature(CoderFeature);
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
-  Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
-    ' (Ctrl+C stops)', [Opt.Host, Opt.Port]);
+  Handler.ListeningText := WebUIListeningText(Opt.Host, Opt.Port);
   try
     WriteLn(csWebUIProgramName, ' ', csWebUIVersion);
     if not IsLoopbackHost(Opt.Host) then

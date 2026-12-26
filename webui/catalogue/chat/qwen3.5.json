@@ -15,6 +15,7 @@
       "description": "A small, newer chat model that can also look at pictures.",
       "recommended": false,
       "size_bytes": 1759829243,
+      "ram_bytes": 2300000000,
       "sources": [
         {
           "repo": "Qwen/Qwen3.5-0.8B",
@@ -31,6 +32,7 @@
       "description": "A mid-size chat model with better answers that can also look at pictures; needs a computer with much memory.",
       "recommended": false,
       "size_bytes": 9332740291,
+      "ram_bytes": 6600000000,
       "sources": [
         {
           "repo": "Qwen/Qwen3.5-4B",

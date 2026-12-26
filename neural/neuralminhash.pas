@@ -216,24 +216,23 @@ begin
   if Result >= csP then Result := Result - csP;
 end;
 
-// (a * b) mod p, overflow-safe russian-peasant multiply (a,b < p < 2^62).
+// (a * b) mod p for a, b < p, from products of 32-bit halves; 2^61 mod p = 1.
 function MulModP(a, b: UInt64): UInt64;
 var
-  res: UInt64;
+  LowA, HighA, LowB, HighB, Middle, Low: UInt64;
 begin
-  // #5/#14: precondition -- a MUST already be < csP. The sole caller passes
-  // FA[I] (built in [1, csP-1] by InitPermutations), so the reductive
-  // `a := a mod csP` is redundant and has been dropped. AddModP assumes inputs
-  // < csP, which holds for a here and is preserved by AddModP(a, a).
-  res := 0;
-  while b > 0 do
-  begin
-    if (b and 1) = 1 then
-      res := AddModP(res, a);
-    a := AddModP(a, a); // a = (2a) mod p
-    b := b shr 1;
-  end;
-  Result := res;
+  LowA := a and $FFFFFFFF;
+  HighA := a shr 32;
+  LowB := b and $FFFFFFFF;
+  HighB := b shr 32;
+  Low := LowA * LowB;
+  Middle := HighA * LowB + LowA * HighB; // below 2^62
+  // HighA * HighB counts 2^64 = 8 mod p, and Middle counts 2^32. Each term is
+  // at most 2^61, so the sum stays below 2^63.
+  Result := ((HighA * HighB) shl 3) + (Middle shr 29) +
+    ((Middle and $1FFFFFFF) shl 32) + (Low and csP) + (Low shr 61);
+  Result := (Result and csP) + (Result shr 61);
+  if Result >= csP then Result := Result - csP;
 end;
 
 { ---- TNeuralMinHasher ---- }
