@@ -31637,6 +31637,11 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         '400 columns_missing', '\"Colour\"');
       CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", "1,5"]]}',
         '400 number_invalid', 'column \"Size\"');
+      // A number too large for a double does not hide the stored predictor.
+      CheckRefusal(TryPath(FirstId), csTryHead + ', "rows": [["red", 1e999]]}',
+        '400 rows_invalid', 'must be a text');
+      CheckRefusal(FillPath(FirstId), csTryHead + ', "rows": [["red", 1e999]]}',
+        '400 rows_invalid', 'must be a text');
       CheckRefusal(TryPath('20200101-000000-000'), csTryRow, '404 unknown_output', '');
       Check(Server.Refusal(csWebUIPredictColumnPath + '/' + FirstId + '/x/try',
         '{}') = '404 ', 'predict-column: an address below try is 404');

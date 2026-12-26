@@ -1059,8 +1059,9 @@ holds the encoding, learned from the training rows only, and the network (64 and
 linear output). Each column of a row sets at most one input, so a row is kept as input positions and values, and
 `TWebUIColumnFit` fills a volume from it for each sample. An input that no training row used stays 0, because its
 weights are random. The job measures and uses the network it has read back from the text it stores. The encoder holds
-the MD5 of that text: `TNNet.LoadFromString` does not refuse a damaged text, so `LoadNetwork` compares it before a fill
-becomes a job.
+the MD5 of that text: `TNNet.LoadDataFromString` does not refuse a damaged text, so `LoadNetwork` compares it, and the
+layers, before a fill becomes a job. `<id>/try` answers one row on the request's thread, with its own predictor:
+`LoadNetwork` makes the layers without random start weights, because `RandSeed` belongs to the job that runs.
 
 **Forecast a Column (`server/uwebuiforecast.pas`)**: the [route](API.md#forecast-a-column) submits a
 `TWebUIForecastJob`, a `TWebUISmallNetworkJob`. `TWebUIForecaster` holds the numbers and splits them by time: training

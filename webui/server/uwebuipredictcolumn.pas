@@ -1393,6 +1393,9 @@ begin
   Result := false;
   Predictor := nil;
   Table := Default(TWebUIPredictTable);
+  // Clears it: reading the output would raise the error of a cell like 1e999,
+  // which CheckRows refuses because it is not a text.
+  HasPendingMathError();
   Item := FStore.ItemJSON(csWebUIColumnPredictionKind, Id);
   if Item = nil then
   begin
