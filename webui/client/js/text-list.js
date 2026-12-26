@@ -86,8 +86,9 @@
   }
 
   // An Excel file as readFile gives it. sheets: the names of its sheets, the hidden ones only when there is no other;
-  // sheetPos: the one the rows are from, at first the first one with a text; readSheet(sheetPos) promises the file with another one.
-  async function readWorkbook(chosen) {
+  // sheetPos: the one the rows are from, at first the first one with a text that refuse, as in readFile, lets pass;
+  // readSheet(sheetPos) promises the file with another one.
+  async function readWorkbook(chosen, refuse) {
     if (/\.xls$/i.test(chosen.name)) {
       throw new Error(webui.xlsxFile.OLD_FILE_TEXT);
     }
@@ -123,13 +124,19 @@
         } };
     }
 
+    var firstError = null;
     for (var sheetPos = 0; sheetPos < shown.length; sheetPos++) {
-      var file = await fileOf(sheetPos);
-      if (file) {
-        return file;
+      try {
+        var file = await fileOf(sheetPos);
+        if (file) {
+          refuse(file);
+          return file;
+        }
+      } catch (error) {
+        firstError = firstError || error;
       }
     }
-    throw new Error(EMPTY_FILE_TEXT);
+    throw firstError || new Error(EMPTY_FILE_TEXT);
   }
 
   // The choice of the sheet, <prefix>-sheet, for a file with two or more.
@@ -144,9 +151,10 @@
   // Resolves {name, rows, isTable, separator of a table, columnCount (filledColumnCount; a row can have more cells),
   // skippedLineCount, the empty lines before the first row of a table}, for an Excel file also what readWorkbook adds;
   // rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse; the rows of an Excel file have them always.
-  function readFile(chosen, keepsEmptyRows) {
+  // refuse(file), if given, throws for a sheet that the screen cannot use, so that the next one is tried; not called for other files.
+  function readFile(chosen, keepsEmptyRows, refuse) {
     if (EXCEL_NAME.test(chosen.name)) {
-      return readWorkbook(chosen);
+      return readWorkbook(chosen, refuse || function () {});
     }
     var isTable = /\.(csv|tsv)$/i.test(chosen.name);
     return readText(chosen, FILE_MAX_MEGABYTES, isTable ? 'CSV UTF-8' : 'UTF-8 text').then(function (text) {

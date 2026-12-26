@@ -1,7 +1,8 @@
 /*
  * wide-csv.js -- checks in a browser that Predict a Column (also "Fill another CSV or Excel file…") and Forecast a Column refuse a
  * CSV file with too many columns at once and keep the file chosen before, and that empty columns at the end do not count.
- * It trains one small table. Run: node webui/tests/wide-csv.js http://127.0.0.1:PORT/  (a server with a throwaway --data-dir)
+ * It trains one small table. Run: node webui/tests/wide-csv.js http://127.0.0.1:PORT/  (a server of its own with a throwaway
+ * --data-dir)
  */
 'use strict';
 

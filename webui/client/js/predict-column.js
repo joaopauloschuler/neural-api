@@ -366,7 +366,7 @@
   // ---------------------------------------------------------------- choosing files
 
   function takeFiles(files) {
-    takeRead(readCsv(files));
+    takeRead(readCsv(files, false, refuseManyColumns));
   }
 
   // reading: the promise of a file, or of another sheet of this one.
@@ -601,7 +601,11 @@
   }
 
   function takeFillFiles(files) {
-    takeReadFill(readCsv(files)).then(function (isTaken) {
+    var settings = shownOutput.settings;
+    takeReadFill(readCsv(files, false, function (file) {
+      refuseManyColumns(file);
+      fillOf(file, settings);
+    })).then(function (isTaken) {
       if (isTaken) {
         fillPanel.scrollIntoView({ block: 'nearest' });
         (fillSubmit.disabled ? byId('predict-column-fill-cancel') : fillSubmit).focus({ preventScroll: true });

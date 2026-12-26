@@ -392,15 +392,16 @@
 
   // ---------------------------------------------------------------- parts of the screens
 
-  // Reads the one CSV or Excel file of files; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
-  function readCsv(files, keepsEmptyRows) {
+  // Reads the one CSV or Excel file of files; rejects with the sentence to show. keepsEmptyRows and refuse as in
+  // webui.textList.readFile.
+  function readCsv(files, keepsEmptyRows, refuse) {
     if (files.length !== 1) {
       return Promise.reject(new Error('Choose one file at a time.'));
     }
     if (!/\.(csv|tsv|xlsx|xlsm|xls)$/i.test(files[0].name)) {
       return Promise.reject(new Error('This is not a CSV or Excel file. In your spreadsheet program, save the table as "CSV UTF-8", then choose that file.'));
     }
-    return webui.textList.readFile(files[0], keepsEmptyRows);
+    return webui.textList.readFile(files[0], keepsEmptyRows, refuse);
   }
 
   // The same file can be chosen again after a correction.

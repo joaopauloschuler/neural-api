@@ -354,8 +354,15 @@
     });
   }
 
+  function refuseManyColumns(file) {
+    if (file.columnCount > MAX_COLUMNS) {
+      throw new Error('A file can have up to ' + MAX_COLUMNS.toLocaleString('en-US') + ' columns here. This file has ' +
+        file.columnCount.toLocaleString('en-US') + '. Remove some in the file.');
+    }
+  }
+
   function takeFiles(files) {
-    takeRead(csvTable.readCsv(files, true));
+    takeRead(csvTable.readCsv(files, true, refuseManyColumns));
   }
 
   // reading: the promise of a file, or of another sheet of this one.
@@ -368,11 +375,8 @@
       if (serial !== fileSerial) {
         return;
       }
+      refuseManyColumns(file);
       isReading = false;
-      if (file.columnCount > MAX_COLUMNS) {
-        throw new Error('A file can have up to ' + MAX_COLUMNS.toLocaleString('en-US') + ' columns here. This file has ' +
-          file.columnCount.toLocaleString('en-US') + '. Remove some in the file.');
-      }
       chosen = Object.assign(file, { target: NO_COLUMN, isTargetByUser: false, label: NO_COLUMN, isLabelByUser: false, userMark: '' });
       webui.textList.drawSheets('forecast', chosen);
       headerBox.checked = file.rows.length > 1;

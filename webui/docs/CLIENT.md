@@ -1745,16 +1745,18 @@ With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or mor
 `client/js/xlsx-file.js` (`webui.xlsxFile`, loaded before `text-list.js`) reads the ZIP file and its XML without a library.
 `read(bytes)` promises `{sheets: [{name, isHidden}], rowsOf(sheetPos)}`, the worksheets only; `rowsOf` promises the cells as texts.
 
-- **Limits**: 64 MB unpacked per part, 100 MB for the shared parts and one sheet, 1,000,000 filled cells, 20,000,000 cells for the
-  filled rows times the width. The unpacked bytes are counted; the size that the file states is not used.
+- **Limits**: 64 MB unpacked per part, 100 MB for the shared parts and one sheet, 1,000,000 filled cells with 100 million characters, 20,000,000 cells for
+  the filled rows times the width. The unpacked bytes are counted; the size that the file states is not used.
 - **XML**: `scan` goes through the text of a part, compares names without their prefix, refuses `<!DOCTYPE` and lets the page react every 40 ms.
-- **Cells**: numbers with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula, empty without
-  one. The number format of the style (`dateKindOf`) decides whether a number is written as `2024-01-31`, `2024-01-31 14:05:00` or
+- **Cells**: whole numbers with every digit, others with 15 digits and a decimal point; `TRUE`, `FALSE`; errors such as `#N/A`; the stored result of a formula; a sheet
+  with a formula without one is refused, because its cells would look empty. The number format of the style (`dateKindOf`) decides whether a number is written as `2024-01-31`, `2024-01-31 14:05:00` or
   `14:05:00`, so every date of a column looks the same. Elapsed time (`[h]:mm`) stays a number of days.
 - **Refusals** are the sentences at the top of the script; any other error means a damaged file.
 
 `readFile` gives such a file as a table with `decimalMark` `.`, `sheets`, `sheetPos` and `readSheet(sheetPos)`, which promises the same file with
-another sheet. Hidden sheets are left out unless there is no other. The first sheet with a text is chosen. Empty rows between others stay.
+another sheet. Hidden sheets are left out unless there is no other. The first sheet with a text is chosen for which
+`refuse(file)` of the screen does not throw: Predict a Column and Forecast a Column pass over one with too many columns, and a fill file over one
+without the columns of the predictor. When none is left, the first refusal is shown. Empty rows between others stay.
 `drawSheets(prefix, file)` fills `#<prefix>-sheet` and hides its box for fewer than two sheets. A sheet that is refused leaves the one before, and
 the screens drop a sheet or file read before the last choice.
 

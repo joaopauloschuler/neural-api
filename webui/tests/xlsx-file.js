@@ -2,7 +2,7 @@
  * xlsx-file.js -- checks in a browser how webui.textList.readFile reads Excel files: cells, numbers, dates, sheets, limits
  * and refusals; then the four screens that take one, with a change of the sheet and "Fill another CSV or Excel file…". The
  * files are made here. It trains one small table and one forecast. Run: node webui/tests/xlsx-file.js http://127.0.0.1:PORT/
- * [FILE.xlsx]  (a server with a throwaway --data-dir; the rows of FILE are printed)
+ * [FILE.xlsx]  (a server of its own with a throwaway --data-dir; the rows of FILE are printed)
  */
 'use strict';
 
@@ -17,6 +17,7 @@ const OLD = 'This is an old Excel file (.xls). In your spreadsheet program, save
 const PASSWORD = 'This Excel file is protected with a password. Remove the password in your spreadsheet program, then choose it again.';
 const DAMAGED = 'This Excel file could not be read. It may be damaged. Save it again in your spreadsheet program.';
 const TOO_LARGE = 'This Excel file is too large when unpacked. Save the sheet you need as CSV UTF-8.';
+const NO_RESULTS = 'This sheet has formulas without results. Open the file in your spreadsheet program, save it, then choose it again.';
 const NO_UNPACK = 'This browser cannot open Excel files. Update it, or save the table as CSV UTF-8.';
 
 // ---------------------------------------------------------------- making files
@@ -118,7 +119,7 @@ async function checkCells(page) {
     '<si><t>a_x000D_b &amp; &#x20AC;&lt;_x005F_x000D_</t></si><si/>';
   const texts = await readIn(page, oneSheet('<row r="3"><c r="B3" t="s"><v>0</v></c><c t="s"><v>1</v></c></row><!-- <row> -->' +
     '<row r="5"><c r="A5" t="s"><v>2</v></c><c r="AA5" t="inlineStr"><is><r><t>in</t></r><r><t><![CDATA[<line>]]></t></r><rPh><t>SKIP</t></rPh></is></c></row>' +
-    '<row><c t="b"><v>1</v></c><c t="b"><v>0</v></c><c t="e"><v>#N/A</v></c><c t="str"><f>A1</f><v>done</v></c><c><f>1+1</f></c><c t="s"><v>3</v></c></row>' +
+    '<row><c t="b"><v>1</v></c><c t="b"><v>0</v></c><c t="e"><v>#N/A</v></c><c t="str"><f>A1</f><v>done</v></c><c t="str"><f>B1</f><v></v></c><c t="s"><v>3</v></c></row>' +
     '<row r="9"><c r="A9" s="0"/></row>', { strings: strings }));
   assert.strictEqual(texts.error, undefined);
   assert.strictEqual(texts.skippedLineCount, 2);
@@ -128,8 +129,8 @@ async function checkCells(page) {
   assert.deepStrictEqual([texts.isTable, texts.separator, texts.decimalMark, texts.sheets, texts.sheetPos], [true, ',', '.', ['Sheet1'], 0]);
 
   // Numbers as a person typed them.
-  assert.deepStrictEqual(await rowsOf(oneSheet('<row>' + ['0.30000000000000004', '1234567890123456', '1E-7', '-1.5e+25', '100', '-0', '12.10'].map((number) =>
-    `<c><v>${number}</v></c>`).join('') + '</row>')), [['0.3', '1234567890123460', '1e-7', '-1.5e+25', '100', '0', '12.1']]);
+  assert.deepStrictEqual(await rowsOf(oneSheet('<row>' + ['0.30000000000000004', '1234567890123456', '12345678901234567890', '1E-7', '-1.5e+25', '100', '-0', '12.10'].map((number) =>
+    `<c><v>${number}</v></c>`).join('') + '</row>')), [['0.3', '1234567890123456', '12345678901234567890', '1e-7', '-1.5e+25', '100', '0', '12.1']]);
   assert.deepStrictEqual(await page.evaluate(() => ['1e-7', '-1.5e+25'].map((text) => window.webui.csvTable.isNumber(text, '.'))), [true, true]);
 
   // A merged cell has its text once.
@@ -198,6 +199,8 @@ async function checkRefusals(page) {
     ['large together', zip(padded('xl/worksheets/sheet1.xml', 40, padded('xl/styles.xml', 40, padded('xl/sharedStrings.xml', 40, withShared)))), TOO_LARGE],
     ['many cells', oneSheet('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>' + ('<row>' + '<c><v>1</v></c>'.repeat(1000) + '</row>').repeat(1000)), TOO_LARGE],
     ['far cells', oneSheet('<row><c r="XFD1"><v>1</v></c></row>' + '<row><c><v>1</v></c></row>'.repeat(5000)), TOO_LARGE],
+    ['one long text in many cells', oneSheet('<row>' + '<c t="s"><v>0</v></c>'.repeat(200) + '</row>', { strings: `<si><t>${'x'.repeat(1048576)}</t></si>` }), TOO_LARGE],
+    ['no result', oneSheet('<row><c><v>1</v></c><c><f>A1+1</f><v/></c></row>'), NO_RESULTS],
     ['no text', oneSheet('<row><c t="inlineStr"><is><t> </t></is></c></row>'), 'This file is empty. Choose another file.'],
     ['large file', Buffer.alloc(20 * 1024 * 1024 + 1), 'This file is larger than 20 MB. Split it into smaller files.']
   ];
@@ -243,28 +246,31 @@ const peopleRows = [['Age', 'City', 'Stays']].concat(Array.from({ length: 120 },
     await checkRefusals(page);
     console.log('cells and refusals: OK');
 
-    // Forecast a Column: small numbers with an exponent, dates with midnight, two empty rows above, a second sheet.
+    // Forecast a Column: small numbers with an exponent, dates with midnight, two empty rows above; the first sheet is too wide.
     const styles = '<cellXfs><xf numFmtId="0"/><xf numFmtId="22"/></cellXfs>';
     const daily = (dayCount, factor) => '<row r="3">' + inline('Day') + inline('Amount') + '</row>' + Array.from({ length: dayCount }, (unused, day) =>
       `<row><c s="1"><v>${45292 + day}</v></c><c><v>${(5 + day % 7) * factor}</v></c></row>`).join('');
-    const amounts = book([{ name: 'Small', xml: daily(140, 1e-7) }, { name: 'Notes', xml: rowsXml([['only a text']]) }, { name: 'Empty', xml: '' },
+    const amounts = book([{ name: 'Wide', xml: '<row><c r="ALM1"><v>1</v></c></row>' }, { name: 'Small', xml: daily(140, 1e-7) }, { name: 'Notes', xml: rowsXml([['only a text']]) }, { name: 'Empty', xml: '' },
       { name: 'Large', xml: daily(150, 10) }], { styles: styles });
     await page.setInputFiles('#forecast-file', fileOf('amounts.xlsx', amounts));
     await waitText('forecast-file-size', '140 rows, 2 columns');
-    assert.deepStrictEqual(await page.locator('#forecast-sheet option').allTextContents(), ['Small', 'Notes', 'Empty', 'Large']);
+    assert.deepStrictEqual(await page.locator('#forecast-sheet option').allTextContents(), ['Wide', 'Small', 'Notes', 'Empty', 'Large']);
+    assert.strictEqual(await page.locator('#forecast-sheet').inputValue(), '1');
     assert(await page.locator('#forecast-decimal-box').isHidden());
     assert.strictEqual(await textOf('forecast-file-note'), '');
     assert((await textOf('forecast-plan')).startsWith('Learns from 140 rows (2024-01-01 00:00:00 to 2024-05-19 00:00:00)'), await textOf('forecast-plan'));
-    await page.locator('#forecast-sheet').selectOption('3');
+    await page.locator('#forecast-sheet').selectOption('4');
     await waitText('forecast-file-size', '150 rows, 2 columns');
-    await page.locator('#forecast-sheet').selectOption('2');
+    await page.locator('#forecast-sheet').selectOption('0');
+    await waitText('forecast-file-error', 'A file can have up to 1,000 columns here. This file has 1,001. Remove some in the file.');
+    await page.locator('#forecast-sheet').selectOption('3');
     await waitText('forecast-file-error', 'The sheet "Empty" is empty. Choose another sheet.');
-    assert.strictEqual(await page.locator('#forecast-sheet').inputValue(), '3', 'back to the sheet before');
+    assert.strictEqual(await page.locator('#forecast-sheet').inputValue(), '4', 'back to the sheet before');
     assert(await page.locator('#forecast-submit').isEnabled());
     // Of two changes in a row the last one counts, and nothing can be sent before it is read.
     assert(await page.evaluate(() => {
       const select = document.getElementById('forecast-sheet');
-      ['1', '0'].forEach((value) => {
+      ['2', '1'].forEach((value) => {
         select.value = value;
         select.dispatchEvent(new Event('change'));
       });
@@ -294,13 +300,13 @@ const peopleRows = [['Age', 'City', 'Stays']].concat(Array.from({ length: 120 },
     await page.locator('#predict-column-submit').click();
     await page.locator('#predict-column-fill-choose').waitFor({ timeout: 40000 });
     const newPeople = [['City', 'Age']].concat(Array.from({ length: 6 }, (unused, row) => [row % 2 ? 'Oslo' : 'Bergen', 30.5 + row]));
-    await page.setInputFiles('#predict-column-fill-file', fileOf('new.xlsx', book([{ name: 'Two', xml: rowsXml(newPeople.slice(0, 3)) },
-      { name: 'Other', xml: rowsXml([['Price'], [3]]) }, { name: 'Six', xml: rowsXml(newPeople) }])));
+    await page.setInputFiles('#predict-column-fill-file', fileOf('new.xlsx', book([{ name: 'Other', xml: rowsXml([['Price'], [3]]) },
+      { name: 'Two', xml: rowsXml(newPeople.slice(0, 3)) }, { name: 'Six', xml: rowsXml(newPeople) }])));
     await waitText('predict-column-fill-detail', '2 rows · 2 cells of "Stays" to fill');
     assert(await page.locator('#predict-column-fill-decimal-box').isHidden());
-    await page.locator('#predict-column-fill-sheet').selectOption('1');
+    await page.locator('#predict-column-fill-sheet').selectOption('0');
     await waitText('predict-column-fill-error', 'This file has no column "Age", "City". The predictor needs them under the same name.');
-    assert.strictEqual(await page.locator('#predict-column-fill-sheet').inputValue(), '0');
+    assert.strictEqual(await page.locator('#predict-column-fill-sheet').inputValue(), '1');
     await page.locator('#predict-column-fill-sheet').selectOption('2');
     await waitText('predict-column-fill-detail', '6 rows · 6 cells of "Stays" to fill');
     await page.locator('#predict-column-fill-submit').click();
