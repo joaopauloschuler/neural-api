@@ -1081,7 +1081,7 @@ more look-alike rows can hide a near match. `TNeuralMinHasher.ComputeSignature` 
 value at each position is the signature of the row: the same as hashing the whole row, without computing repeated
 trigrams again. It gets trigrams with `_` for a space and no punctuation, because `Shingle` splits at spaces and treats
 quotes specially. The finder keeps at most 100,000 trigram signatures (100 MB). The job holds the rows as JSON text and
-drops them when it ends, because the job list keeps finished jobs.
+drops them when it ends or is stopped while it waits, because the job list keeps finished jobs.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

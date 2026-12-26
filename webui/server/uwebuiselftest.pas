@@ -32526,6 +32526,13 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     CheckGroups(wdmSame, ['Hello, big World!', 'hello  big world', 'Hello big word',
       '', '"HELLO" (big) world', ' '#$C2#$A0], '0f 0s 2f 3b 0s 5b',
       'equal and blank texts');
+    // Composed and decomposed accents, the final sigma, and punctuation of
+    // Latin-1 and Chinese.
+    CheckGroups(wdmSame, ['Jos'#$C3#$A9' Andrade', 'JOSE'#$CC#$81' ANDRADE',
+      #$CF#$83#$CE#$BF#$CF#$86#$CE#$BF#$CF#$82,
+      #$CE#$A3#$CE#$9F#$CE#$A6#$CE#$9F#$CE#$A3, #$C2#$AB'good morning'#$C2#$BB,
+      'good'#$EF#$BC#$8C'morning'#$EF#$BC#$81], '0f 0s 2f 2s 4f 4s',
+      'texts written in other ways');
     for Match in TWebUIDuplicateMatch do
     begin
       CheckGroups(Match, ['C++', 'C#', 'c++ ', 'C', 'Maria', 'Marie', 'MARIA',

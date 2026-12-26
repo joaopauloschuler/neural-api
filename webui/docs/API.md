@@ -3501,7 +3501,7 @@ cell is a text and stays as it was sent. `match` says which texts belong togethe
 
 | `match` | Texts belong together when |
 | --- | --- |
-| `same` | they are equal without upper and lower case, spaces and punctuation |
+| `same` | they are equal when upper and lower case do not count and punctuation and spaces between words count as one space |
 | `near` | they are the `same`, or share at least 70% of their trigrams (runs of three characters) |
 | `loose` | they are the `same`, or share at least 50%: for names with a typing error. "Maria Silva" and "Mario Silva" then belong together too |
 

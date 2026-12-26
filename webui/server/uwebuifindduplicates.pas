@@ -118,6 +118,7 @@ type
     procedure SaveGroups(const FileName: string; Finder: TWebUIDuplicateFinder;
       Info: TJSONObject);
   protected
+    procedure Finished(); override;
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
@@ -143,8 +144,8 @@ const
   csWebUIDuplicateKindNames: array[TWebUIDuplicateKind] of string =
     ('blank', 'first', 'same', 'near');
 
-// Text in lower case, each run of white space as one space and none at the
-// ends. Without KeepsPunctuation, punctuation counts as white space.
+// Text composed (NFC) and in lower case, each run of white space as one space
+// and none at the ends. Without KeepsPunctuation, punctuation is white space.
 function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
 function TrigramsOf(const Text: string): TWebUITrigrams;
 // The trigrams both have / those at least one has.
@@ -178,6 +179,25 @@ const
   csCodePointBits = 21;
   csMaxColumnNameBytes = 200;                // in the settings and the title
 
+function IsSpaceCodePoint(CodePoint: cardinal): boolean;
+begin
+  Result := (CodePoint <= 32) or IsWhitespaceCP(CodePoint) or
+    (CodePoint = $200B) or (CodePoint = $FEFF);
+end;
+
+// The punctuation of ASCII, Latin-1, Arabic, Hindi, Chinese and Japanese, and
+// the general one.
+function IsPunctuationCodePoint(CodePoint: cardinal): boolean;
+begin
+  case CodePoint of
+    0..127: Result := not (Chr(CodePoint) in ['a'..'z', '0'..'9']);
+    $A1, $AB, $B7, $BB, $BF, $60C, $61B, $61F, $6D4, $964, $965,
+    $2000..$206F, $3000..$3004, $3008..$3020, $3030, $30FB,
+    $FF01..$FF0F, $FF1A..$FF20, $FF3B..$FF40, $FF5B..$FF65: Result := true;
+    else Result := false;
+  end;
+end;
+
 function ComparableText(const Text: string; KeepsPunctuation: boolean): string;
 var
   LowerText: string;
@@ -186,21 +206,17 @@ var
   IsSpace, HasSpace: boolean;
 begin
   Result := '';
-  LowerText := UTF8LowerCase(Text);
+  // In capitals, the two forms of the Greek small sigma are one letter.
+  LowerText := StringReplace(UTF8LowerCase(UnicodeNormalize(Text, true)),
+    #$CF#$82, #$CF#$83, [rfReplaceAll]);
   HasSpace := false;
   Position := 1;
   while Position <= Length(LowerText) do
   begin
     StartPos := Position;
     CodePoint := NextCodePoint(LowerText, Position);
-    if KeepsPunctuation then
-      IsSpace := (CodePoint <= 32) or (CodePoint = $A0) or
-        ((CodePoint >= $2000) and (CodePoint <= $200B)) or (CodePoint = $3000)
-    else
-      IsSpace := ((CodePoint < 128) and not (Chr(CodePoint) in ['a'..'z',
-        '0'..'9'])) or (CodePoint = $A0) or
-        ((CodePoint >= $2000) and (CodePoint <= $206F)) or
-        ((CodePoint >= $3000) and (CodePoint <= $303F));
+    IsSpace := IsSpaceCodePoint(CodePoint) or
+      (not KeepsPunctuation and IsPunctuationCodePoint(CodePoint));
     if IsSpace then HasSpace := true
     else
     begin
@@ -563,9 +579,14 @@ begin
     SaveGroups(FileName, Finder, Info);
   finally
     Finder.Free;
-    // The job list keeps finished jobs.
-    FTable := Default(TWebUIDuplicatesTable);
   end;
+end;
+
+procedure TWebUIFindDuplicatesJob.Finished();
+begin
+  // The job list keeps finished jobs.
+  FTable := Default(TWebUIDuplicatesTable);
+  inherited Finished();
 end;
 
 { The request }
