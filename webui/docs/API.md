@@ -33,6 +33,7 @@ them too. The request checks every route passes are in
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
 - [Forecast a Column](#forecast-a-column)
+- [Find Duplicates](#find-duplicates)
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
@@ -217,7 +218,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `translation`, `describe`, `training`, `classify`, `classify_explanation`, `dataset_transform`, `classifier_check`, `sort_texts`, `text_table`, `column_prediction`, `forecast`, `find_duplicates` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -990,7 +991,7 @@ most 10 pictures and sounds in all.
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `transcript`, `cutout`, `colorize`, `blur`, `detect`, `erase`, `describe`, `classify`, `video_upscale`, `video_cutout`, `video_detect`, `video_subtitle` (`POST /api/subtitle-video`), `synth`
 (scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
-`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`) has no
+`synth_render` (the Synth studio's renders, below), `sound_check` (`POST /api/sound-check`), `translation` (`POST /api/translate`), `sort_texts` (`POST /api/sort-texts`), `text_table` (`POST /api/text-tables`), `column_prediction` (`POST /api/predict-column`), `forecast` (`POST /api/forecast`), `find_duplicates` (`POST /api/find-duplicates`); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`, `sound_check`, `video_subtitle`, `column_prediction`, `forecast`, `find_duplicates`) has no
 `checkpoint`.
 
 ```json
@@ -3482,6 +3483,72 @@ and strong noise can hide a season; send `season` when it is known.
 
 `horizon` is at most `max_horizon` and rows / `rows_per_step`; `season` is at most `max_season` and rows /
 `season_repeats`, both rounded down.
+
+## Find Duplicates
+
+Finds the rows of a table whose texts in one column are the same or nearly the same. It needs no model from the Models
+screen.
+
+### `POST /api/find-duplicates`
+
+```json
+{"name": "customers.csv", "columns": ["Id", "Name"], "column": 1, "match": "loose",
+ "rows": [["1", "Jon Smith"], ["2", "Mary Evans"], ["3", "John Smith"], ["4", "JON SMITH"]]}
+```
+
+`column` is the position of the column to compare, from 0. `name` (the file name, for the result) is optional. Every
+cell is a text and stays as it was sent. `match` says which texts belong together:
+
+| `match` | Texts belong together when |
+| --- | --- |
+| `same` | they are equal without upper and lower case, spaces and punctuation |
+| `near` | they are the `same`, or share at least 70% of their trigrams (runs of three characters) |
+| `loose` | they are the `same`, or share at least 50%: for names with a typing error. "Maria Silva" and "Mario Silva" then belong together too |
+
+A text with fewer than 8 letters, digits and single spaces belongs only to equal texts, and its punctuation counts: "C++"
+is not "C#". Blank cells are in no group. Accents count: "José" and "Jose" are different short texts. Long texts that
+differ only in a number are nearly the same.
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `find_duplicates` titled "Duplicates · Name". A column without a name
+is "Column 2" there. A message counts the rows from 1.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field`, `name_invalid` | another field; not a text |
+| 400 | `columns_invalid` | not a list of 1 to 50 texts; a name may be empty or repeated |
+| 400 | `column_invalid` | not the position of a column |
+| 400 | `match_invalid` | not `same`, `near` or `loose` |
+| 400 | `rows_invalid` | not 2 to 20,000 rows; more than 500,000 cells; a row without exactly one text per column; a compared text above 2,000 characters, or more than 2,000,000 in all of them; more than 5,000,000 characters in the table |
+| 413 | `request_too_large` | a body above 16 MiB |
+| 429 | `duplicates_jobs_busy` | a job of this kind is waiting or running |
+| 429 | `busy` | two other tables are being sent |
+
+The job reports "Row 640 of 20,000" in `detail`, `step` and `step_count`. Stop keeps nothing. A finished job has its
+[output](#outputs) in `result.output`. Its main file is `<id>.table.json`, the request with `version` and `groups`:
+
+```json
+{"version": 1, "name": "customers.csv", "columns": ["Id", "Name"], "column": 1, "match": "loose",
+ "groups": [{"rows": [{"row": 0, "kind": "first", "similarity": 1}, {"row": 2, "kind": "near", "similarity": 0.5},
+  {"row": 3, "kind": "same", "similarity": 1}]}],
+ "rows": [["1", "Jon Smith"], ["2", "Mary Evans"], ["3", "John Smith"], ["4", "JON SMITH"]]}
+```
+
+Only groups of two or more rows are listed, in the order of their first rows. `row` counts from 0. `kind` and
+`similarity`, the shared part of the trigrams from 0 to 1, compare a row with the first row of its group, never with the
+others, so two rows of a group can be less similar to each other. A row joins the most similar first row, the earliest
+of equally similar ones. Among thousands of rows that look alike but are not similar enough, some near matches can be
+missed.
+
+| Item field | Holds |
+| --- | --- |
+| `settings` | `column` (its name), `match`, `source` (`{"kind": "upload", "name"}`) |
+| `info.row_count`, `info.group_count`, `info.repeat_count`, `info.preview` | All rows; the groups; the rows in groups without the first of each; the name of the column |
+
+### `GET /api/find-duplicates`
+
+`{"now_ms", "limits": {"min_texts": 2, "max_texts": 20000, "max_text_chars": 2000, "max_total_chars": 2000000, "max_source_columns": 50, "max_source_rows": 20000, "max_source_cells": 500000, "max_source_chars": 5000000, "max_body_bytes": 16777216}}`
+
+The texts are the cells of the compared column, one per row; the source is the whole table.
 
 ## Datasets
 
