@@ -53,7 +53,7 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
 
     await page.goto(new URL('#home', process.argv[2]).href);
     await page.locator('#home-tile-find-duplicates').click();
-    assert.strictEqual(await page.locator('#screen-nav a[aria-current="page"]').textContent(), 'Duplicates');
+    await page.locator('#screen-nav a[aria-current="page"]', { hasText: 'Duplicates' }).waitFor();
 
     // A typed list. Nothing is ticked at first; the texts are shown as text.
     await waitText('submit-reason', 'Enter the texts first.');
@@ -66,7 +66,7 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     assert.strictEqual(await page.locator('.find-duplicates-text').first().textContent(), '<b>Blue garden chair</b>');
     assert.strictEqual(await textOf('left-out'), '0 of 6 rows will be left out.');
     assert.strictEqual(await tickedCount(), 0);
-    assert.match(await textOf('save-note'), /^The CSV file has only the texts\. The ticks are only on this page/);
+    assert.match(await textOf('save-note'), /^The CSV file has only the texts\..*a save from Results has every row/);
     await page.getByRole('checkbox', { name: 'Remove row 5', exact: true }).focus();
     await page.keyboard.press('Space');
     assert.strictEqual(await textOf('left-out'), '1 of 6 rows will be left out.');
@@ -119,8 +119,15 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     await page.waitForFunction(() => document.querySelector('.find-duplicates-text').textContent.includes('Blue'));
     assert(await boxOf(3).isChecked());
 
-    // Results saves with the ticks, and opens the table; a reload loses the ticks.
+    // Results saves every row and opens the table with its ticks; a reload loses the ticks.
     await page.goto(new URL('#results/find_duplicates', process.argv[2]).href);
+    const everyRow = await savedCsv(async () => {
+      await page.locator('#results-select').click();
+      await page.locator('#results-days input[type="checkbox"]').first().check();
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+    });
+    assert.strictEqual(everyRow.name, 'customers.csv');
+    assert.deepStrictEqual(everyRow.text.trimEnd().split('\r\n').slice(4), ['4,"Mario Silva",-4,"","x"', '5,"maria  silva",5,"say ""hi""","x"', '6,"Jon Smith",6,"","x"']);
     const link = page.locator('#results-days a[href^="#find-duplicates/"]').first();
     await link.click();
     await waitText('result-detail', 'also names with a typing error');
@@ -141,7 +148,31 @@ const csvFile = (name, lines) => ({ name: name, mimeType: 'text/csv', buffer: Bu
     await start();
     await el('tick-repeats').click();
     assert.strictEqual(await textOf('left-out'), '1 of 3 rows will be left out.');
-    assert.deepStrictEqual(await savedCsv(), { name: 'lists-cleaned.csv', text: '\uFEFF"Text"\r\n"Red wooden bench"\r\n"Glass"\r\n' });
+    assert.deepStrictEqual(await savedCsv(), { name: 'lists-cleaned.csv', text: '\uFEFF"Item"\r\n"Red wooden bench"\r\n"Glass"\r\n' });
+
+    // Every kind of cell comes back as it was, from CSV and Excel; the name of a single column and of its file stay.
+    const cells = [['Código', 'Nome', 'Nota "x"\nfim'], ['007', 'São José, "Zé"', 'a\nb;c'], ['008', '', ' '], ['009', 'são josé  "zé"', '01,50'], ['010', 'Água', '']];
+    const quoted = (cell) => /^\d+$/.test(cell) ? cell : '"' + cell.replace(/"/g, '""') + '"';
+    const csvOf = (rows) => '\uFEFF' + rows.map((row) => row.map(quoted).join(',')).join('\r\n') + '\r\n';
+    const xmlText = (cell) => cell.replace(/"/g, '&quot;');
+    for (const [name, buffer] of [['exact.csv', Buffer.from(csvOf(cells))],
+      ['exact.xlsx', book([{ name: 'A', xml: rowsXml(cells.map((row) => row.map(xmlText))) }])]]) {
+      await page.setInputFiles(PREFIX + 'file', { name: name, mimeType: '', buffer: buffer });
+      await waitText('file-name', name);
+      await el('column').selectOption('1');
+      await el('keep-columns').check();
+      await start();
+      assert.strictEqual(await tickedCount(), 0);
+      assert.deepStrictEqual(await savedCsv(), { name: 'exact.csv', text: csvOf(cells) });
+      await boxOf(1).check();
+      assert.deepStrictEqual(await savedCsv(), { name: 'exact-cleaned.csv', text: csvOf(cells.filter((unused, row) => row !== 1)) });
+    }
+    await page.setInputFiles(PREFIX + 'file', csvFile('mails.csv', ['E-mail', 'a.person@example.org', '', 'A.Person@example.org', 'b@example.org']));
+    await waitText('file-name', 'mails.csv');
+    await start();
+    assert.strictEqual(await tickedCount(), 0);
+    await el('tick-repeats').click();
+    assert.deepStrictEqual(await savedCsv(), { name: 'mails-cleaned.csv', text: '\uFEFF"E-mail"\r\n"a.person@example.org"\r\n"b@example.org"\r\n' });
 
     // No duplicates.
     await el('type').click();

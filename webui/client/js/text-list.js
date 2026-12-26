@@ -437,6 +437,8 @@
       texts: function () { return texts; },
       source: source,
       column: column,
+      // The name of that column in the file; '' without one.
+      columnName: function () { return file && hasHeader() ? file.rows[0][column()] || '' : ''; },
       fileName: function () { return file ? file.name : ''; },
       problem: problem
     };

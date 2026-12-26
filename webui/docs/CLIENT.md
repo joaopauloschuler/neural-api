@@ -1740,7 +1740,7 @@ is the submit reason about the texts. The owner calls `update()` once at the sta
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file, without empty columns at its end, as
 [`API.md`](API.md#source-of-a-list) describes it, else `null`; its cells are not trimmed. `problem(limits)` then also has the limits of the source.
-Find Duplicates sends its `columns` and `rows` with `column()`, the place of the column with the texts; `fileName()` is '' for typed texts.
+Find Duplicates sends its `columns` and `rows` with `column()`, the place of the column with the texts, and `columnName()`; `fileName()` is '' for typed texts.
 
 ### Excel files
 
@@ -1873,10 +1873,10 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 ## Find Duplicates
 
 `client/js/find-duplicates.js` ([`DESIGN.md`](../DESIGN.md) "Find Duplicates", [`API.md`](API.md#find-duplicates)) has a
-[text list](#text-list), the groups and the ticks on the [table job](#table-job). Without the other columns it sends one column "Text".
+[text list](#text-list), the groups and the ticks on the [table job](#table-job). Without the other columns it sends one column, with its name in the file or "Text".
 
-- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `csvLines(table, output)` leaves
-  them out, also when Results saves the table.
+- `ticksByOutput` holds the ticked rows of each output, so they stay when another table shows. `csvLines` leaves
+  them out, but not when Results saves the table, because the ticks do not show there.
 - `addGroups` and `addMembers` append the next groups and rows and leave those on the page; ticks and warnings are
   counted over the whole table, also for rows that are not drawn.
 

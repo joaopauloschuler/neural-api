@@ -63,9 +63,9 @@
       },
       draw: drawTable,
       csvLines: csvLines,
-      csvName: function (output) {
+      csvName: function (output, isFromResults) {
         var name = outputSource(output).name;
-        return (name ? webui.taskScreen.baseName(name) : 'texts') + '-cleaned';
+        return (name ? webui.taskScreen.baseName(name) : 'texts') + (leftOutRows(output, isFromResults).size ? '-cleaned' : '');
       },
       deleteText: function () { return 'The table and its texts are deleted from the server.'; }
     }
@@ -75,7 +75,7 @@
     var source = textList.source();
     return webui.tableJob.sizedRequest(PATH, {
       name: webui.fileChoice.displayName(textList.fileName()),
-      columns: source ? source.columns : ['Text'],
+      columns: source ? source.columns : [textList.columnName() || 'Text'],
       rows: source ? source.rows : textList.texts().map(function (text) { return [text]; }),
       column: source ? textList.column() : 0,
       match: document.querySelector('input[name="find-duplicates-match"]:checked').value
@@ -256,11 +256,16 @@
       : count(info.row_count, 'row'), MATCH_NAMES[table.match], outputSource(output).name].filter(Boolean).join(' · ');
   }
 
-  // Every row that is not ticked, in the order of the table. Results saves the table of an output with its ticks too.
-  function csvLines(table, output) {
-    var ticks = ticksByOutput.get(output.id) || new Set();
+  // The ticks do not show in Results, so a save there has every row.
+  function leftOutRows(output, isFromResults) {
+    return (!isFromResults && ticksByOutput.get(output.id)) || new Set();
+  }
+
+  // Every row that is not left out, in the order of the table.
+  function csvLines(table, output, isFromResults) {
+    var leftOut = leftOutRows(output, isFromResults);
     return [table.columns.map(webui.csvFile.quotedText).join(',')].concat(table.rows.filter(function (unused, rowPos) {
-      return !ticks.has(rowPos);
+      return !leftOut.has(rowPos);
     }).map(function (row) {
       return row.map(function (cell) { return csvField(cell); }).join(',');
     }));

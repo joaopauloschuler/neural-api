@@ -1501,7 +1501,7 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 | `#find-duplicates-more` | "Show more": 100 more groups, with "100 of 340 groups are shown." |
 | `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
 | `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
-| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", and "The ticks are only on this page; a reload loses them." Each saved table has its own ticks; saving it from Results uses them too |
+| `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", then what gets an apostrophe, and "The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 
