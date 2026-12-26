@@ -45,6 +45,7 @@ folder.
 - [Make a Table from Texts](#make-a-table-from-texts)
 - [Predict a Column](#predict-a-column)
   - [CSV tables](#csv-tables)
+  - [Typed table](#typed-table)
   - [Table file](#table-file)
   - [Prediction text](#prediction-text)
 - [Forecast a Column](#forecast-a-column)
@@ -1843,8 +1844,8 @@ It is not the shared task screen, because a stopped or failed job also has an ou
 ## Predict a Column
 
 `client/js/predict-column.js` ([`DESIGN.md`](../DESIGN.md) "Predict a Column", [`API.md`](API.md#predict-a-column)) has the
-file, the columns and the result on the [table job](#table-job); training and filling another file are jobs of one kind.
-`chosen` is the file for the training, `fill` the one for a stored predictor; a file read before the last choice is dropped.
+column to predict and the result on the [table job](#table-job); training and filling another file are jobs of one kind.
+`trainingTable` is the file for the training, a [typed table](#typed-table); `fill` is the one for a stored predictor.
 `formProblem` and `fillProblem` check what the server checks, so that a wrong table is told before it is sent.
 
 "Try your own values" (`trying`) belongs to the drawn table: `renderTryFor` starts a new one when another output is drawn, and a
@@ -1859,8 +1860,8 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `create(file, hasHeader, keepsSpaces)`: the cells, trimmed without `keepsSpaces`, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
   equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
   Its time grows with the number of cells, whatever the names.
-- **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
-  `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
+- **Too many columns**: `takeFiles` of the typed table and of Forecast a Column, and `takeFillFiles`, refuse a file by its `columnCount` before `create`: above
+  `max_columns` of the server (50 until it is read) in a typed table, above 1,000 in Forecast a Column. The file chosen before stays.
   A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
 - `decimalOf(table, columnPositions, file)`: the mark for the whole file. An Excel file has its `decimalMark`, `isFixed`, and `renderDecimal` hides the choice. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
@@ -1868,9 +1869,22 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 - `datesOf(cells)`: null for cells that are not all dates in one format, else their order and, with an equal step in time or months,
   `textAt(rowPos)`, the date of any row in the same format. `3/4/2020` needs a column that proves which number is the day. All
   times count as UTC, so the time zone of the computer changes nothing. A clock set back by an hour, at most once a year, keeps the order.
-- `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are shared by the two screens.
+- `readCsv`, `wireFileInput`, `fileNote`, `renderDecimal`, `amountText` and `addCell` are parts that the screens share.
 
 In the CSV file `csvField(cell, mark)` writes a cell that is a number without the apostrophe of `webui.csvFile.quotedText`.
+
+### Typed table
+
+`client/js/typed-table.js`: `webui.typedTable.create(prefix, options)` is one CSV or Excel file of a form, with its sheet, the box for the
+column names, the decimal mark and a type per column (template `tpl-typed-column`). The options are at the top of the file.
+
+- It draws itself after each change, then calls `onChange`. Before the columns of a new table are drawn, `onTable` lets the owner
+  choose what depends on them. After a change of its own, such as `setType`, the owner calls `render()`.
+- The owner builds the submit reason from `fileProblem()`, `tableProblem(limits)` and `inputProblem(limits, columnLeftOut)`, with its own
+  reasons between them. Without `max_values` in the limits, a category can have 50 values.
+- `body()` has `name`, `decimal`, `columns` with their types, and `rows` of the request.
+- A file read before the last choice is dropped. A file or sheet that is refused leaves the one before.
+- `refuseManyColumns`, `sizeProblem` and `numberProblem` of `webui.typedTable` also check a file without the form, as `fill` of Predict a Column.
 
 ### Table file
 

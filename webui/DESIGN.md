@@ -54,6 +54,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
 | `client/js/match-tables.js` | The Match Two Tables screen; see "Match Two Tables" |
 | `client/js/table-file.js` | A CSV or Excel file of a form with its sheet and column, two each for Match Two Tables and Label Texts from Examples; see `docs/CLIENT.md` "Table file" |
+| `client/js/typed-table.js` | A CSV or Excel file of a form with a type per column, for Predict a Column; see `docs/CLIENT.md` "Typed table" |
 | `client/js/prediction-text.js` | The sentences about the quality of a small network, for Predict a Column and Label Texts from Examples; see `docs/CLIENT.md` "Prediction text" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
 | `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Label Texts from Examples, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
@@ -134,7 +135,7 @@ The item id goes in the attribute named in the table.
 | `tpl-sort-category` | `#sort-texts-categories` | none |
 | `tpl-cell-edit` | In the pressed cell of `#sort-texts-rows` and `#text-table-rows` | none |
 | `tpl-table-column` | `#text-table-columns` | none |
-| `tpl-predict-column` | `#predict-column-columns` | none |
+| `tpl-typed-column` | `#predict-column-columns` | none |
 | `tpl-predict-column-try` | `#predict-column-try-fields` | none |
 | `tpl-transcript-line` | `#transcript-edit-lines` | none |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |

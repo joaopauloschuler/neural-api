@@ -3103,10 +3103,10 @@ h4[tabindex="-1"]:focus {
   color: var(--bs-warning-text-emphasis);
 }
 
-/* ---------- Predict a Column ---------- */
+/* ---------- Typed table: typed-table.js ---------- */
 
 /* A table with many columns scrolls here, so that Start stays near. */
-.predict-column-list {
+.typed-column-list {
   max-height: 26rem;
   margin: 0 0 1rem;
   padding: 0;
@@ -3116,7 +3116,7 @@ h4[tabindex="-1"]:focus {
   list-style: none;
 }
 
-.predict-column-entry {
+.typed-column {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 7.5rem;
   gap: 0.5rem;
@@ -3124,28 +3124,30 @@ h4[tabindex="-1"]:focus {
   padding: 0.5rem 0.75rem;
 }
 
-.predict-column-entry + .predict-column-entry {
+.typed-column + .typed-column {
   border-top: 1px solid var(--bs-border-color);
 }
 
-.predict-column-entry.is-target {
+.typed-column.is-marked {
   background: var(--bs-primary-bg-subtle);
 }
 
-.predict-column-entry-text {
+.typed-column-text {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.predict-column-entry-name {
+.typed-column-name {
   font-weight: 500;
 }
 
-.predict-column-entry-examples {
+.typed-column-examples {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Predict a Column ---------- */
 
 .predict-column-decimal-note:empty {
   display: none;

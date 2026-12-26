@@ -3691,7 +3691,7 @@
                 <p class="form-text mb-0 predict-column-decimal-note" id="predict-column-decimal-note"></p>
               </div>
               <h2 class="picture-several-heading mb-1" id="predict-column-columns-heading">Columns</h2>
-              <ul class="predict-column-list" id="predict-column-columns" aria-labelledby="predict-column-columns-heading"></ul>
+              <ul class="typed-column-list" id="predict-column-columns" aria-labelledby="predict-column-columns-heading"></ul>
               <div class="mb-3">
                 <label class="form-label" for="predict-column-target">Column to predict</label>
                 <select class="form-select" id="predict-column-target" autocomplete="off" aria-describedby="predict-column-plan"></select>
@@ -7121,14 +7121,14 @@ end.</code></pre>
   </div>
 </template>
 
-<template id="tpl-predict-column">
-  <li class="predict-column-entry">
-    <div class="predict-column-entry-text">
-      <span class="predict-column-entry-name" data-part="name"></span>
-      <span class="result-detail predict-column-entry-examples" data-part="examples"></span>
-      <span class="result-detail" data-part="note"></span>
+<template id="tpl-typed-column">
+  <li class="typed-column">
+    <div class="typed-column-text">
+      <span class="typed-column-name" data-field="name"></span>
+      <span class="result-detail typed-column-examples" data-field="examples"></span>
+      <span class="result-detail" data-field="note"></span>
     </div>
-    <select class="form-select form-select-sm" data-part="type" autocomplete="off">
+    <select class="form-select form-select-sm" data-field="type" autocomplete="off">
       <option value="number">Number</option>
       <option value="category">Category</option>
       <option value="ignore">Leave out</option>
@@ -7238,6 +7238,7 @@ end.</code></pre>
 <script src="js/csv-table.js"></script>
 <script src="js/table-file.js"></script>
 <script src="js/prediction-text.js"></script>
+<script src="js/typed-table.js"></script>
 <script src="js/predict-column.js"></script>
 <script src="js/label-texts.js"></script>
 <script src="js/line-chart.js"></script>
