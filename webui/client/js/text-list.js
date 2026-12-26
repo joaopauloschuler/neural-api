@@ -1,7 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
- * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column uses its readFile.
- * See docs/CLIENT.md "Text list".
+ * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast a
+ * Column use its readFile. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -30,8 +30,9 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount}; rejects with the sentence to show.
-  function readFile(chosen) {
+  // Resolves {name, rows, isTable, separator of a table, columnCount}; rejects with the sentence to show. keepsEmptyRows as in
+  // webui.csvFile.parse.
+  function readFile(chosen, keepsEmptyRows) {
     if (chosen.size > FILE_MAX_BYTES) {
       return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
     }
@@ -51,7 +52,7 @@
       if (isBlank(text)) {
         throw new Error('This file is empty. Choose another file.');
       }
-      var rows = isTable ? webui.csvFile.parse(text) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
+      var rows = isTable ? webui.csvFile.parse(text, keepsEmptyRows) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
       }

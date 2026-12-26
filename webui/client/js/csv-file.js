@@ -1,7 +1,7 @@
 /*
  * csv-file.js -- CSV files made and read in the page (webui.csvFile), shared by Describe Pictures (describe.js),
  * Classify's several pictures (classify-batch.js), Sort Texts (sort-texts.js), Make a Table from Texts (text-table.js) and
- * Predict a Column (predict-column.js, csv-table.js).
+ * Predict a Column and Forecast a Column (csv-table.js).
  */
 (function () {
   'use strict';
@@ -61,10 +61,10 @@
     }, '');
   }
 
-  // The rows of a CSV text, each an array of its fields; rows without a character are left out.
-  // null when a quoted field has no closing quote.
-  function parse(text) {
-    text = withoutStart(text);
+  // The rows of a CSV text, each an array of its fields; rows without a character are left out, but
+  // with keepsEmptyRows only those at both ends. null when a quoted field has no closing quote.
+  function parse(text, keepsEmptyRows) {
+    text = keepsEmptyRows ? withoutStart(text).replace(/[\r\n]+$/, '') : withoutStart(text);
     var separator = separatorOf(text);
     var rows = [];
     var row = [];
@@ -73,7 +73,7 @@
 
     function endRow() {
       row.push(field);
-      if (row.length > 1 || field) {
+      if (row.length > 1 || field || keepsEmptyRows) {
         rows.push(row);
       }
       row = [];

@@ -3100,6 +3100,20 @@ h4[tabindex="-1"]:focus {
   font-size: 0.75rem;
 }
 
+/* ---------- Forecast a Column ---------- */
+
+/* A date stays on one line on a phone. */
+.forecast-table th:first-child,
+.forecast-table td:first-child {
+  min-width: 6.75rem;
+}
+
+.forecast-table .text-end {
+  min-width: 4rem;
+  padding-inline-end: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- Transcribe ---------- */
 
 .sound-player {

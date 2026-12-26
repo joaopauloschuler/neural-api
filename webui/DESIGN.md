@@ -47,11 +47,12 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sort-texts.js` | The Sort Texts screen; see "Sort Texts" |
 | `client/js/text-table.js` | The Make a Table from Texts screen; see "Make a Table from Texts" |
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js` and Predict a Column; see `docs/CLIENT.md` "Table job" |
+| `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column and Forecast a Column; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts and Predict a Column, and read in the page, for the last three; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column and Forecast a Column, and read in the page, for the last four; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -144,7 +145,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -295,7 +296,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1445,6 +1446,27 @@ Home tile `#home-tile-predict-column`, always "Ready". Stop, the error and the s
 | `#predict-column-save` | "Save CSV": every row and a column "Predicted" (Yes or No); `customers-filled.csv` without a user's name |
 | `#predict-column-fill-choose`, `#predict-column-fill` | "Fill another CSV file…", on a table with its predictor: the file, its decimal mark, "Fill" and "Cancel". The columns are found by name: "This file has no column "Age". The predictor needs it under the same name." |
 | `#predict-column-delete` | "The table is deleted from the server. Its predictor is deleted too." |
+
+## Forecast a Column (`#screen-forecast`)
+
+Continues the numbers of one column of a CSV file, one row per step of time
+([`docs/API.md`](docs/API.md#forecast-a-column)). It needs no model from Models. Navigation link "Forecast" after "Predict";
+Home tile `#home-tile-forecast`, always "Ready". The file, its header line, its decimal mark, Stop, the error and the saved tables
+work as in [Predict a Column](#predict-a-column-screen-predict-column), with the prefix `forecast`.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#forecast-target` | "Column to forecast": the number columns. `#forecast-target-note`: "Not in this list, because a cell is not a number: Sales (row 7 of the file has "n/a")." |
+| `#forecast-label` | "Dates or names of the rows": "None" or a column, first the first one with dates. `#forecast-label-note`: "The newest row is first in this file, so the rows are read from the bottom up."; "The dates are not evenly spaced, so each row counts as one step."; without dates "The newest row must be the last one." |
+| `#forecast-horizon` | "Rows to forecast", at first 12, or fewer for a short file |
+| `#forecast-season` | "Repeats every … rows"; empty: found automatically, 1: no pattern |
+| `#forecast-plan` | "Learns from 200 rows (2023-01-01 to 2023-07-19) and forecasts 2023-07-20 to 2023-07-31.", then the rows left out before the first number, the empty rows at the end, where the forecast starts, and the empty cells that get a straight line |
+| `#forecast-submit-reason` | The first thing the server would refuse, and "The dates are not in order. Sort the file by date, oldest first." A row number is that of the file in a spreadsheet: it counts the line of the names |
+| `#forecast-quality` | "Off by 4.2 on average in the last 120 rows, which it had not seen. Repeating the last value would be off by 7.9; repeating the last season, by 5.6."; when it is no better: "The network did not do better than simply repeating the last season, so this forecast repeats the last season.", with all errors below |
+| `#forecast-pattern-note` | "The pattern repeats every 7 rows, found automatically." or, only after a search, "No repeating pattern was found." |
+| `#forecast-rows` | The rows to forecast: date, "+1" or row number, Forecast, Lowest likely, Highest likely |
+| `#forecast-range-note` | "In the last 120 rows, about 8 of 10 values were inside a range this wide. The future can differ more. Those rows also chose the method, so expect somewhat larger errors on new rows." |
+| `#forecast-save` | "Save CSV": the history, then the forecast, with the columns of the table and the forecast column of the file; `sales-forecast.csv` without a user's name |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

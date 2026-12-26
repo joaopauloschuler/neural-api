@@ -66,6 +66,7 @@
   <symbol id="icon-sort-texts" viewBox="0 0 24 24"><path d="M3 5h7"/><path d="M3 12h7"/><path d="M3 19h7"/><path d="M10 5h3l3 0"/><path d="M10 12h2l4-5"/><path d="M10 19h6"/><rect x="17" y="3" width="4" height="5" rx="1"/><rect x="17" y="16" width="4" height="5" rx="1"/></symbol>
   <symbol id="icon-text-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M3 14.75h18"/><path d="M10 9.5V20"/></symbol>
   <symbol id="icon-predict-column" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M12.5 4v16"/><path d="M15 14.5h.01"/><path d="M17 14.5h.01"/><path d="M19 14.5h.01"/><path d="M5.5 14.5h4.5"/></symbol>
+  <symbol id="icon-forecast" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 14.5l3-4 3 2.5"/><path d="M15 10.8l.7-.9"/><path d="M17.3 7.8l.7-.9"/><path d="M19.6 4.8l.4-.5"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
@@ -96,6 +97,7 @@
       <a href="#sort-texts" data-screen-link="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg><span>Sort</span></a>
       <a href="#text-table" data-screen-link="text-table"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg><span>Table</span></a>
       <a href="#predict-column" data-screen-link="predict-column"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg><span>Predict</span></a>
+      <a href="#forecast" data-screen-link="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg><span>Forecast</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
@@ -297,6 +299,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Predict a Column</span>
               <span class="home-tile-description">Fill the empty cells of a column in a CSV file, learned from its other rows. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-forecast" href="#forecast" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Forecast a Column</span>
+              <span class="home-tile-description">Continue the numbers of a CSV file, such as sales per day or month. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -3521,6 +3533,116 @@
       </div>
     </section>
 
+    <!-- ============================== Forecast a Column ============================== -->
+    <section class="screen screen-task" id="screen-forecast" data-screen="forecast" data-screen-title="Forecast a Column" data-screen-state="ready" aria-labelledby="forecast-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="forecast-heading" class="screen-heading">Forecast a Column</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="forecast-form" novalidate>
+            <p class="form-text mt-0 mb-2">A small network learns how the numbers of a column go on from row to row, then continues them. No model is needed.</p>
+            <div class="file-choice-drop mb-3" id="forecast-drop" data-state="empty" role="group" aria-label="CSV file">
+              <input type="file" id="forecast-file" accept=".csv,.tsv,text/csv,text/tab-separated-values" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-forecast"/></svg>
+                <p class="file-choice-text">Drop a CSV file here, with one row per day, month or other step.</p>
+                <button type="button" class="btn btn-outline-primary" id="forecast-choose">Choose a CSV file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="forecast-file-name"></span>
+                <span class="result-detail" id="forecast-file-size"></span>
+                <button type="button" class="text-button" id="forecast-choose-other">Choose another CSV file</button>
+              </div>
+              <div class="form-error" id="forecast-file-error" role="alert"></div>
+            </div>
+
+            <div id="forecast-table" hidden>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="forecast-header" autocomplete="off">
+                <label class="form-check-label" for="forecast-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="forecast-file-note"></p>
+              <div class="mb-3" id="forecast-decimal-box" hidden>
+                <label class="form-label" for="forecast-decimal">Decimal mark</label>
+                <select class="form-select" id="forecast-decimal" autocomplete="off" aria-describedby="forecast-decimal-note">
+                  <option value=".">Point (3.5)</option>
+                  <option value=",">Comma (3,5)</option>
+                </select>
+                <p class="form-text mb-0 predict-column-decimal-note" id="forecast-decimal-note"></p>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="forecast-target">Column to forecast</label>
+                <select class="form-select" id="forecast-target" autocomplete="off" aria-describedby="forecast-target-note"></select>
+                <p class="form-text mb-0" id="forecast-target-note"></p>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="forecast-label">Dates or names of the rows</label>
+                <select class="form-select" id="forecast-label" autocomplete="off" aria-describedby="forecast-label-note"></select>
+                <p class="form-text mb-0" id="forecast-label-note"></p>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="forecast-horizon">Rows to forecast</label>
+                <input type="number" class="form-control" id="forecast-horizon" min="1" step="1" inputmode="numeric" autocomplete="off">
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="forecast-season">Repeats every … rows</label>
+                <input type="number" class="form-control" id="forecast-season" min="1" step="1" inputmode="numeric" placeholder="Found automatically" autocomplete="off" aria-describedby="forecast-season-note">
+                <p class="form-text mb-0" id="forecast-season-note">7 for daily numbers with a weekly pattern, 12 for monthly numbers with a yearly pattern. Type 1 for no pattern.</p>
+              </div>
+              <p class="form-text mt-0 mb-3" id="forecast-plan"></p>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="forecast-submit" data-show-in="ready" disabled aria-describedby="forecast-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg> Start
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="forecast-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="forecast-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="forecast-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="forecast-progress-text"></span><span id="forecast-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Forecast progress" aria-valuemin="0" aria-valuemax="100" id="forecast-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="forecast-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="forecast-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="forecast-result" data-show-in="ready">
+              <p class="empty-hint" id="forecast-empty">The next rows, and how far off the network was on rows it had not seen, appear here.</p>
+              <p id="forecast-stopped" hidden></p>
+              <div class="mb-3" id="forecast-saved-box" hidden>
+                <label class="form-label" for="forecast-saved">Saved tables</label>
+                <select class="form-select" id="forecast-saved" autocomplete="off"></select>
+              </div>
+              <div id="forecast-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="forecast-result-heading">Forecast</h2>
+                <p class="result-detail" id="forecast-result-detail"></p>
+                <div class="alert predict-column-quality" id="forecast-quality">
+                  <p class="mb-0" id="forecast-quality-text"></p>
+                  <p class="mb-0" id="forecast-quality-figures"></p>
+                </div>
+                <p class="form-text" id="forecast-pattern-note"></p>
+                <div class="classifiers-table-box text-job-table-box" id="forecast-box" tabindex="0" role="region" aria-labelledby="forecast-result-heading">
+                  <table class="table table-sm classifiers-table text-job-table forecast-table" id="forecast-rows" aria-labelledby="forecast-result-heading"></table>
+                </div>
+                <p class="form-text" id="forecast-range-note"></p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="forecast-save" aria-describedby="forecast-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="forecast-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="result-note" id="forecast-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Add subtitles to a video ============================== -->
     <section class="screen screen-task" id="screen-subtitle-video" data-screen="subtitle-video" data-parent-screen="transcribe" data-screen-title="Add subtitles to a video" data-screen-state="ready" aria-labelledby="subtitle-video-heading" hidden>
       <div class="screen-wide">
@@ -6440,6 +6562,7 @@ end.</code></pre>
 <script src="js/text-table.js"></script>
 <script src="js/csv-table.js"></script>
 <script src="js/predict-column.js"></script>
+<script src="js/forecast.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-check.js"></script>

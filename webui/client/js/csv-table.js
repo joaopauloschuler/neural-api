@@ -1,7 +1,7 @@
 /*
  * csv-table.js -- the rows of a CSV file as a table with named columns (webui.csvTable): names the server takes, the
- * decimal mark of the whole file, and what each column looks like. Used by Predict a Column; Sort Texts and
- * Make a Table from Texts use its csvField and uniqueName. See docs/CLIENT.md.
+ * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column and Forecast a
+ * Column; Sort Texts and Make a Table from Texts use its csvField and uniqueName. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';
@@ -72,19 +72,28 @@
     });
   }
 
-  // {names, rows, renamedCount, emptyRowCount, longRowCount} of what webui.textList.readFile gave: every row has one
-  // trimmed cell per column; rows of empty cells are left out.
+  // {names, rows, rowNumbers, renamedCount, emptyRowCount, longRowCount} of what webui.textList.readFile gave: every row
+  // has one trimmed cell per column; rows of empty cells are left out, unless the file has one column. rowNumbers: the
+  // place of each row in the file, from 1, with the line of the names.
   function create(file, hasHeader) {
     var columnPositions = Array.from({ length: file.columnCount }, function (unused, columnPos) { return columnPos; });
     var rows = file.rows.map(function (row) {
       return columnPositions.map(function (columnPos) { return (row[columnPos] || '').trim(); });
     });
     var headCells = hasHeader ? rows.shift() : columnPositions.map(function () { return ''; });
-    var filledRows = rows.filter(function (row) { return row.some(Boolean); });
+    var filledRows = [];
+    var rowNumbers = [];
+    rows.forEach(function (row, rowPos) {
+      if (row.length === 1 || row.some(Boolean)) {
+        filledRows.push(row);
+        rowNumbers.push(rowPos + (hasHeader ? 2 : 1));
+      }
+    });
     var names = repairedNames(headCells);
     return {
       names: names,
       rows: filledRows,
+      rowNumbers: rowNumbers,
       renamedCount: !hasHeader ? 0 : names.filter(function (name, columnPos) { return name !== headCells[columnPos]; }).length,
       emptyRowCount: rows.length - filledRows.length,
       longRowCount: file.rows.filter(function (row) {
@@ -146,10 +155,12 @@
     });
   }
 
-  // {cells, the filled ones; emptyCount; counts, a Map of rows per value; isNumber; badRow, the first row without a
-  // number, -1 for none; type ('number', 'category' or 'ignore') and note, the suggestion} of a column.
+  // {cells, the filled ones; emptyCount; counts, a Map of rows per value; isNumber; isMostlyNumbers, but not every cell;
+  // badRow, the first row without a number, -1 for none; type ('number', 'category' or 'ignore') and note, the
+  // suggestion} of a column.
   function describeColumn(table, columnPos, mark, maxValues) {
-    var column = { cells: [], emptyCount: 0, counts: new Map(), badRow: -1, isNumber: false, type: 'ignore', note: '' };
+    var column = { cells: [], emptyCount: 0, counts: new Map(), badRow: -1, isNumber: false,
+      isMostlyNumbers: false, type: 'ignore', note: '' };
     var numberCount = 0;
     var numberlikeCount = 0;
     table.rows.forEach(function (row, rowPos) {
@@ -193,13 +204,223 @@
     } else {
       column.note = 'Too many different values';
     }
-    if (filledCount > 0 && !column.isNumber && 2 * Math.max(numberCount, numberlikeCount) >= filledCount) {
+    column.isMostlyNumbers = filledCount > 0 && !column.isNumber && 2 * Math.max(numberCount, numberlikeCount) >= filledCount;
+    if (column.isMostlyNumbers) {
       column.note = 'Not every cell is a number, for example "' + webui.taskScreen.excerpt(table.rows[column.badRow][columnPos], 30) +
         '"';
     }
     return column;
   }
 
+  // ---------------------------------------------------------------- dates
+
+  var DAY_MS = 24 * 60 * 60 * 1000;
+  var TIME_PATTERN = '(?:([T ])(\\d{1,2}):(\\d{2})(?::(\\d{2})(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?)?$';
+  var YEAR_LAST_PATTERN = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4})' + TIME_PATTERN);
+  // The ways to write a date: a separator is the second group, the numbers named by parts are the others.
+  var DATE_FORMATS = [
+    { pattern: new RegExp('^(\\d{4})([-/.])(\\d{1,2})\\2(\\d{1,2})' + TIME_PATTERN), parts: ['year', 'month', 'day'] },
+    { pattern: YEAR_LAST_PATTERN, parts: ['day', 'month', 'year'] },
+    { pattern: YEAR_LAST_PATTERN, parts: ['month', 'day', 'year'] },
+    { pattern: /^(\d{4})([-/])(\d{1,2})$/, parts: ['year', 'month'] },
+    { pattern: /^(\d{1,2})([-/])(\d{4})$/, parts: ['month', 'year'] }
+  ];
+
+  // The time of a day in the month monthCount, counted from the year 0; a short month ends with its last day.
+  function monthTime(monthCount, day, timeOfDay) {
+    function dayTime(count, dayOfMonth) {
+      return new Date(0).setUTCFullYear(Math.floor(count / 12), count % 12, dayOfMonth);
+    }
+    return Math.min(dayTime(monthCount, day), dayTime(monthCount + 1, 0)) + timeOfDay;
+  }
+
+  function monthCountOf(date) {
+    return 12 * date.getUTCFullYear() + date.getUTCMonth();
+  }
+
+  function zoneMs(zone) {
+    var digits = (zone || '').replace(/\D/g, '');
+    return !digits ? 0 : (zone[0] === '-' ? -1 : 1) * (60 * Number(digits.slice(0, 2)) + Number(digits.slice(2))) * 60 * 1000;
+  }
+
+  // {time, zone, style, short, the parts with one digit} of cell; null when it is no date of format. Times have no time
+  // zone of this computer: a zone in the cell moves them, otherwise they count as UTC.
+  function readDate(cell, format) {
+    var match = format.pattern.exec(cell);
+    if (!match) {
+      return null;
+    }
+    var date = { day: 1, short: [] };
+    format.parts.forEach(function (part, partPos) {
+      var digits = match[partPos === 0 ? 1 : partPos + 2];
+      date[part] = Number(digits);
+      if (digits.length === 1) {
+        date.short.push(part);
+      }
+    });
+    var clock = match.slice(format.parts.length + 2);
+    var hour = Number(clock[1] || 0);
+    var minute = Number(clock[2] || 0);
+    var second = Number(clock[3] || 0);
+    var dayTime = monthTime(12 * date.year + date.month - 1, date.day, 0);
+    if (date.month < 1 || date.month > 12 || new Date(dayTime).getUTCDate() !== date.day || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    if ((clock[1] || '').length === 1) {
+      date.short.push('hour');
+    }
+    date.zone = clock[5] || '';
+    date.time = dayTime + ((hour * 60 + minute) * 60 + second) * 1000 - zoneMs(date.zone);
+    // Written the same way in every cell, or the column is not read.
+    date.style = JSON.stringify([match[2], clock[0], clock[3] !== undefined, clock[4], Boolean(date.zone)]);
+    return date;
+  }
+
+  // time as text, written as the dates of the column.
+  function dateText(time, format, last, shortParts) {
+    var date = new Date(time + zoneMs(last.zone));
+    var style = JSON.parse(last.style);
+    function digits(part, number) {
+      return String(number).padStart(part === 'year' ? 4 : shortParts.has(part) ? 1 : 2, '0');
+    }
+    var numbers = { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+    return format.parts.map(function (part) { return digits(part, numbers[part]); }).join(style[0]) +
+      (!style[1] ? '' : style[1] + digits('hour', date.getUTCHours()) + ':' + digits('minute', date.getUTCMinutes()) +
+        (style[2] ? ':' + digits('second', date.getUTCSeconds()) + (style[3] || '') : '') + last.zone);
+  }
+
+  // The time of each row when the dates have an equal step in milliseconds or months, as a function of its position;
+  // null without one. known: [{rowPos, time}].
+  function evenTimes(known, rowCount) {
+    var first = known[0];
+    var last = known[known.length - 1];
+    var rowSpan = last.rowPos - first.rowPos;
+    if (known.length < 2 || 2 * known.length < rowCount || first.time === last.time) {
+      return null;
+    }
+    var firstMonth = monthCountOf(new Date(first.time));
+    var monthStep = (monthCountOf(new Date(last.time)) - firstMonth) / rowSpan;
+    // 31 January, 28 February, 31 March: the highest day is the one meant.
+    var day = known.reduce(function (highest, row) { return Math.max(highest, new Date(row.time).getUTCDate()); }, 1);
+    return [function (rowPos) {
+      return first.time + (rowPos - first.rowPos) * (last.time - first.time) / rowSpan;
+    }, function (rowPos) {
+      return monthTime(firstMonth + (rowPos - first.rowPos) * Math.round(monthStep), day,
+        first.time - Math.floor(first.time / DAY_MS) * DAY_MS);
+    }].find(function (timeAt) {
+      return known.every(function (row) { return timeAt(row.rowPos) === row.time; });
+    }) || null;
+  }
+
+  // The dates of cells in one format, as datesOf gives them; null when a cell is not such a date.
+  function datesInFormat(cells, format) {
+    var known = [];
+    var shortParts = new Set();
+    var last = null;
+    for (var rowPos = 0; rowPos < cells.length; rowPos++) {
+      if (cells[rowPos]) {
+        var date = readDate(cells[rowPos], format);
+        if (!date || (last && date.style !== last.style)) {
+          return null;
+        }
+        date.short.forEach(function (part) { shortParts.add(part); });
+        known.push({ rowPos: rowPos, time: date.time });
+        last = date;
+      }
+    }
+    if (!last) {
+      return null;
+    }
+    function isEach(compare) {
+      return known.every(function (row, place) { return place === 0 || compare(row.time - known[place - 1].time); });
+    }
+    var isRising = isEach(function (step) { return step >= 0; });
+    var timeAt = evenTimes(known, cells.length);
+    return {
+      order: isRising ? 'oldest first' : isEach(function (step) { return step <= 0; }) ? 'newest first' : 'mixed',
+      isEven: timeAt !== null,
+      textAt: function (rowPos) { return dateText(timeAt(rowPos), format, last, shortParts); }
+    };
+  }
+
+  // {order ('oldest first', 'newest first' or 'mixed'), isEven, textAt(rowPos), the date of any row, also after the last,
+  // when isEven} of a column of dates; empty cells are allowed. null for other cells. 3/4/2020 is read when the column proves
+  // which number is the day: one above 12, or only one reading has an equal step. Else both readings only tell the order.
+  function datesOf(cells) {
+    var read = DATE_FORMATS.map(function (format) { return datesInFormat(cells, format); }).filter(Boolean);
+    var even = read.filter(function (dates) { return dates.isEven; });
+    if (read.length < 2 || even.length > 0) {
+      return read.length === 1 ? read[0] : even.length === 1 ? even[0] : null;
+    }
+    var ordered = read.filter(function (dates) { return dates.order !== 'mixed'; });
+    return ordered.length === 2 && ordered[0].order !== ordered[1].order ? null : ordered[0] || read[0];
+  }
+
+  // ---------------------------------------------------------------- parts of the screens
+
+  // Reads the one CSV file of files; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  function readCsv(files, keepsEmptyRows) {
+    if (files.length !== 1) {
+      return Promise.reject(new Error('Choose one file at a time.'));
+    }
+    if (!/\.(csv|tsv)$/i.test(files[0].name)) {
+      return Promise.reject(new Error('This is not a CSV file. In your spreadsheet program, save the table as "CSV UTF-8", then choose that file.'));
+    }
+    return webui.textList.readFile(files[0], keepsEmptyRows);
+  }
+
+  // The same file can be chosen again after a correction.
+  function wireFileInput(input, onFiles) {
+    input.addEventListener('change', function () {
+      var files = Array.from(input.files);
+      input.value = '';
+      if (files.length > 0) {
+        onFiles(files);
+      }
+    });
+  }
+
+  // What create changed or left out, in words.
+  function fileNote(table) {
+    return [
+      !table.emptyRowCount ? '' : webui.textList.count(table.emptyRowCount, 'empty row') + (table.emptyRowCount === 1 ? ' is' : ' are') + ' left out.',
+      !table.renamedCount ? '' : webui.textList.count(table.renamedCount, 'column') + (table.renamedCount === 1 ? ' has' : ' have') +
+        ' a changed name: a name was missing, there twice, too long or had signs that cannot be used.',
+      !table.longRowCount ? '' : webui.textList.count(table.longRowCount, 'row') + (table.longRowCount === 1 ? ' has' : ' have') +
+        ' more cells than the first line. In the file, put quotes around a text that has the separator.'
+    ].filter(Boolean).join(' ');
+  }
+
+  // Whether a cell has a mark that the choice of the decimal mark can change.
+  function hasMarks(table, columnPositions) {
+    return table.rows.some(function (row) {
+      return columnPositions.some(function (columnPos) {
+        return /^[+-]?[\d.,]*[.,][\d.,]*(e[+-]?\d+)?$/i.test(row[columnPos]);
+      });
+    });
+  }
+
+  function renderDecimal(prefix, table, columnPositions, decimal, mark) {
+    webui.byId(prefix + '-box').hidden = !hasMarks(table, columnPositions);
+    webui.byId(prefix).value = mark;
+    webui.setTextIfChanged(webui.byId(prefix + '-note'), decimalNote(decimal, mark));
+  }
+
+  // Three digits, with the decimal mark of the table; whole from 100 on.
+  function amountText(amount, mark) {
+    return amount.toLocaleString('en-US', amount >= 100 ? { maximumFractionDigits: 0, useGrouping: false }
+      : { maximumSignificantDigits: 3, useGrouping: false }).replace('.', mark);
+  }
+
+  function addCell(row, tagName, text, isNumber) {
+    var cell = document.createElement(tagName);
+    cell.textContent = text;
+    cell.classList.toggle('text-end', Boolean(isNumber));
+    row.appendChild(cell);
+    return cell;
+  }
+
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
-    decimalOf: decimalOf, decimalNote: decimalNote, describeColumn: describeColumn };
+    decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
+    fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell };
 })();
