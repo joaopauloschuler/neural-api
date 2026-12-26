@@ -24,18 +24,19 @@
     return text.indexOf(',') < 0 ? text : '"' + text + '"';
   }
 
-  // A cell of a table to save: csv is its field in a CSV file, value what it holds in an Excel file, a text or a number.
+  // A cell of a table to save: csv is its field in a CSV file, value what it holds in an Excel file, a text or a number, text what it
+  // holds in another screen.
   function textCell(text) {
-    return { csv: quotedText(text), value: text };
+    return { csv: quotedText(text), value: text, text: text };
   }
 
   // For the program's own words, which need no quotes.
   function plainCell(text) {
-    return { csv: text, value: text };
+    return { csv: text, value: text, text: text };
   }
 
   function numberCell(text, value) {
-    return { csv: numberField(text), value: value };
+    return { csv: numberField(text), value: value, text: text };
   }
 
   // The lines of a CSV file with rows of such cells.
@@ -173,10 +174,11 @@
     return texts.map(function (text) { return '"' + text.replace(/"/g, '""') + '"'; }).join('\t');
   }
 
-  // Rows of cells to save as the text of a .tsv file for another screen: what they hold, without the apostrophes of csv.
+  // Rows of cells to save as the text of a .tsv file for another screen: without the apostrophes of csv, and not from value, which
+  // drops zeros ("1.10") and changes the decimal mark of some cells only.
   function tsvOf(rows) {
     return rows.map(function (row) {
-      return tsvLine(row.map(function (cell) { return String(cell.value); }));
+      return tsvLine(row.map(function (cell) { return cell.text; }));
     }).join('\n');
   }
 

@@ -322,7 +322,15 @@ function examplesFile() {
     await findDuplicates(fileOf('single.csv', 'Id,Name\n1,Ann\n2,Zoltan\n'), 'No duplicates were found');
     assert(await page.locator('#find-duplicates-save').isHidden());
     assert.strictEqual((await useIn('find-duplicates', 'Label Texts')).name, 'single');
-    console.log('"Use in…" with ticks: ok');
+
+    // Numbers keep their zeros and their decimal mark: with 3.5 for 3,50, the screen would read 1.234 as a little more than 1.
+    const written = [['Name', 'Price', 'Version', 'People', 'Change', 'Price'], ['Ann', '3,50', '1.10', '1.234', '+5,2', ''],
+      ['Zoltan', '12,00', '1.1', '2.345', '-3,1', '1e5']];
+    await findDuplicates(fileOf('comma.csv', written.map((row) => row.join(';')).join('\n')), 'No duplicates were found');
+    const numbers = await useIn('find-duplicates', 'Group Rows');
+    assert.deepStrictEqual([numbers.name, numbers.rows], ['comma', written]);
+    await page.waitForFunction(() => document.getElementById('group-rows-decimal').value === ',');
+    console.log('"Use in…" with ticks and numbers: ok');
 
     // The ended fake job stands in for one whose table the server could not save, a new one for a job on the target screen.
     await page.route('**/api/sort-texts/' + fake.job.id, (route) => route.fulfill({ json: SORTED }));

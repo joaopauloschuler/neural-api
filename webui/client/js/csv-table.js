@@ -77,7 +77,7 @@
 
   function cellToSave(cell, csv, mark) {
     var number = spreadsheetNumber(cell, mark);
-    return { csv: csv, value: number === null ? cell : number };
+    return { csv: csv, value: number === null ? cell : number, text: cell };
   }
 
   // fileCell for rows whose decimal mark nobody chose: that of all their cells, or none when they do not show it.

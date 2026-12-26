@@ -1846,11 +1846,11 @@ It is not the shared task screen, because a stopped or failed job also has an ou
 - **Not on the server's disk**: an item with `output` null. `readUnsaved` holds the rows of each ended job with
   `result.save_error`, read by the option of the same name; `add(table, reason)` takes rows that only the page has.
   `webui.askBeforeUnload` asks until such a table is saved as a file.
-- **Saved files**: the option `savedRows(table, output, isFromResults)` gives the heading and then the rows as cells `{csv, value}`: the field of the
-  CSV file, and the text or number of the Excel file. `textCell`, `plainCell` and `numberCell` of `webui.csvFile` and `fileCell` of
+- **Saved files**: the option `savedRows(table, output, isFromResults)` gives the heading and then the rows as cells `{csv, value, text}`: the field of the
+  CSV file, the text or number of the Excel file, and the unchanged text for "Use in…". `textCell`, `plainCell` and `numberCell` of `webui.csvFile` and `fileCell` of
   `webui.csvTable` make them, `webui.csvFile.linesOf` joins the CSV lines. Results saves CSV only.
 - **"Use in…"** (`#<prefix>-use-in`, a copy of `tpl-use-table-in`; not with the option `hasNoUseIn`): `useIn` makes a `.tsv` file of
-  the `value` of the cells of `savedRows` (`webui.csvFile.tsvOf`), with the user's name or `csvName` as its `shownName`, and gives it to
+  the `text` of the cells of `savedRows` (`webui.csvFile.tsvOf`), with the user's name or `csvName` as its `shownName`, and gives it to
   `webui.fileTargets[<screen>]` ([Home](#home)) once that screen shows. The screen finds the decimal mark and reports a file it cannot use.
 
 ## Make a Table from Texts
