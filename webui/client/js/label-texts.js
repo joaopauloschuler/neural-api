@@ -2,7 +2,8 @@
  * label-texts.js -- the Label Texts from Examples screen (no model from Models): a CSV or Excel file (table-file.js), the
  * column with the texts and the one with the labels, a job that trains a small network on the labelled rows and labels the
  * others (POST /api/label-texts, <id>/fill for another file, <id>/try for one text), and a CSV file that says who labelled
- * each row. webui.tableJob follows the job and shows the saved tables. All texts of the file are inserted as text. See docs/CLIENT.md "Label Texts from Examples".
+ * each row. webui.tableJob follows the job and shows the saved tables. All texts of the file are inserted as text.
+ * See docs/CLIENT.md "Label Texts from Examples".
  */
 (function () {
   'use strict';
@@ -396,7 +397,8 @@
       ', then ' + savedNames(table).slice(-SAVED_NAMES.length).join(', ').replace(/, ([^,]*)$/, ' and $1') + '.';
     byId('label-texts-unsure-hint').textContent = 'Labels with a confidence below ' + 100 * UNSURE_BELOW + '%.' +
       (table.confidence.indexOf(0) >= 0 ? ' At 0% no part of the text was in your examples.' : '');
-    predictionText.renderPredictorNote(byId('label-texts-predictor'), 'text_labels', output);
+    predictionText.renderPredictorNote(byId('label-texts-predictor'), 'text_labels', output, 'Labelled with what was learned from ',
+      '. The figures are from there too.');
     fillButton.hidden = tryButton.hidden = !predictionText.hasPredictor(output);
     KINDS.forEach(function (kindName) {
       byId('label-texts-kind-' + kindName).disabled = shown.positions[kindName].length === 0;

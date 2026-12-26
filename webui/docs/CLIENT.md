@@ -1886,8 +1886,8 @@ names, the column that the job reads and `problem(limits)`, the submit reason. T
 ### Prediction text
 
 `client/js/prediction-text.js` (`webui.predictionText`) has the sentences about the quality of a small network from the `info` of its
-output: `scoreText`, `qualityText`, `leftOutText`, `hasPredictor` (the output keeps its network) and `renderPredictorNote`, the link from a filled table to the one it was
-learned in. `qualityText` takes the sentence why the network may be no better than always the same answer. From a share of
+output: `scoreText`, `qualityText`, `leftOutText`, `hasPredictor` (the output keeps its network) and `renderPredictorNote`, the link from a
+filled table to the one it was learned in, inside a sentence of the screen. `qualityText` takes the sentence why the network may be no better than always the same answer. From a share of
 `REPEATED_SHARE` rows with a repeated text on (`info.held_out_repeated_rows`), `scoreText` says so and does not call the rows unseen.
 
 ## Forecast a Column

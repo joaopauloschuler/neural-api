@@ -67,16 +67,16 @@
     return Boolean(output && output.network_url && output.encoder_url);
   }
 
-  // Shows in element the output of the kind whose predictor filled this one; hides it for the predictor's own output.
-  function renderPredictorNote(element, kind, output) {
+  // Shows in element the output of the kind whose predictor filled this one, between textBefore and textAfter; hides it for
+  // the predictor's own output.
+  function renderPredictorNote(element, kind, output, textBefore, textAfter) {
     var predictor = (output.settings || {}).predictor;
     var link = document.createElement('a');
     element.hidden = !predictor;
     if (predictor) {
       link.href = webui.outputHash(kind, predictor.id);
       link.textContent = predictor.name || 'an earlier table';
-      element.replaceChildren('Filled with the predictor of ', link,
-        '. The figures are those of that predictor, measured when it was trained.');
+      element.replaceChildren(textBefore, link, textAfter);
     }
   }
 

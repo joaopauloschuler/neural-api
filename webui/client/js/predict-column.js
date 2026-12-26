@@ -480,7 +480,8 @@
     byId('predict-column-left-out').textContent = predictionText.leftOutText(info, limits().min_value_rows || 5);
     byId('predict-column-guess-note').textContent = filledCount > 0 ? GUESS_TEXT
       : 'No cell of the column was empty, so nothing was filled.';
-    predictionText.renderPredictorNote(byId('predict-column-predictor'), 'column_prediction', output);
+    predictionText.renderPredictorNote(byId('predict-column-predictor'), 'column_prediction', output, 'Filled with the predictor of ',
+      '. The figures are those of that predictor, measured when it was trained.');
     showButton.hidden = info.is_better || filledCount === 0;
     setPredictionsShown(info.is_better && filledCount > 0);
     drawRows(table);

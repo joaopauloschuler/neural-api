@@ -326,7 +326,7 @@ function textOf(row) {
     await page.unroute('**/fill');
     await fill();
     assert.strictEqual(await shownText('result-detail'), 'Topic · 27 of 30 rows labelled · more.csv');
-    assert.match(await shownText('predictor'), /^Filled with the predictor of .*mails.*\. The figures are those of that predictor, measured when it was trained\.$/);
+    assert.match(await shownText('predictor'), /^Labelled with what was learned from .*mails.*\. The figures are from there too\.$/);
     assert(await el('fill').isHidden() && await el('fill-open').isHidden() && await el('try-open').isHidden());
     assert.strictEqual(await shownText('count-yours'), '2');
     const filled = await savedCsv();
