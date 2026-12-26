@@ -145,11 +145,11 @@ function csvFile(name, lines) {
     assert(await page.locator('#forecast-submit').isDisabled());
     assert.strictEqual(await textOf('forecast-plan'), '');
 
-    // Without labels the last row is the newest unless the user says otherwise; the answer goes with the labels it is about.
+    // The answer goes with the labels it is about; without labels, a column of texts may still have dates.
     await page.locator('#forecast-order-last').check();
     assert.strictEqual(await reason(), '');
     await page.locator('#forecast-label').selectOption({ label: 'None' });
-    assert.deepStrictEqual([await checked(), await answers(), await reason()], [['last'], ['The last row', 'The first row'], '']);
+    assert.deepStrictEqual([await checked(), await answers(), await reason()], [[], ['The last row', 'The first row'], 'Choose which row is the newest.']);
     await page.locator('#forecast-order-first').check();
     await page.locator('#forecast-label').selectOption({ label: 'Tag' });
     assert.deepStrictEqual(await checked(), []);
@@ -173,9 +173,26 @@ function csvFile(name, lines) {
     assert.deepStrictEqual(body.future_labels.slice(0, 2), ['+1', '+2']);
     await page.locator('#forecast-result-body').waitFor({ timeout: 60000 });
 
-    // Names without a digit are not suggested; the question shows with the last row.
-    await choose('names.csv', ['Month,Sales'].concat(range(120).map((row) => MONTHS[row % 12] + ',' + row * 7 % 13)));
-    assert.deepStrictEqual([await labelName(), await isAsked(), await checked()], ['None', true, ['last']]);
+    // Without labels the last row is selected only when no other column may have dates.
+    const WITHOUT_LABELS = {
+      'names.csv': ['Month', (row) => MONTHS[row % 12], []],
+      'repeated-days.csv': ['Day', (row) => 20251130 - Math.floor(row / 5), []],
+      'repeated-years.csv': ['Year', (row) => 2025 - Math.floor(row / 12), []],
+      'repeated-months.csv': ['Month', (row) => 202512 - Math.floor(row / 12), []],
+      'one-shop.csv': ['Shop', () => 'Nord', ['last']],
+      'costs.csv': ['Costs', (row) => 300 + row * 5 % 11, ['last']]
+    };
+    for (const [name, [column, cellOf, selected]] of Object.entries(WITHOUT_LABELS)) {
+      await choose(name, ['Sales,' + column].concat(range(120).map((row) => row * 7 % 13 + ',' + cellOf(row))));
+      assert.deepStrictEqual([await labelName(), await isAsked(), await checked()], ['None', true, selected], name);
+      assert.strictEqual(await reason(), selected.length ? '' : 'Choose which row is the newest.', name);
+    }
+
+    // Dates that are read but not chosen as labels do not tell the order, so the screen asks.
+    await choose('compact-again.csv', ['Day,Sales'].concat(compact.slice(1).reverse().map((day, row) => day + ',' + (100 + row * 7 % 13))));
+    assert(!await isAsked());
+    await page.locator('#forecast-label').selectOption({ label: 'None' });
+    assert.deepStrictEqual([await isAsked(), await checked()], [true, []]);
 
     assert.deepStrictEqual(pageErrors, []);
     console.log('OK');

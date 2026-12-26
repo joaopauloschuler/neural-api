@@ -205,6 +205,7 @@ function partsOf(file) {
       'S' + row + ';' + (100 + 10 * Math.sin(row / 3)).toFixed(2).replace('.', ',')))));
     await waitText(forecast + 'file-size', '120 rows');
     await page.locator(forecast + 'label').selectOption({ label: 'Shop' });
+    await page.locator(forecast + 'order-last').check();
     await run(forecast);
     const table = await saved(press(forecast));
     assert.strictEqual(table.name, 'sales-forecast.xlsx');

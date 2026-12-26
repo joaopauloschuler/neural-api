@@ -28,6 +28,8 @@
   var CHART_LABEL_CHARS = 20;
   // From this share of different values on, a column of texts can name the rows.
   var ROW_NAME_SHARE = 0.9;
+  // 2025, 202511 or 20251101: numbers that may be dates, also when csvTable.datesOf does not read them.
+  var DATE_LIKE_NUMBER = /^(19|20)\d{2}(\d{2}){0,2}$/;
 
   var screen = byId('screen-forecast');
   var fileInput = byId('forecast-file');
@@ -154,9 +156,20 @@
     return chosen.label >= 0 && Boolean(chosen.dates[chosen.label]);
   }
 
-  // 'last' or 'first', the place of the newest row when no dates tell it; '' until the user answers. Without labels the last one.
+  // Whether the column may tell the order of the rows, read as dates or not, such as Jan and Feb, or years that repeat.
+  function mayHaveDates(columnPos) {
+    var column = chosen.columns[columnPos];
+    return column.counts.size > 1 && (!column.isNumber || Array.from(column.counts.keys()).every(function (cell) {
+      return DATE_LIKE_NUMBER.test(cell);
+    }));
+  }
+
+  // 'last' or 'first', the place of the newest row when no dates tell it; '' until the user answers. It is the last one without
+  // labels when no other column may have dates.
   function newestRow() {
-    return chosen.newestByUser || (chosen.label < 0 ? 'last' : '');
+    return chosen.newestByUser || (chosen.label >= 0 || allColumns().some(function (columnPos) {
+      return columnPos !== chosen.target && mayHaveDates(columnPos);
+    }) ? '' : 'last');
   }
 
   function drawChoices() {

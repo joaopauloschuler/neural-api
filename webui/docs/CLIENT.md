@@ -1938,7 +1938,7 @@ filled table to the one it was learned in, inside a sentence of the screen. `qua
 form and the result on the [table job](#table-job). `seriesOf` makes the rows to send: oldest first, from the first to the last
 number, each with its row number in the file; its `labelAt(step)` names a row to forecast by the date the file already has, the next date, or
 "+1". The dates tell which row is the newest, else `newestRow`, the answer of the user; `chooseLabel` suggests also a column of unread dates,
-so that the question shows. `formProblem` checks what the server checks, because the server can only count the rows sent.
+so that the question shows. Without labels, `newestRow` is the last row unless another column `mayHaveDates`. `formProblem` checks what the server checks, because the server can only count the rows sent.
 
 `client/js/line-chart.js` (`webui.lineChart.create(box)`) draws the chart: `draw(data)` makes an `svg` with `webui.svgElement`, as
 wide as `box`, and a `ResizeObserver` draws it again when that width changes, also when a hidden screen is shown. `drawChart` of
