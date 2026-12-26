@@ -407,7 +407,7 @@ rate, resamples each channel in place to 48 kHz, then measures loudness
 
 **Subtitles into a video (`server/uwebuisubtitlevideo.pas`)**: `TWebUISubtitleVideoFeature`
 serves `POST /api/subtitle-video`; `AcceptRequest` reads the transcripts or the translation, puts their lines on the
-video's time (`LinesForVideo`) and takes a `wukSubtitleVideo` upload, which a second
+video's time (`LinesForVideo`; the lines of a translated subtitle file are on it already) and takes a `wukSubtitleVideo` upload, which a second
 `TWebUIVideoProber` with `AIsCopyOnly` probed. It counts against the bound on video jobs with
 `ReserveVideoStart` of `uwebuivideo`. `TWebUISubtitleVideoJob` (a `TWebUIOutputJob`, no model) runs
 ffmpeg once.
@@ -988,8 +988,8 @@ mask, so the translator keeps one encoder and decoder that own the weights and a
 pair of the current sentence's length that borrows them; memory stays near one model.
 `DecodeSeq2SeqForcedPrefixCached` calls the job after each token, which reports progress
 and lets Stop end the job inside a sentence. `SplitForTranslation` splits the text into
-sentences and the text between them. For a transcript, `CheckRequest` puts its text and `.vtt`
-text into the settings and the job's constructor takes the latter out as cues.
+sentences and the text between them. For a transcript (`ReadTranscript`) or the cues of a
+subtitle file (`ReadSubtitles`), `CheckRequest` puts the text and `.vtt` text into the settings and the job's constructor takes the latter out as cues.
 `GroupCuesBySentence` joins the cues of a sentence, `SplitForTranslation` splits each group, and
 `ShareTextOverCues` gives the translated words back to its cues; `JoinCueLines` and
 `SaveSubtitleFiles` of `uwebuitranscribe` then write the files. The selftest compares the translations of

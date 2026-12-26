@@ -22,13 +22,14 @@ Coded by Claude (AI).
 *)
 
 // uwebuitranslate -- the Translate feature of WebUIServer:
-//   POST /api/translate  {"text" or "transcript": "<id>", "model"?} -> the job
+//   POST /api/translate  {"text", "transcript": "<id>" or "subtitles": {"name"?,
+//                         "cues"}, "model"?} -> the job
 // The HTTP thread checks the request; a TWebUITranslateJob (a TWebUIGenerateJob
 // of kind "translation") loads the catalogue entry of task "translate" (family
 // "marian", one language pair) into a kept TWebUITranslator when needed and
 // translates the text sentence by sentence into a .txt file, the line breaks
-// kept. The languages are the entry's "defaults". A transcript is translated
-// with its subtitles: the cues of a sentence together (GroupCuesBySentence), its
+// kept. The languages are the entry's "defaults". A transcript or a subtitle file
+// is translated with its times: the cues of a sentence together (GroupCuesBySentence), its
 // words then shared over them (ShareTextOverCues), into .txt, .srt and .vtt.
 
 {$mode objfpc}{$H+}
@@ -45,8 +46,11 @@ const
   // The most characters of a request's text. Text of combining marks alone
   // takes the tokenizer a time that grows with the square of its length.
   csWebUITranslateMaxTextChars = 5000;
-  // The most characters of a transcript, whose cues bound each tokenizer call.
+  // The most characters of a transcript or a subtitle file, whose cues bound each
+  // tokenizer call (csWebUITranscriptLineMaxChars each).
   csWebUITranslateMaxTranscriptChars = 20000;
+  // The times of a subtitle file end before this: 100 hours.
+  csWebUITranslateMaxCueMilliseconds = 100 * 3600 * 1000 - 1;
   // The most tokens of a sentence, its end token included; a longer sentence
   // is split at a space.
   csWebUITranslateMaxSourceTokens = 256;
@@ -95,11 +99,12 @@ type
   end;
   TWebUITranslateParts = array of TWebUITranslatePart;
 
-  // Translates Settings.text into a text file, a transcript's also into subtitles.
+  // Translates Settings.text into a text file, that of a
+  // transcript or a subtitle file also into subtitles.
   TWebUITranslateJob = class(TWebUIGenerateJob)
   private
-    // The one-line cues of a transcript and the white space before them; nil for
-    // a typed text.
+    // The one-line cues of a transcript or a subtitle file and the white space
+    // before them; nil for a typed text.
     FCues: TWebUITimedTexts;
     FSeparators: TStringArray;
     FSentencePos, FSentenceCount: integer;
@@ -114,7 +119,7 @@ type
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    // Takes "subtitles", the .vtt text of a transcript, out of ASettings.
+    // Takes "subtitles", the .vtt text of the cues, out of ASettings.
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -129,6 +134,9 @@ type
     function ReadTranscript(const Id: string; Entry: TWebUICheckpointEntry;
       out Settings: TJSONObject; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
+    // The same settings of the cues of a subtitle file, the request's "subtitles".
+    function ReadSubtitles(Node: TJSONData; out Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -150,7 +158,8 @@ function SplitIntoSentences(const Line: string): TStringArray;
 function SplitForTranslation(Translator: TWebUITranslator;
   const Text: string): TWebUITranslateParts;
 // The first cue of each group of one-line Cues to translate together. A group ends
-// at a sentence end, a cue without words, 2 seconds of silence or 8 cues.
+// at a sentence end, a cue without words, 2 seconds of silence, 8 cues or a cue
+// shown together with another one.
 function GroupCuesBySentence(const Cues: TWebUITimedTexts;
   const Separators: TStringArray): TIntegerDynArray;
 // Gives the words of Text to the cues FirstPos..LastPos in the shares of their old
@@ -161,7 +170,7 @@ procedure ShareTextOverCues(const Text: string; var Cues: TWebUITimedTexts;
 implementation
 
 uses
-  Math;
+  Math, uwebuitextlists, uwebuiuploads;
 
 const
   csNoBreakSpace = #$C2#$A0;
@@ -470,15 +479,32 @@ function GroupCuesBySentence(const Cues: TWebUITimedTexts;
   const Separators: TStringArray): TIntegerDynArray;
 var
   CuePos: integer;
+  LatestEnd: double;   // of the cues before CuePos
+
+  // True when the cue at CuePos is no continuation of the one before it: that one
+  // is shown together with it, or was shown inside an earlier cue that is over.
+  function IsOtherText(): boolean;
+  begin
+    Result := (Cues[CuePos].StartSeconds <= Cues[CuePos - 1].StartSeconds) or
+      (Cues[CuePos].EndSeconds <= Cues[CuePos - 1].EndSeconds) or
+      ((Cues[CuePos - 1].EndSeconds < LatestEnd) and
+      (Cues[CuePos].StartSeconds >= LatestEnd));
+  end;
+
 begin
   Result := nil;
+  LatestEnd := 0;
   for CuePos := 0 to High(Cues) do
-    if (CuePos = 0) or (CuePos - Result[High(Result)] >= csMaxCuesPerGroup) or
+  begin
+    if (CuePos = 0) or IsOtherText() or
+      (CuePos - Result[High(Result)] >= csMaxCuesPerGroup) or
       (Round((Cues[CuePos].StartSeconds - Cues[CuePos - 1].EndSeconds) * 1000) >=
       csGroupSilenceMilliseconds) or not HasWords(Cues[CuePos - 1].Text) or
       not HasWords(Cues[CuePos].Text) or ((Separators[CuePos] <> '') and
       IsSentenceEndBetween(Cues[CuePos - 1].Text, Cues[CuePos].Text)) then
       Insert(CuePos, Result, Length(Result));
+    LatestEnd := Max(LatestEnd, Cues[CuePos].EndSeconds);
+  end;
 end;
 
 procedure ShareTextOverCues(const Text: string; var Cues: TWebUITimedTexts;
@@ -528,7 +554,8 @@ begin
       KeptPos := CuePos;
     end
     else if KeptPos >= 0 then
-      Cues[KeptPos].EndSeconds := Cues[CuePos].EndSeconds;
+      Cues[KeptPos].EndSeconds := Max(Cues[KeptPos].EndSeconds,
+        Cues[CuePos].EndSeconds);
 end;
 
 { TWebUITranslator }
@@ -857,25 +884,123 @@ begin
   Result := true;
 end;
 
+function TWebUITranslateFeature.ReadSubtitles(Node: TJSONData;
+  out Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  NameNode, CuesNode, StartNode, EndNode, TextNode: TJSONData;
+  CueObject, Source: TJSONObject;
+  Cues: TWebUITimedTexts;
+  Separators: TStringArray;
+  Text: string;
+  CuePos, CharCount: integer;
+
+  function RefuseSubtitles(const Problem: string): boolean;
+  begin
+    Result := WebUIRefuse(400, 'subtitles_invalid', Problem, Status, ErrorCode,
+      ErrorText);
+  end;
+
+  function RefuseCue(const Problem: string): boolean;
+  begin
+    Result := RefuseSubtitles(Format('Subtitle %d %s', [CuePos + 1, Problem]));
+  end;
+
+  function IsCueTime(TimeNode: TJSONData): boolean;
+  begin
+    Result := IsWebUINumberIn(TimeNode, 0, csWebUITranslateMaxCueMilliseconds,
+      true);
+  end;
+
+begin
+  Settings := nil;
+  CuesNode := nil;
+  NameNode := nil;
+  if Node is TJSONObject then
+  begin
+    CuesNode := TJSONObject(Node).Find('cues');
+    NameNode := FindRequestValue(TJSONObject(Node), 'name');
+  end;
+  if not (CuesNode is TJSONArray) or (CuesNode.Count = 0) then
+    Exit(RefuseSubtitles('There are no subtitles to translate. Choose another' +
+      ' file.'));
+  if (NameNode <> nil) and not ((NameNode is TJSONString) and
+    IsWebUIDisplayText(NameNode.AsString, csWebUISourceMaxNameChars)) then
+    Exit(WebUIRefuse(400, 'name_invalid', Format('"name" must be the name of' +
+      ' the subtitle file: 1 to %d characters, with no line breaks, control' +
+      ' characters or text-direction marks. Rename the file, then choose it' +
+      ' again.', [csWebUISourceMaxNameChars]), Status, ErrorCode, ErrorText));
+  SetLength(Cues, CuesNode.Count);
+  SetLength(Separators, CuesNode.Count);
+  for CuePos := 0 to High(Cues) do
+  begin
+    if not (CuesNode.Items[CuePos] is TJSONObject) then
+      Exit(RefuseCue('must be an object with "start_ms", "end_ms" and "text".'));
+    CueObject := TJSONObject(CuesNode.Items[CuePos]);
+    StartNode := CueObject.Find('start_ms');
+    EndNode := CueObject.Find('end_ms');
+    TextNode := CueObject.Find('text');
+    if not IsCueTime(StartNode) or not IsCueTime(EndNode) then
+      Exit(RefuseCue('needs a start and an end in whole milliseconds, both' +
+        ' before 100 hours.'));
+    if EndNode.AsInteger <= StartNode.AsInteger then
+      Exit(RefuseCue('must end after its start.'));
+    Cues[CuePos].StartSeconds := StartNode.AsInteger / 1000;
+    Cues[CuePos].EndSeconds := EndNode.AsInteger / 1000;
+    if (CuePos > 0) and
+      (Cues[CuePos].StartSeconds < Cues[CuePos - 1].StartSeconds) then
+      Exit(RefuseCue('starts before the one above it. Sort the subtitles by' +
+        ' their start.'));
+    if TextNode is TJSONString then
+      Cues[CuePos].Text := WebUIOneLineStart(TextNode.AsString, MaxInt);
+    if Cues[CuePos].Text = '' then Exit(RefuseCue('has no text. Leave it out.'));
+    CharCount := CodePointCount(Cues[CuePos].Text);
+    if CharCount > csWebUITranscriptLineMaxChars then
+      Exit(RefuseCue(Format('has %s characters; the limit is %d. Split it into' +
+        ' shorter ones.', [CountText(CharCount), csWebUITranscriptLineMaxChars])));
+    Separators[CuePos] := #10;
+  end;
+  Text := JoinCueLines(Cues, Separators);
+  CharCount := CodePointCount(Text);
+  if CharCount > csWebUITranslateMaxTranscriptChars then
+    Exit(WebUIRefuse(400, 'text_too_long', Format('The subtitles have %s' +
+      ' characters; the limit is %s. Split the file into smaller parts.',
+      [CountText(CharCount), CountText(csWebUITranslateMaxTranscriptChars)]),
+      Status, ErrorCode, ErrorText));
+  Source := TJSONObject.Create(['kind', 'upload']);
+  if NameNode <> nil then Source.Add('name', Trim(NameNode.AsString));
+  Settings := TJSONObject.Create(['text', Text, 'subtitles', VttText(Cues),
+    'source', Source]);
+  Result := true;
+end;
+
 function TWebUITranslateFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   Text: string;
-  TranscriptNode: TJSONData;
+  TranscriptNode, SubtitlesNode: TJSONData;
 begin
   Settings := nil;
   Entry := nil;
   TranscriptNode := FindRequestValue(RequestObject, 'transcript');
-  if (TranscriptNode <> nil) and (not (TranscriptNode is TJSONString) or
-    (FindRequestValue(RequestObject, 'text') <> nil)) then
-    Exit(WebUIRefuse(400, 'source_invalid', 'Send either "text" or' +
-      ' "transcript".', Status, ErrorCode, ErrorText));
+  SubtitlesNode := FindRequestValue(RequestObject, 'subtitles');
+  if ((TranscriptNode <> nil) and not (TranscriptNode is TJSONString)) or
+    (Ord(FindRequestValue(RequestObject, 'text') <> nil) +
+    Ord(TranscriptNode <> nil) + Ord(SubtitlesNode <> nil) > 1) then
+    Exit(WebUIRefuse(400, 'source_invalid', 'Send only one of "text",' +
+      ' "transcript" and "subtitles".', Status, ErrorCode, ErrorText));
+  // Before the model: later code could raise the pending error.
+  if (SubtitlesNode <> nil) and HasPendingMathError() then
+    Exit(WebUIRefuse(400, 'subtitles_invalid', 'A time of the subtitles is too' +
+      ' large.', Status, ErrorCode, ErrorText));
   if not FindGenerateEntry(FCatalogue, RequestObject, csWebUITranslateTask,
     'translation model', Entry, Status, ErrorCode, ErrorText) then Exit(false);
   if TranscriptNode <> nil then
     Result := ReadTranscript(TranscriptNode.AsString, Entry, Settings, Status,
       ErrorCode, ErrorText)
+  else if SubtitlesNode <> nil then
+    Result := ReadSubtitles(SubtitlesNode, Settings, Status, ErrorCode, ErrorText)
   else
   begin
     Result := CheckRequestPrompt(RequestObject, 'text', 'There is no text to' +

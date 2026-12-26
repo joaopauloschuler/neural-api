@@ -2937,7 +2937,7 @@ routes and for Erase itself.
 
 ### `POST /api/translate`
 
-Translates a text, or a transcript with its subtitle times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
+Translates a text, or a transcript or subtitle file with its times, with an OPUS-MT model on the CPU (`server/uwebuitranslate.pas`). Each
 model translates from one language into another: `defaults.source_language` and
 `defaults.target_language` of its catalogue entry (`en`, `de`, `fr`, `es`). The
 translation can be wrong.
@@ -2947,10 +2947,13 @@ translation can be wrong.
  "model": "opus-mt-en-de"}                // optional: the recommended model
 {"transcript": "<id>", "model": "opus-mt-en-de"}  // instead of "text"; at most 20000 characters
                                           // (limits.max_transcript_chars)
+{"subtitles": {"name": "film.srt",        // instead of "text"; name: optional
+  "cues": [{"start_ms": 500, "end_ms": 1200, "text": "The cat"}]},  // the same limit
+ "model": "opus-mt-en-de"}
 ```
 
 The job has the kind `translation` and the title "Translate · <text, or name of the
-transcript>". Its `detail` is
+transcript or subtitle file>". Its `detail` is
 "Sentence 3 of 12"; `fraction` also grows within a sentence, and Stop interrupts one.
 
 How it computes: the server keeps the line breaks, the spaces and list or heading marks at
@@ -2960,7 +2963,7 @@ nearest to its middle, or at its middle when it has no space. The decoder takes 
 times the tokens of the source plus 20, and never more than 511.
 
 Output: the translation as `<id>.txt` in `outputs/translation/`. `settings` is
-`{"text", "source_language", "target_language"}`, and more for a transcript. `info`:
+`{"text", "source_language", "target_language"}`, and more for a transcript or a subtitle file. `info`:
 
 ```json
 {"translation": "Die Katze schläft.\nEs ist spät.", "sentence_count": 2,
@@ -2986,11 +2989,21 @@ transcript, else its sound file's; absent when it has neither) and the transcrip
 `part_start_seconds` when it has one: the subtitle times count from there. `info` adds
 `cue_count`.
 
+**Subtitle files.** The client reads the file and sends its cues, sorted by start. Times are
+whole milliseconds below 100 hours. The server makes each cue text one line of at most 500
+characters, and joins the lines with line breaks, which count towards the limit of 20000. It then
+translates and saves them like a transcript, with `"source": {"kind": "upload", "name"}` in
+`settings` (`name` absent when it was not sent). The language of the file is not checked. Cues may
+overlap: a cue that starts with the one before it, or ends no later, is another text, such as a sign
+over speech, and is not translated as part of the same sentence.
+
 | Status, `error.code` | When |
 | --- | --- |
-| 400 `source_invalid` | Both `text` and `transcript` are there, or `transcript` is not a text |
+| 400 `source_invalid` | More than one of `text`, `transcript` and `subtitles` is there, or `transcript` is not a text |
 | 400 `text_empty` | "There is no text to translate. Type the text, then press Translate." Also when `text` is not a text |
-| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript |
+| 400 `text_too_long` | More than 5000 characters, or 20000 of a transcript or a subtitle file: "The subtitles have 48,210 characters; the limit is 20,000. Split the file into smaller parts." |
+| 400 `subtitles_invalid` | No cues, or a cue the message names ("Subtitle 3 must end after its start."): a wrong time, a start before that of the cue above it, no text, or more than 500 characters |
+| 400 `name_invalid` | `subtitles.name` is not a file name of 1 to 255 characters without control characters |
 | 404 `unknown_output` | The transcript does not exist |
 | 409 `transcript_without_subtitles` | The transcript has no subtitles, or they do not match its text |
 | 400 `language_mismatch` | "This text is in German, and OPUS-MT English to German translates from English. Choose another model." |
@@ -6219,7 +6232,7 @@ or save this one again."
 
 ### `POST /api/subtitle-video`
 
-`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript, into the video they were made
+`server/uwebuisubtitlevideo.pas` puts the lines of transcripts, or of one translated transcript or subtitle file, into the video they were made
 from, as a text track that a player can turn on. It needs ffmpeg but no model. Body:
 
 ```jsonc
@@ -6230,7 +6243,8 @@ from, as a text track that a player can turn on. It needs ffmpeg but no model. B
 
 The lines are read at the request, corrections included. Each transcript or translation starts at its
 `settings.part_start_seconds` (absent: 0). Time 0 of a transcript is the start of the video's
-sound, so all lines move by the time that sound starts late. They are sorted by time; those
+sound, so all lines move by the time that sound starts late; the lines of a translated subtitle
+file (`settings.source.kind` is `upload`) are on the time of the video and stay. They are sorted by time; those
 that start after the end of the video are left out, and the last ones end with it. The track
 shows one line at a time, so a line also ends when the next one starts; lines that start in the
 same millisecond are shown together.

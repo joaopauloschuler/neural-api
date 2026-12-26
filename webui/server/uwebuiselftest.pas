@@ -20655,6 +20655,44 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' start at' + Found);
     end;
 
+    // The groups of cues "a", "b", ... at Times (start, end, start, ...).
+    procedure CheckTimedGroups(const Times: array of double; const Expected: string);
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      CuePos, GroupStart: integer;
+      Found: string;
+    begin
+      SetLength(Cues, Length(Times) div 2);
+      SetLength(Separators, Length(Cues));
+      for CuePos := 0 to High(Cues) do
+      begin
+        Cues[CuePos].Text := Chr(Ord('a') + CuePos);
+        Cues[CuePos].StartSeconds := Times[2 * CuePos];
+        Cues[CuePos].EndSeconds := Times[2 * CuePos + 1];
+        Separators[CuePos] := #10;
+      end;
+      Found := '';
+      for GroupStart in GroupCuesBySentence(Cues, Separators) do
+        Found := Found + ' ' + IntToStr(GroupStart);
+      Check(Trim(Found) = Expected, 'translate: groups of overlapping cues start' +
+        ' at' + Found + ' (expected ' + Expected + ')');
+    end;
+
+    // An empty cue that ends first does not shorten the one that takes its time.
+    procedure CheckKeptEnd();
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+    begin
+      MakeCues('one|two', Cues, Separators);
+      Cues[0].EndSeconds := 5;
+      ShareTextOverCues('Donaudampfschiff', Cues, 0, 1);
+      Check((Cues[0].Text <> '') and (Cues[1].Text = '') and
+        (Cues[0].EndSeconds = 5), 'translate: a cue without words that ends' +
+        ' first does not shorten its neighbour');
+    end;
+
     // Expected: "start-end text" of each cue left.
     procedure CheckShares(const Lines, Text, Expected: string);
     var
@@ -20684,6 +20722,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     CheckGroups('a|b|c|d|e|f|g|h|i|j', '0 8');
     CheckGroups('one|♪|two|three', '0 1 2');
     CheckGroups('one', '0');
+    // Partly over each other; the same time; the same start.
+    CheckTimedGroups([0, 2, 1, 3, 2.5, 4], '0');
+    CheckTimedGroups([0, 2, 0, 2, 2, 4], '0 1');
+    CheckTimedGroups([0, 2, 0, 3], '0 1');
+    // A sign inside a line that goes on after it; a sign over several lines.
+    CheckTimedGroups([0, 4, 2, 3, 4, 6], '0 1 2');
+    CheckTimedGroups([0, 9, 1, 3, 3, 5, 5, 7], '0 1');
+    CheckKeptEnd();
     CheckShares('the cat|sat on|the mat.', 'the cat sat on the mat.',
       '0-1 the cat|1-2 sat on|2-3 the mat.');
     CheckShares('a much longer line|short', 'eins zwei drei vier fünf',
@@ -20980,6 +21026,145 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'translate: Stop leaves no file of a transcript''s translation');
     end;
 
+    // Translations of the cues of a subtitle file: the files, the record, the
+    // refusals, the limits.
+    procedure SubtitleChecks();
+    const
+      csCue = '{"start_ms": 0, "end_ms": 1000, "text": "a"}';
+      csCues = '{"start_ms": 500, "end_ms": 1200, "text": " the\ncat "},' +
+        ' {"start_ms": 1100, "end_ms": 2000, "text": "sat."},' +
+        ' {"start_ms": 1100, "end_ms": 1900, "text": "a cat."},' +
+        ' {"start_ms": 359999000, "end_ms": 359999999, "text": "♪"}';
+      csText = 'the cat'#10'sat.'#10'a cat.'#10'♪'#10;
+      csVtt = 'WEBVTT'#10#10'00:00:00.500 --> 00:00:01.200'#10'the cat'#10#10 +
+        '00:00:01.100 --> 00:00:02.000'#10'sat.'#10#10 +
+        '00:00:01.100 --> 00:00:01.900'#10'a cat.'#10#10 +
+        '99:59:59.000 --> 99:59:59.999'#10'♪'#10#10;
+    var
+      Cues: TWebUITimedTexts;
+      Separators: TStringArray;
+      Restarted: TWebUIOutputStore;
+      Item: TJSONObject;
+      Text, Vtt, FullCue, FullCues: string;
+      CuePos: integer;
+
+      function CuesBody(const CueList: string; const Name: string = 'film.srt'): string;
+      begin
+        Result := '{"subtitles": {"name": "' + Name + '", "cues": [' + CueList +
+          ']}, "model": "worded-marian"}';
+      end;
+
+      function CueText(const StartMs, EndMs, TextJSON: string): string;
+      begin
+        Result := '{"start_ms": ' + StartMs + ', "end_ms": ' + EndMs +
+          ', "text": ' + TextJSON + '}';
+      end;
+
+      // The request is refused with ExpectedCode and a sentence with Sentence.
+      procedure CheckRefusal(const RequestBody, ExpectedCode, Sentence: string);
+      var
+        Reply: string;
+      begin
+        Reply := Server.Call('POST', csWebUITranslatePath, RequestBody);
+        Check((Server.Code = 400) and (Pos('"' + ExpectedCode + '"', Reply) > 0)
+          and (Pos(Sentence, Reply) > 0), 'translate: subtitles: ' + ExpectedCode +
+          ' "' + Sentence + '": ' + Copy(Reply, 1, 300));
+      end;
+
+    begin
+      Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
+        HubLocalPath('test/worded-marian', csWebUIMarianVocabFile, csRevision));
+      Check(SplitTranscriptAtCues(csText, csVtt, Cues, Separators),
+        'translate: the expected cues are readable');
+      ShareTextOverCues(Reference('the cat sat.'), Cues, 0, 1);
+      ShareTextOverCues(Reference('a cat.'), Cues, 2, 2);
+      Expected := JoinCueLines(Cues, Separators);
+      IsDone := Server.RunJob(csWebUITranslatePath, CuesBody(csCues), 'done',
+        JobId, Output, Phases);
+      Id := '';
+      if IsDone then Id := Output.Get('id', '');
+      Vtt := FileBytes(OutputDir + Id + '.vtt');
+      Check(IsDone and (FileBytes(OutputDir + Id + '.txt') = Expected) and
+        (Vtt = VttText(Cues)) and
+        (FileBytes(OutputDir + Id + '.srt') = SrtText(Cues)) and
+        (Length(Cues) = 4) and
+        (Pos('00:00:01.100 --> 00:00:02.000', Vtt) > 0) and
+        (Pos('00:00:01.100 --> 00:00:01.900', Vtt) > 0) and
+        (Pos('99:59:59.000 --> 99:59:59.999'#10'♪', Vtt) > 0),
+        'translate: a subtitle file gives the text and both files with its' +
+        ' times: ' + Vtt + Phases);
+      Text := '';
+      if IsDone then Text := Output.Objects['settings'].AsJSON;
+      Check((Text = '{ "text" : "the cat\nsat.\na cat.\n♪\n", "source" : {' +
+        ' "kind" : "upload", "name" : "film.srt" }, "source_language" : "en",' +
+        ' "target_language" : "de" }') and
+        (Output.Objects['info'].Get('cue_count', 0) = 4) and
+        (Pos('Translate · film.srt', Phases) > 0), 'translate: the record of a' +
+        ' translated subtitle file: ' + Text);
+      Restarted := TWebUIOutputStore.Create(Server.Handler.Options.DataDir +
+        '/' + csWebUIOutputsFolder);
+      try
+        Item := Restarted.ItemWithTexts(csWebUITranslationKind, Id, 'vtt', Text,
+          Body);
+        Check((Item <> nil) and (Text = Expected) and (Body = Vtt) and
+          (Item.Objects['settings'].AsJSON = Output.Objects['settings'].AsJSON),
+          'translate: a translated subtitle file is there after a restart');
+        Item.Free;
+      finally
+        Restarted.Free;
+      end;
+
+      CheckRefusal('{"text": "a", "subtitles": {"cues": [' + csCue + ']}}',
+        'source_invalid', 'Send only one of');
+      CheckRefusal('{"transcript": "x", "subtitles": {"cues": [' + csCue + ']}}',
+        'source_invalid', 'Send only one of');
+      CheckRefusal('{"subtitles": 5}', 'subtitles_invalid', 'no subtitles');
+      CheckRefusal('{"subtitles": {"name": "a.srt"}}', 'subtitles_invalid',
+        'no subtitles');
+      CheckRefusal(CuesBody(''), 'subtitles_invalid', 'no subtitles');
+      CheckRefusal(CuesBody(csCue, 'a\nb'), 'name_invalid', 'subtitle file');
+      CheckRefusal(CuesBody(csCue + ', 5'), 'subtitles_invalid',
+        'Subtitle 2 must be an object');
+      CheckRefusal(CuesBody(CueText('0.5', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs a start and an end in whole milliseconds');
+      CheckRefusal(CuesBody(CueText('"0"', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs');
+      CheckRefusal(CuesBody(CueText('-1', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 needs');
+      CheckRefusal(CuesBody(csCue + ', ' + CueText('5', '360000000', '"a"')),
+        'subtitles_invalid', 'Subtitle 2 needs');
+      CheckRefusal(CuesBody(CueText('0', '1e999', '"a"')), 'subtitles_invalid',
+        'too large');
+      CheckRefusal(CuesBody(CueText('9', '9', '"a"')), 'subtitles_invalid',
+        'Subtitle 1 must end after its start.');
+      CheckRefusal(CuesBody(CueText('9', '10', '"a"') + ', ' + csCue),
+        'subtitles_invalid', 'Subtitle 2 starts before the one above it.');
+      CheckRefusal(CuesBody(csCue + ', ' + CueText('0', '9', '" \n "')),
+        'subtitles_invalid', 'Subtitle 2 has no text.');
+      CheckRefusal(CuesBody(CueText('0', '9', '5')), 'subtitles_invalid',
+        'Subtitle 1 has no text.');
+      CheckRefusal(CuesBody(CueText('0', '9', '"' + StringOfChar('a',
+        csWebUITranscriptLineMaxChars + 1) + '"')), 'subtitles_invalid',
+        'Subtitle 1 has 501 characters; the limit is 500.');
+
+      // 40 cues of 500 characters, each line break one of them.
+      FullCue := StringOfChar('-', csWebUITranscriptLineMaxChars - 1);
+      FullCues := '';
+      for CuePos := 1 to csWebUITranslateMaxTranscriptChars div
+        csWebUITranscriptLineMaxChars do
+        FullCues := FullCues + CueText(IntToStr(CuePos), '99999', '"' + FullCue +
+          '"') + ', ';
+      IsDone := Server.RunJob(csWebUITranslatePath, CuesBody(Copy(FullCues, 1,
+        Length(FullCues) - 2)), 'done', JobId, Output, Phases);
+      Check(IsDone and (Output.Objects['info'].Get('cue_count', 0) = 40),
+        'translate: 20,000 characters of subtitles are taken: ' + Phases);
+      CheckRefusal(CuesBody(StringReplace(FullCues, '--"', '---"', []) +
+        CueText('41', '42', '"é"')), 'text_too_long', 'The subtitles have 20,003' +
+        ' characters; the limit is 20,000. Split the file into smaller parts.');
+      CheckRefusal(CuesBody(StringReplace(Copy(FullCues, 1, Length(FullCues) - 2),
+        '--"', '---"', [])), 'text_too_long', 'have 20,001 characters');
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -21166,6 +21351,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         'translate: after Stop the kept model translates as before');
 
       TranscriptChecks();
+      SubtitleChecks();
 
       Tokenizer.LoadFromFiles(FixturesDir + 'tiny_marian_source.spm',
         HubLocalPath('test/ending-marian', csWebUIMarianVocabFile, csRevision));
@@ -29496,7 +29682,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check((ErrorText = '400 transcripts_invalid|404 unknown_output|404' +
         ' unknown_output|409 transcript_without_subtitles') and
         (Pos('This translation has no subtitles. Translate a text of Transcribe' +
-        ' instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
+        ' or a subtitle file instead.', Phases) > 0) and IsUploadHere(UploadId), 'video: the' +
         ' refusals of a translation: ' + ErrorText);
       IsDone := Server.RunJob(csPath, TranslationBody(UploadId, FirstId), 'done',
         JobId, Output, Phases);
@@ -29513,6 +29699,21 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Check(IsDone and (Pos('00:01.250 --> 00:02.500'#10'zwei', Phases) > 0),
         'video: the translation of a part is at the time of its recording: ' +
         Phases);
+      // The sound of this clip starts at 0.5 s.
+      for PartPos := 0 to 1 do
+      begin
+        PartId := PublishTextWithSubtitles(Server.Store, csWebUITranslationKind,
+          'vier'#10, csVtt + '00:00:00.250 --> 00:00:01.000'#10'vier'#10#10,
+          '{"source": {"kind": "' + IfThen(PartPos = 0, 'upload', 'transcript') +
+          '"}}', '{}');
+        IsDone := Server.RunJob(csPath, TranslationBody(PostVideo(LateSoundClip),
+          PartId), 'done', JobId, Output, Phases);
+        if IsDone then Phases := Subtitles(Dir + Output.Get('file', ''));
+        Check(IsDone and (Pos(IfThen(PartPos = 0, '00:00.250 --> 00:01.000',
+          '00:00.750 --> 00:01.500') + #10'vier', Phases) > 0), 'video: the' +
+          ' lines of a subtitle file follow the video, those of a transcript its' +
+          ' late sound: ' + Phases);
+      end;
 
       // A file damaged after its check: the job fails and leaves nothing.
       ResultFile := FilesIn(Dir, '');
