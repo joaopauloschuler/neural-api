@@ -323,9 +323,9 @@ begin
     Net := BuildBertFromSafeTensorsWithConfig(FFolder + csWebUIBertWeightsFile,
       FConfig, FNetLength, {pTrainable=}false, {pIncludePooler=}false,
       {pSeqClsHead=}false, {pQuantizeInt8=}false, {pPaddingMask=}true);
-    if FNets <> nil then Net.LinkWeightsFrom(FNets[0]);
-    SetLength(FNets, Length(FNets) + 1);
-    FNets[High(FNets)] := Net;
+    // First into FNets, which frees it also when the link fails.
+    Insert(Net, FNets, Length(FNets));
+    if Length(FNets) > 1 then Net.LinkWeightsFrom(FNets[0]);
   end;
 end;
 
@@ -367,6 +367,8 @@ begin
         FConfig.HiddenSize], FConfig.HiddenSize * SizeOf(TNeuralFloat));
     until false;
   finally
+    // After a failure the other threads end too, not after the whole list.
+    NeuralAtomicExchange(FNextPos, FLastPos + 1);
     Embedding.Free;
   end;
 end;

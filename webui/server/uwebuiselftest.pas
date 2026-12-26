@@ -1655,6 +1655,14 @@ begin
 end;
 
 type
+  // Counts the passages of TWebUITextEmbedder.EncodeList; fails at FailingCount.
+  // Coded by Claude (AI).
+  TPassageCounter = class(TObject)
+  public
+    StartedCount, FailingCount: integer;
+    procedure CountPassage();
+  end;
+
   // A WebUIServer on a free loopback port with the checkpoint and outputs
   // features of Catalogue (not owned), and the calls the generation checks make.
   TGenerateTestServer = class(TObject)
@@ -1697,6 +1705,12 @@ type
     // GET URL into Image (W, H, 4 of 0..255).
     function LoadPicture(const URL: string; Image: TNNetVolume): boolean;
   end;
+
+procedure TPassageCounter.CountPassage();
+begin
+  if NeuralAtomicIncrement(StartedCount) = FailingCount then
+    raise Exception.Create('passage failure');
+end;
 
 function TGenerateTestServer.RunJob(const Path, RequestBody, State: string;
   out JobId: integer; out Output: TJSONObject; out Phases: string): boolean;
@@ -34674,7 +34688,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ' ["Id", ""], "column": 1, "rows": [["1", "the lazy dog sat."], ["2",' +
       ' "she sells seashells"], ["3", ""], ["4", "a quick brown fox jumps over' +
       ' the dog"], ["5", "she sells seashells"], ["6", "pack my box"]]}';
-    csFieldRefusals: array[0..10, 0..2] of string = (
+    csFieldRefusals: array[0..11, 0..2] of string = (
       ('"question": " "', '"question": " the fox jumps "', '400 question_empty'),
       ('"question": 5', '"question": " the fox jumps "', '400 question_empty'),
       ('"top": 1, "column"', '"column"', '400 unknown_field'),
@@ -34685,6 +34699,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ('"column": 2', '"column": 1', '400 column_invalid'),
       ('"column": 1e999', '"column": 1', '400 column_invalid'),
       ('["3"]', '["3", ""]', '400 rows_invalid'),
+      ('["3", 4]', '["3", ""]', '400 rows_invalid'),
       ('"name": 1', '"name": "my\nlist.csv"', '400 name_invalid'));
   var
     Catalogue: TWebUICheckpointCatalogue;
@@ -34751,6 +34766,24 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         Result := Result + First[ValuePos] * Second[ValuePos];
     end;
 
+    // The weights of every tensor become NaN.
+    procedure SpoilWeights(const FileName: string);
+    var
+      Stream: TFileStream;
+      HeaderBytes: int64;
+      Bytes: string;
+    begin
+      Stream := TFileStream.Create(FileName, fmOpenReadWrite);
+      try
+        Stream.ReadBuffer(HeaderBytes, SizeOf(HeaderBytes));
+        Stream.Position := SizeOf(HeaderBytes) + HeaderBytes;
+        Bytes := StringOfChar(#255, Stream.Size - Stream.Position);
+        Stream.WriteBuffer(Bytes[1], Length(Bytes));
+      finally
+        Stream.Free;
+      end;
+    end;
+
     procedure EmbedderChecks();
     var
       Embedder: TWebUITextEmbedder;
@@ -34780,6 +34813,62 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         end;
         Check(IsWhole and (Found = Expected), 'search-texts: passages: ' + Name +
           ': ' + Found);
+      end;
+
+      procedure SeveralNetsChecks();
+      const
+        csPassageCount = 400;
+      var
+        Passages: TWebUIPassages;
+        Order: TIntegerDynArray;
+        Counter: TPassageCounter;
+        PassagePos: integer;
+        Lowest: double;
+        Problem: string;
+      begin
+        Passages := nil;
+        Order := nil;
+        SetLength(Passages, csPassageCount);
+        SetLength(Order, csPassageCount);
+        for PassagePos := 0 to csPassageCount - 1 do
+        begin
+          Passages[PassagePos] := Embedder.SplitIntoPassages(csTexts[3 +
+            PassagePos mod 3] + DupeString(' dog', PassagePos mod 4))[0];
+          Order[PassagePos] := csPassageCount - 1 - PassagePos;
+        end;
+        Counter := TPassageCounter.Create;
+        try
+          Embedder.PrepareNets(16, csPassageCount);
+          Embedder.BeginList(csPassageCount);
+          Embedder.EncodeList(Passages, Order, 0, csPassageCount - 1,
+            @Counter.CountPassage);
+          Embedder.EndList('list');
+          Lowest := 1;
+          for PassagePos := 0 to csPassageCount - 1 do
+            Lowest := Min(Lowest, Embedder.Similarity(Embedder.Encode(Passages[
+              PassagePos].TokenIds), PassagePos));
+          Check((Counter.StartedCount = csPassageCount) and (Lowest > 0.99999),
+            Format('search-texts: several nets give the vectors of one: %d' +
+            ' passages, cosine %.6f', [Counter.StartedCount, Lowest]));
+          Counter.StartedCount := 0;
+          Counter.FailingCount := 5;
+          Embedder.PrepareNets(16, csPassageCount);
+          Embedder.BeginList(csPassageCount);
+          Problem := '';
+          try
+            Embedder.EncodeList(Passages, Order, 0, csPassageCount - 1,
+              @Counter.CountPassage);
+          except
+            on E: Exception do Problem := E.Message;
+          end;
+          Embedder.EndList('');
+          Check((Problem = 'passage failure') and (Counter.StartedCount <
+            csPassageCount div 2) and (Embedder.ListKey = ''), Format(
+            'search-texts: a failure on one thread ends the others: "%s" after' +
+            ' %d passages', [Problem, Counter.StartedCount]));
+        finally
+          Counter.Free;
+        end;
       end;
 
     begin
@@ -34813,6 +34902,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           DupeString('日', 8) + '|' + DupeString('日', 7) + '|' +
           DupeString('日', 8) + ' the dog', 'a text without spaces');
         CheckPassages('the [SEP] dog', 'the [SEP] dog', 'a typed [SEP] is text');
+        SeveralNetsChecks();
       finally
         Embedder.Free;
       end;
@@ -34875,11 +34965,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     try
       PlaceModel('test/pico-bert', 'tiny_colbert.safetensors');
       PlaceModel('test/wrong-bert', 'tiny_blip.safetensors');
+      PlaceModel('test/nan-bert', 'tiny_colbert.safetensors');
+      SpoilWeights(HubLocalPath('test/nan-bert', csWebUIBertWeightsFile,
+        csRevision));
       Tokenizer.LoadFromFile(FixturesDir + 'tiny_wordpiece_tokenizer.json');
       EmbedderChecks();
       Catalogue.LoadFromJSONText(TestCatalogueText(
         Format(csSearchEntry, ['pico-bert', 'Pico Bert', 'true']) +
         Format(csSearchEntry, ['wrong-bert', 'Wrong Bert', 'false']) +
+        Format(csSearchEntry, ['nan-bert', 'NaN Bert', 'false']) +
         Format(csSearchEntry, ['missing-bert', 'Missing Bert', 'false']), '', ''),
         'search-test.json');
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
@@ -34947,7 +35041,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Pos('pack my hat', Body) > 0), 'search-texts: a changed list is computed' +
         ' again: ' + Item.AsJSON);
       // A text ranks by its best passage. 100 of 120 texts are saved, by several
-      // nets, with the scores of one.
+      // nets.
       IsRight := RunSearch('{"question": "the fox jumps", "columns": ["a"],' +
         ' "column": 0, "rows": [["the lazy dog sat."], ["she sells seashells she' +
         ' sells seashells she sells seashells she sells. the fox jumps"]]}');
@@ -34969,8 +35063,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' [[" "], [""]]}', 'This column has no text to search.', 'an empty column');
       CheckFailure(StringReplace(csGood, '"column"', '"model": "wrong-bert",' +
         ' "column"', []), 'Wrong Bert', 'the file of another model fails the load');
+      CheckFailure(StringReplace(csGood, '"column"', '"model": "nan-bert",' +
+        ' "column"', []), 'The texts could not be searched (',
+        'a model without numbers');
       Check(FilesIn(Server.Store.KindDir(csKind), '.tmp') = '',
         'search-texts: no temporary file stays');
+      IsRight := RunSearch(StringReplace(csGood, 'pack my box', #$80#$BF#$E3#$C3 +
+        ' box', []));
+      Check(IsRight and (Table.Arrays['hits'].Count = 5), 'search-texts: a text' +
+        ' of broken UTF-8 is searched: ' + Phases);
       // Stop and the limit of one job.
       Files := OutputFileNames(Server.Store, csKind);
       Server.Handler.Options.TestStepDelayMs := 100;

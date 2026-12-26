@@ -3923,7 +3923,8 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `text_search` titled "Search 
 
 The job reports "Passage 120 of 900" in `detail`, `step` and `step_count`. It fails when the column has no text, or when
 the question has more than 128 tokens. Stop keeps nothing. On 4 CPU cores with AVX2, 20,000 texts of 50 characters
-take about 5 minutes, and long texts of 1,000,000 characters together about 4.
+take about 5 minutes, and long English texts of 1,000,000 characters together about 4. Text with a token per character
+(Chinese, rows of punctuation) takes about 15 minutes at that limit.
 
 The loaded model keeps the vectors of the last list. To ask another question about it, send the same request with the
 new `question`: only the question is computed, which takes less than a second (`info.encoded_count` is then 1). They go

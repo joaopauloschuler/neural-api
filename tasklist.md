@@ -2208,6 +2208,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] The server frees the transfer slot of a table or list only after it sent the answer, so requests that follow
       each other at once can get 429 `busy` on a loaded computer; the self-test `forecast` failed once this way
       (`TWebUIBodySlots`, `webui/server/uwebuihttp.pas`).
+- [ ] Search by Meaning: `SplitIntoPassages` halves a long sentence until it fits, so the passages of a text without
+      sentence ends are about half full and take up to twice the time (`webui/server/uwebuisearchtexts.pas`).
 - [ ] Label Texts from Examples: a file dropped beside the open panel for another file replaces the file with the examples
       (`dropScreen` in `webui/client/js/label-texts.js`).
 - [ ] Find Similar Photos: "Very similar" can group different small objects on a plain background, and misses photos
