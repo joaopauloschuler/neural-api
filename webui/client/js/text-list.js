@@ -93,6 +93,10 @@
       return Boolean(file) && file.isTable && file.columnCount > 1;
     }
 
+    function isSourceKept() {
+      return hasOtherColumns() && keepBox.checked;
+    }
+
     // The cells of row as they are in the file, with an empty one for each that a short row lacks.
     function wholeRow(row) {
       return Array.from({ length: file.columnCount }, function (unused, columnPos) { return row[columnPos] || ''; });
@@ -100,7 +104,7 @@
 
     // The file as the server keeps it, {columns, rows, text_rows}; null when its other columns are not kept.
     function source() {
-      if (!hasOtherColumns() || !keepBox.checked) {
+      if (!isSourceKept()) {
         return null;
       }
       var textRows = [];
@@ -119,7 +123,7 @@
     }
 
     function sourceProblem(limits) {
-      if (!hasOtherColumns() || !keepBox.checked) {
+      if (!isSourceKept()) {
         return '';
       }
       function tooMany(number, noun, most, remedy) {
@@ -168,8 +172,9 @@
         return row.slice(file.rows[0].length).some(function (cell) { return !isBlank(cell); });
       }).length;
       return [
-        !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' +
-          (emptyCount === 1 ? 'is' : 'are') + ' left out.',
+        !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' + (isSourceKept()
+          ? (emptyCount === 1 ? 'gets no answer; it stays' : 'get no answer; they stay') + ' in the saved CSV file.'
+          : (emptyCount === 1 ? 'is' : 'are') + ' left out.'),
         !longRowCount ? '' : count(longRowCount, 'row') + (longRowCount === 1 ? ' has' : ' have') +
           ' more columns than the first line, so a text there may be cut. In the file, put quotes around a text that has commas.'
       ].filter(Boolean).join(' ');
