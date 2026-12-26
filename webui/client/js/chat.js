@@ -4081,7 +4081,7 @@
     (unsentEditBox(request) || input).focus();
   }
 
-  // Asks when the chat model may not fit in memory (once per model). Resolves false when the user
+  // Asks when the chat model may not fit in memory (once per model and precision). Resolves false when the user
   // refused, or a reply began meanwhile. While the question is open isBusy() is true.
   async function confirmChatMemory() {
     setChangePending(true);

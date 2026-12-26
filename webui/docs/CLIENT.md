@@ -116,7 +116,7 @@ catalogue entry, in catalogue order:
 { // GET /api/catalogue, read once per page load and again only when
   // catalogue_version of GET /api/system changes:
   id, group, group_name, variant, name, task, family, maker, description, size_bytes,
-  ram_bytes, ram_bytes_is_lower_bound, licence, licence_kind, recommended,
+  ram_bytes, ram_bytes_is_lower_bound, ram_bytes_fp32, licence, licence_kind, recommended,
   added_by_user, trained_by_user, bundled, model_folder, external, repo,
   // GET /api/checkpoint-states; an entry the reply leaves out is missing:
   state, disk_state, bytes_on_disk, job_id, download_error, unusable_message,
@@ -266,8 +266,8 @@ per sort order; a search or filter change then walks one of those arrays (no
 sorting) and builds DOM only for the rows shown: the first 50 (plus 50 per
 "Show more") and the local groups; rows are kept per group and reused. A store
 change (download progress each second) redraws only the local rows, the disk
-line and the open pane; a new catalogue or a new `total_ram_bytes` filters
-again. The search waits 150 ms after the last key. The screen does nothing
+line and the open pane; a new catalogue, `total_ram_bytes` or `precision`
+filters again. The search waits 150 ms after the last key. The screen does nothing
 while it is hidden. Filters other than the search and the task stay in
 `localStorage` `webui.models.filters.v1`. A download started in the pane that
 ends `done` becomes the model of its task and is announced ("<name> is now
