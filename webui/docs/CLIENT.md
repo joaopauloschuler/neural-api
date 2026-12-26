@@ -1824,6 +1824,7 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
   Its time grows with the number of cells, whatever the names.
 - **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
   `max_columns` of the server (50 until it is read) in Predict a Column, above 1,000 in Forecast a Column. The file chosen before stays.
+  A fill file also keeps an empty column at its end that the predictor needs as "Column 3".
 - `decimalOf(table, columnPositions, separator)`: the mark for the whole file. Columns, then cells, such as 3.5 or 1.234,5 decide;
   1,234 alone decides nothing, and then a file with ";" between its fields has the comma. `decimalNote` is the sentence about it.
 - `describeColumn`: the suggested type and note of a column for one mark.

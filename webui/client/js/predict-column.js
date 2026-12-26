@@ -544,8 +544,18 @@
     });
   }
 
+  // How many columns of file to read: also an empty one at its end that the predictor knows only by its place, as "Column 3".
+  function fillColumnCount(file, settings) {
+    var cellCount = file.rows.reduce(function (most, row) { return Math.max(most, row.length); }, 0);
+    return neededColumns(settings).reduce(function (most, column) {
+      var place = settings.columns.indexOf(column) + 1;
+      return place <= cellCount && column.name === 'Column ' + place ? Math.max(most, place) : most;
+    }, file.columnCount);
+  }
+
   // {table, positions, decimal, mark} of file for the predictor of settings; throws the sentence to show.
   function fillOf(file, settings) {
+    file = Object.assign({}, file, { columnCount: fillColumnCount(file, settings) });
     var table = csvTable.create(file, true);
     var missing = missingNames(table, settings);
     if (missing.length > 0) {

@@ -97,13 +97,16 @@ const TOO_WIDE_TEXT = 'This file has 20,000 columns; up to 16,384 can be read. R
     // A column with a name but no values counts.
     await chooseTaken('predict-column', csvFile('named.csv', ['A,B,Empty,,'].concat(Array(60).fill('1,2,,,'))), '60 rows, 3 columns');
 
-    await chooseTaken('predict-column', table('good.csv', 3, 120, numbered), '120 rows, 3 columns');
+    // The predictor of C0 knows its last column only by its place, "Column 3".
+    await chooseTaken('predict-column', table('good.csv', 3, 120, (pos) => pos === 2 ? '' : 'C' + pos), '120 rows, 3 columns');
+    await page.locator('#predict-column-target').selectOption('0');
     await page.locator('#predict-column-submit').click();
     await page.locator('#predict-column-fill-choose').waitFor({ timeout: 40000 });
     const fill = ['predict-column-fill-file', 'predict-column-fill-error'];
     await checkRefused(...fill, wideFiles[1], predictSentence('16,384'));
     assert(await page.locator('#predict-column-fill').isHidden());
-    await page.setInputFiles('#predict-column-fill-file', table('fill.csv', 60, 5, numbered, 2));
+    await page.setInputFiles('#predict-column-fill-file',
+      csvFile('fill.csv', ['C0,C1' + ','.repeat(58)].concat(Array(5).fill(',1.5' + ','.repeat(58)))));
     await page.locator('#predict-column-fill').waitFor();
     assert.strictEqual((await textOf('predict-column-fill-error')).trim(), '');
     for (const file of [wideFiles[0], table('60.csv', 60, 60, numbered)]) {
@@ -115,6 +118,7 @@ const TOO_WIDE_TEXT = 'This file has 20,000 columns; up to 16,384 can be read. R
     // The table of fill.csv, five rows, takes the place of the first one.
     await page.waitForFunction(() => document.getElementById('predict-column-fill').hidden &&
       (document.getElementById('predict-column-box').textContent.match(/Predicted/g) || []).length === 5, null, { timeout: 20000 });
+    assert.deepStrictEqual(await page.locator('#predict-column-rows th').allTextContents(), ['Row', 'C0', 'C1', 'Column 3']);
 
     // Sort Texts reads files the same way: the longest text is found although the rows have more cells.
     await page.goto(new URL('#sort-texts', process.argv[2]).href);
