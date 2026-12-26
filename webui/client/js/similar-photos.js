@@ -54,6 +54,7 @@
     isWhole: function () { return true; },
     keptTable: {
       noun: 'result',
+      hasNoUseIn: true,
       automaticName: function (info) { return info.preview; },
       draw: drawResult,
       savedRows: savedRows,

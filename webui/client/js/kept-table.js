@@ -1,6 +1,6 @@
 /*
  * kept-table.js -- the saved tables of one output kind (webui.keptTable), for a screen that shows one of them: the list
- * "Saved tables", Save CSV, Save as Excel, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result
+ * "Saved tables", Save CSV, Save as Excel, "Use in…", Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result
  * addresses and its entry for Home and Results.
  * A table the server could not save is listed too, from the rows this page holds. See docs/CLIENT.md "Kept tables".
  */
@@ -28,6 +28,7 @@
   // With a button of the screen that acts on the drawn table: renderButtons(isLoading), another table is on its way.
   // With a button #<prefix>-reuse: reuse(table) fills the form. For jobs that keep a table the server could not save:
   // readUnsaved(jobId), which promises the table of a job with result.save_error.
+  // hasNoUseIn: the rows are no table for another screen, so there is no "Use in…".
   function create(prefix, options) {
     var noun = options.noun || 'table';
     var goneText = 'This ' + noun + ' is no longer on the server.';
@@ -36,6 +37,7 @@
     var saveExcelButton = byId(prefix + '-save-excel');
     var removeButton = byId(prefix + '-delete');
     var reuseButton = byId(prefix + '-reuse');
+    var useInButton = null;   // the toggle of "Use in…"
     var keepButton = webui.cloneTemplate('tpl-result-keep');
     var actionError = taskScreen.alertLine(prefix + '-action-error');
     var linkNotice = taskScreen.alertLine(prefix + '-link-notice');
@@ -555,6 +557,32 @@
       return (output ? taskScreen.savedBase(output, name) : name) + extension;
     }
 
+    // Opens the screen targetPrefix with the drawn table as a file, without the apostrophes of a CSV file; returns why not, or ''.
+    function useIn(targetPrefix) {
+      webui.setAlertText(actionError, '');
+      // Also one on its way to the server: the drawn table does not have it yet.
+      if (cells.isChanged()) {
+        cells.askToFinish();
+        return '';
+      }
+      // Another table was chosen while the menu was open.
+      if (useInButton.disabled) {
+        return '';
+      }
+      var output = drawn.item.output;
+      var rows = options.savedRows(drawn.table, output, false);
+      var target = webui.fileTargets[targetPrefix];
+      var refusal = rows.length < 2 ? 'This table has no rows to use.' : target.busyText();
+      if (!refusal) {
+        var file = new File([webui.csvFile.tsvOf(rows)], fileName(output, false, '.tsv'), { type: 'text/tab-separated-values' });
+        var name = (output && output.name_by_user) || options.csvName(output, false);
+        // The screens take the text after the last dot off the name of a file they save.
+        file.shownName = name.indexOf('.') < 0 ? name : name + '.tsv';
+        webui.openScreen(targetPrefix, function () { target.choose(file); });
+      }
+      return refusal;
+    }
+
     function saveName(outputId, name) {
       webui.setAlertText(actionError, '');
       return taskScreen.requestName(options.kind, outputId, name).then(function (output) {
@@ -666,7 +694,7 @@
           button.hidden = !item.output;
         });
         // The buttons act on the chosen table, which is still on its way.
-        [saveButton, saveExcelButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
+        [saveButton, saveExcelButton, useInButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
           button.disabled = item !== current;
         });
         if (options.renderButtons) {
@@ -706,6 +734,12 @@
         options.onChange();
       });
       saveExcelButton.addEventListener('click', saveExcel);
+      if (!options.hasNoUseIn) {
+        saveExcelButton.after(webui.fileChoice.createUseInMenu('tpl-use-table-in', prefix, useIn, function (toggle, text) {
+          webui.setAlertText(actionError, text);
+        }));
+        useInButton = byId(prefix + '-use-in');
+      }
       if (reuseButton) {
         reuseButton.addEventListener('click', function () {
           options.reuse(drawn.table, reuseButton);

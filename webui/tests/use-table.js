@@ -1,12 +1,16 @@
 /*
  * use-table.js -- checks in a browser that a table chosen on Home opens in each of the eight table screens without starting a
  * job, how Home tells the kinds of files apart, that a picture and a sound open in their screens, that a busy screen keeps its
- * own file, and that an open panel for another file does not take the table. Run:
- * node webui/tests/use-table.js http://127.0.0.1:PORT/  (a server of its own with a throwaway --data-dir and --debug-endpoints)
+ * own file, and that an open panel for another file does not take the table. Then "Use in…" on table results: its screens, the
+ * cells that arrive with ticks and corrections, a table that is not on the server, and what it refuses. Run:
+ * node webui/tests/use-table.js http://127.0.0.1:PORT/ DATA_DIR
+ * (a server of its own with a throwaway --data-dir, that DATA_DIR, and --debug-endpoints)
  */
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { chromium } = require('playwright');
 const { oneSheet, rowsXml } = require('./xlsx-maker.js');
 
@@ -25,6 +29,11 @@ const TOOLS = {
 };
 const WORDS = { Delivery: ['parcel', 'courier', 'late'], Payment: ['invoice', 'refund', 'card'] };
 const EXAMPLE_ROWS = 90;
+// Texts that a CSV file or a spreadsheet would change.
+const TEXTS = ['=1+1', '-5', '007', 'say "hi"', 'a\tb', 'a\nb', 'a\r\nb', '"x"\t', 'one, two; three'];
+const SORTED = { version: 1, model: { id: 'm', name: 'Model M' }, text_count: TEXTS.length, careful: false,
+  categories: ['Praise', 'Complaint'], descriptions: ['', ''],
+  rows: TEXTS.map((text) => ({ text: text, category: 1, confidence: 0.9, problem: '' })) };
 
 const fileOf = (name, content, mimeType = '') => ({ name: name, mimeType: mimeType, buffer: Buffer.from(content) });
 const csvOf = (name, rowCount = 3) => fileOf(name, 'Name,Price\n' + 'Ann,2\n'.repeat(rowCount), 'application/vnd.ms-excel');
@@ -45,6 +54,17 @@ function wavFile(name) {
   header.write('data', 36);
   header.writeUInt32LE(8000, 40);
   return fileOf(name, Buffer.concat([header, Buffer.alloc(8000, 128)]), 'audio/wav');
+}
+
+function writeSortedTable(dataDir, id, table, createdMs) {
+  const folder = path.join(dataDir, 'outputs', 'sort_texts');
+  const text = JSON.stringify(table);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, id + '.table.json'), text);
+  fs.writeFileSync(path.join(folder, id + '.json'), JSON.stringify({ id: id, kind: 'sort_texts', file: id + '.table.json',
+    created_ms: createdMs, bytes: text.length, model: table.model,
+    settings: { careful: false, categories: [{ name: 'Praise' }, { name: 'Complaint' }] },
+    info: { text_count: table.text_count, row_count: table.rows.length, preview: 'Texts', too_long_count: 0 } }));
 }
 
 // Every fifth row has no topic, so that Label Texts and Predict a Column both have rows to fill.
@@ -188,6 +208,146 @@ function examplesFile() {
       assert.strictEqual(await textOf(screen + '-' + panelNameId), panelName);
       console.log(name + ' with an open panel: ok');
     }
+
+    // "Use in…": every table screen has the others.
+    await page.reload();
+    await page.waitForFunction(() => window.webui.checkpoints.reply);
+    for (const [name, { screen }] of Object.entries(TOOLS)) {
+      const items = await page.locator('#screen-' + screen + ' [data-use-in]').allTextContents();
+      assert.deepStrictEqual(items.map((text) => text.trim()), Object.keys(TOOLS).filter((other) => other !== name), name);
+      assert.strictEqual(await page.locator('#' + screen + '-save-excel + .dropdown > #' + screen + '-use-in').count(), 1);
+    }
+    assert.strictEqual(await page.locator('#similar-photos-use-in').count(), 0);
+
+    // Notes each file that a screen gets, read as the screens read it.
+    await page.evaluate(() => {
+      window.taken = [];
+      Object.values(window.webui.fileTargets).forEach((target) => {
+        const choose = target.choose;
+        target.choose = (file) => {
+          window.taken.push(window.webui.textList.readFile(file, true).then((read) => ({ name: read.name, fileName: file.name, rows: read.rows })));
+          choose(file);
+        };
+      });
+    });
+    const takenCount = () => page.evaluate(() => window.taken.length);
+    const pressUseIn = async (from, name) => {
+      await page.locator('#' + from + '-use-in').click();
+      await page.locator('#screen-' + from + ' .dropdown-menu.show [data-use-in="' + TOOLS[name].screen + '"]').click();
+    };
+    const useIn = async (from, name) => {
+      const countBefore = await takenCount();
+      const { screen, prefix = screen } = TOOLS[name];
+      await pressUseIn(from, name);
+      await page.locator('#' + screen + '-heading').waitFor();
+      assert.strictEqual(await takenCount(), countBefore + 1);
+      const taken = await page.evaluate(() => window.taken[window.taken.length - 1]);
+      await waitText(prefix + '-file-name', taken.name);
+      assert.strictEqual(await textOf(prefix + '-file-error'), '');
+      return taken;
+    };
+    const refuses = async (from, name, text) => {
+      const [countBefore, address] = [await takenCount(), page.url()];
+      await pressUseIn(from, name);
+      await waitText(from + '-action-error', text);
+      assert(await page.locator('#' + from + '-use-in').evaluate((toggle) => toggle === document.activeElement));
+      assert.deepStrictEqual([await takenCount(), page.url()], [countBefore, address]);
+    };
+    const show = async (hash) => {
+      await page.evaluate((wanted) => { window.location.hash = wanted; }, hash);
+      await page.locator('#' + hash.split('/')[0] + '-heading').waitFor();
+    };
+
+    // A corrected category and difficult texts.
+    const [sortedId, emptyId] = ['20260102-030405-006', '20260102-030405-007'];
+    writeSortedTable(process.argv[3], sortedId, SORTED, Date.now());
+    writeSortedTable(process.argv[3], emptyId, Object.assign({}, SORTED, { rows: [] }), Date.now() - 1000);
+    await show('sort-texts/' + sortedId);
+    const category = page.locator('#sort-texts-rows tr[data-row="1"] button[data-column="0"]');
+    const postCount = posts.length;
+    await category.click();
+    await page.locator('.cell-edit select').selectOption({ label: 'Praise' });
+    await pressUseIn('sort-texts', 'Group Rows');
+    await page.waitForFunction(() => document.querySelector('.cell-edit .form-error').textContent === 'Save or cancel this correction first.');
+    assert(await page.locator('.cell-edit select').evaluate((select) => select === document.activeElement));
+    assert.strictEqual(await takenCount(), 0);
+    await page.locator('.cell-edit select').press('Enter');
+    await page.waitForFunction(() => document.querySelector('#sort-texts-rows tr[data-row="1"]').textContent.includes('Corrected'));
+    for (const name of Object.keys(TOOLS).filter((other) => other !== 'Sort Texts')) {
+      await show('sort-texts');
+      const sorted = await useIn('sort-texts', name);
+      assert.deepStrictEqual([sorted.name, sorted.fileName], ['sorted-texts', 'sorted-texts.tsv']);
+      assert.deepStrictEqual(sorted.rows, [['Text', 'Category', 'Confidence (%)', 'Unsure', 'Corrected']].concat(TEXTS.map((text, row) =>
+        row === 1 ? [text, 'Praise', '', 'No', 'Yes'] : [text, 'Complaint', '90', 'No', 'No'])));
+    }
+    assert.deepStrictEqual(posts.slice(postCount).map((url) => url.split('/').pop()), ['cell'], 'no job starts');
+
+    // The menu waits for a table that is on its way; the user's name goes along.
+    await show('sort-texts');
+    let sendTable;
+    await page.route('**/' + emptyId + '.table.json*', async (route) => {
+      await new Promise((resolve) => { sendTable = resolve; });
+      await route.continue();
+    });
+    const asked = page.waitForRequest('**/' + emptyId + '.table.json*');
+    await page.locator('#sort-texts-saved').selectOption(emptyId);
+    await asked;
+    assert(await page.locator('#sort-texts-use-in').isDisabled());
+    sendTable();
+    await page.waitForFunction(() => !document.getElementById('sort-texts-use-in').disabled);
+    await refuses('sort-texts', 'Forecast', 'This table has no rows to use.');
+    await page.locator('#sort-texts-saved').selectOption(sortedId);
+    await page.request.post(new URL('/api/outputs/sort_texts/' + sortedId + '/name', process.argv[2]).href, { data: { name: 'May 1.2' } });
+    await openHome();
+    await show('sort-texts/' + sortedId);
+    await waitText('sort-texts-result-heading', 'May 1.2');
+    assert.strictEqual((await useIn('sort-texts', 'Forecast')).name, 'May 1.2.tsv');
+    console.log('"Use in…" with a correction: ok');
+
+    // Ticked duplicates stay behind; a table without duplicates can be used too.
+    const findDuplicates = async (file, resultText) => {
+      await openWith('Find Duplicates', file);
+      await page.locator('#find-duplicates-column').selectOption({ label: 'Name' });
+      await page.locator('#find-duplicates-submit').click();
+      await waitText('find-duplicates-result-detail', file.name);
+      await waitText('find-duplicates-result-body', resultText);
+    };
+    await findDuplicates(fileOf('people.csv', 'Id,Name\n007,Ann Lee\n008,Ann Lee\n'), 'Ann Lee');
+    await page.locator('#find-duplicates-row-1').check();
+    const cleaned = await useIn('find-duplicates', 'Predict a Column');
+    assert.deepStrictEqual([cleaned.name, cleaned.rows], ['people-cleaned', [['Id', 'Name'], ['007', 'Ann Lee']]]);
+    await show('find-duplicates');
+    await page.locator('#find-duplicates-row-0').check();
+    await refuses('find-duplicates', 'Group Rows', 'This table has no rows to use.');
+    await findDuplicates(fileOf('single.csv', 'Id,Name\n1,Ann\n2,Zoltan\n'), 'No duplicates were found');
+    assert(await page.locator('#find-duplicates-save').isHidden());
+    assert.strictEqual((await useIn('find-duplicates', 'Label Texts')).name, 'single');
+    console.log('"Use in…" with ticks: ok');
+
+    // The ended fake job stands in for one whose table the server could not save, a new one for a job on the target screen.
+    await page.route('**/api/sort-texts/' + fake.job.id, (route) => route.fulfill({ json: SORTED }));
+    await page.route('**/api/jobs', async (route) => {
+      const response = await route.fetch();
+      const reply = await response.json();
+      reply.jobs.filter((job) => job.kind === 'debug').forEach((job) => {
+        Object.assign(job, job.id === fake.job.id
+          ? { kind: 'sort_texts', result: { save_error: 'The disk is full.', row_count: TEXTS.length, text_count: TEXTS.length } }
+          : { kind: 'group_rows', result: {} });
+      });
+      await route.fulfill({ response: response, json: reply });
+    });
+    const running = await (await page.request.post(new URL('/api/debug/job', process.argv[2]).href, { data: { seconds: 60 } })).json();
+    await show('sort-texts');
+    await page.evaluate(() => window.webui.jobs.refresh());
+    await page.waitForFunction(() => document.getElementById('screen-group-rows').dataset.screenState === 'generating');
+    const unsavedKey = await page.locator('#sort-texts-saved option', { hasText: 'Not saved' }).getAttribute('value');
+    await page.locator('#sort-texts-saved').selectOption(unsavedKey);
+    await waitText('sort-texts-keep-note', 'The disk is full.');
+    await refuses('sort-texts', 'Group Rows', BUSY_TEXT);
+    assert.strictEqual((await useIn('sort-texts', 'Forecast')).rows.length, TEXTS.length + 1);
+    await page.request.post(new URL('/api/jobs/' + running.job.id + '/cancel', process.argv[2]).href);
+    await page.unroute('**/api/jobs');
+    console.log('"Use in…" without a saved table and with a busy screen: ok');
 
     // The buttons fit a phone.
     await page.setViewportSize({ width: 400, height: 900 });

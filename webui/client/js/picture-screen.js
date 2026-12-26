@@ -140,27 +140,10 @@
   // "Use in…" after classifyButton, without the item of the result's own screen: puts the result in the drop area
   // of the pressed item's screen and starts nothing.
   function addUseInMenu(classifyButton, prefix, sourceKind, outputOf, nameOf) {
-    var dropdown = webui.cloneTemplate('tpl-use-in');
-    var toggle = dropdown.querySelector('[data-bs-toggle="dropdown"]');
-    toggle.id = prefix + '-use-in';
-    dropdown.querySelector('.dropdown-menu').setAttribute('aria-labelledby', toggle.id);
-    dropdown.querySelectorAll('[data-use-in]').forEach(function (item) {
-      var targetPrefix = item.getAttribute('data-use-in');
-      if (targetPrefix === prefix) {
-        item.parentElement.remove();
-        return;
-      }
-      item.addEventListener('click', function () {
-        var output = outputOf();
-        var refusal = output ? webui.fileTargets[targetPrefix].holdOutput(sourceKind, output, nameOf(output)) : '';
-        if (refusal) {
-          // The menu closes over the focused item.
-          toggle.focus();
-          showActionRefusal(toggle, refusal);
-        }
-      });
-    });
-    classifyButton.after(dropdown);
+    classifyButton.after(webui.fileChoice.createUseInMenu('tpl-use-in', prefix, function (targetPrefix) {
+      var output = outputOf();
+      return output ? webui.fileTargets[targetPrefix].holdOutput(sourceKind, output, nameOf(output)) : '';
+    }, showActionRefusal));
   }
 
   // The large view's #<prefix>-enlarge and #<prefix>-cutout (#<prefix>-again for its own kind),

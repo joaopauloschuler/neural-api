@@ -1310,8 +1310,8 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 (`webui.chatScreen.startWithPicture`) and `#<prefix>-classify`
 (`webui.classifyView.takeOutput`), which are not in `PICTURE_ACTIONS`: they start no job.
 `#<prefix>-classify` is disabled with a sentence while no trained classifier is on the server.
-After it `wireResultActions` adds "Use in…" (`#<prefix>-use-in`, a copy of `tpl-use-in`) without the item of
-the screen itself. An item (`data-use-in`: the prefix of its screen) calls
+After it `wireResultActions` adds "Use in…" (`#<prefix>-use-in`, a copy of `tpl-use-in` made by
+`webui.fileChoice.createUseInMenu`, as for tables) without the item of the screen itself. An item (`data-use-in`: the prefix of its screen) calls
 `webui.fileTargets[prefix].holdOutput(sourceKind, output, name)`, which every screen of `createPictureScreen` but
 Classify has: it refuses as `takeOutput` does while the screen sends or works through several, otherwise it puts the
 result in the drop area, announces the next step and starts no job. An open list of several pictures stays
@@ -1821,7 +1821,7 @@ table. The options are described at `create`.
 ### Kept tables
 
 `client/js/kept-table.js`: `webui.keptTable.create(prefix, options)` shows one of the saved tables of an output `kind` in
-`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Save as Excel, Rename, Keep and Delete. The options are described at `create`; `noun` is the word for a table in its sentences.
+`#<prefix>-result`, with the list `#<prefix>-saved`, Save CSV, Save as Excel, "Use in…", Rename, Keep and Delete. The options are described at `create`; `noun` is the word for a table in its sentences.
 It is not the shared task screen, because a stopped or failed job also has an output. The screen calls `start()` once,
 `render()` at each drawing, `showJob(job)` at the end of a job and `onRestart()` on `webui:server-restart`.
 
@@ -1849,6 +1849,9 @@ It is not the shared task screen, because a stopped or failed job also has an ou
 - **Saved files**: the option `savedRows(table, output, isFromResults)` gives the heading and then the rows as cells `{csv, value}`: the field of the
   CSV file, and the text or number of the Excel file. `textCell`, `plainCell` and `numberCell` of `webui.csvFile` and `fileCell` of
   `webui.csvTable` make them, `webui.csvFile.linesOf` joins the CSV lines. Results saves CSV only.
+- **"Use in…"** (`#<prefix>-use-in`, a copy of `tpl-use-table-in`; not with the option `hasNoUseIn`): `useIn` makes a `.tsv` file of
+  the `value` of the cells of `savedRows` (`webui.csvFile.tsvOf`), with the user's name or `csvName` as its `shownName`, and gives it to
+  `webui.fileTargets[<screen>]` ([Home](#home)) once that screen shows. The screen finds the decimal mark and reports a file it cannot use.
 
 ## Make a Table from Texts
 

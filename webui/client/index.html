@@ -4198,7 +4198,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="find-duplicates-save-excel" aria-describedby="find-duplicates-left-out find-duplicates-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="find-duplicates-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
-                <p class="result-note" id="find-duplicates-save-note"><span id="find-duplicates-source-note"></span> In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for the files saved on this screen: a save from Results has every row. A reload loses the ticks.</p>
+                <p class="result-note" id="find-duplicates-save-note"><span id="find-duplicates-source-note"></span> In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only on this screen, for saved files and Use in…: a save from Results has every row. A reload loses the ticks.</p>
                 <p class="result-note" id="find-duplicates-keep-note"></p>
               </div>
             </div>
@@ -6658,6 +6658,22 @@ end.</code></pre>
       <li><button type="button" class="dropdown-item" data-use-in="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg> Find Objects</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg> Colorize</button></li>
       <li><button type="button" class="dropdown-item" data-use-in="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg> Describe Pictures</button></li>
+    </ul>
+  </div>
+</template>
+
+<template id="tpl-use-table-in">
+  <div class="dropdown">
+    <button type="button" class="btn btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Put this table in another screen"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Use in…</button>
+    <ul class="dropdown-menu">
+      <li><button type="button" class="dropdown-item" data-use-in="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Sort Texts</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="label-texts"><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Label Texts</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="text-table"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Make a Table</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="predict-column"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg> Predict a Column</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg> Forecast</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg> Find Duplicates</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match Tables</button></li>
+      <li><button type="button" class="dropdown-item" data-use-in="group-rows"><svg class="icon" aria-hidden="true"><use href="#icon-group-rows"/></svg> Group Rows</button></li>
     </ul>
   </div>
 </template>

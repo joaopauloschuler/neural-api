@@ -168,8 +168,19 @@
     }
   }
 
-  // Copied cells as the text of a .tsv file. Every field has quotes, so that a comma in the first row does not become the
-  // separator; empty rows at both ends are empty lines, which the reader of the file leaves out. null for a single cell.
+  // A row of texts as a line of a .tsv file. Every field has quotes, so that a comma in the first row does not become the separator.
+  function tsvLine(texts) {
+    return texts.map(function (text) { return '"' + text.replace(/"/g, '""') + '"'; }).join('\t');
+  }
+
+  // Rows of cells to save as the text of a .tsv file for another screen: what they hold, without the apostrophes of csv.
+  function tsvOf(rows) {
+    return rows.map(function (row) {
+      return tsvLine(row.map(function (cell) { return String(cell.value); }));
+    }).join('\n');
+  }
+
+  // Copied cells as the text of a .tsv file; empty rows at both ends are empty lines, which the reader of the file leaves out. null for a single cell.
   function tsvOfCopied(text) {
     var rows = parseCopied(text);
     function hasText(row) { return row.some(function (cell) { return cell.trim(); }); }
@@ -181,11 +192,11 @@
       return null;
     }
     return rows.map(function (row, rowPos) {
-      return rowPos < firstPos ? '' : row.map(function (cell) { return '"' + cell.replace(/"/g, '""') + '"'; }).join('\t');
+      return rowPos < firstPos ? '' : tsvLine(row);
     }).join('\n');
   }
 
   webui.csvFile = { quotedText: quotedText, numberField: numberField, textCell: textCell, plainCell: plainCell,
     numberCell: numberCell, linesOf: linesOf, save: save, separatorOf: separatorOf, parse: parse,
-    tsvOfCopied: tsvOfCopied };
+    tsvOf: tsvOf, tsvOfCopied: tsvOfCopied };
 })();

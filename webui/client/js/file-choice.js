@@ -150,6 +150,31 @@
     });
   }
 
+  // A copy of the template templateId, a "Use in…" menu, without the item of the result's own screen prefix.
+  // useIn(targetPrefix) of the pressed item returns why not, '' when it went; then showRefusal(toggle, text) shows it.
+  function createUseInMenu(templateId, prefix, useIn, showRefusal) {
+    var dropdown = webui.cloneTemplate(templateId);
+    var toggle = dropdown.querySelector('[data-bs-toggle="dropdown"]');
+    toggle.id = prefix + '-use-in';
+    dropdown.querySelector('.dropdown-menu').setAttribute('aria-labelledby', toggle.id);
+    dropdown.querySelectorAll('[data-use-in]').forEach(function (item) {
+      var targetPrefix = item.getAttribute('data-use-in');
+      if (targetPrefix === prefix) {
+        item.parentElement.remove();
+        return;
+      }
+      item.addEventListener('click', function () {
+        var refusal = useIn(targetPrefix);
+        if (refusal) {
+          // The menu closes over the focused item.
+          toggle.focus();
+          showRefusal(toggle, refusal);
+        }
+      });
+    });
+    return dropdown;
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -462,8 +487,9 @@
 
   webui.createFileChoice = createFileChoice;
   webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
-    wireFilePaste: wireFilePaste, wireTablePaste: wireTablePaste, uploadBlob: uploadBlob };
-  // The screens that take a file chosen on Home (home-file.js), by address without "#":
+    wireFilePaste: wireFilePaste, wireTablePaste: wireTablePaste, createUseInMenu: createUseInMenu,
+    uploadBlob: uploadBlob };
+  // The screens that take a file chosen on Home (home-file.js) or a table of another screen (kept-table.js), by address without "#":
   // {busyText() (why not now, or ''), choose(file) (once the screen shows), isOffered() (optional)}.
   webui.fileTargets = {};
 
