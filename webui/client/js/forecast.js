@@ -22,6 +22,8 @@
   var CHART_ROWS_PER_STEP = 4;
   var CHART_ROWS_MIN = 50;
   var CHART_ROWS_MAX = 200;
+  // Room for a date with seconds and time zone, such as 2020-01-01 12:00:00Z.
+  var CHART_LABEL_CHARS = 20;
 
   var screen = byId('screen-forecast');
   var fileInput = byId('forecast-file');
@@ -430,8 +432,8 @@
       low: numbersOf(table.low),
       high: numbersOf(table.high),
       rowLabels: table.values.slice(firstRow).map(function (unused, place) {
-        return table.label_column ? excerpt(table.labels[firstRow + place], 16) : String(firstRow + place + 1);
-      }).concat(table.forecast.map(function (unused, step) { return excerpt(stepLabel(table, step), 16); })),
+        return table.label_column ? excerpt(table.labels[firstRow + place], CHART_LABEL_CHARS) : String(firstRow + place + 1);
+      }).concat(table.forecast.map(function (unused, step) { return excerpt(stepLabel(table, step), CHART_LABEL_CHARS); })),
       firstRowNumber: table.label_column ? 0 : firstRow + 1,
       mark: table.decimal,
       label: 'Chart of ' + excerpt(table.column, 40) + ': the last ' + count(shownCount, 'row') + ' and a forecast of ' +
@@ -458,7 +460,7 @@
       .filter(Boolean).join(' · ');
   }
 
-  // Every row of the history, then the forecast.
+  // Every row of the history, then the forecast. "+1" is a name: as a number, a spreadsheet would show 1.
   function csvLines(table) {
     var names = [table.label_column || csvTable.uniqueName('Row', new Set([table.column])), table.column];
     ['Forecast', 'Lowest likely', 'Highest likely'].forEach(function (name) {
@@ -470,7 +472,9 @@
     return [names.map(webui.csvFile.quotedText).join(',')].concat(table.values.map(function (value, rowPos) {
       return lineOf([table.label_column ? table.labels[rowPos] : String(rowPos + 1), value, '', '', '']);
     }), table.forecast.map(function (forecast, step) {
-      return lineOf([stepLabel(table, step), '', forecast, table.low[step], table.high[step]]);
+      var label = stepLabel(table, step);
+      return (/^\+\d+$/.test(label) ? webui.csvFile.quotedText(label) : lineOf([label])) + ',' +
+        lineOf(['', forecast, table.low[step], table.high[step]]);
     }));
   }
 

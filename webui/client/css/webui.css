@@ -3114,6 +3114,11 @@ h4[tabindex="-1"]:focus {
   font-variant-numeric: tabular-nums;
 }
 
+/* Numbers stay whole; the box scrolls sideways when they do not fit. */
+.classifiers-table.forecast-table td.text-end {
+  white-space: nowrap;
+}
+
 .forecast-chart {
   margin-bottom: 0.75rem;
 }
