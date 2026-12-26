@@ -255,7 +255,8 @@ Ctrl+C ends it at once.
 ## Train an image classifier
 
 On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
-**Models** and **Datasets**. Home also links to all three.
+**Models** and **Datasets**. In a wide window press **All screens** when the
+row of links has no room for them. Home also links to all three.
 
 1. Open **Datasets** and choose **Image classification**. To upload pictures,
    choose **Add a dataset** → **Folder on this computer** →
@@ -413,7 +414,7 @@ dialog loses any unfinished reply.
 
 ## Synth Music
 
-Open **Synth Music** on Home or **Synth** in the navigation bar. In the
+Open **Synth Music** on Home or in **All screens**. In the
 Library, choose **Create music**. Enter a project name if you like, then
 choose how to start.
 

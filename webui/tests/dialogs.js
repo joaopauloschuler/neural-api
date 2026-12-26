@@ -13,6 +13,7 @@ const NARROW = { width: 600, height: 900 };
 // Name, width, screen, button that opens it.
 const PANELS = [
   ['screens-panel', NARROW, 'home', '#screens-open'],
+  ['screens-panel', WIDE, 'home', '#screens-open'],
   ['jobs-panel', WIDE, 'home', '[data-bs-target="#jobs-panel"]'],
   ['chat-settings', WIDE, 'chat', '#chat-settings-open'],
   ['chat-sidebar', NARROW, 'chat', '#chat-sidebar-open']
@@ -134,7 +135,7 @@ const PANELS = [
         await closed();
         await waitFocus(opener);
       }
-      console.log(id + ': OK');
+      console.log(`${id}, ${viewport.width} px: OK`);
     }
 
     // The callers that close a panel while it opens: Activity, "All screens", the conversation list and "More models".

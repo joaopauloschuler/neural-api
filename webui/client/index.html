@@ -79,14 +79,14 @@
   <div class="app-nav-frame">
     <button class="icon-button" id="screen-nav-left" type="button" aria-controls="screen-nav" aria-label="Scroll screens left" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
     <nav class="app-nav" id="screen-nav" aria-label="Screens">
-      <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
-      <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#home" data-screen-link="home" data-nav-first aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
+      <a href="#chat" data-screen-link="chat" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
       <a href="#coder" data-screen-link="coder"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg><span>Coder</span></a>
-      <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
+      <a href="#speak" data-screen-link="speak" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
       <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
       <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
       <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
-      <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+      <a href="#image" data-screen-link="image" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
       <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
       <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
       <a href="#colorize" data-screen-link="colorize"><svg class="icon" aria-hidden="true"><use href="#icon-colorize"/></svg><span>Colorize</span></a>
@@ -94,22 +94,23 @@
       <a href="#detect" data-screen-link="detect"><svg class="icon" aria-hidden="true"><use href="#icon-detect"/></svg><span>Objects</span></a>
       <a href="#erase" data-screen-link="erase"><svg class="icon" aria-hidden="true"><use href="#icon-erase"/></svg><span>Erase</span></a>
       <a href="#describe" data-screen-link="describe"><svg class="icon" aria-hidden="true"><use href="#icon-describe"/></svg><span>Describe</span></a>
-      <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#transcribe" data-screen-link="transcribe" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
       <a href="#translate" data-screen-link="translate"><svg class="icon" aria-hidden="true"><use href="#icon-translate"/></svg><span>Translate</span></a>
       <a href="#sort-texts" data-screen-link="sort-texts"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg><span>Sort</span></a>
       <a href="#text-table" data-screen-link="text-table"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg><span>Table</span></a>
       <a href="#predict-column" data-screen-link="predict-column"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg><span>Predict</span></a>
       <a href="#forecast" data-screen-link="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg><span>Forecast</span></a>
       <a href="#find-duplicates" data-screen-link="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg><span>Duplicates</span></a>
-      <a href="#match-tables" data-screen-link="match-tables" hidden><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg><span>Match</span></a>
+      <a href="#match-tables" data-screen-link="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg><span>Match</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
-      <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+      <a href="#checkpoints" data-screen-link="checkpoints" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
-      <a href="#results" data-screen-link="results"><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
+      <a href="#results" data-screen-link="results" data-nav-first><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
+      <a href="#dependencies" data-screen-link="dependencies"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>System</span></a>
     </nav>
     <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
-    <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All</span></button>
+    <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All<span class="d-none d-lg-inline"> screens</span></span></button>
   </div>
 
   <div class="app-jobs">
@@ -5265,14 +5266,14 @@ end.</code></pre>
   </div>
 </div>
 
-<!-- ============================== All screens (below 992 px) ============================== -->
+<!-- ============================== All screens ============================== -->
 <div class="offcanvas offcanvas-bottom screens-panel" tabindex="-1" id="screens-panel" aria-labelledby="screens-panel-heading">
   <div class="offcanvas-header">
     <h2 class="offcanvas-title h5" id="screens-panel-heading">All screens</h2>
     <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
   </div>
   <div class="offcanvas-body">
-    <ul class="screens-list" id="screens-list"></ul>
+    <nav class="screens-list" id="screens-list" aria-label="All screens"></nav>
   </div>
 </div>
 

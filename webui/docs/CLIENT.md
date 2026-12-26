@@ -196,11 +196,15 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. Below 992 px the navigation
-bar scrolls sideways. `revealCurrentScreen()` fits whole links into the room
+takes the focus and the page scrolls to the top. `arrangeLinks()` runs after
+each change and when the width of `.app-nav-frame` changes. From 992 px
+`fitLinks()` measures the links and marks those that do not fit in one row with
+`data-overflow`. Below 992 px the navigation bar scrolls sideways:
+`revealCurrentScreen()` fits whole links into the room
 beside **All** and the scroll buttons and brings the active screen into view.
-`buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
-links and the screens without one, except a screen with `data-parent-screen`: it is opened from that
+`buildPanelList()` fills `#screens-panel`, which **All screens** opens, from
+`PANEL_GROUPS`. A new screen needs a link in `#screen-nav` and a place in
+`PANEL_GROUPS`; a screen with `data-parent-screen` has neither: it is opened from that
 screen, whose links are the current ones while it shows. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
 then focuses the shown screen's `h1`. `revealTask()` keeps

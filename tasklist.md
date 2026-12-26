@@ -2223,8 +2223,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Match Two Tables: among very many look-alike keys a similar match can be missed or a less similar row chosen:
       `csMaxBucketRows` (`webui/server/uwebuifindduplicates.pas`). This concerns "Also names with a typing error" and,
       in "Nearly the same text", keys with equal numbers. Equal keys are always found.
-- [ ] Navigation bar: three rows between 992 and 1260 px and at 1500 px width, and "All screens" can only be opened below
-      992 px, so on a wide window Match Two Tables is reached from Home only (`webui/client/index.html`).
 
 ### Features to add in `webui/`
 
