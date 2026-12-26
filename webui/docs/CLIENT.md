@@ -1710,6 +1710,11 @@ selects one on disk. While none is on disk and the screen shows, it pins one wit
 offers it. The catalogue does not tell a model's languages, so `modelsWithLanguage` reads the details of
 all translation models, only for a transcript. The user can then choose another model; the submit reason says when it does not fit.
 
+`takeFiles` takes the chosen or dropped file. `subtitles` holds the cues of a subtitle file, never together with `transcript`; it
+is not in the saved form, because films would fill `localStorage`. `subtitlesReason` checks the limits of the server first: its
+refusals count the cues sent, not those of the file, and a request over 1 MiB gets only a general one. `fileSerial` drops a file
+whose reading ends after another choice. `#translate-file-wait` is apart from `#translate-file-error`, so that it goes with the job.
+
 ## Sort Texts
 
 `client/js/sort-texts.js` ([`DESIGN.md`](../DESIGN.md) "Sort Texts") has the categories, the rows and the CSV file; the
@@ -1724,7 +1729,8 @@ rest is `webui.textJob` below. It is not a shared task screen, because a stopped
 
 `client/js/text-list.js`: `webui.textList.create(prefix, {screen, onChange, doneWord, smallerHint})` drives the elements
 `#<prefix>-input`, `-file`, `-column` and so on. `texts()` are the lines of the box or the column of the file, blank ones left
-out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `problem(limits)`
+out. A `.csv` or `.tsv` file is read with `webui.csvFile.parse`, any other file by its lines, up to 20 MB. `webui.textList.readText(file, maxMegabytes, formatName)` is the size and UTF-8 check alone,
+also for Translate. `problem(limits)`
 is the submit reason about the texts. The owner calls `update()` once at the start.
 
 With "Keep the other columns" (`#<prefix>-keep-columns`, for a table of 2 or more columns) `source()` is the whole file as
@@ -1836,7 +1842,7 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
 [`POST /api/subtitle-video`](API.md#post-apisubtitle-video)) with a [video choice](#video-choice-clientjsvideo-choicejs)
 that sends to `/api/uploads/subtitle-video`. "Add to a video…" on Transcribe and Translate calls
 `webui.subtitleVideoScreen.openText(output)`; a video chosen for another recording is then cleared, but stays between a
-transcript and its translation (`isSameSound`). The dialog
+transcript and its translation, and between translations of a subtitle file of one name (`isSameSound`, `originOf`). The dialog
 "Correct text" covers that button, so unsaved corrections are saved or discarded first.
 
 The saved form holds the text's kind (absent: `transcript`) and id and the choice "Whole recording" or "This section", so both survive a
@@ -2435,6 +2441,7 @@ Loaded before `speak.js`, `translate.js` and `transcribe.js`. `webui.subtitleCue
 | Name | Does |
 | --- | --- |
 | `parseCues(vtt, offsetSeconds)` | The cues `{startSeconds, text}` of a VTT file as the server writes it, `offsetSeconds` later than in the file; throws when there are none |
+| `parseFile(text)` | `{cues: [{start_ms, end_ms, text}], leftOutCount}` of an SRT or VTT file of any program, sorted by start, each text one line without markup. A cue starts at its times line, so missing or extra empty lines and numbers do no harm; a line of digits is the next cue's number only where its place or value says so. `leftOutCount`: the cues without text, duration or readable times |
 | `cueLine(cue, onPlay)` | The `.transcript-cue` line of a cue: a button that calls `onPlay(cue)`, or a plain line without `onPlay`. The text goes in as text, never as HTML |
 | `setSaveLinks(screen, output, baseName)` | Points `#<screen>-save-srt` and `#<screen>-save-vtt` at the output's `srt_url` and `vtt_url`, saved as `<baseName>.srt` and `<baseName>.vtt` |
 

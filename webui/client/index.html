@@ -3072,17 +3072,28 @@
               <select class="form-select" id="translate-checkpoint-select" data-show-when="many">
               </select>
             </div>
-            <div class="mb-3" id="translate-source" hidden>
-              <h2 class="picture-several-heading">Text from Transcribe</h2>
-              <p class="result-caption mb-0" id="translate-source-name"></p>
-              <p class="result-detail mb-0" id="translate-source-preview"></p>
-              <a id="translate-source-link" href="#transcribe">Open this text</a>
-              <p class="form-text mt-2 mb-1">The translation keeps the times of the subtitles.</p>
-              <button type="button" class="btn btn-outline-secondary btn-sm" id="translate-type-text">Type a text instead</button>
-            </div>
-            <div class="mb-3" id="translate-text-field">
-              <label class="form-label" for="translate-text">Text</label>
-              <textarea class="form-control" id="translate-text" rows="8" placeholder="Type or paste the text to translate&#10;(Ctrl+Enter translates it)"></textarea>
+            <div class="mb-3 text-list-source" id="translate-input">
+              <div id="translate-source" hidden>
+                <h2 class="picture-several-heading" id="translate-source-heading">Text from Transcribe</h2>
+                <p class="result-caption mb-0" id="translate-source-name"></p>
+                <p class="result-detail mb-0" id="translate-source-lines"></p>
+                <p class="text-list-preview mt-1" id="translate-source-preview"></p>
+                <a id="translate-source-link" href="#transcribe">Open this text</a>
+                <p class="form-text mt-2 mb-1">The translation keeps the times of the subtitles.</p>
+                <p class="form-text mt-0 mb-1" id="translate-source-language" data-show-in="ready failed loading generating">Choose the language of this file under Languages.</p>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="translate-type-text">Type a text instead</button>
+              </div>
+              <div id="translate-text-field">
+                <label class="form-label" for="translate-text">Text</label>
+                <textarea class="form-control" id="translate-text" rows="8" placeholder="Type or paste the text to translate&#10;(Ctrl+Enter translates it)"></textarea>
+              </div>
+              <div class="text-list-foot" data-show-in="missing downloading ready failed">
+                <span class="form-text mt-0" id="translate-file-hint">SRT and VTT keep their times.</span>
+                <button type="button" class="text-button" id="translate-file-choose" aria-describedby="translate-file-hint"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Choose a file…</button>
+              </div>
+              <input type="file" id="translate-file" accept=".srt,.vtt,.txt,text/plain,text/vtt,application/x-subrip" hidden>
+              <div class="form-error" id="translate-file-error" role="alert"></div>
+              <div class="form-error" id="translate-file-wait" role="alert" data-show-in="loading generating"></div>
             </div>
             <div class="alert alert-warning memory-warning" id="translate-memory-warning" hidden></div>
             <p class="swap-note" id="translate-swap-note" hidden></p>
@@ -3678,7 +3689,7 @@
               <div class="form-check"><input class="form-check-input" type="radio" name="subtitle-video-scope" id="subtitle-video-scope-section" value="section" autocomplete="off"><label class="form-check-label" for="subtitle-video-scope-section" id="subtitle-video-scope-section-label">This section</label></div>
               <p class="form-text mt-0 mb-0" id="subtitle-video-missing-note" role="status" hidden></p>
             </fieldset>
-            <p class="form-text mt-0 mb-2" id="subtitle-video-note">Choose the video this text was made from (MP4 or MOV, up to 512 MB). Picture and sound stay as they are.</p>
+            <p class="form-text mt-0 mb-2" id="subtitle-video-note">Choose the video this text belongs to (MP4 or MOV, up to 512 MB). Picture and sound stay as they are.</p>
             <div class="file-choice-drop mb-3" id="subtitle-video-drop" data-state="empty" role="group" aria-label="Video">
               <input type="file" id="subtitle-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
               <div class="file-choice-empty" data-show-when="empty">

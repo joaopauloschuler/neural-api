@@ -1,7 +1,7 @@
 /*
  * text-list.js -- the list of texts of a screen (webui.textList): typed one per line, or read from a CSV or text file of
  * which the user chooses the column. Used by Sort Texts and Make a Table from Texts; Predict a Column and Forecast a
- * Column use its readFile. See docs/CLIENT.md "Text list".
+ * Column use its readFile, Translate its readText. See docs/CLIENT.md "Text list".
  */
 (function () {
   'use strict';
@@ -9,7 +9,7 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var FILE_MAX_BYTES = 20 * 1024 * 1024;
+  var FILE_MAX_MEGABYTES = 20;
   var PREVIEW_TEXTS = 3;
 
   function count(number, noun) {
@@ -30,16 +30,14 @@
     return text.split(/\r\n|\r|\n/);
   }
 
-  // Resolves {name, rows, isTable, separator of a table, columnCount, skippedLineCount, the empty lines before the first row of
-  // a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
-  function readFile(chosen, keepsEmptyRows) {
-    if (chosen.size > FILE_MAX_BYTES) {
-      return Promise.reject(new Error('This file is larger than 20 MB. Split it into smaller files.'));
+  // Resolves the text of a file, formatName ("UTF-8 text") being what to save it as; rejects with the sentence to show.
+  function readText(chosen, maxMegabytes, formatName) {
+    if (chosen.size > maxMegabytes * 1024 * 1024) {
+      return Promise.reject(new Error('This file is larger than ' + maxMegabytes + ' MB. Split it into smaller files.'));
     }
     return chosen.arrayBuffer().catch(function () {
       throw new Error('This browser could not read this file. Choose it again.');
     }).then(function (bytes) {
-      var isTable = /\.(csv|tsv)$/i.test(chosen.name);
       var text = null;
       try {
         text = new window.TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -47,11 +45,20 @@
         // The sentence below.
       }
       if (text === null || text.indexOf('\u0000') >= 0) {
-        throw new Error('This file is not UTF-8 text. Save it as ' + (isTable ? 'CSV UTF-8' : 'UTF-8 text') + ' and try again.');
+        throw new Error('This file is not UTF-8 text. Save it as ' + formatName + ' and try again.');
       }
       if (isBlank(text)) {
         throw new Error('This file is empty. Choose another file.');
       }
+      return text;
+    });
+  }
+
+  // Resolves {name, rows, isTable, separator of a table, columnCount, skippedLineCount, the empty lines before the first row of
+  // a table}; rejects with the sentence to show. keepsEmptyRows as in webui.csvFile.parse.
+  function readFile(chosen, keepsEmptyRows) {
+    var isTable = /\.(csv|tsv)$/i.test(chosen.name);
+    return readText(chosen, FILE_MAX_MEGABYTES, isTable ? 'CSV UTF-8' : 'UTF-8 text').then(function (text) {
       var rows = isTable ? webui.csvFile.parse(text, keepsEmptyRows) : linesOf(text.replace(/(\r\n|\r|\n)$/, '')).map(function (line) { return [line]; });
       if (!rows) {
         throw new Error('A quoted text in this file has no closing quote, so its rows cannot be told apart. Save the file as CSV again.');
@@ -290,5 +297,5 @@
     };
   }
 
-  webui.textList = { create: create, count: count, charCount: charCount, readFile: readFile };
+  webui.textList = { create: create, count: count, charCount: charCount, readText: readText, readFile: readFile };
 })();
