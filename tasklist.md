@@ -1985,6 +1985,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       models (Qwen, SmolLM2, TinyLlama; not Gemma 4) are uploaded part by part (`TChatEngine.LoadsNNInParts`) and
       Qwen3.5 0.8B peaked at 1.55 GB, so `size_bytes`, and the 9.5 GB of Qwen2.5 0.5B measured before that, are too high.
       Remedy: give the page the graphics card state, and use twice the size only for the CPU.
+- [ ] Excel files (`webui/client/js/xlsx-file.js`): a number that shows leading zeros only through its cell format (01234)
+      is read as 1234.
+- [ ] Find Duplicates and the other table screens drop completely empty lines of a CSV file without a message.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
