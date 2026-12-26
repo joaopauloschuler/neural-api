@@ -319,7 +319,7 @@
 
   webui.jobs.subscribe(render);
   store.subscribe(render);
-  // The restarted program has no earlier check and gives the job ids again.
+  // The restarted program has no earlier check.
   document.addEventListener('webui:server-restart', function () {
     if (shown && shown.job) {
       webui.jobs.unfollow(shown.job.id);

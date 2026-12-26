@@ -719,7 +719,7 @@
     renderModels();
     renderView();
   });
-  // A restarted server counts its jobs from 1 again.
+  // A restarted server knows none of these jobs.
   document.addEventListener('webui:server-restart', function () {
     knownClassOfJob = {};
   });

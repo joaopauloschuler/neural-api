@@ -910,7 +910,7 @@
       }
     }
 
-    // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
+    // After a reload; true while there is a stored batch. Another run of the program does not know its jobs.
     function restoreBatch() {
       var stored = null;
       try {

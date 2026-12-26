@@ -925,24 +925,43 @@
     return runningJob ? 'Waiting for ' + runningJob.title + ' to finish before freeing memory.' : '';
   }
 
-  // Resolves when the job has finished (any final state); onChange(job, jobsStore) meanwhile.
+  // Resolves when the job has finished (any final state), rejects when the program restarted or after
+  // UNLOAD_WAIT_MS; onChange(job, jobsStore) meanwhile.
   function waitForJob(jobId, buttonLabel, onChange) {
     return new Promise(function (resolve, reject) {
       var startMs = Date.now();
+      var isEnded = false;
+      var unsubscribe = null;
+      function end() {
+        isEnded = true;
+        document.removeEventListener('webui:server-restart', onRestart);
+        if (unsubscribe) {
+          unsubscribe();
+        }
+      }
+      function onRestart() {
+        end();
+        reject(new webui.ApiError(0, webui.RESTART_TEXT + ' Press ' + buttonLabel + ' again.'));
+      }
+      document.addEventListener('webui:server-restart', onRestart);
       webui.jobs.follow(jobId);
-      var unsubscribe = webui.jobs.subscribe(function (jobsStore) {
+      unsubscribe = webui.jobs.subscribe(function (jobsStore) {
         var job = jobsStore.find(jobId);
         if (job && !webui.isActiveJob(job)) {
-          unsubscribe();
+          end();
           resolve(job);
         } else if (Date.now() - startMs > UNLOAD_WAIT_MS) {
-          unsubscribe();
+          end();
           reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press ' +
             buttonLabel + ' again.'));
         } else if (job && onChange) {
           onChange(job, jobsStore);
         }
       });
+      // subscribe calls the listener at once: the job may have ended already.
+      if (isEnded) {
+        unsubscribe();
+      }
       webui.jobs.refresh().catch(function () {});
     });
   }

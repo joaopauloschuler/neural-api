@@ -2284,6 +2284,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       'created_ms', 'started_ms', 'finished_ms', 'error', 'cancel_requested',
       'queue_position', 'result', 'bytes_done', 'bytes_total',
       'bytes_per_second', 'eta_seconds');
+    csStartMs = int64(1700000000000);
+    csLargestStartMs = int64(8999998) * 100;
   var
     JobSystem: TWebUIJobSystem;
     BlockerJob, DoneJob, FailedJob, RunningJob, QueuedJob, DownloadJob,
@@ -2303,6 +2305,12 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ProbeMaxRunning[Lane] := 0;
     end;
     ProbeLanesOverlapped := false;
+    Check((FirstJobId(csStartMs + 1000) - FirstJobId(csStartMs) = 1000) and
+      (FirstJobId(csStartMs - 3600000) <> FirstJobId(csStartMs)),
+      'jobs: a start 1 s later, or with the clock set back, has other job ids');
+    Check((FirstJobId(csLargestStartMs) = 899999801) and
+      (FirstJobId(csLargestStartMs + 100) = 1) and (FirstJobId(0) = 1),
+      'jobs: the first job id has at most 9 digits and is never 0');
     JobSystem := TWebUIJobSystem.Create(3);
     try
       // The blocker keeps DoneJob queued long enough to observe it.

@@ -263,7 +263,7 @@
     render();
   });
   store.subscribe(render);
-  // The restarted program gives the job ids again.
+  // The restarted program does not know the job of the map.
   document.addEventListener('webui:server-restart', function () {
     if (shown && shown.job) {
       shown.problem = webui.isActiveJob(shown.job) ? LOST_TEXT : '';

@@ -370,7 +370,7 @@
       }
     }
 
-    // The restarted program gives the job ids again; rows it still had to send are lost.
+    // The restarted program knows no job of before; rows it still had to send are lost.
     function onRestart() {
       seenUnsavedJobs = {};
       items = items.filter(function (item) {

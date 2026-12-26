@@ -89,7 +89,7 @@
       keepJobs((isSameProgram ? keptJobs.ids : []).concat(jobId));
     }
 
-    // Another run of the program numbers its jobs from 1 again.
+    // The kept ids belong to one run of the program.
     function isBatchJob(jobId) {
       return keptJobs.ids.indexOf(jobId) >= 0 &&
         (!webui.system || keptJobs.startedMs === null || keptJobs.startedMs === webui.system.started_ms);
@@ -688,12 +688,8 @@
         watcher = webui.watchJob(jobId, {
           onUpdate: renderJob,
           onFinish: resolve,
-          onError: function (error) {
-            // A restarted program does not know the job: its webui:server-restart ends the run first.
-            webui.refreshSystem().catch(function () {}).then(function () {
-              reject(error);
-            });
-          }
+          // After a restart of the program, webui:server-restart has ended the run first.
+          onError: reject
         }, { isPolledWhileHidden: true });
       }).finally(function () {
         ownRun.interrupt = null;

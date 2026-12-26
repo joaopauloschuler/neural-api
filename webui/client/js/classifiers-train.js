@@ -1690,7 +1690,7 @@
       view.lastJob = job;
       view.lastForm = sentForms[job.id];
     }
-    // The restarted server assigns job ids from 1 again.
+    // The restarted server knows none of these jobs.
     sentForms = {};
     startedJob = null;
     release();

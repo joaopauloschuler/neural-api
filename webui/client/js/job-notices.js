@@ -87,7 +87,7 @@
     }
   }
 
-  // Another run of the program numbers its jobs from 1 again. Classifications share one tag, so a run of
+  // The tag names the run of the program too, because job ids can repeat after days. Classifications share one tag, so a run of
   // pictures in another tab shows one notification at a time.
   function jobTag(job) {
     return job.kind === 'classify' ? 'webui-classify' : 'webui-' + webui.system.started_ms + '-' + job.id;

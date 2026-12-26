@@ -2074,9 +2074,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the MP4 has no sound.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] If the server restarts while Delete waits for a model's memory to be
-      freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
-      minutes for a job that no longer exists. Read in the code.
 - [ ] Activity: after a successful Stop pressed by keyboard in a row, the
       focus falls out of the panel, so Escape does not close it
       (`createJobRow`, `webui/client/js/webui.js`).
@@ -2089,9 +2086,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       it opens; the panel then does not take the focus the next time it opens,
       so Escape does not close it (Bootstrap leaves its focus trap on;
       `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
-- [ ] After a restart of the server so fast that no poll fails, a followed
-      task ends with the server's 404 text instead of the sentence about the
-      restart (`watchJob`, `webui/client/js/webui.js`).
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).
@@ -2210,9 +2204,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Find Objects: on a large picture with small objects, the drawn labels
       cover the neighbouring objects.
 
-- [ ] A hidden tab or a sleeping laptop during a server restart: `watchJob` (`webui/client/js/webui.js`) asks for its old
-      job id when the tab shows again, and the restarted server numbers jobs from 1, so the page can follow another
-      task. Fix: compare the server's start time. `waitForJob` (`checkpoints.js`) needs the same. Read in the code.
 - [ ] Translate: sections of a long recording that the user gave one name get the same title and file name, without
       "section 2 of 3" (`uwebuitranslate.pas`).
 - [ ] Some API refusals say "a classifier trained here" for a classifier added from a file too.

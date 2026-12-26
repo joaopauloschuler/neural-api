@@ -1769,7 +1769,7 @@
     },
 
     // The regular GET /api/system is off in a hidden tab, so read it first: a
-    // restarted program uses the job ids again.
+    // restarted program is noticed before its jobs are read.
     refreshHidden: function () {
       var store = this;
       refreshSystem().then(function () {
@@ -1790,7 +1790,7 @@
       delete this.followedIds[jobId];
     },
 
-    // Forgets every job: the program restarted and numbers its jobs from 1 again.
+    // Forgets every job: the program restarted and does not know them.
     reset: function () {
       this.jobs = [];
       this.clearedIds = {};
@@ -1811,7 +1811,7 @@
       this.setStopError(jobId, '');
       return webui.api.post('/api/jobs/' + jobId + '/cancel').catch(function (error) {
         if (error.status !== 409) {
-          // A restarted program gives the id to another job.
+          // A restarted program does not know the job; its screens say so.
           if (serverStartedMs === startedMs) {
             store.setStopError(jobId, error.message);
           }
@@ -1838,13 +1838,14 @@
   };
 
   // Polls GET /api/jobs/<id>: handlers.onUpdate(job) while active, onFinish(job) once,
-  // onError(error) on a real failure (404); lost contact keeps polling. options.isPolledWhileHidden. {stop, pollNow}.
+  // onError(error) on a real failure (404; RESTART_TEXT after a restart); lost contact keeps polling. options.isPolledWhileHidden. {stop, pollNow}.
   function watchJob(jobId, handlers, options) {
     var isPolledWhileHidden = Boolean(options && options.isPolledWhileHidden);
     var timer = null;
     var isStopped = false;
     var isPolling = false;
     var wasOffline = false;
+    var startedMs = serverStartedMs;
 
     function schedule(delayMs) {
       window.clearTimeout(timer);
@@ -1852,7 +1853,7 @@
     }
 
     // Back from lost contact: GET /api/system first, so a restarted program
-    // (which numbers its jobs from 1 again) is noticed before the id is asked.
+    // is noticed before the id is asked.
     function poll() {
       timer = null;
       if (isStopped || isPolling) {
@@ -1885,6 +1886,13 @@
     }
 
     function onFailure(error) {
+      if (error.status === 404 && !isStopped) {
+        refreshSystem({ afterPending: true }).catch(function () {}).then(function () {
+          var isRestarted = startedMs !== null && startedMs !== serverStartedMs;
+          fail(isRestarted ? new ApiError(404, RESTART_TEXT) : error);
+        });
+        return;
+      }
       isPolling = false;
       if (isStopped) {
         return;
@@ -1893,6 +1901,14 @@
         wasOffline = !error.isTimeout;
         schedule(JOB_POLL_OFFLINE_MS);
       } else {
+        fail(error);
+      }
+    }
+
+    // Silent when a screen's webui:server-restart handler stopped the watch.
+    function fail(error) {
+      isPolling = false;
+      if (!isStopped) {
         isStopped = true;
         handlers.onError(error);
       }
@@ -1923,6 +1939,7 @@
 
   webui.jobs = jobsStore;
   webui.watchJob = watchJob;
+  webui.RESTART_TEXT = RESTART_TEXT;
   webui.jobDisplayKind = jobDisplayKind;
   webui.jobStopErrorText = jobStopErrorText;
   webui.jobScreenHash = jobScreenHash;
@@ -2377,7 +2394,7 @@
     }
   }
 
-  // A restarted program numbers its jobs from 1 again: forget every job, tell
+  // A restarted program does not know the jobs of before: forget every job, tell
   // the screens (webui:server-restart), then read the new list. Returns whether it restarted.
   function noteServerStart(startedMs) {
     var isFirstReply = serverStartedMs === null;

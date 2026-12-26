@@ -359,6 +359,9 @@ const
 
 // Milliseconds since 1970-01-01 UTC (the JavaScript Date.now() scale).
 function WebUIUnixMs(): int64;
+// The first job id of a program started at NowMs: 1000 further on for each second,
+// so an id of an earlier start is unknown. At most 9 digits; repeats after 10.4 days.
+function FirstJobId(NowMs: int64): integer;
 function IsFinishedJobState(State: TWebUIJobState): boolean;
 // A job title "<Prefix> · <start of Text>": Text on one line (control
 // characters become spaces), cut at a whole character, "..." when cut.
@@ -392,6 +395,11 @@ end;
 function WebUIUnixMs(): int64;
 begin
   Result := Round((LocalTimeToUniversal(Now) - UnixDateDelta) * MSecsPerDay);
+end;
+
+function FirstJobId(NowMs: int64): integer;
+begin
+  Result := 1 + ((NowMs div 100) mod 8999999) * 100;
 end;
 
 function IsFinishedJobState(State: TWebUIJobState): boolean;
@@ -870,7 +878,7 @@ begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FJobs := TFPList.Create;
-  FNextId := 1;
+  FNextId := FirstJobId(WebUIUnixMs());
   FMaxFinishedJobs := AMaxFinishedJobs;
   for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
     FLaneWake[Lane] := RTLEventCreate;

@@ -99,7 +99,8 @@ fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
 (not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
-client compares it to notice a restart (job ids then start at 1 again).
+client compares it to notice a restart. Job ids rise by 1 within a run and have at most 9 digits; each
+start begins at another number, so an id of an earlier run answers 404.
 
 `ffmpeg` is the search for the program ffmpeg made once at start (the
 start-up line says `cannot be used; Save as MP3 is off.` with the reason when
