@@ -1,7 +1,8 @@
 /*
  * csv-table.js -- the rows of a CSV or Excel file as a table with named columns (webui.csvTable): names the server takes, the
- * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column and Forecast a
- * Column; Sort Texts and Make a Table from Texts use its csvField and uniqueName, Find Duplicates its csvField. See docs/CLIENT.md "CSV tables".
+ * decimal mark of the whole file, what each column looks like, and its dates. Used by Predict a Column, Forecast a
+ * Column and Match Two Tables; Sort Texts and Make a Table from Texts use its csvField and uniqueName, Find Duplicates its
+ * csvField and its parts of a row. See docs/CLIENT.md "CSV tables".
  */
 (function () {
   'use strict';
@@ -32,6 +33,10 @@
   var MIN_ROW_NUMBERS = 3;
   // So few different whole numbers may stand for categories.
   var FEW_NUMBERS = 10;
+  // A text that is only nearly the same never reads 100%.
+  var MAX_NEAR_PERCENT = 99;
+  var MAX_OTHER_CELL_CHARS = 60;
+  var MAX_OTHER_CELLS_CHARS = 300;
 
   function isNumber(text, mark) {
     return NUMBER_PATTERNS[mark].test(text) && Math.abs(numberOf(text, mark)) <= MAX_NUMBER;
@@ -86,9 +91,9 @@
   }
 
   // {names, rows, rowNumbers, renamedCount, emptyRowCount, longRowCount} of what webui.textList.readFile gave: every row
-  // has one trimmed cell per column; rows of empty cells are left out, unless the file has one column. rowNumbers: the
-  // place of each row in the file, from 1, with the line of the names.
-  function create(file, hasHeader) {
+  // has one cell per column, trimmed unless keepsSpaces; rows of empty cells are left out, unless the file has one column.
+  // rowNumbers: the place of each row in the file, from 1, with the line of the names.
+  function create(file, hasHeader, keepsSpaces) {
     var columnPositions = Array.from({ length: file.columnCount }, function (unused, columnPos) { return columnPos; });
     function cellsOf(row) {
       return columnPositions.map(function (columnPos) { return (row[columnPos] || '').trim(); });
@@ -100,7 +105,7 @@
     rows.forEach(function (row, rowPos) {
       // Looked at first, because a sheet can have a million empty rows.
       if (file.columnCount === 1 || row.slice(0, file.columnCount).some(function (cell) { return cell.trim(); })) {
-        filledRows.push(cellsOf(row));
+        filledRows.push(keepsSpaces ? columnPositions.map(function (columnPos) { return row[columnPos] || ''; }) : cellsOf(row));
         rowNumbers.push(file.skippedLineCount + rowPos + (hasHeader ? 2 : 1));
       }
     });
@@ -447,6 +452,44 @@
       : { maximumSignificantDigits: 3, useGrouping: false }).replace('.', mark);
   }
 
+  function newElement(name, className, text) {
+    var element = document.createElement(name);
+    element.className = className;
+    element.textContent = text;
+    return element;
+  }
+
+  // How much alike two texts are that are not the same.
+  function alikeText(similarity) {
+    return Math.min(MAX_NEAR_PERCENT, Math.round(similarity * 100)) + '% alike';
+  }
+
+  // The filled cells of row but the one of columnLeftOut, which tell whether two rows with one text are really the same.
+  function otherCellsText(columns, row, columnLeftOut) {
+    var excerpt = webui.taskScreen.excerpt;
+    return excerpt(row.map(function (cell, columnPos) {
+      return columnPos === columnLeftOut || !cell.trim() ? ''
+        : (excerpt(columns[columnPos], MAX_OTHER_CELL_CHARS) || 'Column ' + (columnPos + 1)) + ': ' + excerpt(cell, MAX_OTHER_CELL_CHARS);
+    }).filter(Boolean).join(' · '), MAX_OTHER_CELLS_CHARS);
+  }
+
+  // The tick box id for the row rowPos, with label; the element <id>-words describes it.
+  function createTick(id, label, rowPos, isTicked) {
+    var choice = newElement('div', 'form-check mb-0', '');
+    var box = newElement('input', 'form-check-input', '');
+    var labelElement = newElement('label', 'form-check-label', label);
+    box.type = 'checkbox';
+    box.id = id;
+    box.autocomplete = 'off';
+    box.dataset.row = rowPos;
+    box.checked = isTicked;
+    box.setAttribute('aria-describedby', id + '-words');
+    labelElement.htmlFor = id;
+    labelElement.append(newElement('span', 'visually-hidden', ' row ' + (rowPos + 1).toLocaleString('en-US')));
+    choice.append(box, labelElement);
+    return choice;
+  }
+
   function addCell(row, tagName, text, isNumber) {
     var cell = document.createElement(tagName);
     cell.textContent = text;
@@ -457,5 +500,6 @@
 
   webui.csvTable = { create: create, isNumber: isNumber, numberOf: numberOf, csvField: csvField, uniqueName: uniqueName,
     decimalOf: decimalOf, describeColumn: describeColumn, datesOf: datesOf, readCsv: readCsv, wireFileInput: wireFileInput,
-    fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell };
+    fileNote: fileNote, renderDecimal: renderDecimal, amountText: amountText, addCell: addCell,
+    newElement: newElement, alikeText: alikeText, otherCellsText: otherCellsText, createTick: createTick };
 })();

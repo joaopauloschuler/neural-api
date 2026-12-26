@@ -68,6 +68,7 @@
   <symbol id="icon-predict-column" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18"/><path d="M12.5 4v16"/><path d="M15 14.5h.01"/><path d="M17 14.5h.01"/><path d="M19 14.5h.01"/><path d="M5.5 14.5h4.5"/></symbol>
   <symbol id="icon-forecast" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 14.5l3-4 3 2.5"/><path d="M15 10.8l.7-.9"/><path d="M17.3 7.8l.7-.9"/><path d="M19.6 4.8l.4-.5"/></symbol>
   <symbol id="icon-find-duplicates" viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="6" rx="1.5"/><rect x="3" y="14" width="12" height="6" rx="1.5"/><path d="M18 7h1.5A1.5 1.5 0 0 1 21 8.5v7a1.5 1.5 0 0 1-1.5 1.5H18"/></symbol>
+  <symbol id="icon-match-tables" viewBox="0 0 24 24"><rect x="2.5" y="4" width="7" height="16" rx="1.5"/><rect x="14.5" y="4" width="7" height="16" rx="1.5"/><path d="M9.5 9h5"/><path d="M9.5 15h5"/></symbol>
   <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
@@ -100,6 +101,7 @@
       <a href="#predict-column" data-screen-link="predict-column"><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg><span>Predict</span></a>
       <a href="#forecast" data-screen-link="forecast"><svg class="icon" aria-hidden="true"><use href="#icon-forecast"/></svg><span>Forecast</span></a>
       <a href="#find-duplicates" data-screen-link="find-duplicates"><svg class="icon" aria-hidden="true"><use href="#icon-find-duplicates"/></svg><span>Duplicates</span></a>
+      <a href="#match-tables" data-screen-link="match-tables"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg><span>Match</span></a>
       <a href="#sound-check" data-screen-link="sound-check"><svg class="icon" aria-hidden="true"><use href="#icon-sound-check"/></svg><span>Check</span></a>
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
@@ -321,6 +323,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Find Duplicates</span>
               <span class="home-tile-description">Find the rows of a list, CSV or Excel file that are the same or nearly the same. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-match-tables" href="#match-tables" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Match Two Tables</span>
+              <span class="home-tile-description">Add the columns of one CSV or Excel file to the rows of another, also when names are spelled a little differently. No download needed.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
               </span>
@@ -3846,6 +3858,152 @@
       </div>
     </section>
 
+    <!-- ============================== Match Two Tables ============================== -->
+    <section class="screen screen-task" id="screen-match-tables" data-screen="match-tables" data-screen-title="Match Two Tables" data-screen-state="ready" aria-labelledby="match-tables-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="match-tables-heading" class="screen-heading">Match Two Tables</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="match-tables-form" novalidate>
+            <p class="form-text mt-0 mb-3">Adds the columns of a second table to the rows of a first one. The key column, such as a name or a code, tells which rows belong together. No model is needed.</p>
+            <h2 class="picture-several-heading mb-0" id="match-tables-first-heading">First table</h2>
+            <p class="form-text mt-0 mb-2">Its rows all stay, in the same order.</p>
+            <div class="file-choice-drop mb-2" id="match-tables-first-drop" data-state="empty" role="group" aria-labelledby="match-tables-first-heading">
+              <input type="file" id="match-tables-first-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <p class="file-choice-text mt-0">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="match-tables-first-choose">Choose a CSV or Excel file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="match-tables-first-file-name"></span>
+                <span class="result-detail" id="match-tables-first-file-size"></span>
+                <button type="button" class="text-button" id="match-tables-first-choose-other">Choose another CSV or Excel file</button>
+              </div>
+              <div class="form-error" id="match-tables-first-file-error" role="alert"></div>
+            </div>
+            <div id="match-tables-first-table" role="group" aria-labelledby="match-tables-first-heading" hidden>
+              <div class="mb-2" id="match-tables-first-sheet-box" hidden>
+                <label class="form-label" for="match-tables-first-sheet">Sheet</label>
+                <select class="form-select" id="match-tables-first-sheet" autocomplete="off"></select>
+              </div>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="match-tables-first-header" autocomplete="off">
+                <label class="form-check-label" for="match-tables-first-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="match-tables-first-file-note"></p>
+              <label class="form-label" for="match-tables-first-column">Key column</label>
+              <select class="form-select" id="match-tables-first-column" autocomplete="off" aria-describedby="match-tables-first-column-note"></select>
+              <p class="form-text mb-0" id="match-tables-first-column-note"></p>
+            </div>
+            <hr>
+            <h2 class="picture-several-heading mb-0" id="match-tables-second-heading">Second table</h2>
+            <p class="form-text mt-0 mb-2">Its columns are added to the rows with the same key.</p>
+            <div class="file-choice-drop mb-2" id="match-tables-second-drop" data-state="empty" role="group" aria-labelledby="match-tables-second-heading">
+              <input type="file" id="match-tables-second-file" accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <p class="file-choice-text mt-0">Drop a CSV or Excel file here.</p>
+                <button type="button" class="btn btn-outline-primary" id="match-tables-second-choose">Choose a CSV or Excel file</button>
+              </div>
+              <div class="file-choice-chosen" data-show-when="chosen">
+                <span class="result-caption" id="match-tables-second-file-name"></span>
+                <span class="result-detail" id="match-tables-second-file-size"></span>
+                <button type="button" class="text-button" id="match-tables-second-choose-other">Choose another CSV or Excel file</button>
+              </div>
+              <div class="form-error" id="match-tables-second-file-error" role="alert"></div>
+            </div>
+            <div id="match-tables-second-table" role="group" aria-labelledby="match-tables-second-heading" hidden>
+              <div class="mb-2" id="match-tables-second-sheet-box" hidden>
+                <label class="form-label" for="match-tables-second-sheet">Sheet</label>
+                <select class="form-select" id="match-tables-second-sheet" autocomplete="off"></select>
+              </div>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="match-tables-second-header" autocomplete="off">
+                <label class="form-check-label" for="match-tables-second-header">The first line has the column names</label>
+              </div>
+              <p class="form-text mt-0 mb-2" id="match-tables-second-file-note"></p>
+              <label class="form-label" for="match-tables-second-column">Key column</label>
+              <select class="form-select" id="match-tables-second-column" autocomplete="off" aria-describedby="match-tables-second-column-note"></select>
+              <p class="form-text mb-0" id="match-tables-second-column-note"></p>
+            </div>
+            <hr>
+            <fieldset class="mb-3">
+              <legend class="form-label">Which keys belong together</legend>
+              <div class="form-check"><input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-near" value="near" checked autocomplete="off"><label class="form-check-label" for="match-tables-match-near">Nearly the same text</label></div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-loose" value="loose" aria-describedby="match-tables-loose-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-loose">Also names with a typing error</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-loose-hint">This also matches more names that are really different, such as Maria Silva and Mario Silva.</p>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="match-tables-match" id="match-tables-match-same" value="same" aria-describedby="match-tables-same-text-hint" autocomplete="off">
+                <label class="form-check-label" for="match-tables-match-same">The same text, ignoring capitals and punctuation</label>
+                <p class="form-text mt-0 mb-0" id="match-tables-same-text-hint">Best for codes and numbers.</p>
+              </div>
+            </fieldset>
+
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="match-tables-submit" data-show-in="ready" disabled aria-describedby="match-tables-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-match-tables"/></svg> Match tables
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="match-tables-stop" data-show-in="generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="match-tables-submit-reason" data-show-in="ready"></div>
+          </form>
+
+          <div class="task-output">
+            <div class="progress-panel" id="match-tables-progress" data-show-in="generating">
+              <div class="progress-caption"><span id="match-tables-progress-text"></span><span id="match-tables-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Matching progress" aria-valuemin="0" aria-valuemax="100" id="match-tables-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="match-tables-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="match-tables-error-text" role="alert"></span>
+            </div>
+
+            <div class="result-panel" id="match-tables-result" data-show-in="ready">
+              <p class="empty-hint" id="match-tables-empty">The rows of the first table and their matches appear here.</p>
+              <p id="match-tables-stopped" hidden></p>
+              <div class="mb-3" id="match-tables-saved-box" hidden>
+                <label class="form-label" for="match-tables-saved">Saved tables</label>
+                <select class="form-select" id="match-tables-saved" autocomplete="off"></select>
+              </div>
+              <div id="match-tables-result-body" hidden>
+                <h2 class="picture-several-heading mb-1" id="match-tables-result-heading">Matched tables</h2>
+                <p class="result-detail" id="match-tables-result-detail"></p>
+                <p class="mb-2" id="match-tables-found"></p>
+                <p class="find-duplicates-warning match-tables-repeats" id="match-tables-repeats"></p>
+                <div id="match-tables-list">
+                  <div class="btn-group mb-2" role="group" aria-label="Rows to show">
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-near" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-near">Similar <span id="match-tables-count-near"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-none" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-none">Not found <span id="match-tables-count-none"></span></label>
+                    <input type="radio" class="btn-check" name="match-tables-kind" id="match-tables-kind-same" autocomplete="off"><label class="btn btn-sm btn-outline-secondary" for="match-tables-kind-same">Exact <span id="match-tables-count-same"></span></label>
+                  </div>
+                  <p class="form-text mt-0 mb-2" id="match-tables-near-hint">Look at each pair and tick Reject when the two are not the same. Codes and texts that differ only in a number can look similar.</p>
+                  <p class="form-text mt-0 mb-2" id="match-tables-same-hint" hidden>Exact ignores capitals and, in keys of 8 or more letters and digits, punctuation.</p>
+                  <div class="classifiers-table-box text-job-table-box match-tables-box" id="match-tables-box" tabindex="0" role="region" aria-labelledby="match-tables-result-heading">
+                    <ul class="find-duplicates-members" id="match-tables-rows"></ul>
+                    <div class="find-duplicates-foot">
+                      <span class="result-detail" id="match-tables-more-note"></span>
+                      <button type="button" class="btn btn-sm btn-outline-secondary" id="match-tables-more">Show more</button>
+                    </div>
+                  </div>
+                  <p class="form-text">Row numbers do not count the line of the column names or empty rows that were left out.</p>
+                </div>
+                <p class="mb-0" id="match-tables-rejected" role="status"></p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-save" aria-describedby="match-tables-rejected match-tables-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The added columns are empty in a row that was not found, has no key or is rejected. A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for Save CSV on this screen: a save from Results has every match. A reload loses the ticks.</p>
+                <p class="result-note" id="match-tables-keep-note"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Add subtitles to a video ============================== -->
     <section class="screen screen-task" id="screen-subtitle-video" data-screen="subtitle-video" data-parent-screen="transcribe" data-screen-title="Add subtitles to a video" data-screen-state="ready" aria-labelledby="subtitle-video-heading" hidden>
       <div class="screen-wide">
@@ -6878,6 +7036,7 @@ end.</code></pre>
 <script src="js/line-chart.js"></script>
 <script src="js/forecast.js"></script>
 <script src="js/find-duplicates.js"></script>
+<script src="js/match-tables.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/subtitle-video.js"></script>
 <script src="js/sound-choice.js"></script>

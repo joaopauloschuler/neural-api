@@ -50,13 +50,14 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/predict-column.js`, `client/js/csv-table.js` | The Predict a Column screen, and the names, decimal mark and column types of its CSV file; see "Predict a Column" |
 | `client/js/forecast.js` | The Forecast a Column screen, on `csv-table.js` too; see "Forecast a Column" |
 | `client/js/find-duplicates.js` | The Find Duplicates screen; see "Find Duplicates" |
+| `client/js/match-tables.js` | The Match Two Tables screen, on `csv-table.js` too; see "Match Two Tables" |
 | `client/js/line-chart.js` | The chart of a forecast; see `docs/CLIENT.md` "Forecast a Column" |
-| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column and Find Duplicates; see `docs/CLIENT.md` "Table job" |
+| `client/js/table-job.js` | A screen that starts one job and shows the saved table it makes, for `text-job.js`, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables; see `docs/CLIENT.md` "Table job" |
 | `client/js/text-list.js`, `client/js/text-job.js` | The list of texts, also for Find Duplicates, and the job with its tables, of Sort Texts and Make a Table from Texts; see `docs/CLIENT.md` "Text list" and "Text job" |
 | `client/js/kept-table.js` | The saved tables of a screen: the list, Save CSV, Rename, Keep and Delete, used by `table-job.js`; see `docs/CLIENT.md` "Kept tables" |
 | `client/js/cell-edit.js` | The correction of a cell of a saved table, used by `kept-table.js`; see `docs/CLIENT.md` "Kept tables" |
-| `client/js/xlsx-file.js` | Excel files read in the page, for the five screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
-| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates, and read in the page, for the last five; see `docs/CLIENT.md` "Describe Pictures" |
+| `client/js/xlsx-file.js` | Excel files read in the page, for the six screens that take a CSV file; see `docs/CLIENT.md` "Excel files" |
+| `client/js/csv-file.js` | CSV files made in the page, for Describe Pictures, Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables, and read in the page, for the last six; see `docs/CLIENT.md` "Describe Pictures" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -150,7 +151,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#colorize-submit-reason`, `#blur-submit-reason`, `#detect-submit-reason`, `#erase-submit-reason`, `#describe-submit-reason`, `#transcribe-submit-reason`, `#translate-submit-reason`, `#sort-texts-submit-reason`, `#text-table-submit-reason`, `#predict-column-submit-reason`, `#forecast-submit-reason`, `#find-duplicates-submit-reason`, `#match-tables-submit-reason`, `#subtitle-video-submit-reason`, `#sound-check-submit-reason`, `#sound-loudness-submit-reason`; "Copy text", "Speak" and
 "Ask in Chat" of a text share `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason`,
@@ -301,7 +302,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`, `#home-tile-translate`, `#home-tile-sort-texts`, `#home-tile-text-table`, `#home-tile-predict-column`, `#home-tile-forecast`, `#home-tile-find-duplicates`, `#home-tile-match-tables`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-colorize`, `#home-tile-blur`, `#home-tile-detect`, `#home-tile-erase`, `#home-tile-describe`, `#home-tile-sound-check`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -1503,6 +1504,35 @@ and the saved tables work as in [Sort Texts](#sort-texts-screen-sort-texts), wit
 | `#find-duplicates-tick-repeats`, `#find-duplicates-clear` | "Tick all exact repeats": every row marked "Same", also those not shown; hidden without one. "Clear all ticks" |
 | `#find-duplicates-left-out`, `#find-duplicates-whole-groups` | "12 of 340 rows will be left out."; "In 1 group every row is ticked, so none of its rows stays in the file." Both are announced |
 | `#find-duplicates-save` | "Save CSV": every row that is not ticked, in the order of the file; `customers-cleaned.csv`, or `texts-cleaned.csv` for typed texts, without a user's name; without "-cleaned" when no row is ticked. An empty line of the list or the CSV file is no row; a row without a text stays when the other columns are kept. Beside it "The CSV file has only the texts." or "The CSV file has all 5 columns of your file.", then what gets an apostrophe, and "The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks." Each saved table has its own ticks |
+
+## Match Two Tables (`#screen-match-tables`)
+
+Adds the columns of a second table to the rows of a first one, by the text in a key column of each
+([`docs/API.md`](docs/API.md#match-two-tables)). It needs no model from Models. Navigation link "Match" after "Duplicates";
+Home tile `#home-tile-match-tables`, always "Ready". Stop, the error and the saved tables work as in
+[Sort Texts](#sort-texts-screen-sort-texts), with the prefix `match-tables`; Stop keeps nothing.
+
+The two files have the prefixes `match-tables-first` and `match-tables-second`:
+
+| Element | Shows / sends |
+| --- | --- |
+| `-drop`, `-file-error` | "Choose a CSV or Excel file", or a file dropped on this table; then its name, "340 rows, 5 columns" and "Choose another CSV or Excel file". A file that is refused leaves the one before |
+| `-sheet`, `-header`, `-file-note` | The sheet of an Excel file with two or more; "The first line has the column names"; the empty rows left out, the changed names and the rows that are too long, as in Predict a Column |
+| `-column`, `-column-note` | "Key column": at first one whose name both tables have, else the first one; a key chosen in one table is chosen in the other one too, when it has that name and the user chose none there. "For example: Jon Smithson · Mary Evans" |
+
+| Element | Shows / sends |
+| --- | --- |
+| `#match-tables-match-near`, `-loose`, `-same` | "Which keys belong together": "Nearly the same text" at first; "Also names with a typing error", with "This also matches more names that are really different, such as Maria Silva and Mario Silva."; "The same text, ignoring capitals and punctuation", with "Best for codes and numbers." |
+| `#match-tables-submit`, `-submit-reason` | "Match tables"; "First table: Choose a CSV or Excel file.", "Second table: The key column is empty. Choose another one.", the limits of a table and those of both together |
+| `#match-tables-progress-text` | "Row 640 of 25,000" |
+| `#match-tables-result-detail` | "Customer · nearly the same text · orders.csv · customers.csv" |
+| `#match-tables-found` | "Of 340 rows, 300 match exactly, 25 are similar, 15 were not found.", with ", 2 have no key" when there are such rows |
+| `#match-tables-repeats` | "2 rows of customers.csv have a key that is there already. The first one is used." |
+| `#match-tables-kind-near`, `-none`, `-same` | "Similar 25", "Not found 15", "Exact 300"; at first the first one that has rows. One without rows is disabled |
+| `#match-tables-rows` | The rows of that kind: the key, its row and the other filled cells, shortened; below it the same of the row of the second table, with "Same" or "87% alike" (at most 99%). A similar row has a box "Reject", off at first, which strikes the second row through |
+| `#match-tables-more` | "Show more": 100 more rows, with "100 of 340 rows are shown." |
+| `#match-tables-rejected` | "3 of 25 similar rows are rejected."; announced |
+| `#match-tables-save` | "Save CSV": every row and column of the first table in its order, then all columns of the second one, a name that the first one has too as "Name (2)". The added cells are empty for a row that is rejected, was not found or has no key. `orders-matched.csv` without a user's name. A save from Results has every match, a reload loses the ticks, and the screen says both |
 
 ## Add subtitles to a video (`#screen-subtitle-video`)
 

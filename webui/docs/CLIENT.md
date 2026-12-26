@@ -4,7 +4,7 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Check a Sound, Set the loudness, Train and Datasets
+Music, Synth Sound, Image Enlarge, Cut Out, Colorize, Blur Background, Find Objects, Erase, Describe Pictures, Transcribe, Translate, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates, Match Two Tables, Check a Sound, Set the loudness, Train and Datasets
 screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
@@ -47,6 +47,7 @@ folder.
   - [CSV tables](#csv-tables)
 - [Forecast a Column](#forecast-a-column)
 - [Find Duplicates](#find-duplicates)
+- [Match Two Tables](#match-two-tables)
 - [Subtitles into a video](#subtitles-into-a-video)
 - [Check a Sound](#check-a-sound)
 - [Set the loudness](#set-the-loudness)
@@ -212,7 +213,7 @@ System Dependencies.
 
 `<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
 `#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
-`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
+`#cutout/<id>`, `#cutout/video/<id>`, `#colorize/<id>`, `#blur/<id>`, `#detect/<id>`, `#erase/<id>`, `#describe/<id>`, `#transcribe/<id>`, `#translate/<id>`, `#sort-texts/<id>`, `#text-table/<id>`, `#predict-column/<id>`, `#forecast/<id>`, `#find-duplicates/<id>`, `#match-tables/<id>`, `#subtitle-video/<id>`, `#sound-check/<id>` and `#sound-loudness/<id>` (see
 [Task screens](#task-screens-clientjstaskscreenjs) and [Kept tables](#kept-tables)). `#classifiers/classify/<id>`
 names a model, not a result.
 
@@ -1581,7 +1582,7 @@ of another screen comes here. `focusAfterDoneId` is the Copy button.
 - **Use in Image** calls `webui.imageScreen.takeText(text)` (`image.js`): the text goes into the description
   box, after a question when another text is there; nothing starts.
 
-`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column and Find Duplicates use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
+`client/js/csv-file.js` (`webui.csvFile`, loaded after `taskscreen.js`; Classify, Sort Texts, Make a Table from Texts, Predict a Column, Forecast a Column, Find Duplicates and Match Two Tables use it too): `save(lines, fileName, isQuiet)` saves UTF-8 with a
 byte order mark and CRLF and announces it unless `isQuiet`; `quotedText(text)` quotes a text and puts `'` where a spreadsheet may read a formula
 (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names and descriptions are not trusted. `parse(text)` gives the rows of a CSV text as
 arrays of fields, `null` when a quoted field has no closing quote. The separator is the one of `,`, `;` and tab that the first
@@ -1847,7 +1848,7 @@ encoder. A category is a `select`, because a `datalist` shows only the values th
 
 `client/js/csv-table.js` (`webui.csvTable`) reads the rows of `webui.textList.readFile` as a table:
 
-- `create(file, hasHeader)`: trimmed cells, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
+- `create(file, hasHeader, keepsSpaces)`: the cells, trimmed without `keepsSpaces`, rows of empty cells left out (in a file with one column they stay, as gaps), `rowNumbers` with the place of each row in the file, and names the server takes (not empty, no two
   equal, at most 200 characters). The same first line always gives the same names, because a predictor finds its columns by name.
   Its time grows with the number of cells, whatever the names.
 - **Too many columns**: `takeFiles` of both screens and `takeFillFiles` refuse a file by its `columnCount` before `create`: above
@@ -1883,6 +1884,17 @@ wide as `box`, and a `ResizeObserver` draws it again when that width changes, al
   them out, but not when Results saves the table, because the ticks do not show there.
 - `addGroups` and `addMembers` append the next groups and rows and leave those on the page; ticks and warnings are
   counted over the whole table, also for rows that are not drawn.
+
+## Match Two Tables
+
+`client/js/match-tables.js` ([`DESIGN.md`](../DESIGN.md) "Match Two Tables", [`API.md`](API.md#match-two-tables)) is on the
+[table job](#table-job). `createSide(prefix, title)` makes each of the two tables: its file, sheet, key column and problems.
+
+- `csvTable.create` reads the files with `keepsSpaces`, so the saved cells are those of the file.
+- `chooseKeys` sets the key columns that the user did not choose, after each change of a table.
+- `rejectedByOutput` holds the rejected rows of each output, so they stay when another table shows. `csvLines` leaves their
+  matches out, but not when Results saves the table, because the ticks do not show there.
+- `savedNames` gives the columns of the second table names that neither table has yet, where the first one has the same.
 
 ## Subtitles into a video
 

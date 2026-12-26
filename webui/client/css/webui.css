@@ -3174,7 +3174,8 @@ h4[tabindex="-1"]:focus {
 }
 
 /* The frame shows that a row at its edge goes on. */
-#find-duplicates-box {
+#find-duplicates-box,
+.match-tables-box {
   padding-inline: 0.5rem;
   border: 1px solid var(--bs-border-color);
   border-radius: 0.375rem;
@@ -3223,6 +3224,40 @@ h4[tabindex="-1"]:focus {
   margin: 0.25rem 0 0;
   color: var(--bs-warning-text-emphasis);
   font-weight: 600;
+}
+
+/* ---------- Match Two Tables ---------- */
+
+.match-tables-row + .match-tables-row {
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.match-tables-row {
+  padding-block: 0.5rem;
+}
+
+/* The row of the second table. */
+.match-tables-partner {
+  margin-top: 0.375rem;
+  padding-inline-start: 0.625rem;
+  border-inline-start: 3px solid var(--bs-border-color);
+}
+
+.match-tables-row:has(input:checked) .match-tables-partner {
+  color: var(--bs-secondary-color);
+  text-decoration: line-through;
+}
+
+.match-tables-box .find-duplicates-foot:has(button[hidden]) {
+  display: none;
+}
+
+.match-tables-repeats:empty {
+  display: none;
+}
+
+.match-tables-repeats {
+  margin: 0 0 0.5rem;
 }
 
 /* ---------- Forecast a Column ---------- */

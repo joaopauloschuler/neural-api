@@ -37,6 +37,7 @@
     column_prediction: { name: 'Predict a Column', icon: 'predict-column' },
     forecast: { name: 'Forecast a Column', icon: 'forecast' },
     find_duplicates: { name: 'Find Duplicates', icon: 'find-duplicates' },
+    match_tables: { name: 'Match Two Tables', icon: 'match-tables' },
     sound_check: { name: 'Check a Sound', icon: 'sound-check' },
     sound_loudness: { name: 'Set the loudness', icon: 'speak' }
   };
