@@ -29941,6 +29941,55 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       Table.Free;
     end;
 
+    // Two unfinished lists hold both slots; a finished and a dropped one free them.
+    procedure SlotChecks();
+    var
+      Lists: array[0..1] of TInetSocket;
+      ListPos: integer;
+      Request, Reply: string;
+
+      // Sends two requests without their last byte.
+      procedure StartLists();
+      var
+        StartPos: integer;
+      begin
+        for StartPos := 0 to 1 do
+        begin
+          Lists[StartPos] := TInetSocket.Create('127.0.0.1',
+            Server.Handler.Options.Port);
+          Lists[StartPos].IOTimeout := 5000;
+          Lists[StartPos].WriteBuffer(Request[1], Length(Request) - 1);
+        end;
+        Sleep(300);
+      end;
+
+    begin
+      Request := RawPostText(Server.Handler.Options.Port, Path, '{"x": 1}');
+      StartLists();
+      Reply := RawHttpExchange(Server.Handler.Options.Port, Request);
+      Check((RawStatusCode(Reply) = 429) and (Pos('"code" : "busy"', Reply) > 0)
+        and (Pos('Other lists are being sent right now. Try again in a moment.',
+        Reply) > 0), Kind + ': a third list while two are sent is 429: ' + Reply);
+      Lists[0].WriteBuffer(Request[Length(Request)], 1);
+      Reply := '';
+      RawReadUntil(Lists[0], Reply, '');
+      Check(Pos('"unknown_field"', Reply) > 0, Kind +
+        ': the first list is read after the 429: ' + Reply);
+      for ListPos := 0 to 1 do Lists[ListPos].Free;
+      // The server notices the dropped connection a moment later.
+      Sleep(300);
+      StartLists();
+      for ListPos := 0 to 1 do
+      begin
+        Lists[ListPos].WriteBuffer(Request[Length(Request)], 1);
+        Reply := '';
+        RawReadUntil(Lists[ListPos], Reply, '');
+        Check(Pos('"unknown_field"', Reply) > 0, Kind +
+          ': both slots are free again: ' + Reply);
+        Lists[ListPos].Free;
+      end;
+    end;
+
     // Sends a cell request and returns the source of the table's new file.
     function SourceAfter(const Fields: string): string;
     var
@@ -29976,6 +30025,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
     Check((RawStatusCode(Body) = 413) and (Pos('"request_too_large"', Body) > 0) and
       (Pos('Turn off Keep the other columns, then try again.', Body) > 0), Kind +
       ': a body above 4 MiB is refused: ' + Body);
+    SlotChecks();
     Check(JobCount = Server.JobSystem.Jobs.Count(), Kind +
       ': a refused source makes no job');
 
@@ -30702,7 +30752,8 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         ' "max_texts" : 500, "max_text_chars" : 2000, "max_total_chars" :' +
         ' 200000,' +
         ' "max_source_columns" : 50, "max_source_rows" : 5000,' +
-        ' "max_source_chars" : 500000, "max_body_bytes" : 4194304 }', Body) > 0), 'text-tables: GET gives the limits: ' + Body);
+        ' "max_source_chars" : 500000, "max_body_bytes" : 4194304 }', Body) > 0),
+        'text-tables: GET gives the limits: ' + Body);
       RefusalChecks();
 
       ChatReply := GreedyChoices(Server, 'tiny-table');
