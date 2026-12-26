@@ -2121,6 +2121,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.
+- [ ] With `--port 80` every page gets 403: browsers leave `:80` out of `Host`
+      and `Origin`, and the checks want it (`IsAcceptedHost`,
+      `uwebuihttp.pas`).
+- [ ] The `[error ...]` lines on stdout show `Host`, `Origin` and the path as
+      sent: a request can put terminal control characters there (`SendError`,
+      `uwebuioutputs.pas`).
 - [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
       fcl-web 3.2.2).
 - [ ] The card of a video above 2 GB in "Recent" still offers "Save video"
