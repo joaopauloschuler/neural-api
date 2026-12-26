@@ -144,8 +144,10 @@ catalogue entry, in catalogue order:
 | `.videoEntry(task)` | The model of the task's Video mode among those with `takes_video`: of those on disk the remembered, the recommended or the first one; else the one downloading; else the one to download |
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.pointerTo(task, purpose, isWanted)` | " <purpose>, choose <name> under Model." for the task's first model for which `isWanted(entry)` is true ("in More models." when it is not on disk, "in Models." while the task has none there), or `''` without such a model. The notes of Cut Out and Find Objects end with it |
-| `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
-| `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
+| `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size known to fit (a lower bound does not count), the largest of those (by download size) |
+| `.memoryNeed(entry)` | `{bytes, isLowerBound}` at the precision in use ([`CATALOGUE.md`](CATALOGUE.md#memory-estimates-ram_bytes)), or null when nothing is known |
+| `.memoryConditions()` | A text that changes when the server's memory or the precision does: `needsMoreMemory` can then answer otherwise |
+| `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `memoryNeed` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
 | `.diskWarning(entry)` | The warning for a missing or partly downloaded model whose remaining bytes exceed `.reply.free_bytes` (the server's own rule for refusing a download), or an empty string. |
 | `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
@@ -332,7 +334,8 @@ server's sentence goes under the field it concerns: in step 1 under the
 name field; in step 2 `name_invalid` under the name, `licence_not_accepted`
 under the licence box, any other under the result. The page never shows the
 code. The page never guesses a licence class and shows no memory
-estimate: an added model reads "Memory use not known".
+estimate: an added model reads "Memory use not known", at fp32 at least its
+download size.
 
 ## Chat
 

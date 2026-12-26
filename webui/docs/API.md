@@ -86,6 +86,7 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "cpu_threads": 8, "debug_endpoints": false,
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
+  "precision": "int4",
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
   "catalogue_version": "3f0c2a9e5b1d7c44",
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
@@ -98,7 +99,8 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
 `catalogue_version` is the one of `GET /api/catalogue` (a feature adds its
 fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
-(not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+(not Linux). `precision` is the one the next Chat model loads with (`int4`,
+`int8` or `fp32`; start-up flags included). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart. Job ids rise by 1 within a run and have at most 9 digits; each
 start begins at another number, so an id of an earlier run answers 404.
@@ -263,7 +265,7 @@ body stays the same.
    "group_name": "Qwen2.5 Instruct", "variant": "3B",
    "name": "Qwen2.5 3B Instruct", "task": "chat", "family": "chat-engine", "maker": "Qwen",
    "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
-   "ram_bytes_is_lower_bound": false,
+   "ram_bytes_is_lower_bound": false, "ram_bytes_fp32": null,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
    "licence_kind": "non-commercial", "recommended": false,
    "added_by_user": false, "bundled": false, "trained_by_user": false,
@@ -278,8 +280,8 @@ any entry may have changed, also those only in `GET /api/checkpoints/<id>`
 With models the user added, it is the first 16 hex digits of the MD5 of that
 value and their `added-models.json` items, so it changes on each add, rename
 and remove and comes back when they are all removed.
-`variant`, `maker`, `licence_kind` (version 1 files), `licence` and
-`ram_bytes` are null when not given. `repo` is the first source's repository,
+`variant`, `maker`, `licence_kind` (version 1 files), `licence`,
+`ram_bytes` and `ram_bytes_fp32` are null when not given. `repo` is the first source's repository,
 null for a model that is part of the program; `bundled` is true for such a
 model (see `bundled_file` in
 [`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
@@ -564,7 +566,7 @@ id is listed or held by a left-out item of the file; `group` = the id and
 `family` `chat-engine`; `maker` = the owner as written; `description` "A chat
 model from Hugging Face (<repo>)."; `licence` "Licence on Hugging Face:
 <tag>." or "No licence is stated on Hugging Face."; `licence_kind` null;
-`ram_bytes` null; `recommended` false; `added_by_user` true; `sources` like a
+`ram_bytes` and `ram_bytes_fp32` null; `recommended` false; `added_by_user` true; `sources` like a
 shipped chat entry: `[{"repo", "revision", "model_repo": true, "files":
 ["tokenizer.json"], "optional_files": [the optional files it has]}]`.
 `size_bytes` is the sum of the known file sizes. The entry's disk state is read

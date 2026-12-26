@@ -42,8 +42,8 @@ interface
 
 uses
   Classes, SysUtils, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
-  neuralvolume, neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
-  uwebuisettings;
+  neuralvolume, neuralthread, neuralhfhub, neuralchathttp,
+  neuralchatengine, uwebuioptions, uwebuijobs, uwebuisettings;
 
 const
   // Larger request bodies get 413 without being read (WebUIJSONBodyRule).
@@ -1431,6 +1431,8 @@ begin
   Result.Add('process_rss_bytes', KilobytesToBytesJSON(ProcessStatusKB('VmRSS')));
   Result.Add('total_ram_bytes',
     KilobytesToBytesJSON(ReadProcFieldKB('/proc/meminfo', 'MemTotal')));
+  Result.Add('precision',
+    ChatWeightModeName(EngineSettings.Values().WeightMode));
   Result.Add('loaded_checkpoint', JobSystem.CheckpointSlot.SnapshotJSON());
   for FeaturePos := 0 to FFeatures.Count - 1 do
     TWebUIFeature(FFeatures[FeaturePos]).AddSystemFields(Result);

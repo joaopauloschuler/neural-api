@@ -14,6 +14,7 @@
       "description": "Makes short instrumental music from a description.",
       "recommended": true,
       "size_bytes": 3494237175,
+      "ram_bytes": 19700000000,
       "licence": "Licence: non-commercial use only (CC BY-NC 4.0).",
       "sources_from": "musicgen",
       "defaults": {"seconds": 10}

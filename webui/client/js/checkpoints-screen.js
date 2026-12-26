@@ -49,7 +49,7 @@
   var pendingRouteId = null; // the entry #checkpoints/<task>/<id> asks for, until it can open
   var routeCheck = null;
   var searchTimer = null;
-  var shownTotalRamBytes;
+  var shownMemoryConditions;
   // Download job id -> entry id of downloads started on the Models screen.
   var modelsScreenDownloads = newMap();
 
@@ -586,7 +586,7 @@
       shownRowCount = ROWS_PER_STEP;
     }
     results = computeResults();
-    shownTotalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
+    shownMemoryConditions = store.memoryConditions();
     var focused = document.activeElement;
     renderTools();
     renderAllBlock();
@@ -602,17 +602,16 @@
     }
   }
 
-  // After each store change: a new catalogue or memory size filters again;
+  // After each store change: a new catalogue, memory size or precision filters again;
   // otherwise only the disk summary, the local rows and the pane change.
   function onStoreChange() {
     if (screen().hidden || !store.reply) {
       return;
     }
-    var totalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
     if (!index || index.version !== store.catalogueVersion) {
       buildIndex();
       refresh(false);
-    } else if (!results || totalRamBytes !== shownTotalRamBytes) {
+    } else if (!results || store.memoryConditions() !== shownMemoryConditions) {
       refresh(false);
     } else {
       renderEmpty(renderLocalBlock());
@@ -628,13 +627,13 @@
     return entry.licence || (entry.licence_kind === 'open' ? OPEN_LICENCE_TEXT : '');
   }
 
-  // "Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of memory", "Memory use not known".
+  // "Needs about 2.3 GB of memory", "Needs at least about 6.7 GB of memory", "Memory use not known".
   function memoryNeedText(entry) {
-    if (!entry.ram_bytes) {
+    var need = store.memoryNeed(entry);
+    if (!need) {
       return 'Memory use not known';
     }
-    return 'Needs ' + (entry.ram_bytes_is_lower_bound ? 'at least ' : '') + 'about ' +
-      webui.formatBytes(entry.ram_bytes) + ' of memory';
+    return 'Needs ' + (need.isLowerBound ? 'at least ' : '') + 'about ' + webui.formatBytes(need.bytes) + ' of memory';
   }
 
   // From GET /api/checkpoints/<id>: "12 voices", "Image sizes: 512 × 512, 768 × 512".

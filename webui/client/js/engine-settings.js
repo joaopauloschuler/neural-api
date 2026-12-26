@@ -134,6 +134,8 @@
       return webui.api.post('/api/settings', changes).then(function (reply) {
         webui.setTextIfChanged(errorText, '');
         render(reply);
+        // The memory warnings follow the precision in GET /api/system.
+        webui.refreshSystem({ afterPending: true }).catch(function () {});
       }, function (error) {
         webui.setTextIfChanged(errorText, error.message);
         // Back to what the program holds; the sentence stays.

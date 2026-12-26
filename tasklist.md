@@ -1932,15 +1932,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       took 79.9 s with 30.5 s of load; the second 84.1 s, of which 34.2 s
       went to the phases "Reading the T5 text encoder" and "Reading the
       MusicGen decoder", so the second request saved nothing.
-- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) is unmeasured. Stable Diffusion
-      1.5 carries the size of its FP32 weights (4266665305, a lower bound;
-      the page says "at least about"). Qwen-Image 2.1 carries 13600000000,
-      from the 12.7 GB measured in `examples/QwenImage/README.md` with int4,
-      OpenCL and 12 threads; a CPU-only peak was never measured. The six chat
-      and speech figures (2.5e9, 7e9, 14e9, 7.5e9, 5e9, 0.7e9) have no
-      recorded source. Music's need is unknown: with guidance on, the decoder
-      weights are held up to three times, plus T5 and EnCodec. Measure peak
-      RSS per entry and replace the figures.
+- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) of Chat, Speak, Music and Image: no CPU-only
+      peak was measured. Five chat figures (Qwen2.5 2.5e9, 7e9, 14e9; SmolLM2
+      7.5e9; TinyLlama 5e9) have no recorded source. Stable Diffusion 1.5
+      carries its 256 x 256 peak, a lower bound for the page's sizes. Gemma 4
+      and the 27B models have none. Measure peak RSS per entry and replace
+      the figures.
 - [ ] The web UI loads Stable Diffusion with `LoadComponents` in FP32 and keeps
       every component (about 4.2 GB of weights plus activations). On a 4 GB
       machine Generate most likely swaps heavily or the kernel kills
@@ -1982,8 +1979,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       or part was switched is only announced to screen readers; after a lost reply the moved picture has no Undo.
 - [ ] Datasets, "Add pictures…" (`webui/client/js/dataset-add.js`): after a lost reply, a picture that another tab adds
       to the same class at that moment can be counted as the missing one, so one picture is skipped.
-- [ ] Memory question before a load (`needsMoreMemory`, `webui/client/js/checkpoints.js`): an entry without `ram_bytes`
-      (Music) never asks, and the fp32 precision setting is ignored, so the system can end the program without a warning.
+- [ ] Memory question at fp32 (`memoryNeed`, `webui/client/js/checkpoints.js`): only Qwen2.5 0.5B has a peak measured
+      at fp32. The others use a lower bound that can be far too low, so a larger model can go unasked where 0.5B asks.
 - [ ] Predict a Column (`webui/server/uwebuipredictcolumn.pas`): parsing a 16 MB body of millions of empty arrays takes
       the server to about 940 MB before the refusal.
 - [ ] Translate takes 80 ms a token after a short sentence and 130 ms after one of
@@ -2327,8 +2324,7 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
             Diffusion pipeline retries a VAE pass that fails in halved tiles.
 - [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
       clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
-      `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the
-      page warns nobody; on a 16 GB computer it cannot run. Not investigated.
+      `POST /api/unload`; on a 16 GB computer it cannot run.
 - [ ] Memory is not given back after a model is unloaded (RSS, shown as
       "Memory: x of 53 GB" in the status line): SmolLM2 1.7B 4.32 -> 3.01 GB,
       Qwen2.5 3B 5.09 -> 3.88 GB, Qwen3.5 4B 6.55 -> 3.89 GB, Stable
@@ -2377,21 +2373,15 @@ per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
       "Qwen3.5 0.8B (in memory".
 - [ ] The narrow footer (status line) cuts the model name. Found by a code
       review; not measured on the VM.
-- [ ] The memory warning does not change with the chat precision: the need
-      ("Needs about 2.3 GB of memory") comes from the catalogue's `ram_bytes`
-      whatever int4, int8 or fp32 is chosen under Speed and memory, although
-      fp32 Qwen2.5 0.5B peaked at 9.5 GB against 1.7 GB with int4.
 - [ ] Not a defect, figures for `ram_bytes`: peak RSS with the page defaults,
       one fresh server per model: Qwen2.5 0.5B 1.68 GB, Qwen3 0.6B 7.13 GB
       (the default context 32768: model and prefill twin caches hold 1.98
       GB), Qwen3.5 0.8B 2.23 GB, TinyLlama 1.1B 1.32 GB, Qwen2.5 1.5B 3.38 GB,
       SmolLM2 1.7B 4.32 GB, Qwen2.5 3B 5.09 GB, Qwen3.5 4B 6.55 GB, Kokoro
       0.81 GB, Qwen-Image 2.1 at 1024 x 1024 10.3 GB, Stable Diffusion 1.5 at
-      256 x 256 17.0 GB with int8 (23.9 GB with fp32). Two catalogue values
-      are far off: Stable Diffusion 1.5 says 4.27 GB ("at least") against
-      more than 53 GB at 512 x 512; MusicGen small has none against 19.7 GB.
-      Every chat `ram_bytes` is above the measured peak. The owner said no
-      memory estimates for new entries.
+      256 x 256 7.23 GB with int8; Qwen2.5 0.5B with fp32 9.5 GB. Every chat
+      `ram_bytes` is above the measured peak. The owner said no memory
+      estimates for new entries.
 - [ ] GPT-2 runs past its 1024 positions and crashes. `ParseArgs`' context
       default (`neural/neuralchatengine.pas` about 2577-2585) reads only
       `max_position_embeddings`; GPT-2's `config.json` names it `n_positions`

@@ -2998,12 +2998,15 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         (Length(Catalogue.FindById('qwen3.5-0.8b').AttachmentKinds) = 1) and
         (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'describe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
-        (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
+        (Catalogue.FindById('qwen3-0.6b').RamBytes = 7200000000) and
+        (Catalogue.FindById('qwen3-0.6b').RamBytesFP32 = 0) and
+        (QwenSmallEntry.RamBytesFP32 = 9500000000) and
+        (Catalogue.Recommended('music').RamBytes = 19700000000) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), describe last; Qwen3 has' +
-        ' no ram_bytes; version ' + Catalogue.Version);
+        ' pictures and sounds), describe last; the measured' +
+        ' memory of Qwen3, MusicGen and Qwen2.5 0.5B at fp32; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
       IsSame := (MusicEntry <> nil) and
@@ -3047,7 +3050,7 @@ function RunWebUISelfTest(const Sections: array of string): integer;
   const
     csChatGroupCount = 999;
     // Changes to the text of GroupText('chat', ..., 'g0002', ...).
-    csBadGroupCases: array[0..7, 0..2] of string = (
+    csBadGroupCases: array[0..9, 0..2] of string = (
       ('"variant": "2B",', '"variant": "2B", "group": "x",', 'variant 2, field "group" is not known'),
       ('"maker": "Maker",', '', 'top level, field "maker" is missing'),
       ('"licence_kind": "open"', '"licence_kind": "free"', 'variant 1 ("g0002-v1"), field "licence_kind" must be "open"'),
@@ -3055,7 +3058,9 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       ('"group": "g0002"', '"group": "G G"', 'top level, field "group" may hold only'),
       ('"variants": [', '"variants": [], "sources": [', 'field "variants" must be a list with at least one'),
       ('"id": "g0002-v2"', '"id": "g0002-v1"', 'variant 2 ("g0002-v1"), field "id" is used by an earlier entry'),
-      ('"size_bytes": 1000, ', '', 'variant 1 ("g0002-v1"), field "size_bytes" is missing'));
+      ('"size_bytes": 1000, ', '', 'variant 1 ("g0002-v1"), field "size_bytes" is missing'),
+      ('"size_bytes": 1000, ', '"size_bytes": 1000, "ram_bytes_fp32": 0, ', 'variant 1 ("g0002-v1"), field "ram_bytes_fp32" must be a whole number'),
+      ('"maker": "Maker",', '"maker": "Maker", "ram_bytes_fp32": 1000,', 'top level, field "ram_bytes_fp32" is not known'));
   var
     Opt: TWebUIOptions;
     Catalogue: TWebUICheckpointCatalogue;
@@ -4904,6 +4909,18 @@ function RunWebUISelfTest(const Sections: array of string): integer;
         SettingField('prefill_tail_window', 'value');
     end;
 
+    function SystemPrecision(): string;
+    var
+      SystemReply: TJSONObject;
+      SystemCode: integer;
+    begin
+      Result := '';
+      SystemReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/system',
+        '', SystemCode, Headers));
+      if SystemReply <> nil then Result := SystemReply.Get('precision', '');
+      SystemReply.Free;
+    end;
+
     function GraphicsCardState(): string;
     begin
       Result := '';
@@ -5027,14 +5044,16 @@ function RunWebUISelfTest(const Sections: array of string): integer;
           (SettingField('precision', 'flag') = '"--fp32"') and
           (SettingField('use_graphics_card', 'flag') = '"--cpu"') and
           (SettingField('prefill_window', 'flag') = 'null') and
-          (GraphicsCardState() = 'off'),
+          (GraphicsCardState() = 'off') and (SystemPrecision() = 'fp32'),
           'settings: a flag wins over the file at start and is named in "flag";' +
-          ' the graphics card is "off": ' + ValuesText());
+          ' the graphics card is "off"; GET /api/system has the "precision" in' +
+          ' use: ' + ValuesText());
         HttpCall('POST', BaseURL + '/api/settings', '{"precision": "int4"}', Code,
           Headers);
         ReadSettings();
         FileText := ReadFileText();
         Check((Code = 200) and (ValuesText() = '"int4",false,32,8') and
+          (SystemPrecision() = 'int4') and
           (Pos('"precision" : "int4"', FileText) > 0) and
           (Pos('"use_graphics_card" : true', FileText) > 0),
           'settings: a change from the page wins over a flag and is saved; the' +
@@ -6341,6 +6360,14 @@ function RunWebUISelfTest(const Sections: array of string): integer;
       for FilePos := 0 to High(csNestedFiles) do
         CheckNestedModelFile(csNestedFiles[FilePos]);
       CheckFailedChatLoads();
+
+      Check(Pos('field "ram_bytes_fp32" belongs to a "chat" entry.',
+        CatalogueError('{"version": 1, "checkpoints": [{"id": "s", "name": "S",' +
+        ' "task": "speech", "family": "kokoro", "description": "d",' +
+        ' "recommended": true, "size_bytes": 1, "ram_bytes_fp32": 1,' +
+        ' "sources": [{"repo": "a/b", "files": ["c.json"]}], "voices":' +
+        ' {"default": "af_heart", "ids": ["af_heart"]}}]}')) > 0,
+        'chat: only a chat entry may give "ram_bytes_fp32"');
 
       // Attachments: the catalogue field, the files' answer, the refusals.
       Check((Pos('field "attachments" belongs to a "chat" entry.',
