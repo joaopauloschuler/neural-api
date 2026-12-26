@@ -16,10 +16,11 @@
     return (rowCount < textCount ? rowCount.toLocaleString('en-US') + ' of ' : '') + count(textCount, 'text');
   }
 
-  // The CSV file of a table with a source: the columns and rows of the file, then newNames with newFields(row), the fields
+  // The rows to save of a table with a source: the columns and rows of the file, then newNames with newCells(row), the cells
   // for a row of the table. They are empty for a row of the file without a text or after the end of a stopped job.
-  function sourceCsvLines(table, newNames, newFields) {
+  function sourceSavedRows(table, newNames, newCells) {
     var csvTable = webui.csvTable;
+    var fileCell = csvTable.fileCellMaker(table.source.rows);
     var source = table.source;
     var taken = new Set(source.columns.map(function (name) { return name.trim(); }));
     var names = source.columns.concat(newNames.map(function (name) {
@@ -28,10 +29,10 @@
       return unique;
     }));
     var rowOfSource = new Map(table.rows.map(function (row, rowPos) { return [source.text_rows[rowPos], row]; }));
-    var noFields = newNames.map(function () { return ''; });
-    return [names.map(webui.csvFile.quotedText).join(',')].concat(source.rows.map(function (cells, sourcePos) {
+    var noCells = newNames.map(function () { return webui.csvFile.plainCell(''); });
+    return [names.map(webui.csvFile.textCell)].concat(source.rows.map(function (cells, sourcePos) {
       var row = rowOfSource.get(sourcePos);
-      return cells.map(function (cell) { return csvTable.csvField(cell); }).concat(row ? newFields(row) : noFields).join(',');
+      return cells.map(fileCell).concat(row ? newCells(row) : noCells);
     }));
   }
 
@@ -104,7 +105,7 @@
 
   // The screen #screen-<prefix> on webui.tableJob. options: jobKind; path; words, those of tableJob and doneWord,
   // smallerHint, afterDownload; settings() to send beside the model and the texts; settingsProblem(limits), a sentence or
-  // ''; onLimits(limits); csvLines(table); csvName; draw, drawRow, cell, hasColumns and reuse of webui.keptTable.
+  // ''; onLimits(limits); savedRows(table); csvName; draw, drawRow, cell, hasColumns and reuse of webui.keptTable.
   // Optional: onRender and onLostRun of tableJob.
   function create(prefix, options) {
     var words = options.words;
@@ -151,7 +152,7 @@
         cell: options.cell,
         hasColumns: options.hasColumns,
         reuse: options.reuse,
-        csvLines: options.csvLines,
+        savedRows: options.savedRows,
         csvName: function () { return options.csvName; },
         deleteText: function (output) {
           return (output.info.source_columns ? 'The table, its texts and the other columns of the file' : 'The table and its texts') +
@@ -174,7 +175,7 @@
       var note = byId(prefix + '-source-note');
       var otherCount = source ? source.columns.length - 1 : 0;
       note.hidden = !source;
-      note.textContent = !source ? '' : 'The CSV file also has the ' + (otherCount === 1 ? 'other column' : otherCount + ' other columns') +
+      note.textContent = !source ? '' : 'The saved file also has the ' + (otherCount === 1 ? 'other column' : otherCount + ' other columns') +
         ' of your file. Rows without a text, or after a Stop, have empty cells in the new columns.';
     }
 
@@ -216,5 +217,5 @@
     };
   }
 
-  webui.textJob = { create: create, createEntries: createEntries, countText: countText, sourceCsvLines: sourceCsvLines };
+  webui.textJob = { create: create, createEntries: createEntries, countText: countText, sourceSavedRows: sourceSavedRows };
 })();

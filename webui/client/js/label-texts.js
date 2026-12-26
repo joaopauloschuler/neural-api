@@ -101,7 +101,7 @@
         return [info.preview, outputSource(output).name].filter(Boolean).join(' · ') || 'Labelled texts';
       },
       draw: drawTable,
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output) {
         var name = outputSource(output).name;
         return name ? webui.taskScreen.baseName(name) + '-labelled' : 'labelled-texts';
@@ -393,7 +393,7 @@
       : shown.positions.unsure.length > 0 ? 'Labels are guesses. Check the unsure ones first.' : 'Labels are guesses. Check them before you use them.';
     byId('label-texts-empty-note').textContent = emptyCount === 0 ? '' : count(emptyCount, 'row') +
       (emptyCount === 1 ? ' has no text, so it' : ' have no text, so they') + ' got no label.';
-    byId('label-texts-source-note').textContent = 'The CSV file has every row and column of ' + (table.name || 'your file') +
+    byId('label-texts-source-note').textContent = 'The saved file has every row and column of ' + (table.name || 'your file') +
       ', then ' + savedNames(table).slice(-SAVED_NAMES.length).join(', ').replace(/, ([^,]*)$/, ' and $1') + '.';
     byId('label-texts-unsure-hint').textContent = 'Labels with a confidence below ' + 100 * UNSURE_BELOW + '%.' +
       (table.confidence.indexOf(0) >= 0 ? ' At 0% no part of the text was in your examples.' : '');
@@ -423,15 +423,16 @@
   }
 
   // Every row.
-  function csvLines(table) {
+  function savedRows(table) {
+    var fileCell = csvTable.fileCellMaker(table.rows);
     var confidences = new Map(table.filled.map(function (rowPos, place) { return [rowPos, table.confidence[place]]; }));
     function addedCells(row, rowPos) {
       var confidence = confidences.get(rowPos);
       return confidence === undefined ? [isFilled(row[table.label_column]) ? 'You' : '', '', 'No']
         : ['Network', predictionText.percentOf(confidence).replace('%', ''), isUnsure(confidence) ? 'Yes' : 'No'];
     }
-    return [savedNames(table).map(webui.csvFile.quotedText).join(',')].concat(table.rows.map(function (row, rowPos) {
-      return row.concat(addedCells(row, rowPos)).map(function (cell) { return csvTable.csvField(cell); }).join(',');
+    return [savedNames(table).map(webui.csvFile.textCell)].concat(table.rows.map(function (row, rowPos) {
+      return row.concat(addedCells(row, rowPos)).map(fileCell);
     }));
   }
 

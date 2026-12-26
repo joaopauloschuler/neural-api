@@ -3259,7 +3259,7 @@
                   <div class="form-check mb-2" id="sort-texts-keep-columns-box">
                     <input class="form-check-input" type="checkbox" id="sort-texts-keep-columns" checked aria-describedby="sort-texts-keep-columns-hint" autocomplete="off">
                     <label class="form-check-label" for="sort-texts-keep-columns">Keep the other columns</label>
-                    <p class="form-text mt-0 mb-0" id="sort-texts-keep-columns-hint">The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
+                    <p class="form-text mt-0 mb-0" id="sort-texts-keep-columns-hint">The saved file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
                   </div>
                 </div>
                 <p class="form-text mb-1" id="sort-texts-preview-label">The first texts:</p>
@@ -3345,6 +3345,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-save" aria-describedby="sort-texts-source-note sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="sort-texts-save-excel" aria-describedby="sort-texts-source-note sort-texts-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-sort-texts"/></svg> Use these categories</button>
                   <button type="button" class="btn btn-outline-secondary" id="sort-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
@@ -3467,6 +3468,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-save" aria-describedby="label-texts-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="label-texts-save-excel" aria-describedby="label-texts-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-fill-open" aria-expanded="false" aria-controls="label-texts-fill" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Label another CSV or Excel file…</button>
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-try-open" aria-expanded="false" aria-controls="label-texts-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-label-texts"/></svg> Try one text</button>
                   <button type="button" class="btn btn-outline-secondary" id="label-texts-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -3530,7 +3532,7 @@
                     <p class="result-detail mb-0" id="label-texts-try-old">The text has changed since this answer.</p>
                   </div>
                 </form>
-                <p class="result-note" id="label-texts-save-note"><span id="label-texts-source-note"></span> A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.</p>
+                <p class="result-note" id="label-texts-save-note"><span id="label-texts-source-note"></span> In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula.</p>
                 <p class="result-note" id="label-texts-keep-note"></p>
               </div>
             </div>
@@ -3573,7 +3575,7 @@
                   <div class="form-check mb-2" id="text-table-keep-columns-box">
                     <input class="form-check-input" type="checkbox" id="text-table-keep-columns" checked aria-describedby="text-table-keep-columns-hint" autocomplete="off">
                     <label class="form-check-label" for="text-table-keep-columns">Keep the other columns</label>
-                    <p class="form-text mt-0 mb-0" id="text-table-keep-columns-hint">The saved CSV file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
+                    <p class="form-text mt-0 mb-0" id="text-table-keep-columns-hint">The saved file has every column and row of your file, in the same order. The other columns are stored on the server with the table; the model does not read them.</p>
                   </div>
                 </div>
                 <p class="form-text mb-1" id="text-table-preview-label">The first texts:</p>
@@ -3649,6 +3651,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="text-table-save" aria-describedby="text-table-source-note text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="text-table-save-excel" aria-describedby="text-table-source-note text-table-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="text-table-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-text-table"/></svg> Use these columns</button>
                   <button type="button" class="btn btn-outline-secondary" id="text-table-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
@@ -3757,6 +3760,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-save" aria-describedby="predict-column-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="predict-column-save-excel" aria-describedby="predict-column-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-fill-choose" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Fill another CSV or Excel file…</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-try-open" aria-expanded="false" aria-controls="predict-column-try" hidden><svg class="icon" aria-hidden="true"><use href="#icon-predict-column"/></svg> Try your own values</button>
                   <button type="button" class="btn btn-outline-secondary" id="predict-column-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -3934,6 +3938,7 @@
                 <p class="form-text" id="forecast-range-note"></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="forecast-save" aria-describedby="forecast-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="forecast-save-excel" aria-describedby="forecast-keep-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="forecast-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <p class="result-note" id="forecast-keep-note"></p>
@@ -3977,7 +3982,7 @@
                   <div class="form-check mb-2" id="find-duplicates-keep-columns-box">
                     <input class="form-check-input" type="checkbox" id="find-duplicates-keep-columns" checked aria-describedby="find-duplicates-keep-columns-hint" autocomplete="off">
                     <label class="form-check-label" for="find-duplicates-keep-columns">Keep the other columns</label>
-                    <p class="form-text mt-0 mb-0" id="find-duplicates-keep-columns-hint">The saved CSV file then has every column of your file. The other columns are stored on the server with the table; they are not compared.</p>
+                    <p class="form-text mt-0 mb-0" id="find-duplicates-keep-columns-hint">The saved file then has every column of your file. The other columns are stored on the server with the table; they are not compared.</p>
                   </div>
                 </div>
                 <p class="form-text mb-1" id="find-duplicates-preview-label">The first texts:</p>
@@ -4055,9 +4060,10 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="find-duplicates-save" aria-describedby="find-duplicates-left-out find-duplicates-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="find-duplicates-save-excel" aria-describedby="find-duplicates-left-out find-duplicates-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="find-duplicates-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
-                <p class="result-note" id="find-duplicates-save-note"><span id="find-duplicates-source-note"></span> A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for Save CSV on this screen: a save from Results has every row. A reload loses the ticks.</p>
+                <p class="result-note" id="find-duplicates-save-note"><span id="find-duplicates-source-note"></span> In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only for the files saved on this screen: a save from Results has every row. A reload loses the ticks.</p>
                 <p class="result-note" id="find-duplicates-keep-note"></p>
               </div>
             </div>
@@ -4206,10 +4212,11 @@
                 <p class="mb-0" id="match-tables-rejected" role="status"></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="match-tables-save" aria-describedby="match-tables-rejected match-tables-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="match-tables-save-excel" aria-describedby="match-tables-rejected match-tables-source-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="match-tables-save-unused"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save the rows not used</button>
                   <button type="button" class="btn btn-outline-secondary" id="match-tables-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
-                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The columns of the second table are empty in a row that was not found, has no key or is rejected; Match says which. A text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only on this screen: a save from Results has every match. A reload loses the ticks.</p>
+                <p class="result-note" id="match-tables-save-note"><span id="match-tables-source-note"></span> The columns of the second table are empty in a row that was not found, has no key or is rejected; Match says which. In the CSV file, a text that starts with =, +, - or @ gets an apostrophe in front, so that a spreadsheet does not run it as a formula. The ticks count only on this screen: a save from Results has every match. A reload loses the ticks.</p>
                 <p class="result-note" id="match-tables-keep-note"></p>
               </div>
             </div>
@@ -4319,6 +4326,7 @@
                 </div>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="group-rows-save" aria-describedby="group-rows-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save CSV</button>
+                  <button type="button" class="btn btn-outline-secondary" id="group-rows-save-excel" aria-describedby="group-rows-save-note"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as Excel</button>
                   <button type="button" class="btn btn-outline-secondary" id="group-rows-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <p class="result-note" id="group-rows-save-note"></p>
@@ -7353,6 +7361,7 @@ end.</code></pre>
 <script src="js/taskscreen.js"></script>
 <script src="js/csv-file.js"></script>
 <script src="js/cell-edit.js"></script>
+<script src="js/xlsx-write.js"></script>
 <script src="js/kept-table.js"></script>
 <script src="js/xlsx-file.js"></script>
 <script src="js/text-list.js"></script>

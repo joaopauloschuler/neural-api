@@ -73,7 +73,7 @@
       renderButtons: function (isLoading) {
         shown.cards.forEach(function (card) { card.renameButton.disabled = isLoading; });
       },
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output) {
         var name = outputSource(output).name;
         return (name ? webui.taskScreen.baseName(name) : 'table') + '-groups';
@@ -350,8 +350,8 @@
     drawListHead(table);
     showGroup();
     byId('group-rows-found').textContent = foundText(output);
-    byId('group-rows-save-note').textContent = 'The CSV file has every row and column of ' + (outputSource(output).name || 'the table') +
-      ', then ' + groupColumnName(table) + ' with the name of the group. A text that starts with =, +, - or @ gets an apostrophe' +
+    byId('group-rows-save-note').textContent = 'The saved file has every row and column of ' + (outputSource(output).name || 'the table') +
+      ', then ' + groupColumnName(table) + ' with the name of the group. In the CSV file, a text that starts with =, +, - or @ gets an apostrophe' +
       ' in front, so that a spreadsheet does not run it as a formula.';
     return detailText(output);
   }
@@ -366,11 +366,11 @@
   }
 
   // Every row in the order of the file; the last cell is empty for a row without a group.
-  function csvLines(table) {
-    return [columnNames(table).concat(groupColumnName(table)).map(webui.csvFile.quotedText).join(',')]
+  function savedRows(table) {
+    return [columnNames(table).concat(groupColumnName(table)).map(webui.csvFile.textCell)]
       .concat(table.rows.map(function (row, rowPos) {
-        return row.map(function (cell) { return csvTable.csvField(cell, table.decimal); })
-          .concat(webui.csvFile.quotedText(groupName(table, table.row_groups[rowPos]))).join(',');
+        return row.map(function (cell) { return csvTable.fileCell(cell, table.decimal); })
+          .concat(webui.csvFile.textCell(groupName(table, table.row_groups[rowPos])));
       }));
   }
 

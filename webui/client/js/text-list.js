@@ -293,7 +293,7 @@
       }).length;
       return [
         !emptyCount ? '' : count(emptyCount, file.isTable ? 'row' : 'line') + ' without a text ' + (isSourceKept()
-          ? (emptyCount === 1 ? blankRowWords[0] + '; it stays' : blankRowWords[1] + '; they stay') + ' in the saved CSV file.'
+          ? (emptyCount === 1 ? blankRowWords[0] + '; it stays' : blankRowWords[1] + '; they stay') + ' in the saved file.'
           : (emptyCount === 1 ? 'is' : 'are') + ' left out.'),
         !longRowCount ? '' : count(longRowCount, 'row') + (longRowCount === 1 ? ' has' : ' have') +
           ' more columns than the first line, so a text there may be cut. In the file, put quotes around a text that has commas.'

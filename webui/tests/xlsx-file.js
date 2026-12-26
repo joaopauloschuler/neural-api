@@ -261,7 +261,7 @@ const peopleRows = [['Age', 'City', 'Stays']].concat(Array.from({ length: 120 },
       await waitText(screen + '-count', '2 texts');
       assert.strictEqual(await page.locator(`#${screen}-column option:checked`).textContent(), 'Text');
       assert.deepStrictEqual(await page.locator(`#${screen}-preview li`).allTextContents(), ['A long text', 'Another text']);
-      assert.strictEqual(await textOf(screen + '-file-note'), '1 row without a text gets no answer; it stays in the saved CSV file.');
+      assert.strictEqual(await textOf(screen + '-file-note'), '1 row without a text gets no answer; it stays in the saved file.');
       await page.locator(`#${screen}-type`).click();
       assert(await page.locator(`#${screen}-typed`).isVisible());
     }

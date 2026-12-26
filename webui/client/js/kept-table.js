@@ -1,6 +1,6 @@
 /*
  * kept-table.js -- the saved tables of one output kind (webui.keptTable), for a screen that shows one of them: the list
- * "Saved tables", Save CSV, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result addresses
+ * "Saved tables", Save CSV, Save as Excel, Rename, Keep and Delete, the correction of its cells (cell-edit.js), its result addresses
  * and its entry for Home and Results.
  * A table the server could not save is listed too, from the rows this page holds. See docs/CLIENT.md "Kept tables".
  */
@@ -20,8 +20,8 @@
 
   // The elements are #<prefix>-result and so on. options: kind of the outputs; isShown() of the screen; isBusy(), a job
   // hides the tables; automaticName(info, output) of a table without a user's name; draw(table, canCorrect, isReread,
-  // output), which returns the detail line; heading(isNewest); csvLines(table, output, isFromResults); csvName(output,
-  // isFromResults), without extension, isFromResults being whether the Results screen saves;
+  // output), which returns the detail line; heading(isNewest); savedRows(table, output, isFromResults), the
+  // heading and the rows of cells (webui.csvFile.textCell); csvName(output, isFromResults), without extension, isFromResults being whether the Results screen saves;
   // deleteText(output); onChange() after a change made here; onListRead(outputs) after each reading.
   // For tables with cells to correct: drawRow(table, rowPos) draws a corrected row and returns the detail line too;
   // cell(table, rowPos, columnPos) of webui.cellEdit; hasColumns, a correction names its column.
@@ -31,6 +31,7 @@
   function create(prefix, options) {
     var select = byId(prefix + '-saved');
     var saveButton = byId(prefix + '-save');
+    var saveExcelButton = byId(prefix + '-save-excel');
     var removeButton = byId(prefix + '-delete');
     var reuseButton = byId(prefix + '-reuse');
     var keepButton = webui.cloneTemplate('tpl-result-keep');
@@ -54,6 +55,7 @@
     var hasList = false;
     var seenUnsavedJobs = {}; // jobs whose unsaved table is or was in items
     var keepSendingIds = {};
+    var isSavingExcel = false;
     var pageItemCount = 0;
     var shownOptions = '';
     var nameForm = null;
@@ -510,16 +512,38 @@
       }
     }
 
-    // ------------------------------------------------------------ Save CSV, Rename, Keep, Delete
+    // ------------------------------------------------------------ Save CSV, Save as Excel, Rename, Keep, Delete
 
     // isFromResults: also quiet, because Results announces the saves of all ticked results once.
     function saveCsv(table, output, isFromResults) {
-      webui.csvFile.save(options.csvLines(table, output, isFromResults), fileName(output, isFromResults), isFromResults);
+      webui.csvFile.save(webui.csvFile.linesOf(options.savedRows(table, output, isFromResults)),
+        fileName(output, isFromResults, '.csv'), isFromResults);
     }
 
-    function fileName(output, isFromResults) {
+    function saveExcel() {
+      var item = drawn.item;
+      if (isSavingExcel) {
+        return;
+      }
+      isSavingExcel = true;
+      webui.setAlertText(actionError, '');
+      webui.xlsxWrite.save(options.savedRows(drawn.table, item.output, false), fileName(item.output, false, '.xlsx')).then(function () {
+        item.isSavedAsFile = true;
+        options.onChange();
+      }, function (error) {
+        if (item === current) {
+          webui.setAlertText(actionError, error.message);
+        } else {
+          webui.announce(error.message);
+        }
+      }).then(function () {
+        isSavingExcel = false;
+      });
+    }
+
+    function fileName(output, isFromResults, extension) {
       var name = options.csvName(output, isFromResults);
-      return (output ? taskScreen.savedBase(output, name) : name) + '.csv';
+      return (output ? taskScreen.savedBase(output, name) : name) + extension;
     }
 
     function saveName(outputId, name) {
@@ -614,7 +638,7 @@
 
     function noteText(item) {
       return item.output ? 'Saved on the server. The newest ' + maxKept + ' tables are kept; Keep protects a table.'
-        : item.reason + (item.isSavedAsFile ? ' You saved it as a CSV file.' : ' Save the CSV file before you close the page.');
+        : item.reason + (item.isSavedAsFile ? ' You saved it as a file.' : ' Save the table as a file before you close the page.');
     }
 
     // isTableHidden: the screen shows something else in its place.
@@ -633,7 +657,7 @@
           button.hidden = !item.output;
         });
         // The buttons act on the chosen table, which is still on its way.
-        [saveButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
+        [saveButton, saveExcelButton, reuseButton, nameForm.button, keepButton, removeButton].filter(Boolean).forEach(function (button) {
           button.disabled = item !== current;
         });
         if (options.renderButtons) {
@@ -671,6 +695,7 @@
         drawn.item.isSavedAsFile = true;
         options.onChange();
       });
+      saveExcelButton.addEventListener('click', saveExcel);
       if (reuseButton) {
         reuseButton.addEventListener('click', function () {
           options.reuse(drawn.table, reuseButton);
@@ -723,7 +748,7 @@
         thumbnailUrl: function () {
           return '';
         },
-        fileName: function (output) { return fileName(output, true); },
+        fileName: function (output) { return fileName(output, true, '.csv'); },
         saveFile: function (output) {
           return webui.api.get(output.url).then(function (table) {
             saveCsv(table, output, true);

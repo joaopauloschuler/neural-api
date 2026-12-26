@@ -179,7 +179,7 @@ function textOf(row) {
     const saved = await savedCsv();
     assert.strictEqual(saved.name, 'mails-labelled.csv');
     assert.strictEqual(saved.lines[0], '"Id","Mail","Unsure","Topic","Labelled by","Confidence (%)","Unsure (2)"');
-    assert.strictEqual(await shownText('source-note'), 'The CSV file has every row and column of mails.csv, then Labelled by, Confidence (%) and Unsure (2).');
+    assert.strictEqual(await shownText('source-note'), 'The saved file has every row and column of mails.csv, then Labelled by, Confidence (%) and Unsure (2).');
     const byRow = new Map(labelled.map((cells) => [Number(cells[0]) - 1, cells]));
     assert.deepStrictEqual(saved.lines.slice(1), mails.map(([row, text, source, label]) => {
       const cells = byRow.get(row);

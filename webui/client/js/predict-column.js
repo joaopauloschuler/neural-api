@@ -90,7 +90,7 @@
         return [info.preview, outputSource(output).name].filter(Boolean).join(' · ') || 'Table with predictions';
       },
       draw: drawTable,
-      csvLines: csvLines,
+      savedRows: savedRows,
       csvName: function (output) {
         var name = outputSource(output).name;
         return name ? webui.taskScreen.baseName(name) + '-filled' : 'filled-table';
@@ -270,7 +270,7 @@
     byId('predict-column-rows').replaceChildren(headGroup, body);
     resultBox.scrollTo(0, 0);
     webui.setTextIfChanged(byId('predict-column-rows-note'), table.rows.length <= SHOWN_ROWS ? ''
-      : 'Shows ' + SHOWN_ROWS + ' of ' + table.rows.length.toLocaleString('en-US') + ' rows, the filled ones first. The CSV file has every row.');
+      : 'Shows ' + SHOWN_ROWS + ' of ' + table.rows.length.toLocaleString('en-US') + ' rows, the filled ones first. The saved file has every row.');
   }
 
   function setPredictionsShown(isShown) {
@@ -304,12 +304,13 @@
   }
 
   // Every row.
-  function csvLines(table) {
+  function savedRows(table) {
     var filledRows = new Set(table.filled);
     var names = table.columns.map(function (column) { return column.name; });
-    return [names.concat(csvTable.uniqueName('Predicted', new Set(names))).map(webui.csvFile.quotedText).join(',')]
+    return [names.concat(csvTable.uniqueName('Predicted', new Set(names))).map(webui.csvFile.textCell)]
       .concat(table.rows.map(function (row, rowPos) {
-        return row.map(function (cell) { return csvTable.csvField(cell, table.decimal); }).concat(filledRows.has(rowPos) ? 'Yes' : 'No').join(',');
+        return row.map(function (cell) { return csvTable.fileCell(cell, table.decimal); })
+          .concat(webui.csvFile.plainCell(filledRows.has(rowPos) ? 'Yes' : 'No'));
       }));
   }
 

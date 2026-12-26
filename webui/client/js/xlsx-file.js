@@ -514,5 +514,5 @@
     }
   }
 
-  webui.xlsxFile = { read: read, OLD_FILE_TEXT: OLD_FILE_TEXT };
+  webui.xlsxFile = { read: read, nextTask: nextTask, OLD_FILE_TEXT: OLD_FILE_TEXT };
 })();

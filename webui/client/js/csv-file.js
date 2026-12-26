@@ -24,6 +24,27 @@
     return text.indexOf(',') < 0 ? text : '"' + text + '"';
   }
 
+  // A cell of a table to save: csv is its field in a CSV file, value what it holds in an Excel file, a text or a number.
+  function textCell(text) {
+    return { csv: quotedText(text), value: text };
+  }
+
+  // For the program's own words, which need no quotes.
+  function plainCell(text) {
+    return { csv: text, value: text };
+  }
+
+  function numberCell(text, value) {
+    return { csv: numberField(text), value: value };
+  }
+
+  // The lines of a CSV file with rows of such cells.
+  function linesOf(rows) {
+    return rows.map(function (row) {
+      return row.map(function (cell) { return cell.csv; }).join(',');
+    });
+  }
+
   // The browser saves the lines as fileName. The byte order mark tells a spreadsheet that the text is UTF-8.
   // isQuiet: the caller tells the user about the save.
   function save(lines, fileName, isQuiet) {
@@ -113,5 +134,6 @@
     return rows;
   }
 
-  webui.csvFile = { quotedText: quotedText, numberField: numberField, save: save, separatorOf: separatorOf, parse: parse };
+  webui.csvFile = { quotedText: quotedText, numberField: numberField, textCell: textCell, plainCell: plainCell,
+    numberCell: numberCell, linesOf: linesOf, save: save, separatorOf: separatorOf, parse: parse };
 })();
